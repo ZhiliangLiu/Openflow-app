@@ -11,6 +11,18 @@ workspace.titlebar.stop:
 workspace.titlebar.more:
   en: 'More'
   zh-CN: '更多'
+workspace.titlebar.collapse_left_panel:
+  en: 'Collapse left sidebar'
+  zh-CN: '折叠左侧栏'
+workspace.titlebar.expand_left_panel:
+  en: 'Expand left sidebar'
+  zh-CN: '展开左侧栏'
+workspace.titlebar.collapse_right_panel:
+  en: 'Collapse right sidebar'
+  zh-CN: '折叠右侧栏'
+workspace.titlebar.expand_right_panel:
+  en: 'Expand right sidebar'
+  zh-CN: '展开右侧栏'
 workspace.mode.canvas:
   en: 'Canvas'
   zh-CN: '画布'

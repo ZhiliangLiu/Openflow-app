@@ -4,19 +4,24 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::base::{
-    ResizablePanel, ResizableState, Side, StyledExt as _, h_resizable, resizable_panel, v_resizable,
+    ResizablePanel, ResizableState, Side, StyledExt as _, h_flex, h_resizable, resizable_panel,
+    v_flex, v_resizable,
 };
 use gpui_kit::{
-    AnyElement, App, Axis, Bounds, Element, ElementId, Entity, GlobalElementId, InspectorElementId,
-    InteractiveElement as _, IntoElement, LayoutId, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Point, Position, RenderOnce, SharedString, Style, StyleRefinement,
-    Styled, Window, div, px, relative,
+    AnyElement, App, Axis, Bounds, Div, Element, ElementId, Entity, GlobalElementId,
+    InspectorElementId, InteractiveElement as _, IntoElement, LayoutId, MouseButton,
+    MouseDownEvent, ParentElement as _, Pixels, Point, Position, RenderOnce, SharedString, Style,
+    StyleRefinement, Styled, Window, div, px, relative,
 };
 use theme::AppTheme;
+
+use crate::motion::{MotionChannel, transition_asymmetric};
 
 type PersistHandler = dyn Fn(&[Pixels], &mut App);
 
 const PERSIST_DEBOUNCE: Duration = Duration::from_millis(500);
+const SETTLED_THRESHOLD: f32 = 0.001;
+const PANEL_FADE_FLOOR: f32 = 0.25;
 
 pub struct SplitPanel {
     key: SharedString,
@@ -164,6 +169,83 @@ impl Styled for AppSplit {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PanelMotion {
+    progress: f32,
+    opacity: f32,
+    full_width: Pixels,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanelTransition {
+    SettledHidden,
+    SettledVisible,
+    Entering,
+    Exiting,
+}
+
+fn panel_transition(target_visible: bool, progress: f32) -> PanelTransition {
+    if !target_visible {
+        if progress <= SETTLED_THRESHOLD {
+            PanelTransition::SettledHidden
+        } else {
+            PanelTransition::Exiting
+        }
+    } else if progress >= 1. - SETTLED_THRESHOLD {
+        PanelTransition::SettledVisible
+    } else {
+        PanelTransition::Entering
+    }
+}
+
+fn slot_extent(extent: Pixels, progress: f32) -> Pixels {
+    px(f32::from(extent) * progress.clamp(0., 1.))
+}
+
+fn panel_opacity(progress: f32) -> f32 {
+    (PANEL_FADE_FLOOR + (1. - PANEL_FADE_FLOOR) * progress.clamp(0., 1.)).clamp(0., 1.)
+}
+
+fn transition_slot(
+    axis: Axis,
+    panel: &mut SplitPanel,
+    motion: PanelMotion,
+    panel_gap: Pixels,
+) -> Option<Div> {
+    if motion.progress <= SETTLED_THRESHOLD {
+        return None;
+    }
+    let mut inner = div()
+        .flex_shrink_0()
+        .opacity(motion.opacity)
+        .id(panel.key.clone());
+    inner = match axis {
+        Axis::Horizontal => inner.w(motion.full_width).h_full(),
+        Axis::Vertical => inner.h(motion.full_width).w_full(),
+    };
+    if let Some(child) = panel.child.take() {
+        inner = inner.child(child);
+    }
+    inner = inner.refine_style(&panel.style);
+    let gap = slot_extent(panel_gap, motion.progress);
+    let mut outer = div().flex_shrink_0().overflow_hidden();
+    outer = match axis {
+        Axis::Horizontal => outer
+            .w(slot_extent(motion.full_width, motion.progress))
+            .h_full(),
+        Axis::Vertical => outer
+            .h(slot_extent(motion.full_width, motion.progress))
+            .w_full(),
+    };
+    let outer = match (axis, panel.side.is_left()) {
+        (Axis::Horizontal, true) => outer.justify_end().pr(gap),
+        (Axis::Horizontal, false) => outer.justify_start().pl(gap),
+        (Axis::Vertical, true) => outer.justify_end().pb(gap),
+        (Axis::Vertical, false) => outer.justify_start().pt(gap),
+    };
+    Some(outer.child(inner))
+}
+
 impl RenderOnce for AppSplit {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
@@ -190,64 +272,157 @@ impl RenderOnce for AppSplit {
             .filter(|(_, panel)| panel.side.is_right())
             .map(|(index, _)| index)
             .collect();
-        let mut defaults: Vec<Option<f32>> = Vec::with_capacity(panels.len() + 1);
-        let mut kit_panels: Vec<ResizablePanel> = Vec::with_capacity(panels.len() + 1);
-        for index in leading {
-            defaults.push(panels[index].default.map(f32::from));
-            let width = widths.get(index).copied().flatten().map(px);
-            let mut kit = kit_panel(&mut panels[index], width);
-            kit = match axis {
-                Axis::Horizontal => kit.pr(panel_gap),
-                Axis::Vertical => kit.pb(panel_gap),
-            };
-            kit_panels.push(kit);
+        let mut kit_indices: Vec<Option<usize>> = vec![None; panels.len()];
+        for (kit_index, &panel_index) in leading.iter().enumerate() {
+            kit_indices[panel_index] = Some(kit_index);
         }
-        defaults.push(None);
-        kit_panels.push(
-            resizable_panel()
-                .size_range(center_min..Pixels::MAX)
-                .child(main.map_or_else(|| div().into_any_element(), |main| main.1)),
-        );
-        for index in trailing {
-            defaults.push(panels[index].default.map(f32::from));
-            let width = widths.get(index).copied().flatten().map(px);
-            let mut kit = kit_panel(&mut panels[index], width);
-            kit = match axis {
-                Axis::Horizontal => kit.pl(panel_gap),
-                Axis::Vertical => kit.pt(panel_gap),
-            };
-            kit_panels.push(kit);
+        for (position, &panel_index) in trailing.iter().enumerate() {
+            kit_indices[panel_index] = Some(leading.len() + 1 + position);
         }
-
-        let persist = self.persist.clone();
-        let group = match axis {
-            Axis::Horizontal => h_resizable(self.id.clone()),
-            Axis::Vertical => v_resizable(self.id.clone()),
-        }
-        .with_state(&self.state)
-        .children(kit_panels)
-        .on_resize(move |state: &Entity<ResizableState>, _window, cx| {
-            if let Some(persist) = persist.clone() {
-                schedule_persist(state.clone(), persist, PERSIST_DEBOUNCE, cx);
+        let live_sizes = self.state.read(cx).sizes().clone();
+        let mut motions = Vec::with_capacity(panels.len());
+        let mut settled = true;
+        for (index, panel) in panels.iter().enumerate() {
+            let target = widths.get(index).copied().flatten().map(px);
+            let target_visible = target.is_some();
+            let target_width = target.unwrap_or_else(|| panel.width());
+            let width_state = window.use_keyed_state(
+                format!("{}:{}:split-collapse-width", self.id, panel.key),
+                cx,
+                |_, _| target_width,
+            );
+            let progress = transition_asymmetric(
+                format!("{}:{}:split-collapse", self.id, panel.key),
+                target_visible,
+                MotionChannel::Spatial,
+                window,
+                cx,
+            );
+            let opacity = transition_asymmetric(
+                format!("{}:{}:split-collapse-opacity", self.id, panel.key),
+                target_visible,
+                MotionChannel::Opacity,
+                window,
+                cx,
+            );
+            let transition = panel_transition(target_visible, progress);
+            if transition == PanelTransition::SettledVisible {
+                let live = kit_indices[index]
+                    .and_then(|kit_index| live_sizes.get(kit_index))
+                    .copied()
+                    .filter(|size| *size > px(0.));
+                let next = live.unwrap_or(target_width);
+                if *width_state.read(cx) != next {
+                    width_state.update(cx, |width, _| *width = next);
+                }
             }
-        });
-
-        let observer = SplitObserver {
-            axis,
-            state: self.state.clone(),
-            defaults,
-            persist: self.persist,
-            delay: PERSIST_DEBOUNCE,
-        };
-
-        div()
-            .relative()
-            .size_full()
-            .min_w_0()
-            .min_h_0()
-            .child(group)
-            .child(observer)
-            .refine_style(&self.style)
+            settled &= matches!(
+                transition,
+                PanelTransition::SettledVisible | PanelTransition::SettledHidden
+            );
+            motions.push(PanelMotion {
+                progress,
+                opacity: panel_opacity(opacity),
+                full_width: *width_state.read(cx),
+            });
+        }
+        let persist = self.persist.clone();
+        let style = self.style;
+        if settled {
+            let mut defaults: Vec<Option<f32>> = Vec::with_capacity(panels.len() + 1);
+            let mut kit_panels: Vec<ResizablePanel> = Vec::with_capacity(panels.len() + 1);
+            for &index in &leading {
+                defaults.push(panels[index].default.map(f32::from));
+                let width = widths.get(index).copied().flatten().map(px);
+                let visible = width.is_some();
+                let mut kit = kit_panel(&mut panels[index], width);
+                kit = match (axis, visible) {
+                    (Axis::Horizontal, true) => kit.pr(panel_gap),
+                    (Axis::Vertical, true) => kit.pb(panel_gap),
+                    (Axis::Horizontal | Axis::Vertical, false) => kit,
+                };
+                kit_panels.push(kit);
+            }
+            defaults.push(None);
+            kit_panels.push(
+                resizable_panel()
+                    .size_range(center_min..Pixels::MAX)
+                    .child(main.map_or_else(|| div().into_any_element(), |main| main.1)),
+            );
+            for &index in &trailing {
+                defaults.push(panels[index].default.map(f32::from));
+                let width = widths.get(index).copied().flatten().map(px);
+                let visible = width.is_some();
+                let mut kit = kit_panel(&mut panels[index], width);
+                kit = match (axis, visible) {
+                    (Axis::Horizontal, true) => kit.pl(panel_gap),
+                    (Axis::Vertical, true) => kit.pt(panel_gap),
+                    (Axis::Horizontal | Axis::Vertical, false) => kit,
+                };
+                kit_panels.push(kit);
+            }
+            let group = match axis {
+                Axis::Horizontal => h_resizable(self.id.clone()),
+                Axis::Vertical => v_resizable(self.id.clone()),
+            }
+            .with_state(&self.state)
+            .children(kit_panels)
+            .on_resize(move |state: &Entity<ResizableState>, _window, cx| {
+                if let Some(persist) = persist.clone() {
+                    schedule_persist(state.clone(), persist, PERSIST_DEBOUNCE, cx);
+                }
+            });
+            let observer = SplitObserver {
+                axis,
+                state: self.state.clone(),
+                defaults,
+                persist: self.persist,
+                delay: PERSIST_DEBOUNCE,
+            };
+            div()
+                .relative()
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .child(group)
+                .child(observer)
+                .refine_style(&style)
+        } else {
+            let mut row = match axis {
+                Axis::Horizontal => h_flex(),
+                Axis::Vertical => v_flex(),
+            };
+            row = row.size_full().min_w_0().min_h_0();
+            for &index in &leading {
+                if let Some(slot) =
+                    transition_slot(axis, &mut panels[index], motions[index], panel_gap)
+                {
+                    row = row.child(slot);
+                }
+            }
+            row = row.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .size_full()
+                    .child(main.map_or_else(|| div().into_any_element(), |main| main.1)),
+            );
+            for &index in &trailing {
+                if let Some(slot) =
+                    transition_slot(axis, &mut panels[index], motions[index], panel_gap)
+                {
+                    row = row.child(slot);
+                }
+            }
+            div()
+                .relative()
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .child(row)
+                .refine_style(&style)
+        }
     }
 }
 
@@ -451,7 +626,8 @@ mod tests {
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{
-        PanelFit, PersistHandler, divider_index, fit_panels, reset_target, schedule_persist,
+        PanelFit, PanelTransition, PersistHandler, divider_index, fit_panels, panel_opacity,
+        panel_transition, reset_target, schedule_persist, slot_extent,
     };
 
     fn side(default: f32, min: f32, max: f32, priority: u8, collapsed: bool) -> PanelFit {
@@ -566,6 +742,56 @@ mod tests {
     fn a_divider_without_a_default_has_nothing_to_restore() {
         assert_eq!(reset_target(&[None, None], 0), None);
         assert_eq!(reset_target(&[], 0), None);
+    }
+
+    #[test]
+    fn panel_state_separates_settled_panels_from_ones_that_are_still_moving() {
+        assert_eq!(
+            panel_transition(true, 1.),
+            PanelTransition::SettledVisible
+        );
+        assert_eq!(
+            panel_transition(true, 0.999),
+            PanelTransition::SettledVisible
+        );
+        assert_eq!(panel_transition(true, 0.5), PanelTransition::Entering);
+        assert_eq!(panel_transition(true, 0.), PanelTransition::Entering);
+        assert_eq!(
+            panel_transition(false, 0.),
+            PanelTransition::SettledHidden
+        );
+        assert_eq!(
+            panel_transition(false, 0.001),
+            PanelTransition::SettledHidden
+        );
+        assert_eq!(panel_transition(false, 0.5), PanelTransition::Exiting);
+        assert_eq!(panel_transition(false, 1.), PanelTransition::Exiting);
+    }
+
+    #[test]
+    fn an_animated_slot_grows_with_its_progress_from_zero_to_the_full_extent() {
+        let full = px(380.);
+        assert_eq!(slot_extent(full, 0.), px(0.));
+        assert_eq!(slot_extent(full, 1.), full);
+        assert_eq!(slot_extent(full, 2.), full);
+        assert_eq!(slot_extent(full, -1.), px(0.));
+        let mut previous = px(0.);
+        for step in 0..=20 {
+            let extent = slot_extent(full, step as f32 / 20.);
+            assert!(extent >= previous);
+            previous = extent;
+        }
+        assert_eq!(slot_extent(px(8.), 0.5), px(4.));
+    }
+
+    #[test]
+    fn a_sliding_panel_keeps_a_fade_floor_until_it_is_gone() {
+        assert_eq!(panel_opacity(1.), 1.);
+        assert_eq!(panel_opacity(2.), 1.);
+        assert_eq!(panel_opacity(0.), 0.25);
+        assert_eq!(panel_opacity(-1.), 0.25);
+        assert!(panel_opacity(0.) < panel_opacity(0.5));
+        assert!(panel_opacity(0.5) < panel_opacity(1.));
     }
 
     #[gpui_kit::test]
