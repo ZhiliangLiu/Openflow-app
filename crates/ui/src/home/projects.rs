@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -42,6 +43,7 @@ const GRID_VIEW: &str = "grid";
 const MAX_IN_FLIGHT_DETAILS: usize = 4;
 const PROJECT_CARD_MIN_WIDTH: f32 = 240.0;
 const THUMBNAIL_CACHE_BYTES: usize = 64 << 20;
+const GRID_PREFETCH_ROWS: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProjectSort {
@@ -222,11 +224,14 @@ pub struct ProjectsView {
     query: String,
     reveal: RevealBatch,
     arranged: Vec<usize>,
+    arranged_revision: u64,
     total: usize,
     details: HashMap<PathBuf, ProjectDetails>,
+    details_revision: u64,
     thumbnails: Entity<ThumbnailCache>,
     grid_scroll: VirtualListScrollHandle,
     list_scroll: VirtualListScrollHandle,
+    grid_interest: Cell<Option<GridInterestKey>>,
     focus: FocusHandle,
     pending_details: VecDeque<PathBuf>,
     in_flight_details: usize,
@@ -472,11 +477,14 @@ impl ProjectsView {
             query: String::new(),
             reveal: RevealBatch::default(),
             arranged: Vec::new(),
+            arranged_revision: 0,
             total: 0,
             details: HashMap::new(),
+            details_revision: 0,
             thumbnails,
             grid_scroll: VirtualListScrollHandle::new(),
             list_scroll: VirtualListScrollHandle::new(),
+            grid_interest: Cell::new(None),
             focus: cx.focus_handle(),
             pending_details: VecDeque::new(),
             in_flight_details: 0,
@@ -560,6 +568,7 @@ impl ProjectsView {
         };
         self.query = query.trim().to_lowercase();
         self.arranged = arranged;
+        self.arranged_revision = self.arranged_revision.wrapping_add(1);
         self.total = total;
         if self.reveal.is_initial() && !self.arranged.is_empty() {
             self.start_reveal(cx);
@@ -574,6 +583,7 @@ impl ProjectsView {
 
     fn invalidate(&mut self, cx: &mut Context<Self>) {
         self.details.clear();
+        self.details_revision = self.details_revision.wrapping_add(1);
         self.pending_details.clear();
         self.in_flight_details = 0;
         self.registry_generation = self.registry_generation.wrapping_add(1);
@@ -688,6 +698,7 @@ impl ProjectsView {
             }
             self.details
                 .insert(directory.clone(), ProjectDetails::Loading);
+            self.details_revision = self.details_revision.wrapping_add(1);
             self.in_flight_details += 1;
             let generation = self.registry_generation;
             let handle = handle.clone();
@@ -697,6 +708,7 @@ impl ProjectsView {
                     view.in_flight_details = view.in_flight_details.saturating_sub(1);
                     if view.registry_generation == generation {
                         view.details.insert(directory, details);
+                        view.details_revision = view.details_revision.wrapping_add(1);
                         cx.notify();
                     }
                     view.pump_details(window, cx);
@@ -1789,6 +1801,21 @@ async fn pick_directory(prompt: String, cx: &mut AsyncApp) -> Option<PathBuf> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GridInterestKey {
+    start: usize,
+    end: usize,
+    prefetch_start: usize,
+    prefetch_end: usize,
+    scale_bits: u32,
+    columns: usize,
+    card_width_bits: u32,
+    items_len: usize,
+    generation: u64,
+    details_revision: u64,
+    arranged_revision: u64,
+}
+
 #[derive(Clone, Copy)]
 struct GridMetrics {
     columns: usize,
@@ -2323,13 +2350,60 @@ impl ProjectsView {
         cx: &mut Context<Self>,
         metrics: GridMetrics,
     ) -> Vec<AnyElement> {
-        let requests =
-            self.visible_cover_interest(rows, &range, metrics, window.scale_factor(), cx);
-        if !requests.is_empty() {
+        let scale = window.scale_factor();
+        let scroll_handle = self.grid_scroll.as_ref();
+        let viewport_height = scroll_handle.bounds().size.height.as_f32();
+        let offset = (-scroll_handle.offset().y).max(px(0.)).as_f32();
+        let advance = metrics.row_height.as_f32().max(1.);
+        let first_row = (offset / advance).floor() as usize;
+        let visible_rows = (viewport_height / advance).ceil().max(1.) as usize;
+        let visible_start = first_row.min(rows.len());
+        let visible_end = first_row.saturating_add(visible_rows).min(rows.len());
+        let prefetch_start = visible_start.saturating_sub(GRID_PREFETCH_ROWS);
+        let prefetch_end = (visible_end + GRID_PREFETCH_ROWS).min(rows.len());
+        let interest_key = GridInterestKey {
+            start: visible_start,
+            end: visible_end,
+            prefetch_start,
+            prefetch_end,
+            scale_bits: scale.to_bits(),
+            columns: metrics.columns,
+            card_width_bits: metrics.cover_display.as_f32().to_bits(),
+            items_len: self.arranged.len(),
+            generation: self.registry_generation,
+            details_revision: self.details_revision,
+            arranged_revision: self.arranged_revision,
+        };
+        if self.grid_interest.get() != Some(interest_key) {
+            self.grid_interest.set(Some(interest_key));
+            let visible = self.visible_cover_interest(
+                rows,
+                &(visible_start..visible_end),
+                metrics,
+                scale,
+                cx,
+            );
+            let prefetch = self
+                .visible_cover_interest(
+                    rows,
+                    &(prefetch_start..visible_start),
+                    metrics,
+                    scale,
+                    cx,
+                )
+                .into_iter()
+                .chain(self.visible_cover_interest(
+                    rows,
+                    &(visible_end..prefetch_end),
+                    metrics,
+                    scale,
+                    cx,
+                ))
+                .collect::<Vec<_>>();
             let cache = self.thumbnails.clone();
             window.defer(cx, move |window, cx| {
                 cache.update(cx, |cache, cx| {
-                    cache.replace_interest(requests, Vec::new(), window, cx);
+                    cache.replace_interest(visible, prefetch, window, cx);
                 });
             });
         }

@@ -258,6 +258,21 @@ struct GridRaster {
     presentation: ThumbnailPresentation,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GridInterestKey {
+    view: MediaView,
+    start: usize,
+    end: usize,
+    prefetch_start: usize,
+    prefetch_end: usize,
+    scale_bits: u32,
+    card_width_bits: u32,
+    items_len: usize,
+    items_ptr: usize,
+    first_id: Option<ElementId>,
+    last_id: Option<ElementId>,
+}
+
 pub struct MediaGridState {
     cache: gpui::Entity<ThumbnailCache>,
     extractor: gpui::Entity<ExtractionService>,
@@ -269,6 +284,7 @@ pub struct MediaGridState {
     rows_scroll: ListState,
     list_scroll: UniformListScrollHandle,
     visible: HashMap<ElementId, Bounds<Pixels>>,
+    interest_key: RefCell<Option<GridInterestKey>>,
     measured_rasters: RefCell<HashMap<ElementId, GridRaster>>,
     visible_rasters: RefCell<HashMap<ElementId, GridRaster>>,
     container_width: Pixels,
@@ -295,6 +311,7 @@ impl MediaGridState {
             rows_scroll: ListState::new(0, ListAlignment::Top, px(0.)),
             list_scroll: UniformListScrollHandle::new(),
             visible: HashMap::new(),
+            interest_key: RefCell::default(),
             measured_rasters: RefCell::default(),
             visible_rasters: RefCell::default(),
             container_width: px(0.),
@@ -570,11 +587,19 @@ impl RenderOnce for MediaGrid {
         let columns = column_count(viewport, density, gap);
         let available = (viewport - gap * (columns.saturating_sub(1) as f32)).as_f32();
         let card_width = (available / columns as f32).max(1.);
-        let aspects: Vec<f32> = items
-            .iter()
-            .map(|item| extent_aspect(item).unwrap_or(density.aspect()))
-            .collect();
-        let rows = justify_rows(&aspects, viewport.as_f32(), gap.as_f32());
+        let aspects: Vec<f32> = if view == MediaView::Rows {
+            items
+                .iter()
+                .map(|item| extent_aspect(item).unwrap_or(density.aspect()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let rows = if view == MediaView::Rows {
+            justify_rows(&aspects, viewport.as_f32(), gap.as_f32())
+        } else {
+            Vec::new()
+        };
         let scale = text_scale(cx);
         let row_height = grid_row_height(px(card_width), density, &theme.style, scale);
         let rows_heights = rows_row_heights(&rows, density, &theme.style, scale);
@@ -618,10 +643,22 @@ impl RenderOnce for MediaGrid {
                     MediaView::List => 1,
                     _ => column_count(first.size.width, density, gap).max(1),
                 };
-                let row_advance = match view {
-                    MediaView::List => LIST_ROW_HEIGHT,
-                    MediaView::Grid => first.size.height.as_f32().max(1.),
-                    MediaView::Rows => 1.,
+                let (row_advance, rendered_rows) = match view {
+                    MediaView::List => {
+                        let advance = LIST_ROW_HEIGHT.max(1.);
+                        (
+                            advance,
+                            (first.size.height.as_f32() / advance).ceil().max(1.) as usize + 1,
+                        )
+                    }
+                    MediaView::Grid => {
+                        let advance = row_height.as_f32().max(1.);
+                        (
+                            advance,
+                            (first.size.height.as_f32() / advance).ceil().max(1.) as usize + 1,
+                        )
+                    }
+                    MediaView::Rows => (1., bounds.len().max(1)),
                 };
                 let offset_y = state
                     .read_with(cx, |state, _| match view {
@@ -636,7 +673,6 @@ impl RenderOnce for MediaGrid {
                     MediaView::Rows => row_index_at(&row_heights, offset_y),
                     _ => (offset_y.max(0.) / row_advance).floor() as usize,
                 };
-                let rendered_rows = bounds.len().max(1);
                 let (start, end) = match view {
                     MediaView::Rows => {
                         let start = row_layout.get(first_row).map(|row| row.start).unwrap_or(0);
@@ -648,16 +684,47 @@ impl RenderOnce for MediaGrid {
                     }
                     MediaView::List => (
                         first_row.min(items.len()),
-                        (first_row + rendered_rows).min(items.len()),
+                        first_row.saturating_add(rendered_rows).min(items.len()),
                     ),
                     MediaView::Grid => {
                         let start = first_row.saturating_mul(columns).min(items.len());
-                        let end = (first_row + rendered_rows)
+                        let end = first_row
+                            .saturating_add(rendered_rows)
                             .saturating_mul(columns)
                             .min(items.len());
                         (start, end.max(start))
                     }
                 };
+                let span = end.saturating_sub(start).max(1);
+                let prefetch_start = start.saturating_sub(span);
+                let prefetch_end = end.saturating_add(span).min(items.len());
+                let interest_key = GridInterestKey {
+                    view,
+                    start,
+                    end,
+                    prefetch_start,
+                    prefetch_end,
+                    scale_bits: scale.to_bits(),
+                    card_width_bits: card_width.to_bits(),
+                    items_len: items.len(),
+                    items_ptr: items.as_ptr() as usize,
+                    first_id: items.first().map(|item| item.id().clone()),
+                    last_id: items.last().map(|item| item.id().clone()),
+                };
+                let interest_unchanged = state
+                    .read_with(cx, |state, _| {
+                        let mut current = state.interest_key.borrow_mut();
+                        if current.as_ref() == Some(&interest_key) {
+                            true
+                        } else {
+                            *current = Some(interest_key);
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if interest_unchanged {
+                    return;
+                }
                 let request_for = |item: &MediaItem| {
                     ThumbnailRequest::new(
                         item.clone(),
@@ -672,9 +739,6 @@ impl RenderOnce for MediaGrid {
                 };
                 let requests: Vec<ThumbnailRequest> =
                     items[start..end].iter().map(request_for).collect();
-                let span = end.saturating_sub(start).max(1);
-                let prefetch_start = start.saturating_sub(span);
-                let prefetch_end = end.saturating_add(span).min(items.len());
                 let prefetch: Vec<ThumbnailRequest> = items[prefetch_start..start]
                     .iter()
                     .chain(items[end..prefetch_end].iter())
