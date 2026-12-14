@@ -393,14 +393,17 @@ impl GraphData {
 
     pub fn raise_nodes(&mut self, nodes: &[NodeId]) -> bool {
         let mut raised = false;
+        // A batch must give every node a fresh counter so the last one stays on top; only a
+        // single already-top node can keep its place.
+        let skip_top = nodes.len() == 1;
         for id in nodes {
             let Some(&index) = self.node_indices.get(id) else {
                 continue;
             };
-            if self
-                .nodes
-                .get(index)
-                .is_some_and(|record| record.raise == self.raise_counter && self.raise_counter != 0)
+            if skip_top
+                && self.nodes.get(index).is_some_and(|record| {
+                    record.raise == self.raise_counter && self.raise_counter != 0
+                })
             {
                 continue;
             }
