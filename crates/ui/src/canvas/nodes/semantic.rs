@@ -2686,6 +2686,19 @@ impl SemanticCanvasPanel {
                 node.size = Some(size);
                 node = node.with_fixed_size(true);
             }
+            if card.card_type() == SemanticCardType::Group {
+                let width = node.size.unwrap_or(estimated_size).width;
+                let header = cx.try_global::<AppTheme>().map(|theme| {
+                    let metrics = card_metrics(theme, crate::design::text_scale(cx));
+                    let title_width = (width - metrics.em - metrics.gap).max(0.0);
+                    let lines = card_title_lines(card.title(), title_width, &metrics, theme, cx);
+                    f32::from(theme.style.space.node_padding)
+                        + metrics.title_line * lines as f32
+                });
+                if let Some(header) = header {
+                    node.content_size = Some(node_graph::Size::new(width, header));
+                }
+            }
             let mut output = GraphPort::default();
             output.id = PortId::new("out");
             output.side = PortSide::Right;

@@ -874,24 +874,73 @@ impl CanvasDocumentV2 {
         if nodes.is_empty() {
             return Ok(());
         }
-        let mut raised = HashSet::with_capacity(nodes.len());
         for id in nodes {
             if self.node(id).is_none() {
                 return Err(CanvasError::NodeNotFound);
             }
-            raised.insert(id);
         }
-        let mut kept = Vec::with_capacity(self.nodes.len());
-        let mut moved = Vec::with_capacity(raised.len());
-        for node in self.nodes.drain(..) {
-            if raised.contains(node.id()) {
-                moved.push(node);
-            } else {
-                kept.push(node);
+        let parents = self
+            .nodes
+            .iter()
+            .map(|node| (node.id().clone(), node.parent().cloned()))
+            .collect::<HashMap<_, _>>();
+        let mut children: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
+        for node in &self.nodes {
+            if let Some(parent) = node.parent() {
+                children
+                    .entry(parent.clone())
+                    .or_default()
+                    .push(node.id().clone());
             }
         }
-        kept.extend(moved);
-        self.nodes = kept;
+        let mut handled = HashSet::with_capacity(nodes.len());
+        for id in nodes {
+            if handled.contains(id) {
+                continue;
+            }
+            let mut block = Vec::new();
+            collect_subtree(id, &children, &mut block);
+            handled.extend(block.iter().cloned());
+            let parent = parents.get(id).cloned().flatten();
+            let block_ids = block.iter().cloned().collect::<HashSet<_>>();
+            let mut block_nodes = HashMap::with_capacity(block.len());
+            let mut remaining = Vec::with_capacity(self.nodes.len().saturating_sub(block.len()));
+            for node in self.nodes.drain(..) {
+                if block_ids.contains(node.id()) {
+                    block_nodes.insert(node.id().clone(), node);
+                } else {
+                    remaining.push(node);
+                }
+            }
+            let anchor = match &parent {
+                None => remaining.len(),
+                Some(parent_id) => remaining
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, node)| {
+                        top_child_under(node.id(), parent_id, &parents)
+                            .is_some_and(|top| &top != id)
+                    })
+                    .map(|(index, _)| index)
+                    .max()
+                    .map_or_else(
+                        || {
+                            remaining
+                                .iter()
+                                .position(|node| node.id() == parent_id)
+                                .map_or(remaining.len(), |index| index + 1)
+                        },
+                        |index| index + 1,
+                    ),
+            }
+            .min(remaining.len());
+            let moved = block
+                .iter()
+                .filter_map(|id| block_nodes.remove(id))
+                .collect::<Vec<_>>();
+            remaining.splice(anchor..anchor, moved);
+            self.nodes = remaining;
+        }
         self.original_bytes = None;
         self.reindex();
         Ok(())
@@ -905,6 +954,30 @@ impl CanvasDocumentV2 {
         self.index.clear();
         for (position, node) in self.nodes.iter().enumerate() {
             self.index.insert(node.id().clone(), position);
+        }
+    }
+}
+
+fn collect_subtree(id: &NodeId, children: &HashMap<NodeId, Vec<NodeId>>, out: &mut Vec<NodeId>) {
+    out.push(id.clone());
+    if let Some(kids) = children.get(id) {
+        for kid in kids {
+            collect_subtree(kid, children, out);
+        }
+    }
+}
+
+fn top_child_under(
+    id: &NodeId,
+    parent: &NodeId,
+    parents: &HashMap<NodeId, Option<NodeId>>,
+) -> Option<NodeId> {
+    let mut current = id.clone();
+    loop {
+        match parents.get(&current)?.clone() {
+            Some(current_parent) if &current_parent == parent => return Some(current),
+            Some(current_parent) => current = current_parent,
+            None => return None,
         }
     }
 }

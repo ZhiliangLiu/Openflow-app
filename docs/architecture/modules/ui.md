@@ -280,7 +280,7 @@ The base variant tab is always pinned first in the entity Inspector, its content
 
 | `GraphEvent` | Handling |
 |---|---|
-| `NodesMoved` | One `MoveNodes` plus a `BringNodesToFront` that saves the moved cards' new stacking order in the same transaction; when entering or leaving a group (assigned to the smallest deepest intersecting group), one `FinishGroupDrag`; dragging while holding `Alt` copies, and dragging while holding `⌥⌘` (Windows `Ctrl+Alt`) copies the same mounts so their projected dependency lines follow, with `DuplicateNodes` + `FinishGroupDrag` in the same batch as one undo step |
+| `NodesMoved` | One `MoveNodes` plus a `BringNodesToFront` that saves the moved cards' new stacking order in the same transaction, at the end of their siblings under the same parent; when entering or leaving a group (assigned to the smallest deepest intersecting group), one `FinishGroupDrag`; dragging while holding `Alt` copies, and dragging while holding `⌥⌘` (Windows `Ctrl+Alt`) copies the same mounts so their projected dependency lines follow, with `DuplicateNodes` + `FinishGroupDrag` in the same batch as one undo step |
 | `NodeResized` | `ResizeNodes` (groups at least 120×80) |
 | `NodeMeasured` | Writes the measured size into the projection (not into history, not saved) |
 | `Connected` | Project transaction on the generation node's `<inputs>`; the `validate_connection` callback pre-checks by port type (rejects self-connections and checks `*` / arrays / node custom rules such as audio generation forbidding referencing both images and audio), and invalid connections show no snapping |

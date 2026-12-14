@@ -661,7 +661,7 @@ fn bringing_nodes_to_front_reorders_the_document_and_persists() {
             }),
         )
         .unwrap();
-    assert!(change.changed().contains(&id("r1")));
+    assert!(change.changed().contains(&id("n1")));
     assert!(!change.is_empty());
     assert_eq!(session.content_revision(), 1);
     let after = session
@@ -672,7 +672,7 @@ fn bringing_nodes_to_front_reorders_the_document_and_persists() {
         .collect::<Vec<_>>();
     assert_eq!(
         after,
-        vec![id("g1"), id("m1"), id("t1"), id("r1"), id("n1")]
+        vec![id("g1"), id("r1"), id("m1"), id("t1"), id("n1")]
     );
     assert_eq!(before.len(), after.len());
 
@@ -695,6 +695,93 @@ fn bringing_nodes_to_front_reorders_the_document_and_persists() {
     assert!(matches!(error, CanvasError::NodeNotFound));
     assert_eq!(session.content_revision(), 1);
     assert_eq!(session.document().to_bytes().unwrap(), bytes);
+}
+
+#[test]
+fn bringing_nodes_to_front_keeps_parent_order_and_moves_group_subtrees() {
+    let group = CanvasNode::new(
+        id("group"),
+        CanvasNodeData::Group(GroupContent::new().with_name("Group".to_owned()).unwrap()),
+        point(0.0, 0.0),
+    )
+    .with_size(size(600.0, 400.0));
+    let first = CanvasNode::new(
+        id("first"),
+        CanvasNodeData::Note(NoteContent::new("first".to_owned())),
+        point(20.0, 40.0),
+    )
+    .with_parent(id("group"));
+    let second = CanvasNode::new(
+        id("second"),
+        CanvasNodeData::Note(NoteContent::new("second".to_owned())),
+        point(300.0, 40.0),
+    )
+    .with_parent(id("group"));
+    let other = CanvasNode::new(
+        id("other"),
+        CanvasNodeData::Note(NoteContent::new("other".to_owned())),
+        point(700.0, 0.0),
+    );
+    let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+        .unwrap()
+        .with_nodes(vec![group, first, second, other])
+        .unwrap();
+
+    let mut session = CanvasSessionV2::open(document.clone());
+    session
+        .apply(
+            CanvasPatch::new(session.content_revision()).with(ViewPatch::BringNodesToFront {
+                nodes: vec![id("group")],
+            }),
+        )
+        .unwrap();
+    let order = session
+        .document()
+        .nodes()
+        .iter()
+        .map(|node| node.id().clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        order,
+        vec![id("other"), id("group"), id("first"), id("second")]
+    );
+    session.document().validate().unwrap();
+    let bytes = session.document().to_bytes().unwrap();
+    let reparsed = CanvasDocumentV2::parse(&bytes).unwrap();
+    let reparsed_order = reparsed
+        .nodes()
+        .iter()
+        .map(|node| node.id().clone())
+        .collect::<Vec<_>>();
+    assert_eq!(reparsed_order, order);
+
+    let mut session = CanvasSessionV2::open(document);
+    session
+        .apply(
+            CanvasPatch::new(session.content_revision()).with(ViewPatch::BringNodesToFront {
+                nodes: vec![id("first")],
+            }),
+        )
+        .unwrap();
+    let order = session
+        .document()
+        .nodes()
+        .iter()
+        .map(|node| node.id().clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        order,
+        vec![id("group"), id("second"), id("first"), id("other")]
+    );
+    session.document().validate().unwrap();
+    let bytes = session.document().to_bytes().unwrap();
+    let reparsed = CanvasDocumentV2::parse(&bytes).unwrap();
+    let reparsed_order = reparsed
+        .nodes()
+        .iter()
+        .map(|node| node.id().clone())
+        .collect::<Vec<_>>();
+    assert_eq!(reparsed_order, order);
 }
 
 #[test]
