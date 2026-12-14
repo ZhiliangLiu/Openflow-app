@@ -2699,6 +2699,10 @@ impl SemanticCanvasPanel {
         self.document = Some(Arc::new(document));
         self.revision = revision;
         let project = self.project_identity(cx);
+        if self.document_project.is_some() && self.document_project != project {
+            self.in_flight_canvas_edits.clear();
+            self.queued_canvas_edits.clear();
+        }
         if self.document_project != project {
             self.node_sizes.clear();
             self.graph.update(cx, |graph, _| graph.clear_raises());
@@ -3542,11 +3546,15 @@ impl SemanticCanvasPanel {
         }
         if self.document_project != self.project_identity(cx) {
             self.queued_canvas_edits.clear();
+            self.refresh_projection(cx);
+            cx.notify();
             return;
         }
         let Some(revision) = self.revision.clone() else {
             self.queued_canvas_edits.clear();
             self.reload(cx);
+            self.refresh_projection(cx);
+            cx.notify();
             return;
         };
         let patches = std::mem::take(&mut self.queued_canvas_edits);
@@ -3578,7 +3586,6 @@ impl SemanticCanvasPanel {
             self.load_sequence.begin();
             self.document = Some(Arc::new(updated));
             self.revision = Some(receipt.revision().clone());
-            self.refresh_projection(cx);
             cx.notify();
             return true;
         }
@@ -6609,8 +6616,22 @@ mod tests {
         assert_ne!(node.size, Some(measured));
 
         panel.update(cx, |panel, cx| {
+            panel.in_flight_canvas_edits = vec![ViewPatch::MoveNode {
+                node: card_id.clone(),
+                position: Point::new(120.0, 80.0).expect("point"),
+            }];
+            panel.queued_canvas_edits = vec![ViewPatch::MoveNode {
+                node: card_id.clone(),
+                position: Point::new(240.0, 160.0).expect("point"),
+            }];
             panel.document_project = Some("another-project".to_owned());
             panel.apply_document(document, None, cx);
+            assert!(panel.in_flight_canvas_edits.is_empty());
+            assert!(panel.queued_canvas_edits.is_empty());
+            assert_eq!(
+                panel.projection.card(&card_id).map(|card| card.position()),
+                Some(Point::new(10.0, 20.0).expect("point"))
+            );
         });
         assert!(cx.update(|cx| panel.read(cx).node_sizes.is_empty()));
         runtime.block_on(harness.shutdown()).expect("shutdown");
@@ -7074,6 +7095,22 @@ mod tests {
                         node.position() == Point::new(40.0, 40.0).expect("point")
                     })
                 }));
+                panel.document_project = Some("another-project".to_owned());
+                panel.queued_canvas_edits = vec![ViewPatch::MoveNode {
+                    node: node.clone(),
+                    position: Point::new(120.0, 80.0).expect("point"),
+                }];
+                panel.refresh_projection(cx);
+                assert_eq!(
+                    panel.projection.card(&node).map(|card| card.position()),
+                    Some(Point::new(120.0, 80.0).expect("point"))
+                );
+                panel.flush_queued_canvas_edits(cx);
+                assert!(panel.queued_canvas_edits.is_empty());
+                assert_eq!(
+                    panel.projection.card(&node).map(|card| card.position()),
+                    Some(Point::new(40.0, 40.0).expect("point"))
+                );
             });
         });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
