@@ -12,7 +12,8 @@ use theme::{AppTheme, TypographyRole};
 use crate::canvas::candidate_strip::CandidateStrip;
 use crate::design::{
     InlineAlert, RollingNumber, StatusBadge, StatusDot, StatusTone, Surface, SurfaceVariant,
-    TextStateSwap, action_button, diagnostic_message, typography,
+    TextStateSwap, action_button, contain_vertical_scroll, diagnostic_message,
+    persistent_scroll_handle, typography,
 };
 use crate::state::{AppState, AppStateEvent};
 
@@ -843,7 +844,7 @@ impl RunBar {
 }
 
 impl Render for RunBar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let planned_body = self
             .phase
@@ -977,7 +978,12 @@ impl Render for RunBar {
                             )
                         })
                         .when_some(planned_body, |bar, body| {
-                            bar.child(scrollable_body("run-bar-plan-scroll", body))
+                            bar.child(scrollable_body(
+                                "run-bar-plan-scroll",
+                                body,
+                                window,
+                                cx,
+                            ))
                         })
                         .when(self.phase == RunBarPhase::Planned, |bar| {
                             bar.child(
@@ -1081,6 +1087,8 @@ impl Render for RunBar {
                                                 .map(|strip| strip.clone().into_any_element()),
                                         )
                                         .into_any_element(),
+                                    window,
+                                    cx,
                                 ))
                                 .child(
                                     h_flex()
@@ -1119,7 +1127,12 @@ impl Render for RunBar {
                                         count = crate::format::integer(count as i64)
                                     )),
                                 )
-                                .child(scrollable_body("run-bar-plan-scroll", body))
+                                .child(scrollable_body(
+                                    "run-bar-plan-scroll",
+                                    body,
+                                    window,
+                                    cx,
+                                ))
                                 .child(
                                     h_flex()
                                         .w_full()
@@ -1167,6 +1180,8 @@ impl Render for RunBar {
                                     .gap(theme.style.space.control_gap)
                                     .children(outcomes)
                                     .into_any_element(),
+                                window,
+                                cx,
                             ))
                         })
                         .when_some(self.error.clone(), |bar, error| {
@@ -1179,13 +1194,24 @@ impl Render for RunBar {
     }
 }
 
-fn scrollable_body(id: &'static str, body: AnyElement) -> AnyElement {
+fn scrollable_body(
+    id: &'static str,
+    body: AnyElement,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let scroll = persistent_scroll_handle((ElementId::from(id), "scroll-handle"), window, cx);
     div()
         .id(id)
         .w_full()
         .min_w_0()
         .max_h(px(RUN_BAR_BODY_MAX_HEIGHT))
         .overflow_y_scroll()
+        .track_scroll(&scroll)
+        .on_scroll({
+            let scroll = scroll.clone();
+            move |event, window, cx| contain_vertical_scroll(&scroll, event, window, cx)
+        })
         .child(body)
         .into_any_element()
 }

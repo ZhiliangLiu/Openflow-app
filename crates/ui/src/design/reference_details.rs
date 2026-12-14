@@ -22,6 +22,7 @@ use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 use super::icons::{Concept, concept};
 use super::mention_picker::{category_name, diagnostic_message, selector_label_text};
 use super::overlay_panel::claim_right_details;
+use super::scroll_region::{contain_vertical_scroll, persistent_scroll_handle};
 use super::{Field, InlineAlert, StatusTone, Surface, SurfaceVariant, action_button, typography};
 
 pub type ReferenceDismissHandler = dyn Fn(&mut Window, &mut App);
@@ -599,6 +600,7 @@ impl RenderOnce for ReferenceDetailsPanel {
             let panel_id = panel_id.clone();
             move |name: &str| ElementId::Name(format!("{panel_id}-{name}").into())
         };
+        let scroll = persistent_scroll_handle((panel_id.clone(), "scroll-handle"), window, cx);
         Surface::new()
             .variant(SurfaceVariant::Floating)
             .padding(Pixels::ZERO)
@@ -611,6 +613,13 @@ impl RenderOnce for ReferenceDetailsPanel {
                     .min_w_0()
                     .max_h(window.viewport_size().height * 0.7)
                     .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    .on_scroll({
+                        let scroll = scroll.clone();
+                        move |event, window, cx| {
+                            contain_vertical_scroll(&scroll, event, window, cx)
+                        }
+                    })
                     .child(
                         v_flex()
                             .id(section_id("header"))

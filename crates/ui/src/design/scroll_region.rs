@@ -6,7 +6,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
     InteractiveElement as _, IntoElement, LayoutId, ParentElement, Pixels, Position, RenderOnce,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Style, Styled,
+    ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Style, Styled,
     TestSupportExt as _, Window, div, fill, px, relative,
 };
 use theme::AppTheme;
@@ -25,6 +25,35 @@ fn scroll_handle(key: &SharedString) -> ScrollHandle {
         handles.borrow_mut().insert(key.clone(), handle.clone());
         handle
     })
+}
+
+pub fn shared_scroll_handle(id: impl Into<SharedString>) -> ScrollHandle {
+    scroll_handle(&id.into())
+}
+
+pub fn persistent_scroll_handle(
+    id: impl Into<ElementId>,
+    window: &mut Window,
+    cx: &mut App,
+) -> ScrollHandle {
+    window
+        .use_keyed_state(id, cx, |_, _| ScrollHandle::new())
+        .read(cx)
+        .clone()
+}
+
+pub fn contain_vertical_scroll(
+    handle: &ScrollHandle,
+    event: &ScrollEvent,
+    window: &Window,
+    cx: &mut App,
+) {
+    let delta = event.delta.pixel_delta(window.line_height());
+    let vertical = delta.y.abs() >= delta.x.abs() && delta.y != px(0.);
+    let overflows = handle.max_offset().y > px(0.) || handle.offset().y < px(0.);
+    if vertical && overflows {
+        cx.stop_propagation();
+    }
 }
 
 fn is_scrolled(handle: &ScrollHandle) -> bool {
@@ -85,13 +114,16 @@ impl ParentElement for ScrollRegion {
 }
 
 impl RenderOnce for ScrollRegion {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let handle = match self.restore_key.as_ref() {
+            Some(key) => scroll_handle(key),
+            None => persistent_scroll_handle(
+                ElementId::from(format!("{}-scroll-handle", self.id)),
+                window,
+                cx,
+            ),
+        };
         let theme = cx.global::<AppTheme>();
-        let handle = self
-            .restore_key
-            .as_ref()
-            .map(scroll_handle)
-            .unwrap_or_default();
         let id = self.id;
         let edge_id = self
             .header_edge
@@ -116,6 +148,12 @@ impl RenderOnce for ScrollRegion {
                             .w_full()
                             .overflow_y_scroll()
                             .track_scroll(&handle)
+                            .on_scroll({
+                                let handle = handle.clone();
+                                move |event, window, cx| {
+                                    contain_vertical_scroll(&handle, event, window, cx)
+                                }
+                            })
                             .child(v_flex().w_full().min_w_0().children(self.children)),
                     )
                     .when_some(scrollbar_id, |viewport, scrollbar_id| {
@@ -211,9 +249,15 @@ impl Element for ScrollEdge {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{SharedString, point, px};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        App, AppContext as _, Context, InteractiveElement as _, IntoElement, Modifiers,
+        ParentElement as _, Pixels, Render, ScrollDelta, ScrollEvent, SharedString, Styled as _,
+        TestAppContext, VisualTestContext, Window, div, point, px,
+    };
+    use theme::{ThemePreference, ThemeRegistry};
 
-    use super::{is_scrolled, scroll_handle};
+    use super::{ScrollRegion, is_scrolled, scroll_handle};
 
     #[test]
     fn scroll_handle_is_shared_per_restore_key() {
@@ -240,5 +284,102 @@ mod tests {
         assert!(!is_scrolled(&handle));
         handle.set_offset(point(px(0.), px(-8.)));
         assert!(is_scrolled(&handle));
+    }
+
+    struct NestedRegionsHost {
+        short_inner: bool,
+    }
+
+    impl Render for NestedRegionsHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let inner_height = if self.short_inner { px(40.) } else { px(600.) };
+            div().size_full().child(
+                ScrollRegion::new("outer-region")
+                    .restore_key("nested-outer-region")
+                    .child(
+                        div().w_full().h(px(120.)).child(
+                            ScrollRegion::new("inner-region").child(
+                                div()
+                                    .debug_selector(|| "inner-content".into())
+                                    .w_full()
+                                    .h(inner_height),
+                            ),
+                        ),
+                    )
+                    .child(div().w_full().h(px(1200.))),
+            )
+        }
+    }
+
+    fn install_theme(cx: &mut App) {
+        gpui_kit::init(cx);
+        theme::install(
+            ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+            cx,
+        );
+    }
+
+    fn settle(window: &mut VisualTestContext) {
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+    }
+
+    fn scroll_region(window: &mut VisualTestContext, region: &'static str, delta_y: Pixels) {
+        let bounds = window.update(|window, _| window.find(region).bounds());
+        window.simulate_event(ScrollEvent {
+            position: bounds.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), delta_y)),
+            modifiers: Modifiers::default(),
+            ..Default::default()
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn overflowing_inner_region_contains_vertical_scroll(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) = cx.add_window_view(|_, _| NestedRegionsHost {
+            short_inner: false,
+        });
+        settle(window);
+        let outer = scroll_handle(&SharedString::from("nested-outer-region"));
+        let before = window.update(|window, _| window.find("inner-content").bounds().top());
+
+        scroll_region(window, "inner-region", px(-120.));
+        let after = window.update(|window, _| window.find("inner-content").bounds().top());
+        assert!(after < before, "the inner region scrolled inside itself");
+        assert_eq!(
+            outer.offset(),
+            point(px(0.), px(0.)),
+            "the outer region must not scroll with the inner one"
+        );
+
+        scroll_region(window, "inner-region", px(-10000.));
+        scroll_region(window, "inner-region", px(-600.));
+        assert_eq!(
+            outer.offset(),
+            point(px(0.), px(0.)),
+            "momentum at the inner region bottom stays out of the outer region"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn short_inner_region_passes_vertical_scroll_to_the_outer_region(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) = cx.add_window_view(|_, _| NestedRegionsHost {
+            short_inner: true,
+        });
+        settle(window);
+        let outer = scroll_handle(&SharedString::from("nested-outer-region"));
+
+        scroll_region(window, "inner-region", px(-120.));
+        assert!(
+            outer.offset().y < px(0.),
+            "the outer region receives the scroll"
+        );
     }
 }
