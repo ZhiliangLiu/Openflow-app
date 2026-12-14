@@ -121,46 +121,48 @@ impl RenderOnce for InlineAlert {
                 .flex_shrink_0()
                 .on_click(on_close)
             });
+        let border_width = theme.style.border.width;
         h_flex()
             .id(self.id)
             .test_support()
-            .relative()
             .w_full()
             .min_w_0()
-            .when(single_line, |row| row.items_center())
-            .when(!single_line, |row| row.items_start())
-            .gap(theme.style.space.control_gap)
-            .px(theme.style.space.panel_padding)
-            .py(theme.style.space.control_gap)
             .bg(theme.surface_tint(color))
             .rounded(theme.style.radius.md)
-            .border(theme.style.border.width)
-            .border_color(theme.colors.border.subtle)
-            .overflow_hidden()
+            .border_l(border_width * 3.)
+            .border_color(color)
             .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left_0()
-                    .w(theme.style.border.width * 3.)
-                    .bg(color),
-            )
-            .child(
-                v_flex()
+                h_flex()
                     .flex_1()
                     .min_w_0()
+                    .when(single_line, |row| row.items_center())
+                    .when(!single_line, |row| row.items_start())
                     .gap(theme.style.space.control_gap)
-                    .child(alert)
-                    .when_some(self.detail, |body, detail| {
-                        body.child(
-                            typography(div(), TypographyRole::Body, size, cx)
-                                .text_color(theme.colors.text.secondary)
-                                .child(detail),
-                        )
-                    }),
+                    .pt(theme.style.space.control_gap)
+                    .pb(theme.style.space.control_gap)
+                    .pr(theme.style.space.panel_padding)
+                    .pl((theme.style.space.panel_padding - border_width * 2.).max(Pixels::ZERO))
+                    .rounded(theme.style.radius.md)
+                    .border_t(border_width)
+                    .border_r(border_width)
+                    .border_b(border_width)
+                    .border_color(theme.colors.border.subtle)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(theme.style.space.control_gap)
+                            .child(alert)
+                            .when_some(self.detail, |body, detail| {
+                                body.child(
+                                    typography(div(), TypographyRole::Body, size, cx)
+                                        .text_color(theme.colors.text.secondary)
+                                        .child(detail),
+                                )
+                            }),
+                    )
+                    .children(self.action.map(|action| action.cursor_default()))
+                    .children(close),
             )
-            .children(self.action.map(|action| action.cursor_default()))
-            .children(close)
     }
 }

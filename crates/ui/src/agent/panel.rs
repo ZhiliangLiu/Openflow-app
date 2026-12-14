@@ -801,6 +801,7 @@ impl AgentPanel {
         self.session_running = false;
         self.session_readonly = false;
         self.sandboxed_auto_approve = false;
+        self.clear_stale_run_error();
         self.opening = true;
         let generation = self.generation;
         let project_generation = self.project_generation;
@@ -1072,6 +1073,7 @@ impl AgentPanel {
     }
 
     fn finish_run(&mut self, outcome: app::RunOutcome, cx: &mut Context<Self>) {
+        self.clear_stale_run_error();
         self.run = None;
         self.session_running = false;
         self.composer
@@ -1491,6 +1493,25 @@ impl AgentPanel {
         cx.notify();
     }
 
+    fn dismiss_error(&mut self, cx: &mut Context<Self>) {
+        self.retry_task = None;
+        self.error = None;
+        cx.notify();
+    }
+
+    fn clear_stale_run_error(&mut self) {
+        let stale = self.error.as_ref().is_some_and(|chat_error| {
+            matches!(
+                chat_error.error.code().as_str(),
+                "agent.run_active" | "agent.run_not_found"
+            )
+        });
+        if stale {
+            self.retry_task = None;
+            self.error = None;
+        }
+    }
+
     fn retry(&mut self, cx: &mut Context<Self>) {
         let Some(last) = self.last_message.clone() else {
             return;
@@ -1722,7 +1743,7 @@ impl AgentPanel {
                 session,
                 app::UserMessage::new(message.text.clone()).with_mentions(resolved),
                 app::RunOptions {
-                    delivery: None,
+                    delivery: Some(app::DeliveryMode::Steer),
                     selection,
                 },
             );
@@ -1732,7 +1753,9 @@ impl AgentPanel {
                         if !panel.is_current_generation(generation, project_generation) {
                             return;
                         }
-                        panel.run = Some(run);
+                        if panel.run.is_none() {
+                            panel.run = Some(run);
+                        }
                     }) {
                         logging::warn!(reason = ?error, "agent panel released after send");
                     }
@@ -1757,6 +1780,7 @@ impl AgentPanel {
             run.cancel();
         }
         self.session_running = false;
+        self.clear_stale_run_error();
         self.composer
             .update(cx, |composer, cx| composer.set_running(false, cx));
         cx.notify();
@@ -1769,7 +1793,6 @@ impl AgentPanel {
             .as_ref()
             .and_then(|file| self.history.read(cx).renaming_input_for(file).cloned());
         let panel = cx.weak_entity();
-        let new_chat_label = SharedString::from(t!("agent.new_chat"));
         let rename_label = SharedString::from(t!("agent.history.rename"));
         let running = self.opening || self.run.is_some() || self.session_running;
         let can_rename =
@@ -1876,21 +1899,8 @@ impl AgentPanel {
                             cx,
                         )
                         .dropdown_menu(move |menu, window, cx| {
-                            let panel = panel.clone();
                             let rename_panel = panel.clone();
                             AppMenu::new()
-                                .item(AppMenuItem::new(new_chat_label.clone()).on_select(
-                                    move |_, window, cx| {
-                                        if let Err(error) = panel.update(cx, |panel, cx| {
-                                            panel.new_chat(window, cx);
-                                        }) {
-                                            logging::warn!(
-                                                reason = ?error,
-                                                "agent panel released before new session"
-                                            );
-                                        }
-                                    },
-                                ))
                                 .item(
                                     AppMenuItem::new(rename_label.clone())
                                         .concept(Concept::Personalization)
@@ -2006,7 +2016,10 @@ impl AgentPanel {
                 .label(retry_label)
                 .on_click(cx.listener(|panel, _, _, cx| panel.retry(cx)))
         });
-        let mut alert = InlineAlert::new("agent-error", localized.message).tone(tone);
+        let mut alert = InlineAlert::new("agent-error", localized.message)
+            .tone(tone)
+            .dismissible(true)
+            .on_close(cx.listener(|panel, _, _, cx| panel.dismiss_error(cx)));
         if let Some(retry) = retry {
             alert = alert.action(retry);
         }
@@ -3089,7 +3102,7 @@ mod tests {
         ProjectLocation, Protocol, ProviderConfig, TextProviderChange,
     };
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, SharedString, TestAppContext, VisualTestContext};
+    use gpui_kit::{AppContext as _, ElementId, SharedString, TestAppContext, VisualTestContext};
     use theme::{AppTheme, ResolvedMode, StyleTheme, ThemePreference, ThemeRegistry};
 
     use super::{
@@ -4323,6 +4336,132 @@ mod tests {
             .expect("the running session");
         assert!(running.running, "the previous conversation keeps running");
 
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.answer(
+                    approval,
+                    ApprovalChoice::Decide(app::ApprovalDecision::Deny),
+                    cx,
+                );
+            });
+        });
+        pump(&runtime);
+        window.run_until_parked();
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn the_error_close_button_clears_the_banner(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        wait_for_current_session(&runtime, window, &panel);
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.report_error(
+                    AppError::builder(app::ErrorCode::from_static("agent.run_active")).build(),
+                    cx,
+                );
+            });
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.update(|window, cx| {
+            window.click(
+                ElementId::NamedChild(Arc::new(ElementId::from("agent-error")), "close".into()),
+                cx,
+            );
+        });
+        assert!(
+            window.update(|_, cx| panel.read(cx).error.is_none()),
+            "the close button dismisses the assistant error"
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn a_run_active_error_clears_when_the_reply_finishes(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        wait_for_current_session(&runtime, window, &panel);
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.send("hello".to_owned(), Vec::new(), Some(test_selection()), cx);
+                panel.report_error(
+                    AppError::builder(app::ErrorCode::from_static("agent.run_active")).build(),
+                    cx,
+                );
+                assert!(panel.error.is_some());
+            });
+        });
+        wait_until(&runtime, window, "the finished reply", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                !panel.session_running
+                    && panel.run.is_none()
+                    && panel.error.is_none()
+                    && panel
+                        .transcript
+                        .read(cx)
+                        .rows()
+                        .iter()
+                        .any(|row| matches!(row, TranscriptRow::AssistantChunk { .. }))
+            })
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn a_send_while_a_reply_runs_is_steered_instead_of_failing(cx: &mut TestAppContext) {
+        let (environment, directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        harness.install_text_provider(patch_approval_provider());
+        let (panel, window) = start_panel(cx, &handle);
+        let approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        let session = window
+            .update(|_, cx| panel.read(cx).session.clone())
+            .expect("the running session");
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.send(
+                    "steer while running".to_owned(),
+                    Vec::new(),
+                    Some(test_selection()),
+                    cx,
+                );
+            });
+        });
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            window.run_until_parked();
+            let steering = runtime
+                .block_on(handle.subscribe_agent_session(&session))
+                .map(|(snapshot, _)| snapshot.queue.steering)
+                .unwrap_or_default();
+            if steering
+                .iter()
+                .any(|message| message.content.contains("steer while running"))
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the steer never reached the queue");
+            pump(&runtime);
+        }
+        assert!(
+            window.update(|_, cx| panel.read(cx).error.is_none()),
+            "a send during a reply must not surface agent.run_active"
+        );
         window.update(|_, cx| {
             panel.update(cx, |panel, cx| {
                 panel.answer(
