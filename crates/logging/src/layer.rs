@@ -13,7 +13,8 @@ use tracing_subscriber::registry::LookupSpan;
 use crate::contracts::{LogRecord, SpanInfo};
 use crate::live::LiveBuffer;
 use crate::redact::{
-    Vocabulary, identifier_field, safe_module, safe_span_name, safe_text_field, text_field_name,
+    Vocabulary, bool_field_name, identifier_field, safe_module, safe_span_name, safe_text_field,
+    text_field_name,
 };
 use crate::writer::Shared;
 
@@ -176,6 +177,14 @@ impl Visit for FieldVisitor<'_> {
 
     fn record_u128(&mut self, field: &Field, value: u128) {
         self.integer(field, value);
+    }
+
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        let name = field.name();
+        if bool_field_name(name) {
+            self.fields
+                .set(name, || if value { "true" } else { "false" }.to_owned());
+        }
     }
 
     fn record_f64(&mut self, field: &Field, value: f64) {
@@ -646,5 +655,370 @@ mod tests {
 
         let invalid = stream.try_next().expect("captured invalid id");
         assert!(field_value(&invalid.fields, "agent_run_id").is_none());
+    }
+
+    #[test]
+    fn store_layer_retains_whitelisted_bool_and_extended_fields() {
+        let live = Arc::new(LiveBuffer::new(4));
+        let stream = live.subscribe();
+        let writer = Arc::new(Shared::new(7, 8, 8));
+        let vocab = Arc::new(
+            Vocabulary::build(&[LogEvents::new(&["app.extended_test"])]).expect("vocabulary"),
+        );
+        let subscriber =
+            Registry::default().with(StoreLayer::new(live, writer, "run-1".into(), vocab));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(
+                target: "app",
+                plugin_id = "com.example.plugin",
+                operation = "logs.export",
+                retryable = true,
+                from_cache = false,
+                secret_flag = true,
+                secret_text = "do-not-leak",
+                "app.extended_test"
+            );
+        });
+        let record = stream.try_next().expect("expected captured record");
+        assert_eq!(record.message(), "app.extended_test");
+        assert!(
+            record
+                .fields()
+                .iter()
+                .any(|(k, v)| k == "plugin_id" && v == "com.example.plugin")
+        );
+        assert!(
+            record
+                .fields()
+                .iter()
+                .any(|(k, v)| k == "operation" && v == "logs.export")
+        );
+        assert!(
+            record
+                .fields()
+                .iter()
+                .any(|(k, v)| k == "retryable" && v == "true")
+        );
+        assert!(
+            record
+                .fields()
+                .iter()
+                .any(|(k, v)| k == "from_cache" && v == "false")
+        );
+        assert!(!record.fields().iter().any(|(k, _)| k == "secret_flag"));
+        assert!(!record.fields().iter().any(|(k, _)| k == "secret_text"));
+    }
+
+    #[test]
+    fn log_app_error_macro_emits_structured_fields_and_omits_empty_causes() {
+        struct SampleCode(&'static str);
+        impl SampleCode {
+            fn as_str(&self) -> &str {
+                self.0
+            }
+        }
+        impl fmt::Display for SampleCode {
+            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str(self.0)
+            }
+        }
+        struct SampleError {
+            code: SampleCode,
+            id: &'static str,
+            causes: Vec<SampleCode>,
+            retryable: bool,
+        }
+        impl SampleError {
+            fn code(&self) -> &SampleCode {
+                &self.code
+            }
+            fn id(&self) -> &str {
+                self.id
+            }
+            fn causes(&self) -> &[SampleCode] {
+                &self.causes
+            }
+            fn retryable(&self) -> bool {
+                self.retryable
+            }
+        }
+
+        let live = Arc::new(LiveBuffer::new(4));
+        let stream = live.subscribe();
+        let writer = Arc::new(Shared::new(7, 8, 8));
+        let vocab = Arc::new(
+            Vocabulary::build(&[LogEvents::new(&["logging.leaf_fail", "logging.chain_fail"])])
+                .expect("vocabulary"),
+        );
+        let subscriber =
+            Registry::default().with(StoreLayer::new(live, writer, "run-1".into(), vocab));
+        let leaf = SampleError {
+            code: SampleCode("app.io"),
+            id: "423a8e7c-fe86-4fa2-afe6-350d64aff801",
+            causes: Vec::new(),
+            retryable: false,
+        };
+        let chained = SampleError {
+            code: SampleCode("app.failed"),
+            id: "423a8e7c-fe86-4fa2-afe6-350d64aff802",
+            causes: vec![SampleCode("providers.timeout"), SampleCode("app.io")],
+            retryable: true,
+        };
+        tracing::subscriber::with_default(subscriber, || {
+            crate::log_app_error!(error, leaf, "logging.leaf_fail");
+            crate::log_app_error!(
+                warn,
+                chained,
+                plugin_id = "demo-plugin",
+                "logging.chain_fail"
+            );
+        });
+
+        let first = stream.try_next().expect("leaf record");
+        assert_eq!(first.message(), "logging.leaf_fail");
+        assert!(
+            first
+                .fields()
+                .iter()
+                .any(|(k, v)| k == "error.code" && v == "app.io")
+        );
+        assert!(
+            first
+                .fields()
+                .iter()
+                .any(|(k, v)| k == "error.id" && v == leaf.id)
+        );
+        assert!(
+            first
+                .fields()
+                .iter()
+                .any(|(k, v)| k == "retryable" && v == "false")
+        );
+        assert!(!first.fields().iter().any(|(k, _)| k == "error.causes"));
+
+        let second = stream.try_next().expect("chained record");
+        assert_eq!(second.message(), "logging.chain_fail");
+        assert!(
+            second
+                .fields()
+                .iter()
+                .any(|(k, v)| k == "error.causes" && v == "providers.timeout,app.io")
+        );
+        assert!(
+            second
+                .fields()
+                .iter()
+                .any(|(k, v)| k == "retryable" && v == "true")
+        );
+        assert!(
+            second
+                .fields()
+                .iter()
+                .any(|(k, v)| k == "plugin_id" && v == "demo-plugin")
+        );
+    }
+
+    #[test]
+    fn end_to_end_spans_latency_errors_summary_and_export() {
+        let dir = std::env::temp_dir()
+            .canonicalize()
+            .expect("temporary root")
+            .join(format!(
+                "openflow-e2e-obs-{}-{}",
+                std::process::id(),
+                crate::contracts::now_micros()
+            ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let db_path = dir.join("logs.db");
+        let run_id = "0000000000000001-0000000000000002";
+        let agent_run_id = "11111111-1111-4111-8111-111111111111";
+
+        let vocab = Arc::new(
+            Vocabulary::build(&[
+                LogEvents::new(&["app.project_open_failed"]),
+                LogEvents::new(&["agent.run_started", "agent.run_completed"]),
+                LogEvents::new(&["providers.text_stream_finished"])
+                    .with_numeric_fields(&["ttft_ms"]),
+                LogEvents::new(&["plugins.call_slow"]).with_numeric_fields(&["generation"]),
+                LogEvents::new(&["ui.perf_frame_budget_exceeded"])
+                    .with_numeric_fields(&["p95_ms", "p99_ms", "max_ms"]),
+            ])
+            .expect("vocabulary"),
+        );
+
+        let live = Arc::new(LiveBuffer::new(32));
+        let stream = live.subscribe();
+        let writer = Arc::new(Shared::new(7, 8, 8));
+        let subscriber =
+            Registry::default().with(StoreLayer::new(live, writer, run_id.into(), vocab));
+
+        let session_id = "session-42";
+        tracing::subscriber::with_default(subscriber, || {
+            let run_span =
+                tracing::info_span!("run", agent_run_id = agent_run_id, session_id = session_id);
+            {
+                let _run_guard = run_span.enter();
+                tracing::info!(
+                    target: "agent",
+                    agent_run_id = agent_run_id,
+                    session_id = session_id,
+                    "agent.run_started"
+                );
+                tracing::info!(
+                    target: "providers",
+                    provider_id = "openai",
+                    duration_ms = 2450_u64,
+                    ttft_ms = 380_u64,
+                    "providers.text_stream_finished"
+                );
+                let plugin_span = tracing::info_span!(
+                    "plugin",
+                    plugin_id = "com.example.render",
+                    operation = "node_action"
+                );
+                {
+                    let _plugin_guard = plugin_span.enter();
+                    tracing::warn!(
+                        target: "plugins",
+                        plugin_id = "com.example.render",
+                        operation = "node_action",
+                        generation = 1_u64,
+                        duration_ms = 1420_u64,
+                        "plugins.call_slow"
+                    );
+                }
+                tracing::info!(
+                    target: "agent",
+                    agent_run_id = agent_run_id,
+                    session_id = session_id,
+                    duration_ms = 3900_u64,
+                    "agent.run_completed"
+                );
+            }
+
+            tracing::warn!(
+                target: "app",
+                duration_ms = 15_u64,
+                error.code = "app.lock_unavailable",
+                error.id = "22222222-2222-4222-8222-222222222222",
+                error.causes = "workspace.locked",
+                retryable = true,
+                "app.project_open_failed"
+            );
+            tracing::warn!(
+                target: "ui",
+                p95_ms = 28.5_f64,
+                p99_ms = 41.2_f64,
+                max_ms = 55.0_f64,
+                "ui.perf_frame_budget_exceeded"
+            );
+        });
+
+        let mut captured = Vec::new();
+        while let Some(record) = stream.try_next() {
+            captured.push(Arc::new(record));
+        }
+        assert_eq!(captured.len(), 6);
+
+        let mut db = crate::database::open_writer(&db_path).expect("open writer");
+        db.insert_run(&crate::contracts::RunInfo {
+            run_id: run_id.into(),
+            started_at: crate::contracts::now_micros(),
+            ended_at: None,
+            heartbeat: None,
+            panic_observed_at: None,
+            version: "0.1.0".into(),
+            os: std::env::consts::OS.into(),
+            arch: std::env::consts::ARCH.into(),
+            gpu_backend: None,
+        })
+        .expect("insert run");
+        db.write_batch(&captured).expect("write batch");
+        drop(db);
+
+        let reader = crate::database::open_reader(&db_path).expect("open reader");
+        let session_page = reader
+            .query(&crate::contracts::LogQuery::new().with_session_id(session_id))
+            .expect("query session logs");
+        assert_eq!(session_page.records().len(), 4);
+
+        let provider_record = session_page
+            .records()
+            .iter()
+            .find(|record| record.message() == "providers.text_stream_finished")
+            .expect("provider record");
+        assert_eq!(provider_record.session_id(), Some(session_id));
+        assert!(
+            provider_record
+                .spans()
+                .iter()
+                .any(|span| span.name() == "run")
+        );
+        assert!(
+            provider_record
+                .fields()
+                .iter()
+                .any(|(k, v)| k == "ttft_ms" && v == "380")
+        );
+        assert!(
+            provider_record
+                .fields()
+                .iter()
+                .any(|(k, v)| k == "duration_ms" && v == "2450")
+        );
+
+        let plugin_record = session_page
+            .records()
+            .iter()
+            .find(|record| record.message() == "plugins.call_slow")
+            .expect("plugin record");
+        assert!(
+            plugin_record
+                .spans()
+                .iter()
+                .any(|span| span.name() == "run")
+        );
+        assert!(
+            plugin_record
+                .spans()
+                .iter()
+                .any(|span| span.name() == "plugin")
+        );
+        assert!(
+            plugin_record
+                .fields()
+                .iter()
+                .any(|(k, v)| k == "generation" && v == "1")
+        );
+
+        let summary = reader
+            .summarize(
+                &crate::contracts::LogQuery::new().with_min_level(tracing::Level::TRACE),
+                1_000,
+            )
+            .expect("query summary");
+        assert_eq!(summary.total_records(), 6);
+        assert_eq!(summary.error_count(), 0);
+        assert_eq!(summary.warn_count(), 3);
+        assert_eq!(summary.slow_count(), 3);
+        assert_eq!(summary.max_duration_ms(), Some(3900));
+        assert_eq!(summary.top_errors().len(), 1);
+        assert_eq!(summary.top_errors()[0].key(), "app.lock_unavailable");
+        assert_eq!(summary.top_errors()[0].count(), 1);
+        assert_eq!(summary.top_slow()[0].message(), "agent.run_completed");
+        assert_eq!(summary.top_slow()[0].max_duration_ms(), 3900);
+
+        let report = crate::diagnostics::export(
+            &reader,
+            &dir,
+            &crate::contracts::ExportRange::new().with_run(run_id),
+            &|| false,
+            "0000000000000001-0000000000000002",
+        )
+        .expect("export diagnostics");
+        assert_eq!(report.record_count(), 6);
+        assert!(!report.files().is_empty());
+
+        if let Err(error) = std::fs::remove_dir_all(&dir) { eprintln!("cleanup failed: {}", error.kind()); }
     }
 }

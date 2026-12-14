@@ -99,6 +99,7 @@ impl FfmpegQualityProber {
     }
 
     pub fn probe_media_quality(&self, path: &Path) -> Result<MediaQualityProbe, MediaProbeError> {
+        let started = Instant::now();
         let probe_out = Command::new(&self.ffprobe)
             .args([
                 "-v",
@@ -114,9 +115,23 @@ impl FfmpegQualityProber {
             .arg(path)
             .stdin(Stdio::null())
             .output()
-            .map_err(|e| MediaProbeError::IoFailure(e.to_string()))?;
+            .map_err(|e| {
+                logging::warn!(
+                    operation = "probe",
+                    error.code = "media.probe_failed",
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "media.probe_failed"
+                );
+                MediaProbeError::IoFailure(e.to_string())
+            })?;
 
         if !probe_out.status.success() {
+            logging::warn!(
+                operation = "probe",
+                error.code = "media.probe_failed",
+                duration_ms = started.elapsed().as_millis() as u64,
+                "media.probe_failed"
+            );
             return Err(MediaProbeError::CommandFailed {
                 tool: "ffprobe".into(),
                 stderr: String::from_utf8_lossy(&probe_out.stderr).into_owned(),
@@ -163,6 +178,11 @@ impl FfmpegQualityProber {
             metrics.peak_audio_dbfs = parse_volumedetect_max_db(&stderr);
         }
 
+        logging::info!(
+            operation = "probe",
+            duration_ms = started.elapsed().as_millis() as u64,
+            "media.probe_completed"
+        );
         Ok(metrics)
     }
 
@@ -221,7 +241,15 @@ impl FfmpegQualityProber {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|error| MediaProbeError::IoFailure(error.to_string()))?;
+            .map_err(|error| {
+                logging::warn!(
+                    operation = "render_rough_cut",
+                    error.code = "media.encode_failed",
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "media.render_rough_cut_failed"
+                );
+                MediaProbeError::IoFailure(error.to_string())
+            })?;
         let stderr = Arc::new(StdMutex::new(String::new()));
         let reader = child.stderr.take().map(|mut pipe| {
             let collected = Arc::clone(&stderr);
@@ -235,7 +263,16 @@ impl FfmpegQualityProber {
                 }
             })
         });
-        let status = wait_for_render(&mut child, cancel, started)?;
+        let status = wait_for_render(&mut child, cancel, started).inspect_err(|error| {
+            if !matches!(error, MediaProbeError::Cancelled) {
+                logging::warn!(
+                    operation = "render_rough_cut",
+                    error.code = "media.encode_failed",
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "media.render_rough_cut_failed"
+                );
+            }
+        })?;
         if let Some(reader) = reader
             && reader.join().is_err()
         {
@@ -245,6 +282,12 @@ impl FfmpegQualityProber {
             );
         }
         if !status.success() {
+            logging::warn!(
+                operation = "render_rough_cut",
+                error.code = "media.encode_failed",
+                duration_ms = started.elapsed().as_millis() as u64,
+                "media.render_rough_cut_failed"
+            );
             let stderr = stderr
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
@@ -254,14 +297,34 @@ impl FfmpegQualityProber {
                 stderr,
             });
         }
-        let metadata = std::fs::metadata(output_path)
-            .map_err(|error| MediaProbeError::IoFailure(error.to_string()))?;
+        let metadata = std::fs::metadata(output_path).map_err(|error| {
+            logging::warn!(
+                operation = "render_rough_cut",
+                error.code = "media.encode_failed",
+                duration_ms = started.elapsed().as_millis() as u64,
+                "media.render_rough_cut_failed"
+            );
+            MediaProbeError::IoFailure(error.to_string())
+        })?;
         if metadata.len() == 0 {
+            logging::warn!(
+                operation = "render_rough_cut",
+                error.code = "media.encode_failed",
+                duration_ms = started.elapsed().as_millis() as u64,
+                "media.render_rough_cut_failed"
+            );
             return Err(MediaProbeError::CommandFailed {
                 tool: "ffmpeg".into(),
                 stderr: "rough cut render produced an empty file".into(),
             });
         }
+        logging::info!(
+            operation = "render_rough_cut",
+            count = segments.len() as u64,
+            bytes = metadata.len(),
+            duration_ms = started.elapsed().as_millis() as u64,
+            "media.render_rough_cut_completed"
+        );
         Ok(output_path.to_path_buf())
     }
 

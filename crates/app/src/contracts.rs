@@ -25,9 +25,11 @@ pub use agent::{
     SubAgentStatus, SubAgentView, ToolCallView, ToolStatus, UserMessageView,
 };
 pub use canvas::{
-    CanvasChange, CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasNodeType, CanvasPatch,
-    CanvasSessionV2, GroupContent, GroupStyle, MediaContent, NodeId, NoteContent, Point,
-    PrevizContent, ReferenceView, Size, ViewPatch, Viewport,
+    ArrangeScope, Arrangement, ArrangementInput, CanvasChange, CanvasDocumentV2, CanvasNode,
+    CanvasNodeData, CanvasNodeType, CanvasPatch, CanvasSessionV2, GroupContent, GroupStyle,
+    MediaContent, NodeId, NodeLayoutHint, NoteContent, Point, PrevizContent,
+    ProjectionLine as CanvasProjectionLine, ProjectionPurpose as CanvasProjectionPurpose,
+    ReferenceView, SemanticNodeRole, Size, ViewPatch, Viewport,
 };
 pub use connectors::{
     A2aCardSummary, ApprovalDigest, BrowserEvent as ConnectorBrowserViewEvent, BrowserInput,

@@ -353,6 +353,94 @@ impl LogPage {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueCount {
+    pub(crate) key: String,
+    pub(crate) count: u64,
+}
+
+impl IssueCount {
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub fn count(&self) -> u64 {
+        self.count
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlowOperationSummary {
+    pub(crate) target: String,
+    pub(crate) message: String,
+    pub(crate) count: u64,
+    pub(crate) max_duration_ms: u64,
+}
+
+impl SlowOperationSummary {
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    pub fn count(&self) -> u64 {
+        self.count
+    }
+
+    pub fn max_duration_ms(&self) -> u64 {
+        self.max_duration_ms
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LogSummary {
+    pub(crate) total_records: u64,
+    pub(crate) error_count: u64,
+    pub(crate) warn_count: u64,
+    pub(crate) slow_count: u64,
+    pub(crate) max_duration_ms: Option<u64>,
+    pub(crate) top_errors: Vec<IssueCount>,
+    pub(crate) top_slow: Vec<SlowOperationSummary>,
+    pub(crate) sampled: bool,
+}
+
+impl LogSummary {
+    pub fn total_records(&self) -> u64 {
+        self.total_records
+    }
+
+    pub fn error_count(&self) -> u64 {
+        self.error_count
+    }
+
+    pub fn warn_count(&self) -> u64 {
+        self.warn_count
+    }
+
+    pub fn slow_count(&self) -> u64 {
+        self.slow_count
+    }
+
+    pub fn max_duration_ms(&self) -> Option<u64> {
+        self.max_duration_ms
+    }
+
+    pub fn top_errors(&self) -> &[IssueCount] {
+        &self.top_errors
+    }
+
+    pub fn top_slow(&self) -> &[SlowOperationSummary] {
+        &self.top_slow
+    }
+
+    pub fn sampled(&self) -> bool {
+        self.sampled
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FlushOutcome {
@@ -730,6 +818,101 @@ pub(crate) fn number_level(level: usize) -> Option<Level> {
     }
 }
 
+pub fn format_error_causes<'a>(causes: impl IntoIterator<Item = &'a str>) -> String {
+    let mut joined = String::new();
+    for (index, code) in causes.into_iter().take(8).enumerate() {
+        if index > 0 {
+            joined.push(',');
+        }
+        joined.push_str(code);
+    }
+    joined
+}
+
+#[macro_export]
+macro_rules! log_app_error {
+    (error, $err:expr, $event:literal) => {{
+        let err_ref = &$err;
+        let causes = $crate::format_error_causes(err_ref.causes().iter().map(|c| c.as_str()));
+        if causes.is_empty() {
+            $crate::error!(
+                error.code = %err_ref.code(),
+                error.id = %err_ref.id(),
+                retryable = err_ref.retryable(),
+                $event
+            );
+        } else {
+            $crate::error!(
+                error.code = %err_ref.code(),
+                error.id = %err_ref.id(),
+                error.causes = %causes,
+                retryable = err_ref.retryable(),
+                $event
+            );
+        }
+    }};
+    (error, $err:expr, $($field:tt)+) => {{
+        let err_ref = &$err;
+        let causes = $crate::format_error_causes(err_ref.causes().iter().map(|c| c.as_str()));
+        if causes.is_empty() {
+            $crate::error!(
+                error.code = %err_ref.code(),
+                error.id = %err_ref.id(),
+                retryable = err_ref.retryable(),
+                $($field)+
+            );
+        } else {
+            $crate::error!(
+                error.code = %err_ref.code(),
+                error.id = %err_ref.id(),
+                error.causes = %causes,
+                retryable = err_ref.retryable(),
+                $($field)+
+            );
+        }
+    }};
+    (warn, $err:expr, $event:literal) => {{
+        let err_ref = &$err;
+        let causes = $crate::format_error_causes(err_ref.causes().iter().map(|c| c.as_str()));
+        if causes.is_empty() {
+            $crate::warn!(
+                error.code = %err_ref.code(),
+                error.id = %err_ref.id(),
+                retryable = err_ref.retryable(),
+                $event
+            );
+        } else {
+            $crate::warn!(
+                error.code = %err_ref.code(),
+                error.id = %err_ref.id(),
+                error.causes = %causes,
+                retryable = err_ref.retryable(),
+                $event
+            );
+        }
+    }};
+    (warn, $err:expr, $($field:tt)+) => {{
+        let err_ref = &$err;
+        let causes = $crate::format_error_causes(err_ref.causes().iter().map(|c| c.as_str()));
+        if causes.is_empty() {
+            $crate::warn!(
+                error.code = %err_ref.code(),
+                error.id = %err_ref.id(),
+                retryable = err_ref.retryable(),
+                $($field)+
+            );
+        } else {
+            $crate::warn!(
+                error.code = %err_ref.code(),
+                error.id = %err_ref.id(),
+                error.causes = %causes,
+                retryable = err_ref.retryable(),
+                $($field)+
+            );
+        }
+    }};
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -799,5 +982,23 @@ mod tests {
             LogEvents::new(&["logging.sample"]).with_numeric_fields(&["models"]);
         assert_eq!(EVENTS.events(), ["logging.sample"].as_slice());
         assert_eq!(EVENTS.numeric_fields(), ["models"].as_slice());
+    }
+
+    #[test]
+    fn format_error_causes_joins_and_caps_at_eight() {
+        assert_eq!(format_error_causes(std::iter::empty::<&str>()), "");
+        assert_eq!(format_error_causes(["app.io"]), "app.io");
+        assert_eq!(
+            format_error_causes(["a.one", "b.two", "c.three"]),
+            "a.one,b.two,c.three"
+        );
+        let ten = [
+            "a.one", "a.two", "a.three", "a.four", "a.five", "a.six", "a.seven", "a.eight",
+            "a.nine", "a.ten",
+        ];
+        assert_eq!(
+            format_error_causes(ten),
+            "a.one,a.two,a.three,a.four,a.five,a.six,a.seven,a.eight"
+        );
     }
 }

@@ -52,6 +52,7 @@ In the tables below, `Cmd/Ctrl` means `Cmd` on macOS and `Ctrl` on Windows and L
 | Shortcut | Action |
 | --- | --- |
 | `Tab` | Open add-node menu on the semantic canvas |
+| `Alt+Shift+F` | Arrange the whole canvas, or the current selection when two or more cards are selected (macOS: `Option+Shift+F`) |
 | `Delete` / `Backspace` | Delete selected canvas nodes |
 | `Cmd/Ctrl+C` | Copy selected canvas nodes |
 | `Cmd/Ctrl+V` | Paste canvas nodes |

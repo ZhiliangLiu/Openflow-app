@@ -48,5 +48,6 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "models",
     "redirects",
     "stale",
+    "ttft_ms",
     "wait_ms",
 ]);

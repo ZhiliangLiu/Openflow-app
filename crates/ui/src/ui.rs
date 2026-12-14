@@ -30,21 +30,47 @@ use gpui_kit::{AppContext, SharedString, TaskExt as _, TitlebarOptions, WindowOp
 
 rust_i18n::i18n!("locales", fallback = "en");
 
+pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
+    "ui.runtime_build_failed",
+    "ui.single_instance_failed",
+    "ui.storage_paths_failed",
+    "ui.app_start_failed",
+    "ui.app_shutdown_failed",
+    "ui.settings_unavailable",
+    "ui.startup",
+    "ui.perf_frame_budget_exceeded",
+    "ui.logs_page_failed",
+    "ui.logs_table_update_failed",
+    "ui.logs_query_failed",
+    "ui.logs_export_failed",
+    "ui.logs_export_dialog_unavailable",
+    "rich_text.rollback_failed",
+])
+.with_numeric_fields(&["p95_ms", "p99_ms", "max_ms", "protocol_url_count"]);
+
 pub fn run(args: CliArgs) -> ExitCode {
+    let startup_started = std::time::Instant::now();
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
     {
         Ok(runtime) => runtime,
         Err(_) => {
-            logging::error!(kind = "runtime", "failed to build tokio runtime");
+            logging::error!(
+                kind = "runtime",
+                error.code = "ui.runtime_build_failed",
+                "ui.runtime_build_failed"
+            );
             return ExitCode::from(1);
         }
     };
     let single = match shell::single_instance::acquire(&args) {
         Ok(single) => single.map(|single| single.receiver),
-        Err(message) => {
-            logging::error!(reason = %message, "single instance startup failed");
+        Err(_) => {
+            logging::error!(
+                error.code = "ui.single_instance_failed",
+                "ui.single_instance_failed"
+            );
             return ExitCode::from(1);
         }
     };
@@ -54,7 +80,7 @@ pub fn run(args: CliArgs) -> ExitCode {
     let paths = match StoragePaths::resolve(args.data_dir.clone()) {
         Ok(paths) => paths,
         Err(error) => {
-            logging::error!(error.code = %error.code(), "failed to resolve storage paths");
+            logging::log_app_error!(error, error, "ui.storage_paths_failed");
             return ExitCode::from(1);
         }
     };
@@ -62,7 +88,9 @@ pub fn run(args: CliArgs) -> ExitCode {
     if let Some(level) = args.log_level.as_deref() {
         log_config = log_config.with_filter(level);
     }
-    log_config = log_config.with_events(canvas::perf::LOG_EVENTS);
+    log_config = log_config
+        .with_events(LOG_EVENTS)
+        .with_events(canvas::perf::LOG_EVENTS);
     let config = AppConfig::new(
         paths.data().to_path_buf(),
         paths.installation().to_path_buf(),
@@ -76,7 +104,7 @@ pub fn run(args: CliArgs) -> ExitCode {
     let mut app = match runtime.block_on(App::start(config, ports)) {
         Ok(app) => app,
         Err(error) => {
-            logging::error!(error.code = %error.code(), "failed to start application");
+            logging::log_app_error!(error, error, "ui.app_start_failed");
             return ExitCode::from(1);
         }
     };
@@ -85,19 +113,16 @@ pub fn run(args: CliArgs) -> ExitCode {
     let initial_settings = match runtime.block_on(handle.settings()) {
         Ok(settings) => Some(settings),
         Err(error) => {
-            logging::warn!(
-                error.code = %error.code(),
-                error.id = %error.id(),
-                "settings unavailable before first frame"
-            );
+            logging::log_app_error!(warn, error, "ui.settings_unavailable");
             None
         }
     };
     let workspace_argument = args.workspace.clone();
     logging::info!(
         has_workspace_arg = args.workspace.is_some(),
-        protocol_url_count = args.protocol_urls.len(),
-        "ui startup"
+        protocol_url_count = args.protocol_urls.len() as u64,
+        duration_ms = startup_started.elapsed().as_millis() as u64,
+        "ui.startup"
     );
     gpui_kit::application()
         .with_assets(assets::AppAssets)
@@ -153,7 +178,7 @@ pub fn run(args: CliArgs) -> ExitCode {
     match runtime.block_on(app.shutdown()) {
         Ok(_) => ExitCode::SUCCESS,
         Err(error) => {
-            logging::error!(error.code = %error.code(), "application shutdown failed");
+            logging::log_app_error!(error, error, "ui.app_shutdown_failed");
             ExitCode::from(1)
         }
     }

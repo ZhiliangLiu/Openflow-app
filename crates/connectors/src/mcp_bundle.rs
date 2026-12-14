@@ -81,7 +81,7 @@ fn log_failure(
         entries = entries,
         phase = phase,
         duration_ms = elapsed_millis(started),
-        code = %error.code(),
+        error.code = %error.code(),
         "connectors.mcp_bundle_operation_failed"
     );
 }
@@ -3455,7 +3455,7 @@ impl McpBundle {
                     entries = parsed.preview.entry_count,
                     phase = "inspecting",
                     duration_ms = elapsed_millis(started),
-                    code = "ok",
+                    status = "succeeded",
                     "connectors.mcp_bundle_inspected"
                 );
                 Ok(parsed.preview)
@@ -3501,7 +3501,7 @@ impl McpBundle {
                     entries = entries,
                     phase = "planning",
                     duration_ms = elapsed_millis(started),
-                    code = "ok",
+                    status = "succeeded",
                     "connectors.mcp_bundle_install_planned"
                 );
                 Ok(plan)

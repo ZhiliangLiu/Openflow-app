@@ -9,7 +9,7 @@ use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
-use gpui_kit::component::{Icon, Sizable as _, Size, WindowExt};
+use gpui_kit::component::{Icon, IndexPath, Sizable as _, Size, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -31,6 +31,7 @@ const PAGE_SIZE: u32 = 200;
 const QUERY_DEBOUNCE: Duration = Duration::from_millis(200);
 const EXPORT_PROGRESS_TICK: Duration = Duration::from_millis(120);
 const VISIBLE_LOG_ROWS: usize = 12;
+const SUMMARY_SLOW_THRESHOLD_MS: u64 = 1_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TimeRange {
@@ -130,15 +131,102 @@ fn level_key(level: logging::Level) -> &'static str {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunScopeFilter {
+    AllRuns,
+    CurrentRun,
+}
+
+impl RunScopeFilter {
+    const ALL: [RunScopeFilter; 2] = [RunScopeFilter::AllRuns, RunScopeFilter::CurrentRun];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::AllRuns => "logs.scope.all",
+            Self::CurrentRun => "logs.scope.current",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExportScope {
     AllRecords,
     CurrentRun,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CorrelationKind {
+    RunId,
+    SessionId,
+    TaskId,
+    ProjectId,
+}
+
+impl CorrelationKind {
+    const ALL: [CorrelationKind; 4] = [
+        CorrelationKind::RunId,
+        CorrelationKind::SessionId,
+        CorrelationKind::TaskId,
+        CorrelationKind::ProjectId,
+    ];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::RunId => "logs.detail.run_id",
+            Self::SessionId => "logs.detail.session_id",
+            Self::TaskId => "logs.detail.task_id",
+            Self::ProjectId => "logs.detail.project_id",
+        }
+    }
+
+    fn element_tag(self) -> &'static str {
+        match self {
+            Self::RunId => "run",
+            Self::SessionId => "session",
+            Self::TaskId => "task",
+            Self::ProjectId => "project",
+        }
+    }
+
+    fn value(self, record: &logging::LogRecord) -> Option<&str> {
+        match self {
+            Self::RunId => (!record.run_id().is_empty()).then_some(record.run_id()),
+            Self::SessionId => record.session_id(),
+            Self::TaskId => record.task_id(),
+            Self::ProjectId => record.project_id(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LogRow {
     Record(usize),
+    Correlation { record: usize, kind: CorrelationKind },
+    Span { record: usize, span: usize },
     Field { record: usize, field: usize },
+}
+
+fn format_span_fields(fields: &[(String, String)]) -> String {
+    if fields.is_empty() {
+        return "-".to_owned();
+    }
+    fields
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn total_dropped_count(status: &logging::LogStatus) -> u64 {
+    [
+        logging::Level::ERROR,
+        logging::Level::WARN,
+        logging::Level::INFO,
+        logging::Level::DEBUG,
+        logging::Level::TRACE,
+    ]
+    .into_iter()
+    .map(|level| status.dropped(level))
+    .fold(0_u64, u64::saturating_add)
 }
 
 struct LogsDelegate {
@@ -199,6 +287,20 @@ impl LogsDelegate {
             self.rows.push(LogRow::Record(index));
             let is_expanded = record.id().is_some_and(|id| self.expanded == Some(id));
             if is_expanded {
+                for kind in CorrelationKind::ALL {
+                    if kind.value(record).is_some() {
+                        self.rows.push(LogRow::Correlation {
+                            record: index,
+                            kind,
+                        });
+                    }
+                }
+                for span in 0..record.spans().len() {
+                    self.rows.push(LogRow::Span {
+                        record: index,
+                        span,
+                    });
+                }
                 for field in 0..record.fields().len() {
                     self.rows.push(LogRow::Field {
                         record: index,
@@ -216,6 +318,16 @@ impl LogsDelegate {
                 .get(*index)
                 .and_then(logging::LogRecord::id)
                 .map(|id| format!("log-row-{id}")),
+            Some(LogRow::Correlation { record, kind }) => self
+                .records
+                .get(*record)
+                .and_then(logging::LogRecord::id)
+                .map(|id| format!("log-corr-row-{id}-{}", kind.element_tag())),
+            Some(LogRow::Span { record, span }) => self
+                .records
+                .get(*record)
+                .and_then(logging::LogRecord::id)
+                .map(|id| format!("log-span-row-{id}-{span}")),
             Some(LogRow::Field { record, field }) => self
                 .records
                 .get(*record)
@@ -236,7 +348,9 @@ impl LogsDelegate {
                     id
                 };
             }
-            Some(LogRow::Field { .. }) => self.expanded = None,
+            Some(LogRow::Correlation { .. } | LogRow::Span { .. } | LogRow::Field { .. }) => {
+                self.expanded = None
+            }
             None => return,
         }
         self.rebuild_rows();
@@ -298,7 +412,9 @@ impl TableDelegate for LogsDelegate {
                 }
                 None => div().into_any_element(),
             },
-            Some(LogRow::Field { .. }) => div().into_any_element(),
+            Some(LogRow::Correlation { .. } | LogRow::Span { .. } | LogRow::Field { .. }) => {
+                div().into_any_element()
+            }
             None => div().into_any_element(),
         }
     }
@@ -310,36 +426,53 @@ impl TableDelegate for LogsDelegate {
         cx: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
         let theme = cx.global::<AppTheme>().clone();
-        let field_detail = match self.rows.get(row_ix).copied() {
+        let detail_pair = match self.rows.get(row_ix).copied() {
+            Some(LogRow::Correlation { record, kind }) => {
+                self.records.get(record).and_then(|record| {
+                    kind.value(record)
+                        .map(|value| (t!(kind.key()).to_string(), value.to_owned()))
+                })
+            }
+            Some(LogRow::Span { record, span }) => self
+                .records
+                .get(record)
+                .and_then(|record| record.spans().get(span))
+                .map(|span| {
+                    (
+                        format!("span.{}", span.name()),
+                        format_span_fields(span.fields()),
+                    )
+                }),
             Some(LogRow::Field { record, field }) => self
                 .records
                 .get(record)
                 .and_then(|record| record.fields().get(field))
-                .map(|(key, value)| {
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            caption(key.clone(), cx)
-                                .flex_shrink_0()
-                                .text_color(theme.colors.text.muted),
-                        )
-                        .child(
-                            typography(
-                                div().flex_1().min_w_0().truncate(),
-                                TypographyRole::Caption,
-                                theme.style.default_size,
-                                cx,
-                            )
-                            .text_color(theme.colors.text.primary)
-                            .child(value.clone()),
-                        )
-                        .into_any_element()
-                }),
+                .map(|(key, value)| (key.clone(), value.clone())),
             Some(LogRow::Record(_)) | None => None,
         };
+        let field_detail = detail_pair.map(|(key, value)| {
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap_3()
+                .child(
+                    caption(key, cx)
+                        .flex_shrink_0()
+                        .text_color(theme.colors.text.muted),
+                )
+                .child(
+                    typography(
+                        div().flex_1().min_w_0().truncate(),
+                        TypographyRole::Caption,
+                        theme.style.default_size,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.primary)
+                    .child(value),
+                )
+                .into_any_element()
+        });
         div()
             .id(self.row_element_id(row_ix))
             .when_some(field_detail, |row, detail| {
@@ -380,6 +513,23 @@ impl TableDelegate for LogsDelegate {
                 };
                 Some(text.into())
             }
+            Some(LogRow::Correlation { record, kind }) => {
+                let record = self.records.get(record)?;
+                let value = kind.value(record)?;
+                match col_ix {
+                    2 => Some(t!(kind.key()).to_string().into()),
+                    3 => Some(value.to_owned().into()),
+                    _ => None,
+                }
+            }
+            Some(LogRow::Span { record, span }) => {
+                let span = self.records.get(record)?.spans().get(span)?;
+                match col_ix {
+                    2 => Some(format!("span.{}", span.name()).into()),
+                    3 => Some(format_span_fields(span.fields()).into()),
+                    _ => None,
+                }
+            }
             Some(LogRow::Field { record, field }) => {
                 let (key, value) = self.records.get(record)?.fields().get(field)?;
                 match col_ix {
@@ -419,7 +569,7 @@ impl TableDelegate for LogsDelegate {
                 match result {
                     Ok(page) => state.delegate_mut().append_page(page),
                     Err(_) => {
-                        logging::warn!(action = "logs.page", "log paging failed");
+                        logging::warn!(action = "logs.page", "ui.logs_page_failed");
                         state.delegate_mut().loading_more = false;
                         return;
                     }
@@ -428,7 +578,7 @@ impl TableDelegate for LogsDelegate {
                 cx.notify();
             });
             if outcome.is_err() {
-                logging::warn!(action = "logs.page", "logs table update failed");
+                logging::warn!(action = "logs.page", "ui.logs_table_update_failed");
             }
         })
         .detach();
@@ -613,12 +763,16 @@ pub struct LogsDiagnosticsPage {
     app_state: Entity<AppState>,
     prefs: Entity<UiPreferences>,
     search: Entity<InputState>,
+    scope: RunScopeFilter,
     range: TimeRange,
     level: LevelFilter,
     detailed: bool,
+    scope_select: Entity<SelectState<Vec<SettingsChoice<RunScopeFilter>>>>,
     range_select: Entity<SelectState<Vec<SettingsChoice<TimeRange>>>>,
     level_select: Entity<SelectState<Vec<SettingsChoice<LevelFilter>>>>,
     table: Entity<TableState<LogsDelegate>>,
+    summary: Option<logging::LogSummary>,
+    status: Option<logging::LogStatus>,
     query_generation: u64,
     debounce: Option<Task<()>>,
     unavailable: bool,
@@ -642,8 +796,14 @@ impl LogsDiagnosticsPage {
         let unavailable = log_handle.is_none();
         let detailed = prefs.read(cx).canvas_perf_detailed();
         let table = cx.new(|cx| TableState::new(LogsDelegate::new(log_handle), window, cx));
+        let scope = RunScopeFilter::AllRuns;
         let range = TimeRange::OneHour;
         let level = LevelFilter::All;
+        let scopes = RunScopeFilter::ALL
+            .into_iter()
+            .map(|scope| SettingsChoice::new(t!(scope.key()), scope))
+            .collect::<Vec<_>>();
+        let scope_select = choice_select(scopes, Some(0), window, cx);
         let ranges = TimeRange::ALL
             .into_iter()
             .map(|range| SettingsChoice::new(t!(range.key()), range))
@@ -663,6 +823,14 @@ impl LogsDiagnosticsPage {
                 }
             },
         )];
+        subscriptions.push(cx.subscribe(
+            &scope_select,
+            |this, _, event: &SelectEvent<Vec<SettingsChoice<RunScopeFilter>>>, cx| {
+                if let Some(scope) = is_select_confirm(event) {
+                    this.select_scope(*scope, cx);
+                }
+            },
+        ));
         subscriptions.push(cx.subscribe(
             &range_select,
             |this, _, event: &SelectEvent<Vec<SettingsChoice<TimeRange>>>, cx| {
@@ -690,12 +858,16 @@ impl LogsDiagnosticsPage {
             app_state,
             prefs,
             search,
+            scope,
             range,
             level,
             detailed,
+            scope_select,
             range_select,
             level_select,
             table: table.clone(),
+            summary: None,
+            status: None,
             query_generation: 0,
             debounce: None,
             unavailable,
@@ -727,18 +899,30 @@ impl LogsDiagnosticsPage {
         let handle = self.app_state.read(cx).handle().clone();
         let Some(log_handle) = handle.logs().handle().cloned() else {
             self.unavailable = true;
+            self.summary = None;
+            self.status = None;
             cx.notify();
             return;
         };
         let from = self.range.start_time(SystemTime::now());
+        let status = log_handle.status();
         let mut query = logging::LogQuery::new()
             .with_from(from)
             .with_min_level(self.level.level())
             .with_newest_first(true)
             .with_limit(PAGE_SIZE);
+        let mut summary_query = logging::LogQuery::new()
+            .with_from(from)
+            .with_min_level(logging::Level::TRACE);
+        if matches!(self.scope, RunScopeFilter::CurrentRun) {
+            let run_id = status.run_id().to_owned();
+            query = query.with_run_id(run_id.clone());
+            summary_query = summary_query.with_run_id(run_id);
+        }
         let text = self.search.read(cx).value().trim().to_owned();
         if !text.is_empty() {
-            query = query.with_text(text);
+            query = query.with_text(text.clone());
+            summary_query = summary_query.with_text(text);
         }
         self.table
             .update(cx, |state, _| state.delegate_mut().invalidate_query());
@@ -747,17 +931,24 @@ impl LogsDiagnosticsPage {
         let template = query.clone();
         let background_handle = log_handle.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { background_handle.query(query) })
+            let (result, summary_result, live_status) = cx
+                .background_spawn(async move {
+                    let page = background_handle.query(query);
+                    let summary = background_handle.summary(summary_query, SUMMARY_SLOW_THRESHOLD_MS);
+                    let status = background_handle.status();
+                    (page, summary, status)
+                })
                 .await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |page, cx| {
                     if page.query_generation != generation {
                         return;
                     }
+                    page.status = Some(live_status);
                     match result {
                         Ok(result) => {
                             page.unavailable = false;
+                            page.summary = summary_result.ok();
                             table.update(cx, |state, cx| {
                                 state.delegate_mut().set_page(
                                     result.records().to_vec(),
@@ -768,8 +959,9 @@ impl LogsDiagnosticsPage {
                             });
                         }
                         Err(_) => {
-                            logging::warn!(action = "logs.query", "log query failed");
+                            logging::warn!(action = "logs.query", "ui.logs_query_failed");
                             page.unavailable = true;
+                            page.summary = None;
                         }
                     }
                     cx.notify();
@@ -779,13 +971,25 @@ impl LogsDiagnosticsPage {
         .detach();
     }
 
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.query_generation = self.query_generation.saturating_add(1);
+        self.query(cx);
+    }
+
+    fn select_scope(&mut self, scope: RunScopeFilter, cx: &mut Context<Self>) {
+        if self.scope == scope {
+            return;
+        }
+        self.scope = scope;
+        self.refresh(cx);
+    }
+
     fn select_range(&mut self, range: TimeRange, cx: &mut Context<Self>) {
         if self.range == range {
             return;
         }
         self.range = range;
-        self.query_generation = self.query_generation.saturating_add(1);
-        self.query(cx);
+        self.refresh(cx);
     }
 
     fn select_level(&mut self, level: LevelFilter, cx: &mut Context<Self>) {
@@ -793,8 +997,45 @@ impl LogsDiagnosticsPage {
             return;
         }
         self.level = level;
-        self.query_generation = self.query_generation.saturating_add(1);
-        self.query(cx);
+        self.refresh(cx);
+    }
+
+    fn apply_level_filter(
+        &mut self,
+        level: LevelFilter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = if self.level == level {
+            LevelFilter::All
+        } else {
+            level
+        };
+        if let Some(index) = LevelFilter::ALL.iter().position(|candidate| *candidate == next) {
+            self.level_select.update(cx, |select, cx| {
+                select.set_selected_index(Some(IndexPath::default().row(index)), window, cx);
+            });
+        }
+        self.select_level(next, cx);
+    }
+
+    fn apply_search_filter(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = if self.search.read(cx).value().trim() == text {
+            String::new()
+        } else {
+            text
+        };
+        self.debounce = None;
+        self.search.update(cx, |input, cx| {
+            input.set_value(next, window, cx);
+        });
+        self.debounce = None;
+        self.refresh(cx);
     }
 
     fn export(&mut self, range: TimeRange, scope: ExportScope, cx: &mut Context<Self>) {
@@ -880,7 +1121,7 @@ impl LogsDiagnosticsPage {
                         }
                         Err(_) => {
                             page.export_state = ActionState::Failed;
-                            logging::warn!(action = "logs.export", "diagnostics export failed");
+                            logging::warn!(action = "logs.export", "ui.logs_export_failed");
                             ErrorCenter::report("settings.logs", logging_unavailable(), cx);
                         }
                     }
@@ -944,6 +1185,12 @@ impl LogsDiagnosticsPage {
             .flex_wrap()
             .gap(style.space.control_gap)
             .items_center()
+            .child(div().w(px(140.)).flex_shrink_0().child(select_style(
+                Select::new(&self.scope_select).w_full(),
+                control_size(cx),
+                true,
+                cx,
+            )))
             .child(div().w(px(160.)).flex_shrink_0().child(select_style(
                 Select::new(&self.range_select).w_full(),
                 control_size(cx),
@@ -959,10 +1206,195 @@ impl LogsDiagnosticsPage {
             .child(
                 div()
                     .flex_1()
-                    .min_w(style.layout.reading_width * 0.25)
+                    .min_w(style.layout.reading_width * 0.22)
                     .child(SearchField::new(&self.search).clearable(true)),
             )
+            .child(
+                action_button("logs-refresh", true, cx)
+                    .outline()
+                    .label(t!("logs.action.refresh"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.refresh(cx);
+                    })),
+            )
             .into_any_element()
+    }
+
+    fn render_summary_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.unavailable {
+            return None;
+        }
+        let summary = self.summary.as_ref()?;
+        let theme = cx.global::<AppTheme>().clone();
+        let slow_badge = if summary.slow_count() > 0 {
+            StatusBadge::new(
+                StatusTone::Warning,
+                t!(
+                    "logs.summary.slow_max",
+                    count = summary.slow_count(),
+                    max_ms = summary.max_duration_ms().unwrap_or(0)
+                ),
+            )
+        } else {
+            StatusBadge::new(
+                StatusTone::Success,
+                t!("logs.summary.slow", count = 0_u64),
+            )
+        };
+        let pipeline_warning = self.status.as_ref().and_then(|status| {
+            let dropped = total_dropped_count(status);
+            let failures = status.write_failures();
+            (dropped > 0
+                || failures > 0
+                || status.bridge_degraded()
+                || status.fallback_failed())
+            .then(|| {
+                StatusBadge::new(
+                    StatusTone::Danger,
+                    t!(
+                        "logs.summary.pipeline_degraded",
+                        dropped = dropped,
+                        failures = failures
+                    ),
+                )
+            })
+        });
+        let has_hotspots = !summary.top_errors().is_empty() || !summary.top_slow().is_empty();
+        Some(
+            Surface::new()
+                .w_full()
+                .child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap(theme.style.space.control_gap)
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap(theme.style.space.control_gap)
+                                .child(
+                                    h_flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(theme.style.space.control_gap)
+                                        .child(StatusBadge::new(
+                                            StatusTone::Neutral,
+                                            t!(
+                                                "logs.summary.total",
+                                                count = summary.total_records()
+                                            ),
+                                        ))
+                                        .child(
+                                            action_button("logs-summary-errors", true, cx)
+                                                .outline()
+                                                .label(t!(
+                                                    "logs.summary.errors",
+                                                    count = summary.error_count()
+                                                ))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.apply_level_filter(
+                                                        LevelFilter::Error,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                        .child(
+                                            action_button("logs-summary-warns", true, cx)
+                                                .outline()
+                                                .label(t!(
+                                                    "logs.summary.warns",
+                                                    count = summary.warn_count()
+                                                ))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.apply_level_filter(
+                                                        LevelFilter::Warn,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                        .child(slow_badge)
+                                        .when(summary.sampled(), |row| {
+                                            row.child(caption(t!("logs.summary.sampled"), cx))
+                                        }),
+                                )
+                                .when_some(pipeline_warning, |row, warning| row.child(warning)),
+                        )
+                        .when(has_hotspots, |container| {
+                            container.child(
+                                h_flex()
+                                    .w_full()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(theme.style.space.control_gap)
+                                    .when(!summary.top_errors().is_empty(), |row| {
+                                        let mut row =
+                                            row.child(caption(t!("logs.summary.top_errors"), cx));
+                                        for issue in summary.top_errors().iter().take(3) {
+                                            let key = issue.key().to_owned();
+                                            row = row.child(
+                                                action_button(
+                                                    SharedString::from(format!(
+                                                        "logs-top-err-{}",
+                                                        issue.key()
+                                                    )),
+                                                    true,
+                                                    cx,
+                                                )
+                                                .outline()
+                                                .label(format!("{} ({})", issue.key(), issue.count()))
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.apply_search_filter(
+                                                        key.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                            );
+                                        }
+                                        row
+                                    })
+                                    .when(!summary.top_slow().is_empty(), |row| {
+                                        let mut row =
+                                            row.child(caption(t!("logs.summary.top_slow"), cx));
+                                        for op in summary.top_slow().iter().take(3) {
+                                            let message = op.message().to_owned();
+                                            row = row.child(
+                                                action_button(
+                                                    SharedString::from(format!(
+                                                        "logs-top-slow-{}-{}",
+                                                        op.target(),
+                                                        op.message()
+                                                    )),
+                                                    true,
+                                                    cx,
+                                                )
+                                                .outline()
+                                                .label(format!(
+                                                    "{} ({}ms)",
+                                                    op.message(),
+                                                    op.max_duration_ms()
+                                                ))
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.apply_search_filter(
+                                                        message.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                            );
+                                        }
+                                        row
+                                    }),
+                            )
+                        }),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_unavailable(&self, _cx: &App) -> AnyElement {
@@ -1114,6 +1546,7 @@ impl Render for LogsDiagnosticsPage {
                 cx,
             ))
             .child(self.render_canvas_perf_switch(cx))
+            .when_some(self.render_summary_strip(cx), |page, strip| page.child(strip))
             .child(
                 Surface::new()
                     .w_full()
@@ -1197,10 +1630,7 @@ fn open_export_done_dialog(
         });
     });
     if result.is_err() {
-        logging::warn!(
-            action = "logs.export",
-            "diagnostics export dialog window unavailable"
-        );
+        logging::warn!(action = "logs.export", "ui.logs_export_dialog_unavailable");
     }
 }
 
@@ -1265,5 +1695,26 @@ mod tests {
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), keys.len());
+    }
+
+    #[test]
+    fn run_scope_filters_have_distinct_keys() {
+        let keys = super::RunScopeFilter::ALL.map(super::RunScopeFilter::key);
+        let mut unique = keys.to_vec();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), keys.len());
+    }
+
+    #[test]
+    fn format_span_fields_formats_empty_and_pairs() {
+        assert_eq!(super::format_span_fields(&[]), "-");
+        assert_eq!(
+            super::format_span_fields(&[
+                ("plugin_id".into(), "demo".into()),
+                ("operation".into(), "node_action".into()),
+            ]),
+            "plugin_id=demo, operation=node_action"
+        );
     }
 }

@@ -8,10 +8,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use app::{
-    AppError, AppHandle, CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasPatch,
-    CanvasSessionV2, ErrorCode, Freshness, GroupContent, NodeId, Point, ProjectPatch,
-    ProjectTransaction, ReferenceView, SemanticEntityRequest, SemanticSnapshot, SymbolCategory,
-    SymbolId, SymbolRow, Target, ViewPatch, WorkspacePath,
+    AppError, AppHandle, ArrangeScope, CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasPatch,
+    CanvasSessionV2, ErrorCode, Freshness, GroupContent, NodeId, NodeLayoutHint, Point,
+    ProjectPatch, ProjectTransaction, ReferenceView, SemanticEntityRequest, SemanticNodeRole,
+    SemanticSnapshot, SymbolCategory, SymbolId, SymbolRow, Target, ViewPatch, WorkspacePath,
 };
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Selectable as _;
@@ -849,24 +849,104 @@ fn selection_roots(document: &CanvasDocumentV2, selection: &Selection) -> Vec<No
         .iter()
         .filter_map(|id| NodeId::parse(id.as_str()).ok())
         .collect();
-    selected
-        .iter()
-        .filter(|id| {
-            let mut current = document.node(id).and_then(|node| node.parent()).cloned();
-            let mut visited = HashSet::new();
-            while let Some(parent) = current {
-                if selected.contains(&parent) || !visited.insert(parent.clone()) {
-                    return false;
-                }
-                current = document
-                    .node(&parent)
-                    .and_then(|node| node.parent())
-                    .cloned();
+    let mut roots = Vec::new();
+    let mut seen = HashSet::new();
+    for id in selection.nodes() {
+        let Ok(node_id) = NodeId::parse(id.as_str()) else {
+            continue;
+        };
+        if !selected.contains(&node_id) || !seen.insert(node_id.clone()) {
+            continue;
+        }
+        if document.node(&node_id).is_none() {
+            continue;
+        }
+        let mut is_root = true;
+        let mut current = document
+            .node(&node_id)
+            .and_then(|node| node.parent())
+            .cloned();
+        let mut visited = HashSet::new();
+        while let Some(parent) = current {
+            if selected.contains(&parent) || !visited.insert(parent.clone()) {
+                is_root = false;
+                break;
             }
-            true
-        })
-        .cloned()
+            current = document
+                .node(&parent)
+                .and_then(|node| node.parent())
+                .cloned();
+        }
+        if is_root {
+            roots.push(node_id);
+        }
+    }
+    roots
+}
+
+fn selection_node_ids(selection: &Selection) -> Vec<NodeId> {
+    selection
+        .nodes()
+        .iter()
+        .filter_map(|id| NodeId::parse(id.as_str()).ok())
         .collect()
+}
+
+fn arrange_selection_with(
+    panel: &WeakEntity<SemanticCanvasPanel>,
+    scope: fn(Vec<NodeId>) -> ArrangeScope,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(panel) = panel.upgrade() {
+        panel.update(cx, |panel, cx| {
+            let roots = selection_node_ids(&panel.selection);
+            panel.arrange_canvas(Some(scope(roots)), Some(window), cx);
+        });
+    }
+}
+
+fn semantic_card_role(
+    card: &SemanticCard,
+    snapshot: Option<&SemanticSnapshot>,
+) -> SemanticNodeRole {
+    match card.card_type() {
+        SemanticCardType::Group => SemanticNodeRole::Group,
+        SemanticCardType::Media => SemanticNodeRole::Media,
+        SemanticCardType::Previz => SemanticNodeRole::Previz,
+        SemanticCardType::Note => SemanticNodeRole::Note,
+        SemanticCardType::Reference => {
+            if let Some(generation) = card.generation() {
+                return match generation {
+                    SemanticGenerationCategory::Text => SemanticNodeRole::GenerationText,
+                    SemanticGenerationCategory::Image => SemanticNodeRole::GenerationImage,
+                    SemanticGenerationCategory::Video => SemanticNodeRole::GenerationVideo,
+                    SemanticGenerationCategory::Audio => SemanticNodeRole::GenerationAudio,
+                };
+            }
+            if let Some(kind) = card.entity_kind() {
+                return match kind {
+                    EntityKind::Character => SemanticNodeRole::Character,
+                    EntityKind::Location => SemanticNodeRole::Location,
+                    EntityKind::Prop => SemanticNodeRole::Prop,
+                    EntityKind::Style => SemanticNodeRole::Style,
+                    EntityKind::Voice => SemanticNodeRole::Voice,
+                    EntityKind::Other => SemanticNodeRole::EntityOther,
+                    _ => SemanticNodeRole::EntityOther,
+                };
+            }
+            match snapshot
+                .zip(card.address())
+                .and_then(|(snapshot, address)| snapshot.row(address))
+                .map(SymbolRow::category)
+            {
+                Some(SymbolCategory::Document)
+                | Some(SymbolCategory::Section)
+                | Some(SymbolCategory::TimeMarker) => SemanticNodeRole::Document,
+                _ => SemanticNodeRole::Other,
+            }
+        }
+    }
 }
 
 fn group_bounds(cards: &[(NodeId, Point)]) -> Option<(Point, app::Size)> {
@@ -1677,6 +1757,7 @@ actions!(
     openflow_semantic_canvas,
     [
         SemanticCanvasAddNode,
+        SemanticCanvasArrange,
         SemanticCanvasDelete,
         SemanticCanvasCopy,
         SemanticCanvasPaste
@@ -1930,6 +2011,7 @@ impl SemanticCanvasPanel {
     fn bind_keys(&mut self, cx: &mut Context<Self>) {
         cx.bind_keys([
             KeyBinding::new("tab", SemanticCanvasAddNode, Some("SemanticCanvas")),
+            KeyBinding::new("alt-shift-f", SemanticCanvasArrange, Some("SemanticCanvas")),
             KeyBinding::new("delete", SemanticCanvasDelete, Some("SemanticCanvas")),
             KeyBinding::new("backspace", SemanticCanvasDelete, Some("SemanticCanvas")),
             KeyBinding::new("cmd-c", SemanticCanvasCopy, Some("SemanticCanvas")),
@@ -2927,8 +3009,9 @@ impl SemanticCanvasPanel {
         self.pending_image = None;
         let position = self.screen_position(at);
         let panel = cx.weak_entity();
+        let has_nodes = !self.projection.cards().is_empty();
         let menu_entity = PopupMenu::build(window, cx, move |menu, window, cx| {
-            add_node_menu(panel.clone()).build_in(menu, window, cx)
+            add_node_menu(panel.clone(), has_nodes).build_in(menu, window, cx)
         });
         let subscription = cx.subscribe_in(
             &menu_entity,
@@ -3388,57 +3471,103 @@ impl SemanticCanvasPanel {
         self.move_nodes_patches(patches, cx);
     }
 
-    fn arrange_selection(&mut self, cx: &mut Context<Self>) {
-        let Some(document) = self.document.as_ref() else {
+    fn arrange_canvas(
+        &mut self,
+        scope: Option<ArrangeScope>,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document) = self.effective_document() else {
             return;
         };
-        let positions = world_positions(document);
-        let roots = selection_roots(document, &self.selection);
-        let mut cards = roots
-            .iter()
-            .filter_map(|id| self.projection.card(id).cloned())
-            .collect::<Vec<_>>();
-        if cards.len() < 2 {
-            return;
+        let scope = match scope {
+            Some(scope) => scope,
+            None => {
+                let roots = selection_roots(&document, &self.selection);
+                if roots.len() >= 2 {
+                    ArrangeScope::SmartSelection(roots)
+                } else {
+                    ArrangeScope::All
+                }
+            }
+        };
+        let node_padding = cx
+            .try_global::<AppTheme>()
+            .map_or(0.0, |theme| f32::from(theme.style.space.node_padding));
+        let mut measured = Vec::with_capacity(document.nodes().len());
+        for node in document.nodes() {
+            let graph_id = node_graph::NodeId::new(node.id().as_str().to_owned());
+            let signature = self.projection.card(node.id()).map(card_size_signature);
+            let stored = self.node_sizes.get(&graph_id);
+            let size = match stored {
+                Some((size, stored)) if signature.as_ref() == Some(stored) => {
+                    app::Size::new(f64::from(size.width), f64::from(size.height)).ok()
+                }
+                _ => None,
+            }
+            .or_else(|| node.size())
+            .or_else(|| app::Size::new(256.0 + f64::from(node_padding) * 2.0, 140.0).ok());
+            if let Some(size) = size {
+                measured.push((node.id().clone(), size));
+            }
         }
-        cards.sort_by(|left, right| {
-            left.position()
-                .y()
-                .partial_cmp(&right.position().y())
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| {
-                    left.position()
-                        .x()
-                        .partial_cmp(&right.position().x())
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .then_with(|| left.id().as_str().cmp(right.id().as_str()))
-        });
-        let origin = cards
+        let available = self
+            .surface_size
+            .get()
+            .and_then(|(width, height)| app::Size::new(f64::from(width), f64::from(height)).ok());
+        let lines = self
+            .projection
+            .lines()
             .iter()
-            .map(|card| (card.position().x(), card.position().y()))
-            .fold((f64::MAX, f64::MAX), |(x, y), (card_x, card_y)| {
-                (x.min(card_x), y.min(card_y))
-            });
-        let patches = cards
-            .iter()
-            .enumerate()
-            .filter_map(|(index, card)| {
-                let column = index % 4;
-                let row = index / 4;
-                let position = Point::new(
-                    origin.0 + column as f64 * 340.0,
-                    origin.1 + row as f64 * 220.0,
+            .map(|line| {
+                app::CanvasProjectionLine::new(
+                    line.source().clone(),
+                    line.target().clone(),
+                    match line.purpose() {
+                        ProjectionPurpose::Input => app::CanvasProjectionPurpose::StructuralInput,
+                        ProjectionPurpose::Prompt => app::CanvasProjectionPurpose::Prompt,
+                    },
                 )
-                .ok()?;
-                let position = local_position(document, &positions, card.id(), position)?;
-                Some(ViewPatch::MoveNode {
-                    node: card.id().clone(),
-                    position,
-                })
             })
             .collect::<Vec<_>>();
-        self.move_nodes_patches(patches, cx);
+        let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
+        let hints = self
+            .projection
+            .cards()
+            .iter()
+            .map(|card| {
+                (
+                    card.id().clone(),
+                    NodeLayoutHint::new(semantic_card_role(card, snapshot.as_deref()))
+                        .with_sort_key(card.title().to_string().to_lowercase()),
+                )
+            })
+            .collect::<Vec<_>>();
+        let arrangement = document
+            .arrangement_input(scope, &measured, available, &lines)
+            .map(|input| {
+                input
+                    .with_node_hints(&hints)
+                    .with_snap_grid(self.snap_to_grid.then_some(8.0))
+            })
+            .and_then(|input| input.compute())
+            .and_then(|arrangement| arrangement.into_patches(&document));
+        let patches = match arrangement {
+            Ok(patches) => patches,
+            Err(error) => {
+                logging::debug!(reason = ?error, "canvas.arrange_failed");
+                return;
+            }
+        };
+        if patches.is_empty() {
+            return;
+        }
+        let count = patches.len();
+        self.queue_canvas_edit(patches, cx);
+        logging::debug!(action = "canvas.arrange", count = count);
+        if let Some(window) = window {
+            self.controller.fit(None, 0.1, window);
+        }
     }
 
     fn raise_nodes(&mut self, nodes: Vec<node_graph::NodeId>, cx: &mut Context<Self>) {
@@ -4766,6 +4895,9 @@ impl SemanticCanvasPanel {
             .on_action(cx.listener(|this, _: &SemanticCanvasAddNode, window, cx| {
                 this.open_add_menu(None, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &SemanticCanvasArrange, window, cx| {
+                this.arrange_canvas(None, Some(window), cx);
+            }))
             .on_action(cx.listener(|this, _: &Undo, _, cx| {
                 this.undo(cx);
             }))
@@ -4825,6 +4957,18 @@ impl SemanticCanvasPanel {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_add_menu(None, window, cx);
                             })),
+                    ).child(
+                        action_button(
+                            "semantic-canvas-arrange",
+                            self.document.is_some() && !empty,
+                            cx,
+                        )
+                        .ghost()
+                        .label(t!("canvas.semantic.arrange"))
+                        .icon(Icon::new(concept(Concept::AutoArrange)).xsmall())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.arrange_canvas(None, Some(window), cx);
+                        })),
                     ),
                 ),
             )
@@ -5895,7 +6039,7 @@ fn image_drop_menu(panel: WeakEntity<SemanticCanvasPanel>) -> AppMenu {
         )
 }
 
-fn add_node_menu(panel: WeakEntity<SemanticCanvasPanel>) -> AppMenu {
+fn add_node_menu(panel: WeakEntity<SemanticCanvasPanel>, has_nodes: bool) -> AppMenu {
     let audio_menu = AppMenu::new()
         .item(generation_node_item(
             panel.clone(),
@@ -5922,7 +6066,7 @@ fn add_node_menu(panel: WeakEntity<SemanticCanvasPanel>) -> AppMenu {
         .item(category_item(panel.clone(), "style"))
         .item(category_item(panel.clone(), "voice"))
         .item(category_item(panel.clone(), "other"));
-    AppMenu::new()
+    let menu = AppMenu::new()
         .item(generation_node_item(
             panel.clone(),
             app::GenerationKind::Image,
@@ -5943,7 +6087,22 @@ fn add_node_menu(panel: WeakEntity<SemanticCanvasPanel>) -> AppMenu {
         ))
         .submenu(t!("canvas.semantic.generation.audio"), audio_menu)
         .separator()
-        .submenu(t!("canvas.semantic.new_entity"), entity_menu)
+        .submenu(t!("canvas.semantic.new_entity"), entity_menu);
+    if !has_nodes {
+        return menu;
+    }
+    let arrange_panel = panel;
+    menu.separator().item(
+        AppMenuItem::new(t!("canvas.semantic.arrange"))
+            .concept(Concept::AutoArrange)
+            .on_select(move |_, window, cx| {
+                if let Some(panel) = arrange_panel.upgrade() {
+                    panel.update(cx, |panel, cx| {
+                        panel.arrange_canvas(None, Some(window), cx);
+                    });
+                }
+            }),
+    )
 }
 
 fn generation_node_item(
@@ -5973,7 +6132,59 @@ fn node_menu(
     let mut leading = false;
     if multi {
         let group_panel = panel.clone();
-        let arrange_panel = panel.clone();
+        let smart_panel = panel.clone();
+        let horizontal_panel = panel.clone();
+        let vertical_panel = panel.clone();
+        let grid_panel = panel.clone();
+        let arrange_menu = AppMenu::new()
+            .item(
+                AppMenuItem::new(t!("canvas.semantic.node_menu.arrange_smart"))
+                    .concept(Concept::AutoArrange)
+                    .on_select(move |_, window, cx| {
+                        arrange_selection_with(
+                            &smart_panel,
+                            |roots| ArrangeScope::SmartSelection(roots),
+                            window,
+                            cx,
+                        );
+                    }),
+            )
+            .item(
+                AppMenuItem::new(t!("canvas.semantic.node_menu.arrange_horizontal")).on_select(
+                    move |_, window, cx| {
+                        arrange_selection_with(
+                            &horizontal_panel,
+                            |roots| ArrangeScope::Horizontal(roots),
+                            window,
+                            cx,
+                        );
+                    },
+                ),
+            )
+            .item(
+                AppMenuItem::new(t!("canvas.semantic.node_menu.arrange_vertical")).on_select(
+                    move |_, window, cx| {
+                        arrange_selection_with(
+                            &vertical_panel,
+                            |roots| ArrangeScope::Vertical(roots),
+                            window,
+                            cx,
+                        );
+                    },
+                ),
+            )
+            .item(
+                AppMenuItem::new(t!("canvas.semantic.node_menu.arrange_grid")).on_select(
+                    move |_, window, cx| {
+                        arrange_selection_with(
+                            &grid_panel,
+                            |roots| ArrangeScope::Grid(roots),
+                            window,
+                            cx,
+                        );
+                    },
+                ),
+            );
         menu = menu
             .item(
                 AppMenuItem::new(t!("canvas.semantic.node_menu.group"))
@@ -5984,15 +6195,7 @@ fn node_menu(
                         }
                     }),
             )
-            .item(
-                AppMenuItem::new(t!("canvas.semantic.node_menu.arrange"))
-                    .concept(Concept::AutoArrange)
-                    .on_select(move |_, _, cx| {
-                        if let Some(panel) = arrange_panel.upgrade() {
-                            panel.update(cx, |panel, cx| panel.arrange_selection(cx));
-                        }
-                    }),
-            );
+            .submenu(t!("canvas.semantic.node_menu.arrange"), arrange_menu);
         leading = true;
     }
     if let Some(address) = address {
@@ -6203,12 +6406,13 @@ fn role_menu(panel: WeakEntity<SemanticCanvasPanel>, options: &[RoleOption]) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        GROUP_PADDING, GenerationPreview, LoadSequence, Selection, SemanticCanvasEvent,
-        SemanticCanvasPanel, SemanticCard, SemanticCardStatus, SemanticCardType,
-        SemanticGenerationCategory, SemanticInspectorTarget, canvas_after_patches, card_category,
-        card_concept, card_metrics, card_size, card_size_signature, card_title_lines,
-        coalesce_move_patches, generation_preview, group_bounds, local_position,
-        media_preview_path, menu_anchor, selection_roots, stepped_zoom, world_positions,
+        GROUP_PADDING, GenerationPreview, LoadSequence, ProjectionLine, ProjectionPurpose,
+        Selection, SemanticCanvasEvent, SemanticCanvasPanel, SemanticCard, SemanticCardStatus,
+        SemanticCardType, SemanticGenerationCategory, SemanticInspectorTarget, SemanticProjection,
+        canvas_after_patches, card_category, card_concept, card_metrics, card_size,
+        card_size_signature, card_title_lines, coalesce_move_patches, generation_preview,
+        group_bounds, local_position, media_preview_path, menu_anchor, selection_roots,
+        stepped_zoom, world_positions,
     };
     use crate::design::icons::Concept;
     use crate::state::AppState;
@@ -6221,7 +6425,9 @@ mod tests {
     use gpui_kit::{AppContext as _, Entity, TestAppContext};
     use project_model::EntityKind;
     use std::cell::RefCell;
+    use std::collections::HashMap;
     use std::rc::Rc;
+    use std::sync::Arc;
     use theme::Category;
 
     fn reference_card(
@@ -6242,6 +6448,42 @@ mod tests {
             position: Point::new(0.0, 0.0).expect("point"),
             size: None,
         }
+    }
+
+    fn projection_card(
+        id: &NodeId,
+        title: &str,
+        card_type: SemanticCardType,
+        generation: Option<SemanticGenerationCategory>,
+    ) -> SemanticCard {
+        SemanticCard {
+            id: id.clone(),
+            card_type,
+            title: title.into(),
+            address: None,
+            variant: None,
+            status: SemanticCardStatus::Neutral,
+            locked: false,
+            generation,
+            entity_kind: None,
+            output: None,
+            position: Point::new(0.0, 0.0).expect("point"),
+            size: None,
+        }
+    }
+
+    fn canvas_projection(
+        cards: Vec<SemanticCard>,
+        lines: Vec<ProjectionLine>,
+    ) -> SemanticProjection {
+        let mut projection = SemanticProjection::default();
+        for card in cards {
+            let index = projection.cards.len();
+            projection.index.insert(card.id().clone(), index);
+            projection.cards.push(card);
+        }
+        projection.lines = lines;
+        projection
     }
 
     #[test]
@@ -6465,6 +6707,160 @@ mod tests {
         );
         let roots = selection_roots(&document, &selection);
         assert_eq!(roots, vec![group_id]);
+    }
+
+    #[gpui_kit::test]
+    fn arrange_canvas_queues_flow_and_cluster_layout(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Canvas")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let empty =
+            CanvasDocumentV2::new("main".to_owned(), "Main".to_owned()).expect("empty canvas");
+        let panel = cx.update(|cx| {
+            cx.new(|cx| {
+                SemanticCanvasPanel::build(
+                    state,
+                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    empty,
+                    None,
+                    cx,
+                )
+            })
+        });
+        let flow_a = NodeId::parse("flow-a").expect("node id");
+        let flow_b = NodeId::parse("flow-b").expect("node id");
+        let hero = NodeId::parse("hero").expect("node id");
+        let hero_two = NodeId::parse("hero-2").expect("node id");
+        let plate = NodeId::parse("plate").expect("node id");
+        let note = |id: &NodeId, text: &str, x: f64, y: f64| {
+            CanvasNode::new(
+                id.clone(),
+                CanvasNodeData::Note(NoteContent::new(text.to_owned())),
+                Point::new(x, y).expect("point"),
+            )
+        };
+        let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+            .expect("canvas")
+            .with_nodes(vec![
+                note(&flow_a, "flow a", 500.0, 200.0),
+                note(&flow_b, "flow b", 700.0, 300.0),
+                note(&hero, "hero", 0.0, 900.0),
+                note(&hero_two, "hero two", 100.0, 900.0),
+                note(&plate, "plate", 200.0, 900.0),
+            ])
+            .expect("nodes");
+        let cards = vec![
+            projection_card(
+                &flow_a,
+                "A",
+                SemanticCardType::Reference,
+                Some(SemanticGenerationCategory::Image),
+            ),
+            projection_card(
+                &flow_b,
+                "B",
+                SemanticCardType::Reference,
+                Some(SemanticGenerationCategory::Image),
+            ),
+            projection_card(
+                &hero,
+                "Hero",
+                SemanticCardType::Media,
+                None,
+            ),
+            projection_card(
+                &hero_two,
+                "Hero two",
+                SemanticCardType::Media,
+                None,
+            ),
+            projection_card(&plate, "Plate", SemanticCardType::Note, None),
+        ];
+        let lines = vec![ProjectionLine::new(
+            flow_a.clone(),
+            flow_b.clone(),
+            ProjectionPurpose::Input,
+            String::new(),
+            Vec::new(),
+            1,
+        )];
+        let measured_sizes = cards
+            .iter()
+            .map(|card| {
+                (
+                    node_graph::NodeId::new(card.id().as_str().to_owned()),
+                    (
+                        node_graph::Size::new(200.0, 120.0),
+                        card_size_signature(card),
+                    ),
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        panel.update(cx, |panel, cx| {
+            panel.document = Some(Arc::new(document));
+            panel.node_sizes = measured_sizes;
+            panel.projection = canvas_projection(cards, lines);
+            panel.canvas_edit_in_flight = true;
+            panel.arrange_canvas(None, None, cx);
+        });
+        let patches = cx.update(|cx| panel.read(cx).queued_canvas_edits.clone());
+        let mut moved = HashMap::new();
+        for patch in &patches {
+            if let ViewPatch::MoveNode { node, position } = patch {
+                moved.insert(node.clone(), position.clone());
+            }
+        }
+        let width = 200.0;
+        let height = 120.0;
+        let rectangle = |id: &NodeId| {
+            let position = moved.get(id).expect("moved node");
+            (position.x(), position.y(), width, height)
+        };
+        let (flow_a_x, flow_a_y, _, _) = rectangle(&flow_a);
+        let (flow_b_x, _, _, _) = rectangle(&flow_b);
+        let (hero_x, hero_y, _, _) = rectangle(&hero);
+        let (hero_two_x, hero_two_y, _, _) = rectangle(&hero_two);
+        let (plate_x, _, _, _) = rectangle(&plate);
+        assert!(flow_a_x < flow_b_x);
+        assert!(hero_y > flow_a_y + height);
+        assert_eq!(hero_y, hero_two_y);
+        assert!(hero_x < hero_two_x);
+        assert!(plate_x > hero_two_x);
+        let boxes = [
+            rectangle(&flow_a),
+            rectangle(&flow_b),
+            rectangle(&hero),
+            rectangle(&hero_two),
+            rectangle(&plate),
+        ];
+        for (index, first) in boxes.iter().enumerate() {
+            for second in &boxes[index + 1..] {
+                let overlaps = first.0 < second.0 + second.2
+                    && second.0 < first.0 + first.2
+                    && first.1 < second.1 + second.3
+                    && second.1 < first.1 + first.3;
+                assert!(!overlaps);
+            }
+        }
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
     #[gpui_kit::test]

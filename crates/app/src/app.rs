@@ -216,6 +216,7 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "app.project_export_finished",
     "app.project_export_started",
     "app.project_forgotten",
+    "app.project_open_failed",
     "app.project_opened",
     "app.project_registered",
     "app.project_registration_name_refresh_failed",

@@ -514,7 +514,7 @@ impl ProjectsView {
                     view.initial_registry = match result {
                         Ok(projects) => InitialRegistry::Loaded(projects),
                         Err(error) => {
-                            logging::warn!(code = %error.code(), "project list read failed");
+                            logging::warn!(error.code = %error.code(), "project list read failed");
                             InitialRegistry::Failed
                         }
                     };

@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use futures::stream::StreamExt;
+use logging::Instrument as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{Notify, broadcast, watch};
@@ -891,7 +892,6 @@ impl AgentRuntime {
         logging::info!(
             session_id = %session.session_id(),
             source_session_id = %source.session_id(),
-            point = ?point,
             "agent session forked"
         );
         Ok(ForkedSession { session, draft })
@@ -1717,17 +1717,12 @@ impl RuntimeInner {
                     let confirmed = SessionDocument::parse_confirmed_prefix(&stored.bytes);
                     if confirmed.is_foreign() {
                         logging::warn!(
-                            file = %file,
                             error.code = AgentError::SessionInvalid.code(),
                             "agent.foreign_agent_session_refused"
                         );
                         return Err(AgentError::SessionInvalid);
                     }
-                    logging::warn!(
-                        file = %file,
-                        error.code = error.code(),
-                        "agent.session_opened_read_only"
-                    );
+                    logging::warn!(error.code = error.code(), "agent.session_opened_read_only");
                     confirmed.document()
                 }
             };
@@ -1772,7 +1767,6 @@ impl RuntimeInner {
         }
         logging::info!(
             session_id = %handle.session_id(),
-            file = %handle.file(),
             elapsed_ms = started.elapsed().as_millis() as u64,
             "agent.session_opened"
         );
@@ -2108,36 +2102,57 @@ pub(crate) struct UserMetadata {
 
 impl RuntimeInner {
     async fn execute_run(self: Arc<Self>, prepared: PreparedRun) -> RunOutcome {
+        let started = Instant::now();
         let run_id = prepared.internal.run_id.clone();
         let session_id = prepared.state.handle.session_id().clone();
         logging::info!(agent_run_id = %run_id, session_id = %session_id, "agent.run_started");
-        let result = self.clone().execute_run_inner(prepared).await;
+        let span = logging::info_span!("run", agent_run_id = %run_id, session_id = %session_id);
+        let result = self.clone().execute_run_inner(prepared).instrument(span).await;
+        let duration_ms = started.elapsed().as_millis() as u64;
         match &result {
             RunOutcome::Completed => {
-                logging::info!(agent_run_id = %run_id, session_id = %session_id, "agent.run_completed")
+                logging::info!(
+                    agent_run_id = %run_id,
+                    session_id = %session_id,
+                    duration_ms,
+                    "agent.run_completed"
+                )
             }
             RunOutcome::Cancelled => {
-                logging::info!(agent_run_id = %run_id, session_id = %session_id, "agent.run_cancelled")
+                logging::info!(
+                    agent_run_id = %run_id,
+                    session_id = %session_id,
+                    duration_ms,
+                    "agent.run_cancelled"
+                )
             }
             RunOutcome::Failed(error) => logging::error!(
                 agent_run_id = %run_id,
                 session_id = %session_id,
                 error.code = error.code(),
+                duration_ms,
                 "agent.run_failed"
             ),
             RunOutcome::Limited(error) => logging::warn!(
                 agent_run_id = %run_id,
                 session_id = %session_id,
                 error.code = error.code(),
+                duration_ms,
                 "agent.run_limited"
             ),
             RunOutcome::Interrupted => {
-                logging::warn!(agent_run_id = %run_id, session_id = %session_id, "agent.run_interrupted")
+                logging::warn!(
+                    agent_run_id = %run_id,
+                    session_id = %session_id,
+                    duration_ms,
+                    "agent.run_interrupted"
+                )
             }
             RunOutcome::ResultUnknown(error) => logging::error!(
                 agent_run_id = %run_id,
                 session_id = %session_id,
                 error.code = error.code(),
+                duration_ms,
                 "agent.run_result_unknown"
             ),
         }

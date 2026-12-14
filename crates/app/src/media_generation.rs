@@ -304,7 +304,7 @@ pub(crate) async fn install_semantic_media_ports(
         match media::playback::native_facts_backend() {
             Ok(backend) => ports = ports.with_semantic_media_facts(backend),
             Err(error) => logging::warn!(
-                error = ?error,
+                error.code = error.code(),
                 "app.semantic_media_facts_backend_unavailable"
             ),
         }
@@ -3110,7 +3110,7 @@ pub(crate) async fn active_semantic_media_inputs(
             Err(error) => {
                 logging::warn!(
                     error.code = %error.code(),
-                    task = task_id.as_str(),
+                    task_id = task_id.as_str(),
                     "app.semantic_task_record_skipped"
                 );
                 continue;
