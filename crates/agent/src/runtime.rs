@@ -2168,6 +2168,7 @@ impl RuntimeInner {
             options,
             kind,
             frozen,
+            admission: _,
         } = prepared;
         let run_id = internal.run_id.clone();
         let Some(selection) = options.selection.clone() else {
