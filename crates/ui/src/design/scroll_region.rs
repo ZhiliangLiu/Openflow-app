@@ -247,9 +247,9 @@ impl Element for ScrollEdge {
 mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        App, AppContext as _, Context, InteractiveElement as _, IntoElement, Modifiers,
-        ParentElement as _, Pixels, Render, ScrollDelta, ScrollEvent, SharedString, Styled as _,
-        TestAppContext, VisualTestContext, Window, div, point, px,
+        App, Context, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _, Pixels,
+        Render, ScrollDelta, ScrollEvent, SharedString, Styled as _, TestAppContext,
+        VisualTestContext, Window, div, point, px,
     };
     use theme::{ThemePreference, ThemeRegistry};
 

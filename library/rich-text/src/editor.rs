@@ -4681,10 +4681,7 @@ mod tests {
     }
 
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{
-        InteractiveElement as _, Modifiers, ParentElement as _, ScrollDelta, ScrollEvent,
-        Styled as _, TestAppContext, TestSupportExt as _, VisualTestContext,
-    };
+    use gpui_kit::{Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext};
 
     struct NestedEditorHost {
         editor: Entity<RichTextEditor>,
