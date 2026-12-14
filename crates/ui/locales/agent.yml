@@ -404,9 +404,15 @@ agent.command.more:
 agent.model.default:
   en: 'Default model'
   zh-CN: '默认模型'
+agent.reasoning.default:
+  en: 'Model default'
+  zh-CN: '模型默认'
 agent.reasoning.off:
-  en: 'Reasoning off'
-  zh-CN: '关闭推理'
+  en: 'Off'
+  zh-CN: '关闭思考'
+agent.reasoning.off_unsupported:
+  en: 'Off (not supported by this model)'
+  zh-CN: '关闭思考（该模型不支持）'
 agent.reasoning.minimal:
   en: 'Minimal reasoning'
   zh-CN: '最小推理'

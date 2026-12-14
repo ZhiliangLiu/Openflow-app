@@ -41,6 +41,7 @@ use crate::i18n::localize_error;
 use crate::perf::WorkloadCounters;
 use crate::shell::root::control_size;
 use crate::state::errors::ErrorClass;
+use crate::state::preferences::{AGENT_DEFAULT_MODEL_KEY, agent_model_key};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
 actions!(openflow_agent, [NewChat]);
@@ -290,10 +291,13 @@ pub struct AgentPanel {
     viewport: Entity<TranscriptViewportView>,
     composer: Entity<Composer>,
     reference_details: Entity<ReferenceDetails>,
+    prefs: Entity<UiPreferences>,
     approvals: Vec<app::PendingApproval>,
     approval_answers: ApprovalAnswers,
     sandboxed_auto_approve: bool,
     default_selection: Option<app::ModelSelection>,
+    session_model: Option<(String, String)>,
+    session_thinking: Option<Option<app::ThinkingLevel>>,
     history: Entity<HistoryView>,
     history_open: bool,
     session_name_override: Option<(app::SessionFile, SharedString)>,
@@ -327,7 +331,7 @@ pub struct AgentPanel {
 impl AgentPanel {
     pub fn new(
         app_state: Entity<AppState>,
-        _prefs: Entity<UiPreferences>,
+        prefs: Entity<UiPreferences>,
         counters: std::sync::Arc<WorkloadCounters>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -372,10 +376,13 @@ impl AgentPanel {
             viewport,
             composer: composer.clone(),
             reference_details,
+            prefs,
             approvals,
             approval_answers: ApprovalAnswers::default(),
             sandboxed_auto_approve: false,
             default_selection: None,
+            session_model: None,
+            session_thinking: None,
             history,
             history_open: false,
             session_name_override: None,
@@ -491,8 +498,36 @@ impl AgentPanel {
                     text,
                     mentions,
                     selection,
+                    default_thinking_level,
                 } => {
-                    this.send(text.to_string(), mentions.clone(), selection.clone(), cx);
+                    let selection = selection.clone().or_else(|| {
+                        this.default_selection.clone().map(|mut selection| {
+                            selection.thinking_level = *default_thinking_level;
+                            selection
+                        })
+                    });
+                    this.send(text.to_string(), mentions.clone(), selection, cx);
+                }
+                ComposerEvent::ModelChanged { selection } => {
+                    this.session_model = None;
+                    this.session_thinking = None;
+                    let selection = selection.clone();
+                    this.prefs.update(cx, |prefs, cx| {
+                        prefs.set_agent_model(selection, cx);
+                    });
+                }
+                ComposerEvent::ThinkingLevelChanged { model_key, level } => {
+                    this.session_thinking = None;
+                    if model_key == AGENT_DEFAULT_MODEL_KEY
+                        && let Some(selection) = this.default_selection.as_mut()
+                    {
+                        selection.thinking_level = *level;
+                    }
+                    let model_key = model_key.clone();
+                    let level = *level;
+                    this.prefs.update(cx, |prefs, cx| {
+                        prefs.set_agent_thinking_level(model_key, level, cx);
+                    });
                 }
                 ComposerEvent::Stop => this.stop(cx),
                 ComposerEvent::PreviewTemplate { id } => {
@@ -608,9 +643,42 @@ impl AgentPanel {
                             )
                         })
                         .collect::<Vec<_>>();
-                    panel
-                        .composer
-                        .update(cx, |composer, cx| composer.set_models(models, cx));
+                    let preferred = panel.session_model.clone().or_else(|| {
+                        panel
+                            .prefs
+                            .read(cx)
+                            .agent_model()
+                            .map(|(provider_id, model_id)| {
+                                (provider_id.to_owned(), model_id.to_owned())
+                            })
+                    });
+                    let efforts = panel.prefs.read(cx).agent_thinking_levels().clone();
+                    let session_model = panel.session_model.clone();
+                    let session_thinking = panel.session_thinking;
+                    panel.composer.update(cx, |composer, cx| {
+                        composer.set_models(
+                            models,
+                            preferred
+                                .as_ref()
+                                .map(|(provider_id, model_id)| {
+                                    (provider_id.as_str(), model_id.as_str())
+                                }),
+                            &efforts,
+                            cx,
+                        );
+                        if session_model.is_some() || session_thinking.is_some() {
+                            composer.apply_session_selection(
+                                session_model
+                                    .as_ref()
+                                    .map(|(provider_id, _)| provider_id.as_str()),
+                                session_model
+                                    .as_ref()
+                                    .map(|(_, model_id)| model_id.as_str()),
+                                session_thinking,
+                                cx,
+                            );
+                        }
+                    });
                 }
                 Err(error) => ErrorCenter::report("agent.models", error, cx),
             }) {
@@ -618,6 +686,55 @@ impl AgentPanel {
             }
         })
         .detach();
+    }
+
+    fn restore_composer_selection(&mut self, cx: &mut Context<Self>) {
+        if self.session_model.is_none() && self.session_thinking.is_none() {
+            let preferred = self
+                .prefs
+                .read(cx)
+                .agent_model()
+                .map(|(provider_id, model_id)| (provider_id.to_owned(), model_id.to_owned()));
+            let efforts = self.prefs.read(cx).agent_thinking_levels().clone();
+            self.composer.update(cx, |composer, cx| {
+                composer.apply_preferred_selection(
+                    preferred
+                        .as_ref()
+                        .map(|(provider_id, model_id)| {
+                            (provider_id.as_str(), model_id.as_str())
+                        }),
+                    &efforts,
+                    cx,
+                );
+            });
+            return;
+        }
+        let preferred = self.session_model.clone().or_else(|| {
+            self.prefs
+                .read(cx)
+                .agent_model()
+                .map(|(provider_id, model_id)| (provider_id.to_owned(), model_id.to_owned()))
+        });
+        let thinking = self.session_thinking.unwrap_or_else(|| {
+            preferred
+                .as_ref()
+                .and_then(|(provider_id, model_id)| {
+                    self.prefs
+                        .read(cx)
+                        .agent_thinking_level(&agent_model_key(provider_id, model_id))
+                })
+                .unwrap_or(None)
+        });
+        self.composer.update(cx, |composer, cx| {
+            composer.apply_session_selection(
+                preferred
+                    .as_ref()
+                    .map(|(provider_id, _)| provider_id.as_str()),
+                preferred.as_ref().map(|(_, model_id)| model_id.as_str()),
+                Some(thinking),
+                cx,
+            );
+        });
     }
 
     fn open_session(&mut self, cx: &mut Context<Self>) {
@@ -856,6 +973,8 @@ impl AgentPanel {
             .then(|| (self.window_handle, self.composer.clone()));
         self.generation = self.generation.wrapping_add(1);
         self.session = None;
+        self.session_model = None;
+        self.session_thinking = None;
         self.run = None;
         self.run_id = None;
         self.queue = app::AgentQueue::default();
@@ -967,6 +1086,12 @@ impl AgentPanel {
                 panel.queue_busy = false;
                 panel.session_readonly = snapshot.readonly;
                 let context_usage = snapshot.context_usage.clone();
+                panel.session_model = match (snapshot.provider_id.clone(), snapshot.model_id.clone())
+                {
+                    (Some(provider_id), Some(model_id)) => Some((provider_id, model_id)),
+                    _ => None,
+                };
+                panel.session_thinking = snapshot.thinking_level;
                 let semantic = panel.app_state.read(cx).semantic_snapshot().cloned();
                 panel.composer.update(cx, |composer, cx| {
                     composer.set_running(running, cx);
@@ -974,6 +1099,7 @@ impl AgentPanel {
                     composer.set_context_usage(context_usage, cx);
                     composer.set_semantic_snapshot(semantic.clone(), cx);
                 });
+                panel.restore_composer_selection(cx);
                 let load = transcript.update(cx, |model, cx| {
                     model.set_semantic_snapshot(semantic, cx);
                     model.load_snapshot(snapshot, cx)

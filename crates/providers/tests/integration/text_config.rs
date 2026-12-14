@@ -42,12 +42,13 @@ fn model_limits_match_dates_aliases_and_reject_distilled_names() {
 }
 
 #[test]
-fn unknown_reasoning_defaults_to_low_medium_high() {
+fn unknown_reasoning_defaults_to_off_low_medium_high() {
     let model = ModelConfig::new("unknown-model", "Unknown");
     let reasoning = model_reasoning("local", &model, Protocol::OpenAiCompletions);
     assert_eq!(
         reasoning.levels,
         vec![
+            ThinkingLevel::Off,
             ThinkingLevel::Low,
             ThinkingLevel::Medium,
             ThinkingLevel::High
@@ -59,6 +60,11 @@ fn unknown_reasoning_defaults_to_low_medium_high() {
             .get(&ThinkingLevel::Low)
             .map(String::as_str),
         Some("low")
+    );
+    assert!(
+        !reasoning
+            .wire_values
+            .contains_key(&ThinkingLevel::Off)
     );
     assert!(!reasoning.force_adaptive_thinking);
 }

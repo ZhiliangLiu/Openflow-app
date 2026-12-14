@@ -1007,7 +1007,7 @@ async fn naming_follows_triggers_and_truncates() {
 }
 
 #[tokio::test]
-async fn thinking_effort_off_writes_null_reasoning() {
+async fn thinking_effort_records_model_default_and_explicit_off() {
     let workspace = workspace();
     let store = Arc::new(MemorySessions::new());
     let model = Arc::new(RecordingModel::new(Vec::new()));
@@ -1022,13 +1022,11 @@ async fn thinking_effort_off_writes_null_reasoning() {
     ))
     .unwrap();
     let session = runtime.open_session(workspace.clone(), None).await.unwrap();
-    let mut off_selection = selection();
-    off_selection.thinking_level = providers::ThinkingLevel::Off;
     let handle = match runtime
         .send(
             &session,
-            UserMessage::new("off"),
-            RunOptions::new(off_selection),
+            UserMessage::new("default"),
+            RunOptions::new(selection()),
         )
         .await
         .unwrap()
@@ -1044,12 +1042,40 @@ async fn thinking_effort_off_writes_null_reasoning() {
     assert_eq!(reasoning.len(), 1);
     assert!(reasoning[0]["data"]["thinkingLevel"].is_null());
     let changes = custom_entries(&lines, "thinking_level_change");
+    assert_eq!(changes[0]["data"]["thinkingLevel"], json!("default"));
+    assert_eq!(model.last_request().thinking, None);
+
+    let off = runtime.open_session(workspace.clone(), None).await.unwrap();
+    let mut off_selection = selection();
+    off_selection.thinking_level = Some(providers::ThinkingLevel::Off);
+    let handle = match runtime
+        .send(
+            &off,
+            UserMessage::new("off"),
+            RunOptions::new(off_selection),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        SendOutcome::Queued { .. } => panic!("unexpected queue"),
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let lines = session_lines(&store, &workspace, off.file());
+    let reasoning = custom_entries(&lines, "openflowReasoning");
+    assert_eq!(reasoning[0]["data"]["thinkingLevel"], json!("off"));
+    let changes = custom_entries(&lines, "thinking_level_change");
     assert_eq!(changes[0]["data"]["thinkingLevel"], json!("off"));
-    assert_eq!(model.last_request().thinking, providers::ThinkingLevel::Off);
+    assert_eq!(
+        model.last_request().thinking,
+        Some(providers::ThinkingLevel::Off)
+    );
 
     let low = runtime.open_session(workspace.clone(), None).await.unwrap();
     let mut low_selection = selection();
-    low_selection.thinking_level = providers::ThinkingLevel::Low;
+    low_selection.thinking_level = Some(providers::ThinkingLevel::Low);
     let handle = match runtime
         .send(
             &low,

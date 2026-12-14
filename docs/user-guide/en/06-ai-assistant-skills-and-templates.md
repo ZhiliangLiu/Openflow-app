@@ -12,13 +12,14 @@ Automatic context appears in the tray above the input. On its own it leaves the 
 
 ### Model and Reasoning Level Selector
 
-In the Assistant composer footer, choose `Default model` (configured in `Settings`) or override it with any connected text provider/model for the current conversation.
+In the Assistant composer footer, choose `Default model` (configured in `Settings`) or override it with any connected text provider/model for the current conversation. The app remembers the selected model and each model's own reasoning level: starting a new chat, reopening the project or restarting Openflow restores your last selection, and reopening an existing conversation shows the model and level recorded in that conversation.
 
-For models that support extended reasoning (`Long thinking`), choose a reasoning level:
+For models that support extended reasoning (`Long thinking`), choose a reasoning level. The first entry, `Model default`, sends no thinking parameter at all, so the provider uses the model's native behavior; the second entry, `Off`, explicitly disables thinking. When the model's API cannot disable thinking, `Off` appears as `Off (not supported by this model)` and cannot be selected, while `Model default` stays available.
 
 | Level | UI Label |
 | :--- | :--- |
-| Off | `Reasoning off` |
+| Model default | `Model default` |
+| Off | `Off` |
 | Minimal | `Minimal reasoning` |
 | Low | `Low reasoning` |
 | Medium | `Medium reasoning` |

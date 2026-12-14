@@ -635,7 +635,7 @@ async fn member_selection(
         (None, None) => {
             let mut selection = parent.clone();
             if let Some(level) = member.thinking_level {
-                selection.thinking_level = level;
+                selection.thinking_level = Some(level);
             }
             Ok(selection)
         }
@@ -775,7 +775,7 @@ async fn run_child(
         result: None,
         provider_id: Some(selection.provider_id.clone()),
         model_id: Some(selection.model_id.clone()),
-        thinking_level: Some(thinking_level_name(selection.thinking_level)),
+        thinking_level: selection.thinking_level.map(thinking_level_name),
     };
     let mut child_document = new_session_document(
         uuid::Uuid::new_v4().to_string(),

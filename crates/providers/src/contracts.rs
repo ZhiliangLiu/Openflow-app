@@ -59,7 +59,12 @@ impl ThinkingLevel {
         Self::Max,
     ];
 
-    pub const DEFAULT_INHERITED: [Self; 3] = [Self::Low, Self::Medium, Self::High];
+    pub const DEFAULT_INHERITED: [Self; 4] = [
+        Self::Off,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -491,7 +496,7 @@ pub struct TextRequest {
     pub system: Option<String>,
     pub messages: Vec<Message>,
     pub tools: Vec<ToolDefinition>,
-    pub thinking: ThinkingLevel,
+    pub thinking: Option<ThinkingLevel>,
     pub max_output_tokens: Option<u64>,
     pub session_id: Option<String>,
 }
@@ -503,7 +508,7 @@ impl TextRequest {
             system: None,
             messages,
             tools: Vec::new(),
-            thinking: ThinkingLevel::Off,
+            thinking: None,
             max_output_tokens: None,
             session_id: None,
         }
@@ -520,6 +525,11 @@ impl TextRequest {
     }
 
     pub fn with_thinking(mut self, thinking: ThinkingLevel) -> Self {
+        self.thinking = Some(thinking);
+        self
+    }
+
+    pub fn with_thinking_level(mut self, thinking: Option<ThinkingLevel>) -> Self {
         self.thinking = thinking;
         self
     }
@@ -4657,5 +4667,18 @@ mod tests {
         assert!(app.external_message().is_none());
         let app: AppError = ProviderError::Server { status: 503 }.into();
         assert!(app.external_message().is_none());
+    }
+
+    #[test]
+    fn default_inherited_reasoning_includes_off() {
+        assert_eq!(
+            ThinkingLevel::DEFAULT_INHERITED,
+            [
+                ThinkingLevel::Off,
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High
+            ]
+        );
     }
 }

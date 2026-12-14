@@ -511,13 +511,17 @@ impl SessionDocument {
 
     pub(crate) fn append_thinking_level_change(
         &mut self,
-        level: providers::ThinkingLevel,
+        level: Option<providers::ThinkingLevel>,
         timestamp: &str,
     ) -> Result<String, AgentError> {
         let mut data = Map::new();
         data.insert(
             "thinkingLevel".to_owned(),
-            serde_json::to_value(level).map_err(|_| AgentError::SessionInvalid)?,
+            level
+                .map(serde_json::to_value)
+                .transpose()
+                .map_err(|_| AgentError::SessionInvalid)?
+                .unwrap_or_else(|| Value::String("default".to_owned())),
         );
         self.append_custom("thinking_level_change", Value::Object(data), timestamp)
     }
@@ -682,18 +686,24 @@ impl SessionDocument {
         None
     }
 
-    pub(crate) fn thinking_level(&self) -> Option<providers::ThinkingLevel> {
+    pub(crate) fn thinking_level(&self) -> Option<Option<providers::ThinkingLevel>> {
         for entry in self.branch().into_iter().rev() {
-            let value = match entry.custom_type() {
-                Some("openflowReasoning") | Some("thinking_level_change") => entry
-                    .data()
-                    .and_then(|data| data.get("thinkingLevel"))
-                    .and_then(Value::as_str),
-                _ => None,
-            };
-            if let Some(value) = value {
-                return providers::ThinkingLevel::parse(value);
+            if entry.custom_type() != Some("thinking_level_change") {
+                continue;
             }
+            let Some(value) = entry.data().and_then(|data| data.get("thinkingLevel")) else {
+                continue;
+            };
+            return Some(value.as_str().and_then(providers::ThinkingLevel::parse));
+        }
+        for entry in self.branch().into_iter().rev() {
+            if entry.custom_type() != Some("openflowReasoning") {
+                continue;
+            }
+            let Some(value) = entry.data().and_then(|data| data.get("thinkingLevel")) else {
+                continue;
+            };
+            return Some(value.as_str().and_then(providers::ThinkingLevel::parse));
         }
         None
     }
@@ -2068,6 +2078,26 @@ mod tests {
             Some(AgentError::SessionInvalid)
         );
         assert!(SessionDocument::parse_confirmed_prefix(pi).readonly());
+    }
+
+    #[test]
+    fn thinking_level_preserves_unset_default_and_explicit_off() {
+        let unset = document();
+        assert_eq!(unset.thinking_level(), None);
+
+        let mut default = document();
+        default.append_thinking_level_change(None, TS1).unwrap();
+        let parsed = SessionDocument::parse(&default.encode().unwrap()).unwrap();
+        assert_eq!(parsed.thinking_level(), Some(None));
+
+        let mut off = document();
+        off.append_thinking_level_change(Some(providers::ThinkingLevel::Off), TS1)
+            .unwrap();
+        let parsed = SessionDocument::parse(&off.encode().unwrap()).unwrap();
+        assert_eq!(
+            parsed.thinking_level(),
+            Some(Some(providers::ThinkingLevel::Off))
+        );
     }
 
     #[test]
