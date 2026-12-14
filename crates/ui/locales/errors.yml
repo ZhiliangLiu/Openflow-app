@@ -61,7 +61,7 @@ error.project_model.revision_conflict:
   zh-CN: '文件已在磁盘上更改，请重新载入或先创建检查点。'
 error.project_model.stale_plan:
   en: 'The history changed. Preview the restore again.'
-  zh-CN: '历史已更改，请重新预览恢复。'
+  zh-CN: '版本历史已变化，请重新预览恢复。'
 error.project_model.undo_stale:
   en: 'This edit is no longer the latest change, so it cannot be undone from this notification.'
   zh-CN: '该次编辑之后又有新的改动，无法再从这条通知撤销。'
