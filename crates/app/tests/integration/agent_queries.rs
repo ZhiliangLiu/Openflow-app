@@ -1,6 +1,5 @@
 use crate::common;
 
-use agent::ProjectAgentContext;
 use app::{
     AutomationCommand, AutomationInput, AutomationSchedule, CanvasNode, CanvasNodeData, GroupContent,
     MediaContent, MentionCandidateRef, MentionQuery, MentionScope, NewSemanticProject, NoteContent,
@@ -199,6 +198,7 @@ async fn every_canvas_node_kind_resolves_to_a_typed_mention() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;
     let directory = common::empty_project_directory(&temp, "canvas-node-mentions");
+    let project_directory = directory.clone();
     handle
         .create_semantic_project(NewSemanticProject::new(directory, "Node mentions"))
         .await
@@ -224,7 +224,7 @@ async fn every_canvas_node_kind_resolves_to_a_typed_mention() {
         note_node("empty-note", "", 400.0, 0.0),
         group_node("group", 500.0, 0.0),
         previz_node("previz", "scenes/intro/scene.json", 600.0, 0.0),
-        canvas_node("missing-ref", "missing", 700.0, 0.0),
+        canvas_node("stale-ref", "linxiao", 700.0, 0.0),
     ];
     let mut edit = SemanticCanvasEdit::new(canvas.clone()).expected_revision(view.revision().clone());
     for (index, node) in nodes.into_iter().enumerate() {
@@ -271,9 +271,14 @@ async fn every_canvas_node_kind_resolves_to_a_typed_mention() {
 
     let missing_ref = MentionCandidateRef::CanvasOutput {
         canvas: canvas.clone(),
-        node: app::NodeId::parse("missing-ref").expect("node id"),
+        node: app::NodeId::parse("stale-ref").expect("node id"),
         output_id: None,
     };
+    std::fs::remove_file(project_directory.join("entities/linxiao.xml")).expect("remove entity");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh after removal");
     let missing = handle
         .mention_candidates(MentionQuery::new(MentionScope::CanvasFile {
             path: canvas.clone(),
