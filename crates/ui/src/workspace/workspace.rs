@@ -328,6 +328,7 @@ pub struct WorkspaceShell {
     continuity_checks_in_flight: BTreeSet<String>,
     recipe_instantiate_in_flight: bool,
     recipe_instance_counter: u64,
+    document_reference_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -421,6 +422,7 @@ impl WorkspaceShell {
             continuity_checks_in_flight: BTreeSet::new(),
             recipe_instantiate_in_flight: false,
             recipe_instance_counter: 0,
+            document_reference_subscription: None,
             _subscriptions: Vec::new(),
         };
         let state_subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
@@ -679,6 +681,7 @@ impl WorkspaceShell {
             self.pending_canvas_focus = None;
             self.document = None;
             self.document_subscription = None;
+            self.document_reference_subscription = None;
             self.tabs = TabStripModel::new();
             self.mode = CenterMode::Canvas;
             self.library_overlay = false;
@@ -762,6 +765,7 @@ impl WorkspaceShell {
             self.pending_canvas_focus = None;
             self.document = None;
             self.document_subscription = None;
+            self.document_reference_subscription = None;
             self.tabs = TabStripModel::new();
             self.template_preview_open = false;
             self.template_preview
@@ -2385,6 +2389,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         {
             self.document = None;
             self.document_subscription = None;
+            self.document_reference_subscription = None;
         }
         self.sync_file_tree_tab(cx);
         self.show_active_target(window, cx);
@@ -2702,7 +2707,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 }
             },
         );
-        self._subscriptions.push(reference_subscription);
+        self.document_reference_subscription = Some(reference_subscription);
         self.document = Some(document);
         self.sync_creative_script_cursor(cx);
         cx.notify();

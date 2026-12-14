@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -44,15 +45,16 @@ pub(crate) struct SourceDocument {
     pub(crate) blocks: Vec<Block>,
     pub(crate) trailing: String,
     pub(crate) line_ending: LineEnding,
+    block_index: HashMap<BlockId, usize>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct Block {
     pub(crate) id: BlockId,
-    pub(crate) gap_before: String,
+    pub(crate) gap_before: Arc<str>,
     pub(crate) source: Option<std::ops::Range<usize>>,
     pub(crate) baseline: Option<Arc<BlockContent>>,
-    pub(crate) content: BlockContent,
+    pub(crate) content: Arc<BlockContent>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -394,6 +396,116 @@ impl BlockContent {
         leaves
     }
 
+    pub(crate) fn has_leaves(&self) -> bool {
+        self.any_leaf()
+    }
+
+    pub(crate) fn leaf_count(&self) -> usize {
+        let mut count = 0;
+        self.visit_leaves(&mut |_| count += 1);
+        count
+    }
+
+    pub(crate) fn leaf(&self, index: u32) -> Option<&Leaf> {
+        let mut remaining = index;
+        self.leaf_inner(&mut remaining)
+    }
+
+    pub(crate) fn visit_leaves(&self, visit: &mut impl FnMut(&Leaf)) {
+        match self {
+            BlockContent::Paragraph(leaf)
+            | BlockContent::Heading { text: leaf, .. }
+            | BlockContent::CodeBlock { text: leaf, .. } => visit(leaf),
+            BlockContent::Quote(children) => {
+                for child in children {
+                    child.visit_leaves(visit);
+                }
+            }
+            BlockContent::List(list) => {
+                for item in &list.items {
+                    for child in &item.children {
+                        child.visit_leaves(visit);
+                    }
+                }
+            }
+            BlockContent::Table(grid) => {
+                for row in &grid.rows {
+                    for cell in &row.cells {
+                        for paragraph in &cell.paragraphs {
+                            visit(paragraph);
+                        }
+                    }
+                }
+            }
+            BlockContent::ThematicBreak | BlockContent::Opaque(_) => {}
+        }
+    }
+
+    fn any_leaf(&self) -> bool {
+        match self {
+            BlockContent::Paragraph(_)
+            | BlockContent::Heading { .. }
+            | BlockContent::CodeBlock { .. } => true,
+            BlockContent::Quote(children) => children.iter().any(BlockContent::any_leaf),
+            BlockContent::List(list) => list
+                .items
+                .iter()
+                .any(|item| item.children.iter().any(BlockContent::any_leaf)),
+            BlockContent::Table(grid) => grid
+                .rows
+                .iter()
+                .any(|row| row.cells.iter().any(|cell| !cell.paragraphs.is_empty())),
+            BlockContent::ThematicBreak | BlockContent::Opaque(_) => false,
+        }
+    }
+
+    fn leaf_inner(&self, remaining: &mut u32) -> Option<&Leaf> {
+        match self {
+            BlockContent::Paragraph(leaf)
+            | BlockContent::Heading { text: leaf, .. }
+            | BlockContent::CodeBlock { text: leaf, .. } => {
+                if *remaining == 0 {
+                    Some(leaf)
+                } else {
+                    *remaining -= 1;
+                    None
+                }
+            }
+            BlockContent::Quote(children) => {
+                for child in children {
+                    if let Some(leaf) = child.leaf_inner(remaining) {
+                        return Some(leaf);
+                    }
+                }
+                None
+            }
+            BlockContent::List(list) => {
+                for item in &list.items {
+                    for child in &item.children {
+                        if let Some(leaf) = child.leaf_inner(remaining) {
+                            return Some(leaf);
+                        }
+                    }
+                }
+                None
+            }
+            BlockContent::Table(grid) => {
+                for row in &grid.rows {
+                    for cell in &row.cells {
+                        for paragraph in &cell.paragraphs {
+                            if *remaining == 0 {
+                                return Some(paragraph);
+                            }
+                            *remaining -= 1;
+                        }
+                    }
+                }
+                None
+            }
+            BlockContent::ThematicBreak | BlockContent::Opaque(_) => None,
+        }
+    }
+
     fn collect_leaves<'content>(&'content self, leaves: &mut Vec<&'content Leaf>) {
         match self {
             BlockContent::Paragraph(leaf)
@@ -481,10 +593,10 @@ impl Block {
     pub(crate) fn new(content: BlockContent, gap_before: String) -> Block {
         Block {
             id: BlockId::next(),
-            gap_before,
+            gap_before: Arc::from(gap_before),
             source: None,
             baseline: None,
-            content,
+            content: Arc::new(content),
         }
     }
 
@@ -494,16 +606,28 @@ impl Block {
             gap_before: self.gap_before.clone(),
             source: self.source.clone(),
             baseline: self.baseline.clone(),
-            content,
+            content: Arc::new(content),
         }
     }
 
+    pub(crate) fn content(&self) -> &BlockContent {
+        &self.content
+    }
+
+    pub(crate) fn content_mut(&mut self) -> &mut BlockContent {
+        Arc::make_mut(&mut self.content)
+    }
+
     pub(crate) fn is_pristine(&self) -> bool {
-        self.source.is_some() && self.baseline.as_deref() == Some(&self.content)
+        self.source.is_some()
+            && self
+                .baseline
+                .as_ref()
+                .is_some_and(|baseline| Arc::ptr_eq(baseline, &self.content))
     }
 
     pub(crate) fn is_empty_paragraph(&self) -> bool {
-        matches!(&self.content, BlockContent::Paragraph(leaf) if leaf.text.is_empty())
+        matches!(self.content.as_ref(), BlockContent::Paragraph(leaf) if leaf.text.is_empty())
     }
 }
 
@@ -1023,24 +1147,69 @@ impl LeafProjection {
 }
 
 impl SourceDocument {
+    pub(crate) fn new(
+        original: String,
+        blocks: Vec<Block>,
+        trailing: String,
+        line_ending: LineEnding,
+    ) -> SourceDocument {
+        let mut document = SourceDocument {
+            original,
+            blocks,
+            trailing,
+            line_ending,
+            block_index: HashMap::new(),
+        };
+        document.reindex();
+        document
+    }
+
     pub(crate) fn blocks(&self) -> &[Block] {
         &self.blocks
     }
 
     pub(crate) fn index_of(&self, id: BlockId) -> Option<usize> {
-        self.blocks.iter().position(|block| block.id == id)
+        self.block_index.get(&id).copied()
     }
 
     pub(crate) fn block(&self, id: BlockId) -> Option<&Block> {
-        self.blocks.iter().find(|block| block.id == id)
+        self.block_index
+            .get(&id)
+            .and_then(|index| self.blocks.get(*index))
     }
 
     pub(crate) fn leaf(&self, position: Position) -> Option<&Leaf> {
-        self.block(position.block)?
-            .content
-            .leaves()
-            .get(position.leaf as usize)
-            .copied()
+        self.block(position.block)?.content.leaf(position.leaf)
+    }
+
+    fn reindex(&mut self) {
+        self.block_index.clear();
+        self.block_index.reserve(self.blocks.len());
+        for (index, block) in self.blocks.iter().enumerate() {
+            self.block_index.insert(block.id, index);
+        }
+    }
+
+    pub(crate) fn splice_blocks(
+        &mut self,
+        at: usize,
+        remove: usize,
+        insert: Vec<Block>,
+    ) -> Result<Vec<Block>, EditError> {
+        if at > self.blocks.len() || at + remove > self.blocks.len() {
+            return Err(EditError::InvalidEdit);
+        }
+        let removed: Vec<Block> = self.blocks.drain(at..at + remove).collect();
+        let same_ids = remove == insert.len()
+            && removed
+                .iter()
+                .zip(&insert)
+                .all(|(removed, inserted)| removed.id == inserted.id);
+        self.blocks.splice(at..at, insert);
+        if !same_ids {
+            self.reindex();
+        }
+        Ok(removed)
     }
 
     pub(crate) fn compare(&self, left: Position, right: Position) -> Option<Ordering> {
@@ -1063,7 +1232,7 @@ impl SourceDocument {
 
     pub(crate) fn first_position(&self) -> Option<Position> {
         self.blocks.iter().find_map(|block| {
-            (!block.content.leaves().is_empty()).then_some(Position {
+            block.content.has_leaves().then_some(Position {
                 block: block.id,
                 leaf: 0,
                 offset: 0,
@@ -1073,12 +1242,12 @@ impl SourceDocument {
 
     pub(crate) fn last_position(&self) -> Option<Position> {
         self.blocks.iter().rev().find_map(|block| {
-            let leaves = block.content.leaves();
-            let leaf = leaves.len().checked_sub(1)?;
+            let leaf = block.content.leaf_count().checked_sub(1)?;
+            let offset = block.content.leaf(leaf as u32)?.len();
             Some(Position {
                 block: block.id,
                 leaf: leaf as u32,
-                offset: leaves[leaf].text.len(),
+                offset,
             })
         })
     }
@@ -1089,28 +1258,24 @@ impl SourceDocument {
         remove: usize,
         mut insert: Vec<Block>,
     ) -> Result<Vec<Block>, EditError> {
-        if at > self.blocks.len() || at + remove > self.blocks.len() {
-            return Err(EditError::InvalidEdit);
-        }
         let leading = if at == 0 {
             self.blocks.first().map(|block| block.gap_before.clone())
         } else {
             None
         };
-        let removed: Vec<Block> = self.blocks.drain(at..at + remove).collect();
         let inserted = insert.len();
         if let Some(leading) = leading
             && let Some(first) = insert.first_mut()
         {
             first.gap_before = leading;
         }
-        self.blocks.splice(at..at, insert);
+        let removed = self.splice_blocks(at, remove, insert)?;
         if at == 0
             && remove == 0
             && inserted > 0
             && let Some(kept) = self.blocks.get_mut(inserted)
         {
-            kept.gap_before = self.line_ending.double().to_string();
+            kept.gap_before = Arc::from(self.line_ending.double());
         }
         Ok(removed)
     }
@@ -1122,7 +1287,7 @@ impl SourceDocument {
         let leading = self
             .blocks
             .first()
-            .map(|block| block.gap_before.as_str())
+            .map(|block| block.gap_before.as_ref())
             .unwrap_or("");
         let mut output = String::new();
         let mut emitted = false;
@@ -1130,7 +1295,11 @@ impl SourceDocument {
             if block.is_empty_paragraph() {
                 continue;
             }
-            output.push_str(if emitted { &block.gap_before } else { leading });
+            output.push_str(if emitted {
+                block.gap_before.as_ref()
+            } else {
+                leading
+            });
             if block.is_pristine() {
                 let range = block.source.clone().ok_or(EditError::InvalidEdit)?;
                 output.push_str(self.original.get(range).ok_or(EditError::InvalidEdit)?);
@@ -1146,7 +1315,7 @@ impl SourceDocument {
     pub(crate) fn has_legacy_table(&self) -> bool {
         self.blocks.iter().any(|block| {
             matches!(
-                &block.content,
+                block.content(),
                 BlockContent::Opaque(Opaque {
                     reason: OpaqueReason::LegacyTable,
                     ..
@@ -1156,11 +1325,7 @@ impl SourceDocument {
     }
 
     pub(crate) fn ensure_editable_leaf(&mut self) -> Result<(), EditError> {
-        if self
-            .blocks
-            .iter()
-            .all(|block| block.content.leaves().is_empty())
-        {
+        if self.blocks.iter().all(|block| !block.content.has_leaves()) {
             self.replace_blocks(
                 self.blocks.len(),
                 0,
@@ -1292,15 +1457,15 @@ mod tests {
 
     #[test]
     fn replace_blocks_moves_leading_gap_to_new_first_block() {
-        let mut document = SourceDocument {
-            original: "lead\n\none\n\ntwo\n".to_string(),
-            blocks: vec![
+        let mut document = SourceDocument::new(
+            "lead\n\none\n\ntwo\n".to_string(),
+            vec![
                 Block::new(BlockContent::Paragraph(leaf("one")), "lead\n\n".to_string()),
                 Block::new(BlockContent::Paragraph(leaf("two")), "\n\n".to_string()),
             ],
-            trailing: "\n".to_string(),
-            line_ending: LineEnding::Lf,
-        };
+            "\n".to_string(),
+            LineEnding::Lf,
+        );
         let removed = document
             .replace_blocks(
                 0,
@@ -1312,8 +1477,54 @@ mod tests {
             )
             .expect("replace works");
         assert!(removed.is_empty());
-        assert_eq!(document.blocks[0].gap_before, "lead\n\n");
-        assert_eq!(document.blocks[1].gap_before, "\n\n");
-        assert_eq!(document.blocks[2].gap_before, "\n\n");
+        assert_eq!(document.blocks[0].gap_before.as_ref(), "lead\n\n");
+        assert_eq!(document.blocks[1].gap_before.as_ref(), "\n\n");
+        assert_eq!(document.blocks[2].gap_before.as_ref(), "\n\n");
+    }
+
+    #[test]
+    fn block_index_tracks_splices_and_lookups() {
+        let mut document = crate::parse::parse_document("a\n\nb\n\nc\n").expect("document parses");
+        let ids: Vec<BlockId> = document.blocks.iter().map(|block| block.id).collect();
+        for (index, id) in ids.iter().enumerate() {
+            assert_eq!(document.index_of(*id), Some(index));
+            assert_eq!(document.block(*id).map(|block| block.id), Some(*id));
+        }
+        let inserted = Block::new(BlockContent::Paragraph(leaf("x")), "\n\n".to_string());
+        let inserted_id = inserted.id;
+        document
+            .replace_blocks(1, 1, vec![inserted])
+            .expect("replace works");
+        assert_eq!(document.index_of(ids[0]), Some(0));
+        assert_eq!(document.index_of(ids[1]), None);
+        assert_eq!(document.index_of(inserted_id), Some(1));
+        assert_eq!(document.index_of(ids[2]), Some(2));
+        assert_eq!(document.blocks.len(), 3);
+        let removed = document
+            .splice_blocks(0, 1, Vec::new())
+            .expect("splice works");
+        assert_eq!(removed.len(), 1);
+        assert_eq!(document.index_of(ids[0]), None);
+        assert_eq!(document.index_of(inserted_id), Some(0));
+        assert_eq!(document.index_of(ids[2]), Some(1));
+    }
+
+    #[test]
+    fn direct_leaf_lookup_matches_allocated_leaves() {
+        let document = crate::parse::parse_document("a\n\n- b\n- c\n").expect("document parses");
+        for block in &document.blocks {
+            let leaves = block.content.leaves();
+            for (index, leaf) in leaves.iter().enumerate() {
+                assert_eq!(
+                    block
+                        .content
+                        .leaf(index as u32)
+                        .map(|found| found.text.as_str()),
+                    Some(leaf.text.as_str())
+                );
+            }
+            assert!(block.content.leaf(leaves.len() as u32).is_none());
+            assert_eq!(block.content.leaf_count(), leaves.len());
+        }
     }
 }

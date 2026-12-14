@@ -536,7 +536,7 @@ mod tests {
             let index = document
                 .blocks
                 .iter()
-                .position(|block| matches!(block.content, BlockContent::Paragraph(_)))
+                .position(|block| matches!(block.content(), BlockContent::Paragraph(_)))
                 .expect("fixture has a paragraph");
             document.blocks[index] =
                 document.blocks[index].with_content(BlockContent::Paragraph(paragraph("新的段落")));
@@ -698,12 +698,12 @@ mod tests {
         };
         let content = BlockContent::Table(grid);
         assert!(needs_html(&content));
-        let document = SourceDocument {
-            original: String::new(),
-            blocks: vec![Block::new(content, String::new())],
-            trailing: String::new(),
-            line_ending: LineEnding::Lf,
-        };
+        let document = SourceDocument::new(
+            String::new(),
+            vec![Block::new(content, String::new())],
+            String::new(),
+            LineEnding::Lf,
+        );
         let written = serialize(&document).expect("table serializes");
         assert!(written.contains("text-align: justify"), "{written}");
         assert!(!written.contains("---:"), "{written}");
@@ -774,7 +774,7 @@ mod tests {
         let index = document
             .blocks
             .iter()
-            .position(|block| matches!(block.content, BlockContent::Paragraph(_)))
+            .position(|block| matches!(block.content(), BlockContent::Paragraph(_)))
             .expect("fixture has a paragraph");
         document.blocks[index] = document.blocks[index]
             .with_content(BlockContent::Paragraph(paragraph("第一行\n第二行")));
@@ -877,14 +877,14 @@ mod tests {
         for fixture in [README, DOCS_README, TASK_LIST, COMPLEX] {
             let document = parse_document(fixture).expect("fixture parses");
             for block in &document.blocks {
-                if needs_html(&block.content) {
+                if needs_html(block.content()) {
                     continue;
                 }
-                let written = write_block(&block.content, LineEnding::Lf).expect("block writes");
+                let written = write_block(block.content(), LineEnding::Lf).expect("block writes");
                 let reparsed = parse_fragment(&written).expect("written block parses");
                 assert_eq!(
                     reparsed,
-                    vec![block.content.clone()],
+                    vec![block.content().clone()],
                     "block does not round trip: {written}"
                 );
             }

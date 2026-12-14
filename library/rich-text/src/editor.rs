@@ -1,5 +1,7 @@
 use std::cell::{Cell, RefCell};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -33,9 +35,9 @@ use crate::contracts::{
     TableCommand, TextAlignment,
 };
 use crate::document::{
-    Align, Atom, Block, BlockContent, BlockId, Leaf, LeafProjection, Mark, OBJECT_REPLACEMENT,
-    Position, ProjectedObject, ProjectedReference, Selection, TableCell, TableGrid, TableRow,
-    leaf_key,
+    Align, Atom, Block, BlockContent, BlockId, Leaf, LeafProjection, List, ListItem, Mark,
+    OBJECT_REPLACEMENT, Position, ProjectedObject, ProjectedReference, Selection, TableCell,
+    TableGrid, TableRow, leaf_key,
 };
 use crate::editing::{
     BlockType, Direction, EditOperation, Granularity, ListType, Transaction, move_position,
@@ -84,7 +86,7 @@ pub struct RichTextEditor {
     session: EditSession,
     focus_handle: FocusHandle,
     list_state: ListState,
-    rendered: Rc<Vec<RenderedBlock>>,
+    rendered: Rc<RenderedDocument>,
     content_sized: bool,
     caret_scroll: Option<ScrollHandle>,
     caret_scroll_pending: bool,
@@ -101,8 +103,24 @@ pub struct RichTextEditor {
     search: Option<(SearchQuery, Vec<SearchMatch>, usize)>,
     images: HashMap<String, Arc<Image>>,
     requested_images: HashSet<String>,
+    images_scanned_revision: Option<u64>,
+    extensions: Arc<MarkdownExtensions>,
+    caret_coordinate: RefCell<Option<CaretCoordinateCache>>,
     drop_position: Option<Point<Pixels>>,
     _subscriptions: Vec<Subscription>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CaretCoordinateKey {
+    revision: u64,
+    composition: u64,
+    source_mode: bool,
+    selection: Selection,
+}
+
+struct CaretCoordinateCache {
+    key: CaretCoordinateKey,
+    coordinate: Option<(u64, usize)>,
 }
 
 #[derive(Clone)]
@@ -206,21 +224,68 @@ impl PartialEq for ReferenceBounds {
 }
 
 #[derive(Clone)]
-pub(crate) enum RenderedBlock {
+pub(crate) struct DisplayRow {
+    pub(crate) block: BlockId,
+    pub(crate) slot: u32,
+    pub(crate) leaf_range: Range<u32>,
+    pub(crate) kind: DisplayRowKind,
+}
+
+/// What a display row leaves behind for the block after it, mirroring the host's
+/// `PrevBlock`: only a heading or rule changes the next block's top gap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrevFlow {
+    Start,
+    Heading(u8),
+    Rule,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FlowKey {
+    last: bool,
+    previous: Option<PrevFlow>,
+}
+
+impl FlowKey {
+    fn unresolved() -> Self {
+        Self {
+            last: false,
+            previous: None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum DisplayRowKind {
     Kit {
-        id: BlockId,
         node: BlockNode,
         flow: FlowPosition,
+        key: FlowKey,
     },
-    Table {
-        id: BlockId,
-        grid: TableGrid,
-        paragraphs: Vec<Paragraph>,
+    TableRow(table_view::TableRowRender),
+    TableBand(table_view::TableBandRender),
+    ListItem {
+        node: BlockNode,
+        flow: FlowPosition,
+        spaced: bool,
     },
-    TaskList {
-        id: BlockId,
-        items: Vec<RenderedTaskItem>,
+    TaskItem {
+        item: RenderedTaskItem,
+        index: usize,
+        spaced: bool,
     },
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct RenderedDocument {
+    pub(crate) rows: Vec<Rc<DisplayRow>>,
+    pub(crate) block_rows: Vec<Range<usize>>,
+}
+
+pub(crate) enum RowUpdate {
+    Splice { range: Range<usize>, count: usize },
+    Remeasure(Range<usize>),
 }
 
 #[derive(Clone)]
@@ -230,18 +295,16 @@ pub(crate) struct RenderedTaskItem {
     nodes: Vec<BlockNode>,
 }
 
-enum RenderedDraft {
-    Kit(BlockId, BlockNode),
-    Table(BlockId, TableGrid, Vec<Paragraph>),
-    TaskList(BlockId, Vec<RenderedTaskItem>),
+pub struct RichTextSession {
+    session: EditSession,
 }
 
-impl RichTextEditor {
-    pub fn open(
+impl RichTextSession {
+    pub fn prepare(
         source: &str,
-        _window: &mut Window,
-        cx: &mut App,
-    ) -> Result<Entity<Self>, EditError> {
+        references: ReferenceCatalog,
+        project_id: Option<String>,
+    ) -> Result<RichTextSession, EditError> {
         let started = Instant::now();
         let document = parse_document(source)?;
         let block_count = document.blocks.len();
@@ -249,12 +312,48 @@ impl RichTextEditor {
             tracing::debug!(reason = "legacy_table", "rich text open refused");
             return Err(EditError::UnsupportedStructure);
         }
-        let session = EditSession::new(document)?;
-        let editor = cx.new(|cx| {
+        let mut session = EditSession::new(document)?;
+        session.set_references(references);
+        session.set_project_id(project_id);
+        tracing::debug!(
+            blocks = block_count,
+            bytes = source.len(),
+            duration_ms = started.elapsed().as_millis() as u64,
+            "rich text session prepared"
+        );
+        Ok(RichTextSession { session })
+    }
+}
+
+impl RichTextEditor {
+    pub fn open(
+        source: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Entity<Self>, EditError> {
+        let session = RichTextSession::prepare(source, ReferenceCatalog::default(), None)?;
+        Ok(Self::open_session(session, window, cx))
+    }
+
+    pub fn open_session(
+        session: RichTextSession,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let RichTextSession { session } = session;
+        cx.new(|cx| {
             let focus_handle = cx.focus_handle();
             let theme = app_theme(cx);
-            let rendered = build_rendered(&session, &theme);
-            let list_state = ListState::new(rendered.len(), ListAlignment::Top, px(800.));
+            let rendered = Rc::new(build_rendered(&session, &theme));
+            let list_state = ListState::new(rendered.rows.len(), ListAlignment::Top, px(240.));
+            let active_chip = Arc::new(Mutex::new(None));
+            let extensions = Arc::new(
+                MarkdownExtensions::default()
+                    .plugin(ReferenceChipPlugin {
+                        active: active_chip.clone(),
+                    })
+                    .plugin(HeadingAnchorPlugin),
+            );
             let subscription = cx.observe_global::<AppTheme>(|this: &mut RichTextEditor, cx| {
                 this.refresh_rendered(cx);
                 cx.notify();
@@ -263,7 +362,7 @@ impl RichTextEditor {
                 session,
                 focus_handle,
                 list_state,
-                rendered: Rc::new(rendered),
+                rendered,
                 content_sized: false,
                 caret_scroll: None,
                 caret_scroll_pending: false,
@@ -271,7 +370,7 @@ impl RichTextEditor {
                 geometry: HashMap::new(),
                 dragging: false,
                 active_reference: None,
-                active_chip: Arc::new(Mutex::new(None)),
+                active_chip,
                 capture_serial: 0,
                 captured_range: None,
                 tracked_reference: None,
@@ -280,17 +379,13 @@ impl RichTextEditor {
                 search: None,
                 images: HashMap::new(),
                 requested_images: HashSet::new(),
+                images_scanned_revision: None,
+                extensions,
+                caret_coordinate: RefCell::new(None),
                 drop_position: None,
                 _subscriptions: vec![subscription],
             }
-        });
-        tracing::debug!(
-            blocks = block_count,
-            bytes = source.len(),
-            duration_ms = started.elapsed().as_millis() as u64,
-            "rich text editor opened"
-        );
-        Ok(editor)
+        })
     }
 
     pub fn edited_source(&self) -> Option<&str> {
@@ -314,6 +409,7 @@ impl RichTextEditor {
             return;
         }
         self.paragraph_gap = Some(gap);
+        self.list_state.remeasure();
         cx.notify();
     }
 
@@ -432,8 +528,8 @@ impl RichTextEditor {
         self.captured_range = None;
         self.clear_tracked_reference(cx);
         self.search = None;
+        self.images_scanned_revision = None;
         self.refresh_rendered(cx);
-        self.list_state.reset(self.rendered.len());
         self.scroll_to_caret();
         window.notify_text_input_changed(&self.focus_handle);
         window.notify_text_selection_changed(&self.focus_handle);
@@ -453,7 +549,7 @@ impl RichTextEditor {
         Some(CaretSource {
             text: leaf.text.clone(),
             offset: head.offset,
-            in_code: matches!(block.content, BlockContent::CodeBlock { .. }) || inline_code,
+            in_code: matches!(block.content(), BlockContent::CodeBlock { .. }) || inline_code,
         })
     }
 
@@ -571,7 +667,7 @@ impl RichTextEditor {
                 .document()
                 .blocks
                 .iter()
-                .any(|block| matches!(block.content, BlockContent::Opaque(_)))
+                .any(|block| matches!(block.content(), BlockContent::Opaque(_)))
     }
 
     pub fn reference_bounds(&self, source: &str) -> Option<Bounds<Pixels>> {
@@ -887,21 +983,39 @@ impl RichTextEditor {
     }
 
     fn caret_coordinate(&self) -> Option<(u64, usize)> {
-        let head = self.session.selection().head;
-        let projection = self.session.projection(head.block, head.leaf)?;
-        let key = leaf_key(head.block, head.leaf);
-        if let Some(composition) = self.session.composition()
-            && composition.position.block == head.block
-            && composition.position.leaf == head.leaf
+        let key = CaretCoordinateKey {
+            revision: self.session.revision(),
+            composition: self.session.composition_revision(),
+            source_mode: self.session.source_mode(),
+            selection: self.session.selection(),
+        };
+        if let Some(cache) = self.caret_coordinate.borrow().as_ref()
+            && cache.key == key
         {
-            let base = projection.coordinate_offset_for_source(composition.replaced.start);
-            let offset = composition
-                .selected
-                .as_ref()
-                .map_or(composition.text.len(), |selected| selected.end);
-            return Some((key, base + offset));
+            return cache.coordinate;
         }
-        Some((key, projection.coordinate_offset_for_source(head.offset)))
+        let head = self.session.selection().head;
+        let coordinate = self
+            .session
+            .projection(head.block, head.leaf)
+            .map(|projection| {
+                let key = leaf_key(head.block, head.leaf);
+                if let Some(composition) = self.session.composition()
+                    && composition.position.block == head.block
+                    && composition.position.leaf == head.leaf
+                {
+                    let base = projection.coordinate_offset_for_source(composition.replaced.start);
+                    let offset = composition
+                        .selected
+                        .as_ref()
+                        .map_or(composition.text.len(), |selected| selected.end);
+                    (key, base + offset)
+                } else {
+                    (key, projection.coordinate_offset_for_source(head.offset))
+                }
+            });
+        *self.caret_coordinate.borrow_mut() = Some(CaretCoordinateCache { key, coordinate });
+        coordinate
     }
 
     fn caret_rect(&self) -> Option<Bounds<Pixels>> {
@@ -1046,7 +1160,7 @@ impl RichTextEditor {
         let mut candidate = None;
         let mut fallback = None;
         for block in self.session.document().blocks() {
-            if block.content.leaves().is_empty() {
+            if !block.content.has_leaves() {
                 continue;
             }
             let Some(source) = block.source.as_ref() else {
@@ -1081,31 +1195,41 @@ impl RichTextEditor {
 
     fn reference_placement(&self, source: &str) -> Option<(Position, Position, BlockId, u32)> {
         for block in self.session.document().blocks() {
-            let leaves = block.content.leaves();
-            for (index, _) in leaves.iter().enumerate() {
-                let Ok(leaf) = u32::try_from(index) else {
-                    continue;
-                };
-                let Some(projection) = self.session.projection(block.id, leaf) else {
-                    continue;
-                };
+            let heading = matches!(block.content(), BlockContent::Heading { .. });
+            let code = matches!(block.content(), BlockContent::CodeBlock { .. });
+            let mut leaf_index = 0u32;
+            let mut found = None;
+            block.content.visit_leaves(&mut |leaf| {
+                if found.is_some() {
+                    return;
+                }
+                let projection = self
+                    .session
+                    .projection_for(block.id, leaf_index, leaf, heading, code);
                 if let Some(reference) = projection
                     .references
                     .iter()
                     .find(|reference| !reference.anchor && reference.raw == source)
                 {
-                    let anchor = Position {
-                        block: block.id,
-                        leaf,
-                        offset: reference.source.start,
-                    };
-                    let head = Position {
-                        block: block.id,
-                        leaf,
-                        offset: reference.source.end,
-                    };
-                    return Some((anchor, head, block.id, leaf));
+                    found = Some((reference.source.clone(), leaf_index));
                 }
+                leaf_index += 1;
+            });
+            if let Some((range, leaf)) = found {
+                return Some((
+                    Position {
+                        block: block.id,
+                        leaf,
+                        offset: range.start,
+                    },
+                    Position {
+                        block: block.id,
+                        leaf,
+                        offset: range.end,
+                    },
+                    block.id,
+                    leaf,
+                ));
             }
         }
         None
@@ -1509,24 +1633,53 @@ impl RichTextEditor {
 
     fn rebuild_change(&mut self, change: &SessionChange, cx: &App) -> bool {
         match change {
-            SessionChange::Content(splices) => {
+            SessionChange::Content(splices) if splices.len() == 1 => {
                 let theme = app_theme(cx);
-                rebuild_rendered_blocks(
+                let updates = rebuild_rendered_blocks(
                     Rc::make_mut(&mut self.rendered),
                     &self.session,
                     splices,
                     &theme,
                 );
-                for splice in splices {
-                    self.list_state
-                        .splice(splice.at..splice.at + splice.removed, splice.inserted);
+                for update in updates {
+                    match update {
+                        RowUpdate::Splice { range, count } => self.list_state.splice(range, count),
+                        RowUpdate::Remeasure(range) => self.list_state.remeasure_items(range),
+                    }
                 }
+                true
+            }
+            SessionChange::Content(_) => {
+                self.refresh_rendered(cx);
                 true
             }
             SessionChange::Display(block) => {
                 let theme = app_theme(cx);
                 let rendered = Rc::make_mut(&mut self.rendered);
-                rebuild_rendered_block(rendered.as_mut_slice(), &self.session, *block, &theme);
+                let update = self
+                    .session
+                    .document()
+                    .block(*block)
+                    .and_then(|source| {
+                        rebuild_table_display_row(rendered, &self.session, source, &theme)
+                    })
+                    .or_else(|| {
+                        rebuild_block_rows(rendered, &self.session, *block, &theme).map(
+                            |(range, count)| {
+                                if count == range.len() {
+                                    RowUpdate::Remeasure(range)
+                                } else {
+                                    RowUpdate::Splice { range, count }
+                                }
+                            },
+                        )
+                    });
+                if let Some(update) = update {
+                    match update {
+                        RowUpdate::Splice { range, count } => self.list_state.splice(range, count),
+                        RowUpdate::Remeasure(range) => self.list_state.remeasure_items(range),
+                    }
+                }
                 true
             }
             SessionChange::Projection => {
@@ -1540,30 +1693,58 @@ impl RichTextEditor {
 
     fn refresh_rendered(&mut self, cx: &App) {
         let theme = app_theme(cx);
-        self.rendered = Rc::new(build_rendered(&self.session, &theme));
+        let rendered = build_rendered(&self.session, &theme);
+        // References and revealed spans move the caret's coordinate without
+        // touching the content revision, so a cached coordinate cannot outlive
+        // a rebuild of the projected rows.
+        self.caret_coordinate.borrow_mut().take();
+        self.install_rendered(rendered);
+    }
+
+    fn install_rendered(&mut self, rendered: RenderedDocument) {
+        let count = rendered.rows.len();
+        self.rendered = Rc::new(rendered);
+        if self.list_state.item_count() == count {
+            self.list_state.remeasure();
+        } else {
+            self.list_state.reset(count);
+        }
     }
 
     fn requested_image_sources(&mut self) -> Vec<String> {
         let mut sources = Vec::new();
+        let requested = &mut self.requested_images;
         for block in &self.session.document().blocks {
-            for leaf in block.content.leaves() {
+            block.content.visit_leaves(&mut |leaf| {
                 for atom in &leaf.atoms {
-                    if self.requested_images.insert(atom.src.clone()) {
+                    if requested.insert(atom.src.clone()) {
                         sources.push(atom.src.clone());
                     }
                 }
-            }
+            });
         }
         sources
     }
 
+    fn row_for_position(&self, position: Position) -> Option<usize> {
+        let index = self.session.document().index_of(position.block)?;
+        let range = self.rendered.block_rows.get(index)?.clone();
+        if range.len() <= 1 {
+            return Some(range.start);
+        }
+        for row_index in range.clone() {
+            if let Some(row) = self.rendered.rows.get(row_index)
+                && row.leaf_range.contains(&position.leaf)
+            {
+                return Some(row_index);
+            }
+        }
+        Some(range.start)
+    }
+
     fn scroll_to_caret(&mut self) {
-        if let Some(index) = self
-            .session
-            .document()
-            .index_of(self.session.selection().head.block)
-        {
-            self.list_state.scroll_to_reveal_item(index);
+        if let Some(row) = self.row_for_position(self.session.selection().head) {
+            self.list_state.scroll_to_reveal_item(row);
         }
         self.caret_scroll_pending = self.caret_scroll.is_some();
     }
@@ -2031,7 +2212,7 @@ impl RichTextEditor {
             .block(block)
             .cloned()
             .ok_or(EditError::InvalidEdit)?;
-        let mut content = removed.content.clone();
+        let mut content = removed.content().clone();
         for leaf_index in leaves {
             if let Some(leaf) = content.leaf_mut(*leaf_index) {
                 leaf.text.clear();
@@ -2424,13 +2605,7 @@ impl RichTextEditor {
         let weak = cx.entity().downgrade();
         let context = RenderContext::new(style)
             .with_body_font_size(theme.style.font.size_md)
-            .with_markdown_extensions(Arc::new(
-                MarkdownExtensions::default()
-                    .plugin(ReferenceChipPlugin {
-                        active: self.active_chip.clone(),
-                    })
-                    .plugin(HeadingAnchorPlugin),
-            ))
+            .with_markdown_extensions(self.extensions.clone())
             .with_image_source(move |uri: &gpui_kit::SharedUri| {
                 let source = uri.to_string();
                 match images.get(&source) {
@@ -2468,8 +2643,8 @@ impl Focusable for RichTextEditor {
     }
 }
 
-fn render_block(
-    block: &RenderedBlock,
+fn render_display_row(
+    row: &DisplayRow,
     render_context: &RenderContext,
     theme: &AppTheme,
     editor: &gpui_kit::WeakEntity<RichTextEditor>,
@@ -2477,36 +2652,65 @@ fn render_block(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    match block {
-        RenderedBlock::Kit { id, node, flow } => {
-            node.render_with_id(("rich-text-block", id.0), *flow, render_context, window, cx)
+    let selected: &[u32] = match table_selection {
+        Some((block, leaves)) if *block == row.block => leaves,
+        Some(_) | None => &[],
+    };
+    match &row.kind {
+        DisplayRowKind::Kit { node, flow, .. } => node.render_with_id(
+            ("rich-text-block", row.block.0),
+            *flow,
+            render_context,
+            window,
+            cx,
+        ),
+        DisplayRowKind::TableRow(table_row) => {
+            table_view::render_table_row(table_row, selected, render_context, theme, window, cx)
         }
-        RenderedBlock::Table {
-            id,
-            grid,
-            paragraphs,
-        } => {
-            let leaves: &[u32] = match table_selection {
-                Some((block, leaves)) if block == id => leaves,
-                _ => &[],
-            };
-            table_view::render_table(grid, paragraphs, *id, leaves, render_context, window, cx)
+        DisplayRowKind::TableBand(band) => {
+            table_view::render_table_band(band, selected, render_context, theme, window, cx)
         }
-        RenderedBlock::TaskList { id, items } => {
-            render_task_list(*id, items, render_context, theme, editor, window, cx)
-        }
+        DisplayRowKind::ListItem { node, flow, spaced } => div()
+            .when(*spaced, |this| this.pt(px(4.)))
+            .child(node.render_with_id(
+                ElementId::NamedInteger("rich-text-list-item".into(), row_key(row.block, row.slot)),
+                *flow,
+                render_context,
+                window,
+                cx,
+            ))
+            .into_any_element(),
+        DisplayRowKind::TaskItem {
+            item,
+            index,
+            spaced,
+        } => render_task_item(
+            row.block,
+            *index,
+            item,
+            *spaced,
+            render_context,
+            theme,
+            editor,
+            window,
+            cx,
+        ),
     }
 }
 
 impl Render for RichTextEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sources = self.requested_image_sources();
-        if !sources.is_empty() {
-            tracing::debug!(count = sources.len(), "rich text images requested");
-            for source in sources {
-                cx.defer_in(window, move |_editor, _window, cx| {
-                    cx.emit(EditorEvent::ImageRequested(source));
-                });
+        let revision = self.session.revision();
+        if self.images_scanned_revision != Some(revision) {
+            self.images_scanned_revision = Some(revision);
+            let sources = self.requested_image_sources();
+            if !sources.is_empty() {
+                tracing::debug!(count = sources.len(), "rich text images requested");
+                for source in sources {
+                    cx.defer_in(window, move |_editor, _window, cx| {
+                        cx.emit(EditorEvent::ImageRequested(source));
+                    });
+                }
             }
         }
         let (render_context, theme) = self.render_context(cx);
@@ -2520,9 +2724,9 @@ impl Render for RichTextEditor {
         let table_selection = selected_cells.clone();
         let content = if self.content_sized {
             let mut column = div().w_full().flex().flex_col();
-            for block in rendered.iter() {
-                column = column.child(render_block(
-                    block,
+            for row in rendered.rows.iter() {
+                column = column.child(render_display_row(
+                    row,
                     &render_context,
                     &theme,
                     &weak,
@@ -2539,11 +2743,11 @@ impl Render for RichTextEditor {
             let list_weak = weak.clone();
             let list_selection = table_selection.clone();
             list(self.list_state.clone(), move |index, window, cx| {
-                let Some(block) = listed.get(index) else {
+                let Some(row) = listed.rows.get(index) else {
                     return div().into_any_element();
                 };
-                render_block(
-                    block,
+                render_display_row(
+                    row,
                     &list_context,
                     &list_theme,
                     &list_weak,
@@ -2690,30 +2894,53 @@ fn selection_decorations(
 ) -> HashMap<u64, Vec<(std::ops::Range<usize>, Hsla)>> {
     let document = session.document();
     let mut decorations: HashMap<u64, Vec<(std::ops::Range<usize>, Hsla)>> = HashMap::new();
-    if let Some((block, leaves)) = table::cell_selection(document, selection) {
-        for leaf in leaves {
-            let len = session
-                .projection(block, leaf)
-                .map(|projection| projection.text.len())
-                .unwrap_or(0);
-            if len > 0 {
-                decorations
-                    .entry(leaf_key(block, leaf))
-                    .or_default()
-                    .push((0..len, color));
+    if let Some((block_id, leaves)) = table::cell_selection(document, selection) {
+        let Some(block) = document.block(block_id) else {
+            return decorations;
+        };
+        let selected: std::collections::HashSet<u32> = leaves.into_iter().collect();
+        let mut leaf_index = 0u32;
+        block.content.visit_leaves(&mut |leaf| {
+            if selected.contains(&leaf_index) {
+                let len = session
+                    .projection_for(block_id, leaf_index, leaf, false, false)
+                    .text
+                    .len();
+                if len > 0 {
+                    decorations
+                        .entry(leaf_key(block_id, leaf_index))
+                        .or_default()
+                        .push((0..len, color));
+                }
             }
-        }
+            leaf_index += 1;
+        });
         return decorations;
     }
+    let mut by_block: HashMap<BlockId, HashMap<u32, std::ops::Range<usize>>> = HashMap::new();
     for (block, leaf, range) in selection_ranges(document, selection) {
-        let coordinate = session
-            .projection(block, leaf)
-            .map(|projection| projection.coordinate_range_for_source(&range))
-            .unwrap_or(range);
-        decorations
-            .entry(leaf_key(block, leaf))
-            .or_default()
-            .push((coordinate, color));
+        by_block.entry(block).or_default().insert(leaf, range);
+    }
+    for (block_id, leaves) in by_block {
+        let Some(block) = document.block(block_id) else {
+            continue;
+        };
+        let heading = matches!(block.content(), BlockContent::Heading { .. });
+        let code = matches!(block.content(), BlockContent::CodeBlock { .. });
+        let mut leaf_index = 0u32;
+        block.content.visit_leaves(&mut |leaf| {
+            if let Some(range) = leaves.get(&leaf_index) {
+                let projection = session.projection_for(block_id, leaf_index, leaf, heading, code);
+                let coordinate = projection.coordinate_range_for_source(range);
+                if coordinate.start < coordinate.end {
+                    decorations
+                        .entry(leaf_key(block_id, leaf_index))
+                        .or_default()
+                        .push((coordinate, color));
+                }
+            }
+            leaf_index += 1;
+        });
     }
     decorations
 }
@@ -2724,158 +2951,752 @@ fn app_theme(cx: &App) -> AppTheme {
     })
 }
 
-fn build_rendered(session: &EditSession, theme: &AppTheme) -> Vec<RenderedBlock> {
-    let mut rendered = Vec::with_capacity(session.document().blocks.len());
-    for block in &session.document().blocks {
-        append_rendered_block(&mut rendered, session, block, theme);
+fn build_rendered(session: &EditSession, theme: &AppTheme) -> RenderedDocument {
+    let mut rendered = RenderedDocument::default();
+    let block_count = session.document().blocks.len();
+    for (index, block) in session.document().blocks.iter().enumerate() {
+        let rows = rows_for_block(session, block, index + 1 == block_count, theme);
+        let start = rendered.rows.len();
+        let count = rows.len();
+        rendered.rows.extend(rows);
+        rendered.block_rows.push(start..start + count);
     }
-    assign_flows(&mut rendered);
+    assign_flows(&mut rendered.rows);
     rendered
 }
 
-fn append_rendered_block(
-    rendered: &mut Vec<RenderedBlock>,
+fn rows_for_block(
     session: &EditSession,
     block: &Block,
+    is_last_block: bool,
     theme: &AppTheme,
-) {
-    let mut counter = 0;
-    let draft = render_draft(session, block, &mut counter, theme);
-    rendered.push(match draft {
-        RenderedDraft::Kit(id, node) => {
-            let flow = FlowPosition::at(std::slice::from_ref(&&node), 0, true);
-            RenderedBlock::Kit { id, node, flow }
+) -> Vec<Rc<DisplayRow>> {
+    match block.content() {
+        BlockContent::Table(grid) if !needs_html(block.content()) => {
+            build_table_rows(session, block.id, grid, is_last_block, theme)
         }
-        RenderedDraft::Table(id, grid, paragraphs) => RenderedBlock::Table {
-            id,
-            grid,
-            paragraphs,
-        },
-        RenderedDraft::TaskList(id, items) => RenderedBlock::TaskList { id, items },
-    });
+        BlockContent::Table(grid) => build_table_bands(session, block, grid, theme),
+        BlockContent::List(list) if list.items.iter().any(|item| item.checked.is_some()) => {
+            build_task_rows(session, block.id, list, theme)
+        }
+        BlockContent::List(list) => build_list_rows(session, block.id, list, is_last_block, theme),
+        _ => vec![kit_row(session, block, theme)],
+    }
 }
 
-fn render_draft(
+fn kit_row(session: &EditSession, block: &Block, theme: &AppTheme) -> Rc<DisplayRow> {
+    let mut counter = 0;
+    let node = kit_block(
+        Some(session),
+        block.content(),
+        block.id,
+        &mut counter,
+        theme,
+    );
+    let flow = FlowPosition::at(&[&node], 0, true);
+    Rc::new(DisplayRow {
+        block: block.id,
+        slot: 0,
+        leaf_range: 0..counter,
+        kind: DisplayRowKind::Kit {
+            node,
+            flow,
+            key: FlowKey::unresolved(),
+        },
+    })
+}
+
+fn build_list_rows(
     session: &EditSession,
-    block: &Block,
-    counter: &mut u32,
+    block_id: BlockId,
+    list: &List,
+    is_last_block: bool,
     theme: &AppTheme,
-) -> RenderedDraft {
-    match &block.content {
-        BlockContent::Table(grid) if !needs_html(&block.content) => RenderedDraft::Kit(
-            block.id,
-            BlockNode::Table(kit_table(Some(session), grid, block.id, counter, theme)),
-        ),
-        BlockContent::Table(grid) => {
-            let mut paragraphs = Vec::new();
-            for row in &grid.rows {
-                for cell in &row.cells {
-                    for leaf in &cell.paragraphs {
-                        paragraphs.push(kit_paragraph(
-                            Some(session),
-                            leaf,
-                            block.id,
-                            counter,
-                            false,
-                            theme,
-                        ));
-                    }
-                }
-            }
-            RenderedDraft::Table(block.id, grid.clone(), paragraphs)
-        }
-        BlockContent::List(list) if list.items.iter().any(|item| item.checked.is_some()) => {
-            let mut items = Vec::with_capacity(list.items.len());
-            for item in &list.items {
-                let leaf = *counter;
-                let nodes = item
-                    .children
-                    .iter()
-                    .map(|child| kit_block(Some(session), child, block.id, counter, theme))
-                    .collect();
-                items.push(RenderedTaskItem {
+) -> Vec<Rc<DisplayRow>> {
+    let mut rows = Vec::with_capacity(list.items.len());
+    let mut counter = 0;
+    let last = list.items.len().saturating_sub(1);
+    for (index, item) in list.items.iter().enumerate() {
+        let leaf_start = counter;
+        let item_node = kit_list_item(
+            Some(session),
+            item,
+            block_id,
+            &mut counter,
+            list.spread,
+            theme,
+        );
+        let node = BlockNode::List {
+            children: vec![item_node],
+            ordered: list.ordered,
+            start: Some(list.start.saturating_add(index as u32)),
+            span: None,
+        };
+        let suppress_gap = index < last || is_last_block;
+        let flow = FlowPosition::at(&[&node], 0, suppress_gap).first(index == 0);
+        rows.push(Rc::new(DisplayRow {
+            block: block_id,
+            slot: index as u32,
+            leaf_range: leaf_start..counter,
+            kind: DisplayRowKind::ListItem {
+                node,
+                flow,
+                spaced: index > 0,
+            },
+        }));
+    }
+    rows
+}
+
+fn build_task_rows(
+    session: &EditSession,
+    block_id: BlockId,
+    list: &List,
+    theme: &AppTheme,
+) -> Vec<Rc<DisplayRow>> {
+    let mut rows = Vec::with_capacity(list.items.len());
+    let mut counter = 0;
+    for (index, item) in list.items.iter().enumerate() {
+        let leaf = counter;
+        let nodes: Vec<BlockNode> = item
+            .children
+            .iter()
+            .map(|child| kit_block(Some(session), child, block_id, &mut counter, theme))
+            .collect();
+        rows.push(Rc::new(DisplayRow {
+            block: block_id,
+            slot: index as u32,
+            leaf_range: leaf..counter,
+            kind: DisplayRowKind::TaskItem {
+                item: RenderedTaskItem {
                     checked: item.checked == Some(true),
                     leaf,
                     nodes,
-                });
-            }
-            RenderedDraft::TaskList(block.id, items)
+                },
+                index,
+                spaced: index > 0,
+            },
+        }));
+    }
+    rows
+}
+
+fn build_table_rows(
+    session: &EditSession,
+    block_id: BlockId,
+    grid: &TableGrid,
+    is_last_block: bool,
+    theme: &AppTheme,
+) -> Vec<Rc<DisplayRow>> {
+    let layout = Arc::new(table_view::TableColumnLayout::from_grid(grid));
+    let offsets = table_row_leaf_offsets(grid);
+    let row_count = grid.rows.len();
+    grid.rows
+        .iter()
+        .enumerate()
+        .map(|(row_index, row)| {
+            build_table_row(
+                session,
+                block_id,
+                row,
+                row_index,
+                row_count,
+                offsets.get(row_index).copied().unwrap_or(0),
+                row_index + 1 == row_count && !is_last_block,
+                layout.clone(),
+                theme,
+            )
+        })
+        .collect()
+}
+
+fn build_table_row(
+    session: &EditSession,
+    block_id: BlockId,
+    row: &TableRow,
+    row_index: usize,
+    row_count: usize,
+    leaf_start: u32,
+    bottom_gap: bool,
+    layout: Arc<table_view::TableColumnLayout>,
+    theme: &AppTheme,
+) -> Rc<DisplayRow> {
+    let mut leaf = leaf_start;
+    let mut cells = Vec::with_capacity(row.cells.len());
+    for (cell_index, cell) in row.cells.iter().enumerate() {
+        let cell_start = leaf;
+        let mut paragraphs = Vec::with_capacity(cell.paragraphs.len());
+        for paragraph in &cell.paragraphs {
+            paragraphs.push(BlockNode::Paragraph(kit_paragraph(
+                Some(session),
+                paragraph,
+                block_id,
+                leaf,
+                false,
+                theme,
+            )));
+            leaf += 1;
         }
-        content => RenderedDraft::Kit(
-            block.id,
-            kit_block(Some(session), content, block.id, counter, theme),
-        ),
+        cells.push(table_view::TableRowCell {
+            header: cell.header,
+            align: grid_column_align(row, cell_index),
+            leaf_range: cell_start..leaf,
+            paragraphs,
+        });
+    }
+    Rc::new(DisplayRow {
+        block: block_id,
+        slot: row_index as u32,
+        leaf_range: leaf_start..leaf,
+        kind: DisplayRowKind::TableRow(table_view::TableRowRender {
+            block: block_id,
+            row_index,
+            row_count,
+            bottom_gap,
+            fingerprint: table_row_fingerprint(row, row_index == 0),
+            layout,
+            cells,
+        }),
+    })
+}
+
+fn grid_column_align(row: &TableRow, cell_index: usize) -> Option<Align> {
+    row.cells.get(cell_index).and_then(|cell| cell.align)
+}
+
+fn table_row_fingerprint(row: &TableRow, header: bool) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    header.hash(&mut hasher);
+    for cell in &row.cells {
+        cell.header.hash(&mut hasher);
+        cell.col_span.hash(&mut hasher);
+        cell.row_span.hash(&mut hasher);
+        cell.col_widths.hash(&mut hasher);
+        align_key(cell.align).hash(&mut hasher);
+        cell.paragraphs.len().hash(&mut hasher);
+        for paragraph in &cell.paragraphs {
+            paragraph.text.hash(&mut hasher);
+            align_key(paragraph.align).hash(&mut hasher);
+            paragraph.marks.len().hash(&mut hasher);
+            for span in &paragraph.marks {
+                span.range.start.hash(&mut hasher);
+                span.range.end.hash(&mut hasher);
+                span.mark.hash(&mut hasher);
+            }
+            paragraph.atoms.len().hash(&mut hasher);
+            for atom in &paragraph.atoms {
+                atom.src.hash(&mut hasher);
+                atom.alt.hash(&mut hasher);
+                atom.title.hash(&mut hasher);
+                atom.width.hash(&mut hasher);
+                atom.height.hash(&mut hasher);
+            }
+        }
+    }
+    hasher.finish()
+}
+
+fn align_key(align: Option<Align>) -> u8 {
+    match align {
+        None => 0,
+        Some(Align::Left) => 1,
+        Some(Align::Center) => 2,
+        Some(Align::Right) => 3,
+        Some(Align::Justify) => 4,
     }
 }
 
-fn assign_flows(rendered: &mut [RenderedBlock]) {
-    let flows: Vec<FlowPosition> = {
-        let nodes: Vec<&BlockNode> = rendered
-            .iter()
-            .filter_map(|block| match block {
-                RenderedBlock::Kit { node, .. } => Some(node),
-                RenderedBlock::Table { .. } | RenderedBlock::TaskList { .. } => None,
-            })
-            .collect();
-        (0..nodes.len())
-            .map(|index| FlowPosition::at(&nodes, index, index + 1 == nodes.len()))
-            .collect()
+fn table_band_fingerprint(grid: &TableGrid, start: usize, end: usize) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for row_index in start..end {
+        if let Some(row) = grid.rows.get(row_index) {
+            table_row_fingerprint(row, row_index == 0).hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+fn build_table_bands(
+    session: &EditSession,
+    block: &Block,
+    grid: &TableGrid,
+    theme: &AppTheme,
+) -> Vec<Rc<DisplayRow>> {
+    let Ok(map) = table::table_map(grid) else {
+        return vec![kit_row(session, block, theme)];
     };
-    let mut index = 0;
-    for block in rendered.iter_mut() {
-        if let RenderedBlock::Kit { flow, .. } = block {
-            if let Some(next) = flows.get(index).copied() {
-                *flow = next;
+    let columns = table_view::table_cell_columns(grid, &map);
+    let offsets = table_row_leaf_offsets(grid);
+    let bands = table_view::table_bands(grid);
+    bands
+        .into_iter()
+        .enumerate()
+        .map(|(band_index, (start, end))| {
+            build_table_band(
+                session, block.id, grid, &map, &columns, &offsets, start, end, band_index, theme,
+            )
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_table_band(
+    session: &EditSession,
+    block_id: BlockId,
+    grid: &TableGrid,
+    map: &table::TableMap,
+    columns: &[Vec<usize>],
+    offsets: &[u32],
+    start: usize,
+    end: usize,
+    band_index: usize,
+    theme: &AppTheme,
+) -> Rc<DisplayRow> {
+    let leaf_start = offsets.get(start).copied().unwrap_or(0);
+    let leaf_end = offsets.get(end).copied().unwrap_or(leaf_start);
+    let mut cells = Vec::new();
+    for row_index in start..end {
+        let Some(row) = grid.rows.get(row_index) else {
+            continue;
+        };
+        let mut leaf = offsets.get(row_index).copied().unwrap_or(0);
+        for (cell_index, cell) in row.cells.iter().enumerate() {
+            let cell_start = leaf;
+            let mut paragraphs = Vec::with_capacity(cell.paragraphs.len());
+            for paragraph in &cell.paragraphs {
+                paragraphs.push(BlockNode::Paragraph(kit_paragraph(
+                    Some(session),
+                    paragraph,
+                    block_id,
+                    leaf,
+                    false,
+                    theme,
+                )));
+                leaf += 1;
             }
-            index += 1;
+            let column = columns
+                .get(row_index)
+                .and_then(|row| row.get(cell_index))
+                .copied()
+                .unwrap_or(cell_index);
+            let role = match (cell.header, row_index) {
+                (true, 0) => Role::ColumnHeader,
+                (true, _) => Role::RowHeader,
+                (false, _) => Role::Cell,
+            };
+            cells.push(table_view::TableBandCell {
+                row: row_index,
+                column,
+                col_span: u16::try_from(cell.col_span as usize).unwrap_or(u16::MAX),
+                row_span: u16::try_from(cell.row_span as usize).unwrap_or(u16::MAX),
+                header: cell.header,
+                role,
+                paragraphs,
+                leaf_range: cell_start..leaf,
+            });
+        }
+    }
+    Rc::new(DisplayRow {
+        block: block_id,
+        slot: band_index as u32,
+        leaf_range: leaf_start..leaf_end,
+        kind: DisplayRowKind::TableBand(table_view::TableBandRender {
+            block: block_id,
+            width: map.width,
+            row_count: grid.rows.len(),
+            start_row: start,
+            end_row: end,
+            fingerprint: table_band_fingerprint(grid, start, end),
+            cells,
+        }),
+    })
+}
+
+fn rebuild_table_rows_incremental(
+    rendered: &mut RenderedDocument,
+    session: &EditSession,
+    block_index: usize,
+    block: &Block,
+    grid: &TableGrid,
+    theme: &AppTheme,
+) -> Option<Vec<RowUpdate>> {
+    let old_range = rendered.block_rows.get(block_index)?.clone();
+    if old_range.len() != grid.rows.len() {
+        return None;
+    }
+    let old_rows = rendered.rows.get(old_range.clone())?;
+    let layout = match &old_rows.first()?.kind {
+        DisplayRowKind::TableRow(table) => table.layout.clone(),
+        _ => return None,
+    };
+    let columns = grid
+        .rows
+        .iter()
+        .map(|row| row.cells.len())
+        .max()
+        .unwrap_or(0);
+    if layout.columns() != columns {
+        return None;
+    }
+    let mut fingerprints = Vec::with_capacity(old_rows.len());
+    for row in old_rows {
+        let DisplayRowKind::TableRow(table) = &row.kind else {
+            return None;
+        };
+        fingerprints.push((
+            table.fingerprint,
+            table.cells.len(),
+            row.leaf_range.len(),
+            table.bottom_gap,
+        ));
+    }
+    let offsets = table_row_leaf_offsets(grid);
+    let mut updates = Vec::new();
+    for (row_index, (fingerprint, cell_count, leaf_count, bottom_gap)) in
+        fingerprints.iter().enumerate()
+    {
+        let expected = (offsets.get(row_index + 1).copied().unwrap_or(0)
+            - offsets.get(row_index).copied().unwrap_or(0)) as usize;
+        if *leaf_count != expected {
+            return None;
+        }
+        let row = grid.rows.get(row_index)?;
+        if row.cells.len() != *cell_count {
+            return None;
+        }
+        if table_row_fingerprint(row, row_index == 0) == *fingerprint {
+            continue;
+        }
+        let replacement = build_table_row(
+            session,
+            block.id,
+            row,
+            row_index,
+            grid.rows.len(),
+            offsets.get(row_index).copied().unwrap_or(0),
+            *bottom_gap,
+            layout.clone(),
+            theme,
+        );
+        let slot = old_range.start + row_index;
+        rendered.rows[slot] = replacement;
+        updates.push(RowUpdate::Remeasure(slot..slot + 1));
+    }
+    Some(updates)
+}
+
+fn rebuild_table_bands_incremental(
+    rendered: &mut RenderedDocument,
+    session: &EditSession,
+    block_index: usize,
+    block: &Block,
+    grid: &TableGrid,
+    theme: &AppTheme,
+) -> Option<Vec<RowUpdate>> {
+    let old_range = rendered.block_rows.get(block_index)?.clone();
+    let bands = table_view::table_bands(grid);
+    if old_range.len() != bands.len() {
+        return None;
+    }
+    let old_rows = rendered.rows.get(old_range.clone())?;
+    let mut fingerprints = Vec::with_capacity(old_rows.len());
+    for row in old_rows {
+        let DisplayRowKind::TableBand(band) = &row.kind else {
+            return None;
+        };
+        fingerprints.push((
+            band.fingerprint,
+            band.start_row,
+            band.end_row,
+            band.width,
+            band.leaf_range_len(),
+        ));
+    }
+    let map = table::table_map(grid).ok()?;
+    let columns = table_view::table_cell_columns(grid, &map);
+    let offsets = table_row_leaf_offsets(grid);
+    let mut updates = Vec::new();
+    for (band_index, ((start, end), old)) in bands.iter().zip(&fingerprints).enumerate() {
+        let (fingerprint, old_start, old_end, old_width, old_leaf_count) = *old;
+        if old_start != *start || old_end != *end || old_width != map.width {
+            return None;
+        }
+        let leaf_count = (offsets.get(*end).copied().unwrap_or(0)
+            - offsets.get(*start).copied().unwrap_or(0)) as usize;
+        if old_leaf_count != leaf_count {
+            return None;
+        }
+        if table_band_fingerprint(grid, *start, *end) == fingerprint {
+            continue;
+        }
+        let replacement = build_table_band(
+            session, block.id, grid, &map, &columns, &offsets, *start, *end, band_index, theme,
+        );
+        let slot = old_range.start + band_index;
+        rendered.rows[slot] = replacement;
+        updates.push(RowUpdate::Remeasure(slot..slot + 1));
+    }
+    Some(updates)
+}
+
+fn table_row_leaf_offsets(grid: &TableGrid) -> Vec<u32> {
+    let mut offsets = Vec::with_capacity(grid.rows.len() + 1);
+    let mut leaf = 0;
+    for row in &grid.rows {
+        offsets.push(leaf);
+        leaf += row
+            .cells
+            .iter()
+            .map(|cell| cell.paragraphs.len() as u32)
+            .sum::<u32>();
+    }
+    offsets.push(leaf);
+    offsets
+}
+
+fn assign_flows(rows: &mut [Rc<DisplayRow>]) {
+    let last_row = rows.len().saturating_sub(1);
+    let mut previous = Some(PrevFlow::Start);
+    let mut previous_node: Option<&BlockNode> = None;
+    // Collected first: rewriting a row needs the previous row's node, which
+    // borrows the same slice.
+    let mut updates: Vec<(usize, FlowKey, FlowPosition)> = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let DisplayRowKind::Kit { node, key, .. } = &row.kind else {
+            previous = Some(PrevFlow::Other);
+            previous_node = None;
+            continue;
+        };
+        let is_last = index == last_row;
+        let flow_key = FlowKey {
+            last: is_last,
+            previous,
+        };
+        if *key != flow_key {
+            // A list item or table row between two blocks still separates them:
+            // it stands in as the previous block so the gap after it is a gap
+            // after ordinary content, not after the block before it.
+            let flow = match previous_node {
+                Some(previous_node) => FlowPosition::at(&[previous_node, node], 1, is_last),
+                None if previous == Some(PrevFlow::Start) => FlowPosition::at(&[node], 0, is_last),
+                None => FlowPosition::at(&[node], 0, is_last).first(false),
+            };
+            updates.push((index, flow_key, flow));
+        }
+        previous = Some(match node {
+            BlockNode::Heading { level, .. } => PrevFlow::Heading(*level),
+            BlockNode::HorizontalRule { .. } => PrevFlow::Rule,
+            _ => PrevFlow::Other,
+        });
+        previous_node = Some(node);
+    }
+    for (index, flow_key, flow) in updates {
+        if let Some(row) = rows.get_mut(index)
+            && let DisplayRowKind::Kit {
+                flow: slot,
+                key: slot_key,
+                ..
+            } = &mut Rc::make_mut(row).kind
+        {
+            *slot = flow;
+            *slot_key = flow_key;
         }
     }
 }
 
-fn rebuild_rendered_block(
-    rendered: &mut [RenderedBlock],
+fn rebuild_table_display_row(
+    rendered: &mut RenderedDocument,
+    session: &EditSession,
+    block: &Block,
+    theme: &AppTheme,
+) -> Option<RowUpdate> {
+    let composition = session.composition()?;
+    if composition.position.block != block.id {
+        return None;
+    }
+    let block_index = session.document().index_of(block.id)?;
+    let range = rendered.block_rows.get(block_index)?.clone();
+    let slot = range.clone().find(|index| {
+        rendered
+            .rows
+            .get(*index)
+            .is_some_and(|row| row.leaf_range.contains(&composition.position.leaf))
+    })?;
+    let old = rendered.rows.get(slot)?.clone();
+    match &old.kind {
+        DisplayRowKind::TableRow(table) => {
+            let BlockContent::Table(grid) = block.content() else {
+                return None;
+            };
+            let row = grid.rows.get(table.row_index)?;
+            let replacement = build_table_row(
+                session,
+                block.id,
+                row,
+                table.row_index,
+                grid.rows.len(),
+                old.leaf_range.start,
+                table.bottom_gap,
+                table.layout.clone(),
+                theme,
+            );
+            rendered.rows[slot] = replacement;
+            Some(RowUpdate::Remeasure(slot..slot + 1))
+        }
+        DisplayRowKind::TableBand(band) => {
+            let BlockContent::Table(grid) = block.content() else {
+                return None;
+            };
+            let map = table::table_map(grid).ok()?;
+            let columns = table_view::table_cell_columns(grid, &map);
+            let offsets = table_row_leaf_offsets(grid);
+            let replacement = build_table_band(
+                session,
+                block.id,
+                grid,
+                &map,
+                &columns,
+                &offsets,
+                band.start_row,
+                band.end_row,
+                old.slot as usize,
+                theme,
+            );
+            rendered.rows[slot] = replacement;
+            Some(RowUpdate::Remeasure(slot..slot + 1))
+        }
+        DisplayRowKind::Kit { .. }
+        | DisplayRowKind::ListItem { .. }
+        | DisplayRowKind::TaskItem { .. } => None,
+    }
+}
+
+fn rebuild_block_rows(
+    rendered: &mut RenderedDocument,
     session: &EditSession,
     block: BlockId,
     theme: &AppTheme,
-) {
-    let Some(index) = session.document().index_of(block) else {
-        return;
-    };
-    let Some(source) = session.document().blocks.get(index) else {
-        return;
-    };
-    let mut replacement = Vec::new();
-    append_rendered_block(&mut replacement, session, source, theme);
-    if let Some(slot) = rendered.get_mut(index)
-        && let Some(next) = replacement.pop()
-    {
-        *slot = next;
+) -> Option<(Range<usize>, usize)> {
+    let index = session.document().index_of(block)?;
+    let source = session.document().blocks.get(index)?;
+    let old_range = rendered
+        .block_rows
+        .get(index)
+        .cloned()
+        .unwrap_or_else(|| rendered.rows.len()..rendered.rows.len());
+    let rows = rows_for_block(
+        session,
+        source,
+        index + 1 == session.document().blocks.len(),
+        theme,
+    );
+    let count = rows.len();
+    rendered.rows.splice(old_range.clone(), rows);
+    if let Some(slot) = rendered.block_rows.get_mut(index) {
+        *slot = old_range.start..old_range.start + count;
     }
-    assign_flows(rendered);
+    let delta = count as isize - old_range.len() as isize;
+    for range in rendered.block_rows.iter_mut().skip(index + 1) {
+        *range = shift_range(range, delta);
+    }
+    assign_flows(&mut rendered.rows);
+    Some((old_range, count))
 }
 
 fn rebuild_rendered_blocks(
-    rendered: &mut Vec<RenderedBlock>,
+    rendered: &mut RenderedDocument,
     session: &EditSession,
     splices: &[Splice],
     theme: &AppTheme,
-) {
+) -> Vec<RowUpdate> {
+    let mut updates = Vec::with_capacity(splices.len());
+    let mut structure_changed = false;
     for splice in splices {
-        let first = splice.at.min(rendered.len());
-        let remove = splice.removed.min(rendered.len() - first);
-        let mut inserted = Vec::with_capacity(splice.inserted);
-        for block in session
+        if splice.removed == 1
+            && splice.inserted == 1
+            && let Some(block) = session.document().blocks.get(splice.at)
+            && let BlockContent::Table(grid) = block.content()
+        {
+            let incremental = if needs_html(block.content()) {
+                rebuild_table_bands_incremental(rendered, session, splice.at, block, grid, theme)
+            } else {
+                rebuild_table_rows_incremental(rendered, session, splice.at, block, grid, theme)
+            };
+            if let Some(table_updates) = incremental {
+                updates.extend(table_updates);
+                continue;
+            }
+        }
+        let old_start = rendered
+            .block_rows
+            .get(splice.at)
+            .map(|range| range.start)
+            .unwrap_or(rendered.rows.len());
+        let old_end = if splice.removed > 0 {
+            rendered
+                .block_rows
+                .get(splice.at + splice.removed - 1)
+                .map(|range| range.end)
+                .unwrap_or(rendered.rows.len())
+        } else {
+            old_start
+        };
+        let old_range = old_start..old_end;
+        let mut rows = Vec::new();
+        let mut ranges = Vec::new();
+        let block_count = session.document().blocks.len();
+        for (offset, block) in session
             .document()
             .blocks
             .iter()
             .skip(splice.at)
             .take(splice.inserted)
+            .enumerate()
         {
-            append_rendered_block(&mut inserted, session, block, theme);
+            let block_rows =
+                rows_for_block(session, block, splice.at + offset + 1 == block_count, theme);
+            let start = old_range.start + rows.len();
+            let count = block_rows.len();
+            rows.extend(block_rows);
+            ranges.push(start..start + count);
         }
-        rendered.splice(first..first + remove, inserted);
+        let count = rows.len();
+        rendered.rows.splice(old_range.clone(), rows);
+        rendered
+            .block_rows
+            .splice(splice.at..splice.at + splice.removed, ranges);
+        let delta = count as isize - old_range.len() as isize;
+        for range in rendered
+            .block_rows
+            .iter_mut()
+            .skip(splice.at + splice.inserted)
+        {
+            *range = shift_range(range, delta);
+        }
+        updates.push(if count == old_range.len() {
+            RowUpdate::Remeasure(old_range)
+        } else {
+            RowUpdate::Splice {
+                range: old_range,
+                count,
+            }
+        });
+        structure_changed = true;
     }
-    assign_flows(rendered);
+    if structure_changed {
+        assign_flows(&mut rendered.rows);
+    }
+    updates
+}
+
+fn row_key(block: BlockId, slot: u32) -> u64 {
+    block.0.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(slot)
+}
+
+fn shift_range(range: &Range<usize>, delta: isize) -> Range<usize> {
+    let start = (range.start as isize + delta).max(0) as usize;
+    let end = (range.end as isize + delta).max(0) as usize;
+    start..end
 }
 
 fn kit_block(
@@ -2886,26 +3707,37 @@ fn kit_block(
     theme: &AppTheme,
 ) -> BlockNode {
     match content {
-        BlockContent::Paragraph(leaf) => BlockNode::Paragraph(kit_paragraph(
-            session, leaf, block_id, counter, false, theme,
-        )),
-        BlockContent::Heading { level, text } => BlockNode::Heading {
-            level: *level,
-            children: kit_paragraph(session, text, block_id, counter, true, theme),
-            span: None,
-        },
+        BlockContent::Paragraph(leaf) => {
+            let index = *counter;
+            *counter += 1;
+            BlockNode::Paragraph(kit_paragraph(session, leaf, block_id, index, false, theme))
+        }
+        BlockContent::Heading { level, text } => {
+            let index = *counter;
+            *counter += 1;
+            BlockNode::Heading {
+                level: *level,
+                children: kit_paragraph(session, text, block_id, index, true, theme),
+                span: None,
+            }
+        }
         BlockContent::CodeBlock { info, text, .. } => {
             let index = *counter;
             *counter += 1;
-            let leaf = leaf_for(session, block_id, index, text);
+            let display = session.and_then(|session| session.display_leaf(block_id, index));
+            let code = match display {
+                Some(std::borrow::Cow::Borrowed(leaf)) => leaf.text.clone(),
+                Some(std::borrow::Cow::Owned(leaf)) => leaf.text,
+                None => text.text.clone(),
+            };
             let mut parts = info.split_whitespace();
             let lang = parts.next();
             let meta = parts.collect::<Vec<&str>>().join(" ");
-            let mut code = CodeBlock::from_code(leaf.text.clone(), lang.map(ToOwned::to_owned));
+            let mut block = CodeBlock::from_code(code, lang.map(ToOwned::to_owned));
             if !meta.is_empty() {
-                code = code.with_meta(Some(meta.into()));
+                block = block.with_meta(Some(meta.into()));
             }
-            BlockNode::CodeBlock(code.with_leaf_key(leaf_key(block_id, index)))
+            BlockNode::CodeBlock(block.with_leaf_key(leaf_key(block_id, index)))
         }
         BlockContent::Quote(children) => BlockNode::Blockquote {
             children: children
@@ -2918,17 +3750,7 @@ fn kit_block(
             children: list
                 .items
                 .iter()
-                .map(|item| BlockNode::ListItem {
-                    children: item
-                        .children
-                        .iter()
-                        .map(|child| kit_block(session, child, block_id, counter, theme))
-                        .collect(),
-                    spread: list.spread,
-                    checked: item.checked,
-                    task_marker: None,
-                    span: None,
-                })
+                .map(|item| kit_list_item(session, item, block_id, counter, list.spread, theme))
                 .collect(),
             ordered: list.ordered,
             start: Some(list.start),
@@ -2958,30 +3780,39 @@ fn kit_block(
     }
 }
 
-fn kit_paragraph(
+fn kit_list_item(
     session: Option<&EditSession>,
-    fallback: &Leaf,
+    item: &ListItem,
     block_id: BlockId,
     counter: &mut u32,
+    spread: bool,
+    theme: &AppTheme,
+) -> BlockNode {
+    BlockNode::ListItem {
+        children: item
+            .children
+            .iter()
+            .map(|child| kit_block(session, child, block_id, counter, theme))
+            .collect(),
+        spread,
+        checked: item.checked,
+        task_marker: None,
+        span: None,
+    }
+}
+
+fn kit_paragraph(
+    session: Option<&EditSession>,
+    leaf: &Leaf,
+    block_id: BlockId,
+    index: u32,
     heading: bool,
     theme: &AppTheme,
 ) -> Paragraph {
-    let index = *counter;
-    *counter += 1;
-    let leaf = leaf_for(session, block_id, index, fallback);
     let projection = match session {
-        Some(session) => session.projection(block_id, index).unwrap_or_else(|| {
-            crate::document::project_leaf(
-                &leaf,
-                heading,
-                false,
-                &ReferenceCatalog::default(),
-                true,
-                |_| false,
-            )
-        }),
+        Some(session) => session.projection_for(block_id, index, leaf, heading, false),
         None => crate::document::project_leaf(
-            &leaf,
+            leaf,
             heading,
             false,
             &ReferenceCatalog::default(),
@@ -2997,13 +3828,6 @@ fn kit_paragraph(
         theme,
     );
     paragraph.with_leaf_key(leaf_key(block_id, index))
-}
-
-fn leaf_for(session: Option<&EditSession>, block_id: BlockId, index: u32, fallback: &Leaf) -> Leaf {
-    session
-        .and_then(|session| session.display_leaf(block_id, index))
-        .map(|leaf| leaf.into_owned())
-        .unwrap_or_else(|| fallback.clone())
 }
 
 fn push_inline_runs(
@@ -3279,6 +4103,7 @@ fn kit_table(
     counter: &mut u32,
     theme: &AppTheme,
 ) -> Table {
+    let empty = Leaf::default();
     let rows: Vec<Vec<Paragraph>> = grid
         .rows
         .iter()
@@ -3286,8 +4111,10 @@ fn kit_table(
             row.cells
                 .iter()
                 .map(|cell| {
-                    let fallback = cell.paragraphs.first().cloned().unwrap_or_default();
-                    kit_paragraph(session, &fallback, block_id, counter, false, theme)
+                    let index = *counter;
+                    *counter += cell.paragraphs.len() as u32;
+                    let leaf = cell.paragraphs.first().unwrap_or(&empty);
+                    kit_paragraph(session, leaf, block_id, index, false, theme)
                 })
                 .collect()
         })
@@ -3305,76 +4132,74 @@ fn kit_table(
     Table::new(rows, aligns)
 }
 
-fn render_task_list(
+fn render_task_item(
     block_id: BlockId,
-    items: &[RenderedTaskItem],
+    item_index: usize,
+    item: &RenderedTaskItem,
+    spaced: bool,
     render_context: &RenderContext,
     theme: &AppTheme,
     editor: &gpui_kit::WeakEntity<RichTextEditor>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let mut container = div().flex().flex_col().gap_1();
-    for (item_index, item) in items.iter().enumerate() {
-        let weak = editor.clone();
-        let toggle_block = block_id;
-        let toggle_leaf = item.leaf;
-        let mut row = div().flex().items_start().gap_2();
-        row = row.child(
-            div()
-                .id((
-                    "rich-text-task",
-                    (block_id.0 << 20) | u64::from(item_index as u32),
-                ))
-                .role(Role::CheckBox)
-                .aria_label("Task")
-                .aria_toggled(if item.checked {
-                    Toggled::True
-                } else {
-                    Toggled::False
-                })
-                .flex_shrink_0()
-                .mt(px(2.))
-                .size(px(16.))
-                .border_1()
-                .border_color(theme.colors.border.default)
-                .rounded(px(3.))
-                .on_click(move |_, window, cx| {
-                    if let Err(error) = weak.update(cx, |editor, cx| {
-                        editor.toggle_task(toggle_block, toggle_leaf, window, cx);
-                    }) {
-                        tracing::trace!(error = %error, "rich text task ignored");
-                    }
-                })
-                .when(item.checked, |this| {
-                    this.child(
-                        div()
-                            .m(px(3.))
-                            .size(px(8.))
-                            .rounded(px(1.))
-                            .bg(theme.colors.accent.default),
-                    )
-                }),
-        );
-        let mut children = div().flex().flex_col().flex_1();
-        let nodes: Vec<&BlockNode> = item.nodes.iter().collect();
-        for (child_index, node) in item.nodes.iter().enumerate() {
-            let flow = FlowPosition::at(&nodes, child_index, child_index + 1 == nodes.len());
-            children = children.child(node.render_with_id(
-                (
-                    "rich-text-task-block",
-                    u64::from(item_index as u32) << 20 | u64::from(child_index as u32),
-                ),
-                flow,
-                render_context,
-                window,
-                cx,
-            ));
-        }
-        row = row.child(children);
-        container = container.child(row);
+    let weak = editor.clone();
+    let toggle_block = block_id;
+    let toggle_leaf = item.leaf;
+    let mut row = div()
+        .flex()
+        .items_start()
+        .gap_2()
+        .when(spaced, |this| this.pt(px(4.)));
+    row = row.child(
+        div()
+            .id(("rich-text-task", (block_id.0 << 32) | item_index as u64))
+            .role(Role::CheckBox)
+            .aria_label("Task")
+            .aria_toggled(if item.checked {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .flex_shrink_0()
+            .mt(px(2.))
+            .size(px(16.))
+            .border_1()
+            .border_color(theme.colors.border.default)
+            .rounded(px(3.))
+            .on_click(move |_, window, cx| {
+                if let Err(error) = weak.update(cx, |editor, cx| {
+                    editor.toggle_task(toggle_block, toggle_leaf, window, cx);
+                }) {
+                    tracing::trace!(error = %error, "rich text task ignored");
+                }
+            })
+            .when(item.checked, |this| {
+                this.child(
+                    div()
+                        .m(px(3.))
+                        .size(px(8.))
+                        .rounded(px(1.))
+                        .bg(theme.colors.accent.default),
+                )
+            }),
+    );
+    let mut children = div().flex().flex_col().flex_1();
+    let nodes: Vec<&BlockNode> = item.nodes.iter().collect();
+    for (child_index, node) in item.nodes.iter().enumerate() {
+        let flow = FlowPosition::at(&nodes, child_index, child_index + 1 == nodes.len());
+        children = children.child(node.render_with_id(
+            (
+                "rich-text-task-block",
+                (block_id.0 << 32) | (item_index as u64) << 16 | child_index as u64,
+            ),
+            flow,
+            render_context,
+            window,
+            cx,
+        ));
     }
-    container.into_any_element()
+    row.child(children).into_any_element()
 }
 
 fn mark_of(mark: InlineMark) -> Mark {
@@ -3465,7 +4290,7 @@ mod tests {
         let table_index = document
             .blocks
             .iter()
-            .position(|block| matches!(block.content, BlockContent::Table(_)))
+            .position(|block| matches!(block.content(), BlockContent::Table(_)))
             .expect("fixture has a table");
         let block = document.blocks[table_index].id;
         let leaves = document.blocks[table_index].content.leaves();
@@ -3505,32 +4330,57 @@ mod tests {
         }
     }
 
-    fn rendered_paragraph_texts(blocks: &[RenderedBlock]) -> Vec<Option<Vec<String>>> {
-        blocks
+    fn paragraph_text(paragraph: &Paragraph) -> String {
+        paragraph
+            .children()
             .iter()
-            .map(|block| match block {
-                RenderedBlock::Kit {
-                    node: BlockNode::Paragraph(paragraph),
-                    ..
-                } => Some(
-                    paragraph
-                        .children()
-                        .iter()
-                        .map(|child| child.text().to_string())
-                        .collect(),
-                ),
-                RenderedBlock::Kit { .. }
-                | RenderedBlock::Table { .. }
-                | RenderedBlock::TaskList { .. } => None,
-            })
+            .map(|child| child.text().to_string())
             .collect()
+    }
+
+    fn row_texts(row: &DisplayRow) -> Vec<String> {
+        match &row.kind {
+            DisplayRowKind::Kit {
+                node: BlockNode::Paragraph(paragraph),
+                ..
+            } => vec![paragraph_text(paragraph)],
+            DisplayRowKind::TableRow(table) => table
+                .cells
+                .iter()
+                .flat_map(|cell| cell.paragraphs.iter())
+                .filter_map(|node| match node {
+                    BlockNode::Paragraph(paragraph) => Some(paragraph_text(paragraph)),
+                    _ => None,
+                })
+                .collect(),
+            DisplayRowKind::TableBand(band) => band
+                .cells
+                .iter()
+                .flat_map(|cell| cell.paragraphs.iter())
+                .filter_map(|node| match node {
+                    BlockNode::Paragraph(paragraph) => Some(paragraph_text(paragraph)),
+                    _ => None,
+                })
+                .collect(),
+            DisplayRowKind::Kit { .. }
+            | DisplayRowKind::ListItem { .. }
+            | DisplayRowKind::TaskItem { .. } => Vec::new(),
+        }
+    }
+
+    fn rendered_row_texts(rendered: &RenderedDocument) -> Vec<Vec<String>> {
+        rendered.rows.iter().map(|row| row_texts(row)).collect()
+    }
+
+    fn theme() -> AppTheme {
+        ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)
     }
 
     #[test]
     fn incremental_rebuild_matches_full_rebuild_after_multi_block_replace() {
         let document = parse_document("foo 一\n\nfoo 二\n\nfoo 三\n").expect("fixture parses");
         let mut session = EditSession::new(document).expect("session opens");
-        let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+        let theme = theme();
         let mut rendered = build_rendered(&session, &theme);
         let query = SearchQuery {
             text: "foo".to_string(),
@@ -3546,18 +4396,270 @@ mod tests {
         let SessionChange::Content(splices) = change else {
             panic!("replace changed content");
         };
-        rebuild_rendered_blocks(&mut rendered, &session, &splices, &theme);
+        let updates = rebuild_rendered_blocks(&mut rendered, &session, &splices, &theme);
+        assert_eq!(updates.len(), 1);
         let full = build_rendered(&session, &theme);
-        let incremental_texts = rendered_paragraph_texts(&rendered);
-        let full_texts = rendered_paragraph_texts(&full);
-        assert_eq!(incremental_texts, full_texts);
+        assert_eq!(rendered_row_texts(&rendered), rendered_row_texts(&full));
         assert_eq!(
-            full_texts,
+            rendered_row_texts(&full),
             vec![
-                Some(vec!["bar 一".to_string()]),
-                Some(vec!["bar 二".to_string()]),
-                Some(vec!["bar 三".to_string()]),
+                vec!["bar 一".to_string()],
+                vec!["bar 二".to_string()],
+                vec!["bar 三".to_string()],
             ]
+        );
+        assert_eq!(rendered.block_rows, vec![0..1, 1..2, 2..3]);
+    }
+
+    #[test]
+    fn gfm_table_flattens_into_one_row_per_table_row() {
+        let session = EditSession::new(
+            parse_document("| a | b |\n| --- | --- |\n| c | d |\n| e | f |\n")
+                .expect("document parses"),
+        )
+        .expect("session opens");
+        let rendered = build_rendered(&session, &theme());
+        assert_eq!(session.document().blocks.len(), 1);
+        assert_eq!(rendered.rows.len(), 3);
+        assert!(
+            rendered
+                .rows
+                .iter()
+                .all(|row| matches!(row.kind, DisplayRowKind::TableRow(_)))
+        );
+        assert_eq!(rendered.block_rows, vec![0..3]);
+        assert_eq!(
+            rendered_row_texts(&rendered),
+            vec![
+                vec!["a".to_string(), "b".to_string()],
+                vec!["c".to_string(), "d".to_string()],
+                vec!["e".to_string(), "f".to_string()],
+            ]
+        );
+    }
+
+    #[test]
+    fn lists_flatten_into_one_row_per_item_with_numbering() {
+        let session =
+            EditSession::new(parse_document("1. a\n2. b\n3. c\n").expect("document parses"))
+                .expect("session opens");
+        let rendered = build_rendered(&session, &theme());
+        assert_eq!(rendered.rows.len(), 3);
+        let starts: Vec<Option<u32>> = rendered
+            .rows
+            .iter()
+            .filter_map(|row| match &row.kind {
+                DisplayRowKind::ListItem {
+                    node: BlockNode::List { start, .. },
+                    ..
+                } => Some(*start),
+                DisplayRowKind::ListItem { .. }
+                | DisplayRowKind::Kit { .. }
+                | DisplayRowKind::TableRow(_)
+                | DisplayRowKind::TableBand(_)
+                | DisplayRowKind::TaskItem { .. } => None,
+            })
+            .collect();
+        assert_eq!(starts, vec![Some(1), Some(2), Some(3)]);
+        assert_eq!(rendered.block_rows, vec![0..3]);
+    }
+
+    #[test]
+    fn task_lists_flatten_into_one_row_per_item() {
+        let session =
+            EditSession::new(parse_document("- [ ] a\n- [x] b\n").expect("document parses"))
+                .expect("session opens");
+        let rendered = build_rendered(&session, &theme());
+        assert_eq!(rendered.rows.len(), 2);
+        let checked: Vec<bool> = rendered
+            .rows
+            .iter()
+            .filter_map(|row| match &row.kind {
+                DisplayRowKind::TaskItem { item, .. } => Some(item.checked),
+                DisplayRowKind::Kit { .. }
+                | DisplayRowKind::TableRow(_)
+                | DisplayRowKind::TableBand(_)
+                | DisplayRowKind::ListItem { .. } => None,
+            })
+            .collect();
+        assert_eq!(checked, vec![false, true]);
+    }
+
+    #[test]
+    fn html_table_bands_never_split_rowspans() {
+        let document = parse_document(COMPLEX).expect("fixture parses");
+        let table_index = document
+            .blocks
+            .iter()
+            .position(|block| matches!(block.content(), BlockContent::Table(_)))
+            .expect("fixture has a table");
+        let session = EditSession::new(document).expect("session opens");
+        let rendered = build_rendered(&session, &theme());
+        let range = rendered
+            .block_rows
+            .get(table_index)
+            .cloned()
+            .expect("table has rows");
+        let rows = &rendered.rows[range];
+        let mut covered = Vec::new();
+        let mut multi_row_band = false;
+        for row in rows {
+            let DisplayRowKind::TableBand(band) = &row.kind else {
+                panic!("html table renders as row bands");
+            };
+            let start = band
+                .cells
+                .iter()
+                .map(|cell| cell.row)
+                .min()
+                .expect("band has cells");
+            let end = band
+                .cells
+                .iter()
+                .map(|cell| cell.row)
+                .max()
+                .expect("band has cells")
+                + 1;
+            multi_row_band |= end - start > 1;
+            for cell in &band.cells {
+                assert!(cell.row + cell.row_span as usize <= end);
+            }
+            covered.extend(start..end);
+        }
+        assert!(multi_row_band);
+        assert_eq!(covered, (0..covered.len()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn html_table_without_rowspan_flattens_to_one_band_per_row() {
+        let session = EditSession::new(
+            parse_document(
+                "<table><tbody><tr><th colspan=\"2\">H</th></tr><tr><td>a</td><td>b</td></tr></tbody></table>",
+            )
+            .expect("document parses"),
+        )
+        .expect("session opens");
+        let rendered = build_rendered(&session, &theme());
+        assert_eq!(rendered.rows.len(), 2);
+        let bands: Vec<(usize, usize)> = rendered
+            .rows
+            .iter()
+            .filter_map(|row| match &row.kind {
+                DisplayRowKind::TableBand(band) => Some((band.start_row, band.end_row)),
+                DisplayRowKind::Kit { .. }
+                | DisplayRowKind::TableRow(_)
+                | DisplayRowKind::ListItem { .. }
+                | DisplayRowKind::TaskItem { .. } => None,
+            })
+            .collect();
+        assert_eq!(bands, vec![(0, 1), (1, 2)]);
+        assert_eq!(rendered.block_rows, vec![0..2]);
+    }
+
+    #[test]
+    fn large_reference_table_flattens_and_round_trips() {
+        let mut source = String::from("| 角色 | 场景 | 备注 |\n| --- | --- | --- |\n");
+        for index in 0..150 {
+            source.push_str(&format!(
+                "| @{{entity/char{index}}} | 场景 {index} | 备注 @{{entity/prop{index}}} |\n"
+            ));
+        }
+        let session = EditSession::new(parse_document(&source).expect("document parses"))
+            .expect("session opens");
+        assert_eq!(session.serialized(), source);
+        let theme = theme();
+        let rendered = build_rendered(&session, &theme);
+        assert_eq!(rendered.rows.len(), 151);
+        assert_eq!(rendered.block_rows, vec![0..151]);
+
+        let mut session = session;
+        let block = session.document().blocks[0].id;
+        session.set_selection(Selection::caret(Position {
+            block,
+            leaf: 3,
+            offset: 0,
+        }));
+        session
+            .edit(EditOperation::InsertText("X".to_string()))
+            .expect("cell edit applies");
+        assert!(session.edited_source().is_some());
+        let rebuilt = build_rendered(&session, &theme);
+        assert_eq!(rebuilt.rows.len(), 151);
+        assert_eq!(rebuilt.block_rows, vec![0..151]);
+    }
+
+    #[test]
+    fn incremental_cell_edit_keeps_row_mapping() {
+        let session = EditSession::new(
+            parse_document("| a | b |\n| --- | --- |\n| c | d |\n| e | f |\n")
+                .expect("document parses"),
+        )
+        .expect("session opens");
+        let theme = theme();
+        let mut session = session;
+        let mut rendered = build_rendered(&session, &theme);
+        let block = session.document().blocks[0].id;
+        let before = rendered.rows.len();
+        session.set_selection(Selection::caret(Position {
+            block,
+            leaf: 2,
+            offset: 1,
+        }));
+        let change = session
+            .edit(EditOperation::InsertText("X".to_string()))
+            .expect("cell edit applies");
+        let SessionChange::Content(splices) = change else {
+            panic!("cell edit changes content");
+        };
+        let updates = rebuild_rendered_blocks(&mut rendered, &session, &splices, &theme);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(rendered.rows.len(), before);
+        assert_eq!(rendered.block_rows, vec![0..3]);
+        let full = build_rendered(&session, &theme);
+        assert_eq!(rendered_row_texts(&rendered), rendered_row_texts(&full));
+        assert_eq!(rendered_row_texts(&rendered)[1], vec!["cX", "d"]);
+    }
+
+    fn kit_key(row: &DisplayRow) -> Option<FlowKey> {
+        match &row.kind {
+            DisplayRowKind::Kit { key, .. } => Some(*key),
+            DisplayRowKind::TableRow(_)
+            | DisplayRowKind::TableBand(_)
+            | DisplayRowKind::ListItem { .. }
+            | DisplayRowKind::TaskItem { .. } => None,
+        }
+    }
+
+    #[test]
+    fn list_and_table_rows_separate_the_blocks_around_them() {
+        let session = EditSession::new(
+            parse_document(
+                "# Title\n\n- a\n- b\n\n## Next\n\n| c | d |\n| --- | --- |\n| e | f |\n\nTail\n",
+            )
+            .expect("document parses"),
+        )
+        .expect("session opens");
+        let rendered = build_rendered(&session, &theme());
+        assert_eq!(rendered.block_rows.len(), 5);
+        let heading = kit_key(&rendered.rows[0]).expect("title renders as a block");
+        assert!(!heading.last, "the list after the title takes a gap");
+        let next = kit_key(&rendered.rows[rendered.block_rows[2].start])
+            .expect("second heading renders as a block");
+        assert_eq!(next.previous, Some(PrevFlow::Other));
+        let tail = kit_key(&rendered.rows[rendered.block_rows[4].start])
+            .expect("tail paragraph renders as a block");
+        assert_eq!(tail.previous, Some(PrevFlow::Other));
+        assert!(tail.last);
+
+        let session = EditSession::new(
+            parse_document("# Title\n\npara\n\n- a\n").expect("document parses"),
+        )
+        .expect("session opens");
+        let rendered = build_rendered(&session, &theme());
+        let paragraph = kit_key(&rendered.rows[1]).expect("paragraph renders as a block");
+        assert!(
+            !paragraph.last,
+            "the list below the paragraph keeps its gap"
         );
     }
 }

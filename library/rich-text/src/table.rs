@@ -235,6 +235,9 @@ pub(crate) fn cell_selection(
     document: &SourceDocument,
     selection: &Selection,
 ) -> Option<(BlockId, Vec<u32>)> {
+    if selection.is_collapsed() {
+        return None;
+    }
     let (_, block, grid) = table_of(document, selection)?;
     let map = table_map(grid).ok()?;
     let anchor_cell = cell_of_leaf(grid, selection.anchor.leaf)?;
@@ -598,7 +601,7 @@ fn table_of<'a>(
     }
     let index = document.index_of(selection.head.block)?;
     let block = document.blocks.get(index)?;
-    let BlockContent::Table(grid) = &block.content else {
+    let BlockContent::Table(grid) = block.content() else {
         return None;
     };
     Some((index, block, grid))
@@ -1204,24 +1207,24 @@ mod tests {
     }
 
     fn document_with(grid: TableGrid) -> SourceDocument {
-        SourceDocument {
-            original: String::new(),
-            blocks: vec![Block::new(BlockContent::Table(grid), String::new())],
-            trailing: String::new(),
-            line_ending: LineEnding::Lf,
-        }
+        SourceDocument::new(
+            String::new(),
+            vec![Block::new(BlockContent::Table(grid), String::new())],
+            String::new(),
+            LineEnding::Lf,
+        )
     }
 
     fn table_block(document: &SourceDocument) -> usize {
         document
             .blocks
             .iter()
-            .position(|block| matches!(block.content, BlockContent::Table(_)))
+            .position(|block| matches!(block.content(), BlockContent::Table(_)))
             .expect("document has a table")
     }
 
     fn grid_of(document: &SourceDocument) -> &TableGrid {
-        let BlockContent::Table(grid) = &document.blocks[table_block(document)].content else {
+        let BlockContent::Table(grid) = document.blocks[table_block(document)].content() else {
             panic!("expected table");
         };
         grid
@@ -1422,7 +1425,7 @@ mod tests {
         let selection = caret(&document, leaf, 0);
         apply_plan(&mut document, selection, TableOperation::InsertRowAfter);
         let index = table_block(&document);
-        let content = &document.blocks[index].content;
+        let content = document.blocks[index].content();
         assert!(!needs_html(content));
         let written = write_block(content, LineEnding::Lf).expect("table writes");
         assert!(written.contains('|'));
@@ -1432,7 +1435,7 @@ mod tests {
             head: caret(&document, 1, 0).anchor,
         };
         apply_plan(&mut document, selection, TableOperation::MergeCells);
-        let content = &document.blocks[index].content;
+        let content = document.blocks[index].content();
         assert!(needs_html(content));
         let written = write_block(content, LineEnding::Lf).expect("table writes");
         assert!(written.starts_with("<table"));
@@ -1448,5 +1451,21 @@ mod tests {
             table_map(&reparsed).expect("map builds"),
             table_map(&grid).expect("map builds")
         );
+    }
+
+    #[test]
+    fn collapsed_selection_is_not_a_cell_selection() {
+        let document = document_with(grid(vec![
+            vec![plain_cell(1, 1), plain_cell(1, 1)],
+            vec![plain_cell(1, 1), plain_cell(1, 1)],
+        ]));
+        let collapsed = caret(&document, 3, 0);
+        assert!(collapsed.is_collapsed());
+        assert_eq!(cell_selection(&document, &collapsed), None);
+        let range = Selection {
+            anchor: caret(&document, 0, 0).anchor,
+            head: caret(&document, 3, 0).anchor,
+        };
+        assert!(cell_selection(&document, &range).is_some());
     }
 }
