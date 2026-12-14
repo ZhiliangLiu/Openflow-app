@@ -626,7 +626,7 @@ pub fn category_name(category: SymbolCategory) -> String {
 fn category_concept(category: SymbolCategory) -> Concept {
     match category {
         SymbolCategory::Project => Concept::Projects,
-        SymbolCategory::Entity => Concept::Assistant,
+        SymbolCategory::Entity => Concept::Entity,
         SymbolCategory::Variant => Concept::Group,
         SymbolCategory::Media => Concept::Image,
         SymbolCategory::GenerationNode => Concept::Generate,
@@ -807,9 +807,14 @@ impl RenderOnce for MentionPicker {
             .leading(
                 Icon::new(concept(candidate_concept(candidate.kind())))
                     .xsmall()
-                    .text_color(muted),
+                    .text_color(if index == selected {
+                        theme.colors.accent.text
+                    } else {
+                        muted
+                    }),
             )
             .selected(index == selected)
+            .region_focused(true)
             .instant_selection()
             .label(candidate.accessibility_label())
             .hide_label()
@@ -1026,15 +1031,17 @@ impl RenderOnce for ReferenceChip {
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
         let icon = concept(reference_concept(self.category));
-        let chip = Tag::new()
-            .outline()
-            .with_size(Size::Small)
-            .child(Icon::new(icon).with_size(Size::XSmall))
-            .child(
-                typography(div(), TypographyRole::Metadata, size, cx)
-                    .text_color(theme.colors.text.secondary)
-                    .child(self.label),
-            );
+        let chip = Tag::new().outline().with_size(Size::Small).child(
+            h_flex()
+                .items_center()
+                .gap(theme.style.space.control_gap)
+                .child(Icon::new(icon).with_size(Size::XSmall))
+                .child(
+                    typography(div(), TypographyRole::Caption, size, cx)
+                        .text_color(theme.colors.text.secondary)
+                        .child(self.label),
+                ),
+        );
         let interactive = self.on_click.clone();
         let clickable = interactive.is_some();
         div()

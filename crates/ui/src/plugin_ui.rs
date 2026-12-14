@@ -666,7 +666,7 @@ pub(crate) fn show_install_confirmation(
         let mut body = v_flex()
             .w_full()
             .min_w_0()
-            .gap(cx.global::<AppTheme>().style.layout.section_gap)
+            .gap(cx.global::<AppTheme>().style.space.section_gap)
             .child(field_value(
                 t!("plugins.permission.source").into(),
                 SharedString::from(dialog_source.clone()),
@@ -914,10 +914,10 @@ pub(crate) fn show_uninstall_confirmation(
                     });
                 }
             });
-        let mut body = v_flex().w_full().min_w_0();
-        if let Some(error) = state.error.clone() {
-            body = body.child(error_alert("plugin-uninstall-error", error));
-        }
+        let error_banner = state
+            .error
+            .clone()
+            .map(|error| error_alert("plugin-uninstall-error", error));
         let state = dialog_state.clone();
         let handle = dialog_app_state.read(cx).handle().clone();
         let plugin_id = plugin.plugin().clone();
@@ -928,12 +928,15 @@ pub(crate) fn show_uninstall_confirmation(
         let cancel_restore = dialog_restore.clone();
         let confirm_fallback = dialog_fallback.clone();
         let cancel_fallback = dialog_fallback.clone();
-        AppDialog::new("plugin-uninstall")
+        let mut dialog = AppDialog::new("plugin-uninstall")
             .variant(DialogVariant::Destructive)
             .size(DialogSize::Small)
             .title(t!("plugins.uninstall.title", name = name.clone()))
-            .subtitle(t!("plugins.uninstall.body"))
-            .child(body)
+            .subtitle(t!("plugins.uninstall.body"));
+        if let Some(banner) = error_banner {
+            dialog = dialog.child(banner);
+        }
+        dialog
             .actions(
                 DialogActions::new()
                     .leading(delete)
@@ -1013,10 +1016,10 @@ pub(crate) fn show_delete_data_confirmation(
     restore.focus(window, cx);
     window.open_app_dialog(cx, move |_, cx| {
         let state = dialog_state.borrow();
-        let mut body = v_flex().w_full().min_w_0();
-        if let Some(error) = state.error.clone() {
-            body = body.child(error_alert("plugin-delete-data-error", error));
-        }
+        let error_banner = state
+            .error
+            .clone()
+            .map(|error| error_alert("plugin-delete-data-error", error));
         let state = dialog_state.clone();
         let handle = dialog_app_state.read(cx).handle().clone();
         let plugin_id = plugin.plugin().clone();
@@ -1027,12 +1030,15 @@ pub(crate) fn show_delete_data_confirmation(
         let cancel_restore = dialog_restore.clone();
         let confirm_fallback = dialog_fallback.clone();
         let cancel_fallback = dialog_fallback.clone();
-        AppDialog::new("plugin-delete-data")
+        let mut dialog = AppDialog::new("plugin-delete-data")
             .variant(DialogVariant::Destructive)
-            .size(DialogSize::Small)
+            .size(DialogSize::Medium)
             .title(t!("plugins.delete_data.title", name = name.clone()))
-            .subtitle(t!("plugins.delete_data.body"))
-            .child(body)
+            .subtitle(t!("plugins.delete_data.body"));
+        if let Some(banner) = error_banner {
+            dialog = dialog.child(banner);
+        }
+        dialog
             .actions(
                 DialogActions::new()
                     .cancel(t!("shell.action.cancel"))
@@ -1127,7 +1133,7 @@ pub(crate) fn show_plugin_action_confirmation(
         let mut body = v_flex()
             .w_full()
             .min_w_0()
-            .gap(theme.style.layout.section_gap)
+            .gap(theme.style.space.section_gap)
             .child(
                 Field::new(t!("plugins.action.node")).child(
                     typography(

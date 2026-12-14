@@ -5,7 +5,6 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu};
@@ -37,8 +36,7 @@ use crate::workspace::semantic_library::SemanticLibrary;
 
 #[derive(Clone, Debug)]
 pub enum FileTreeEvent {
-    OpenCanvas(app::WorkspacePath),
-    OpenDocument(app::WorkspacePath),
+    OpenFile(app::WorkspacePath),
     InsertSkill(String),
     PreviewTemplate(String),
     InsertTemplate(String),
@@ -777,6 +775,7 @@ impl LeftSidebarPanel {
                                     }),
                             )
                             .when_some(scope_tag, |row, tag| row.trailing(tag))
+                            .reserve_trailing_actions()
                             .trailing_actions(
                                 h_flex()
                                     .items_center()
@@ -802,7 +801,7 @@ impl LeftSidebarPanel {
                                     .child(
                                         icon_button(
                                             ElementId::Name(format!("template-edit-{id}").into()),
-                                            Icon::new(concept(Concept::Personalization)).xsmall(),
+                                            Icon::new(concept(Concept::Edit)).xsmall(),
                                             edit_tooltip,
                                             true,
                                             cx,
@@ -891,11 +890,7 @@ impl LeftSidebarPanel {
                 self.ensure_directory_loaded(&row.path, false, cx);
             }
         } else if let Ok(path) = app::WorkspacePath::parse(&row.path) {
-            if row.is_canvas {
-                cx.emit(FileTreeEvent::OpenCanvas(path));
-            } else {
-                cx.emit(FileTreeEvent::OpenDocument(path));
-            }
+            cx.emit(FileTreeEvent::OpenFile(path));
         }
         cx.notify();
     }
@@ -1031,23 +1026,48 @@ impl LeftSidebarPanel {
         let panel = cx.entity();
         let source = source.to_owned();
         let focus_input = input.clone();
-        window.open_app_dialog(cx, move |_, cx| {
+        let subscription = cx.subscribe_in(&input, window, |_, _, event, window, _| {
+            if let InputEvent::Change = event {
+                window.refresh();
+            }
+        });
+        window.open_app_dialog(cx, move |window, cx| {
+            let _subscription = &subscription;
+            let state = input.read(cx);
+            let focused = state.focus_handle(cx).is_focused(window);
+            let valid = valid_rename(&source, &state.value());
             let input = input.clone();
             let panel = panel.clone();
             let source = source.clone();
             let size = cx.global::<AppTheme>().style.default_size;
             AppDialog::new("file-tree-rename")
+                .variant(DialogVariant::Form)
                 .size(DialogSize::Small)
                 .title(title.clone())
                 .actions(
                     DialogActions::new()
                         .cancel(t!("shell.action.cancel"))
-                        .primary(t!("doc.action.save")),
+                        .primary(t!("doc.action.save"))
+                        .primary_disabled(!valid)
+                        .primary_disabled_reason(
+                            (!valid).then(|| t!("file_tree.rename.invalid").into_owned().into()),
+                        ),
                 )
-                .child(input_style(Input::new(&input), size, true, true, false, cx))
+                .child(
+                    crate::design::Field::new(t!("file_tree.rename.name"))
+                        .required()
+                        .child(input_style(
+                            Input::new(&input).aria_label(t!("file_tree.rename.name").into_owned()),
+                            size,
+                            true,
+                            focused,
+                            false,
+                            cx,
+                        )),
+                )
                 .on_confirm(move |_, _, cx| {
                     let name = input.read(cx).value().trim().to_owned();
-                    if name.is_empty() {
+                    if !valid_rename(&source, &name) {
                         return false;
                     }
                     panel.update(cx, |this, cx| this.rename_entry(&source, &name, cx));
@@ -1126,7 +1146,7 @@ impl LeftSidebarPanel {
         let name = leaf_name(path).to_owned();
         let panel = cx.entity();
         let target = path.to_owned();
-        window.open_app_dialog(cx, move |_, _cx| {
+        window.open_app_dialog(cx, move |_, cx| {
             let panel = panel.clone();
             let target = target.clone();
             let title = t!("file_tree.delete.title", name = name.clone()).into_owned();
@@ -1134,11 +1154,28 @@ impl LeftSidebarPanel {
                 .variant(DialogVariant::Destructive)
                 .size(DialogSize::Small)
                 .title(title)
-                .subtitle(t!("file_tree.delete.body"))
+                .subtitle(if is_directory {
+                    t!("file_tree.delete.folder_body")
+                } else {
+                    t!("file_tree.delete.body")
+                })
+                .child(
+                    typography(
+                        div().w_full().whitespace_normal(),
+                        TypographyRole::Code,
+                        Size::Small,
+                        cx,
+                    )
+                    .child(target.clone()),
+                )
                 .actions(
                     DialogActions::new()
                         .cancel(t!("shell.action.cancel"))
-                        .primary(t!("file_tree.delete.confirm")),
+                        .primary(if is_directory {
+                            t!("file_tree.delete.folder_confirm")
+                        } else {
+                            t!("file_tree.delete.confirm")
+                        }),
                 )
                 .on_confirm(move |_, _, cx| {
                     panel.update(cx, |this, cx| {
@@ -1192,7 +1229,7 @@ impl LeftSidebarPanel {
         .detach();
     }
 
-    fn reveal_entry(&mut self, path: &str, cx: &mut Context<Self>) {
+    pub(super) fn reveal_entry(&mut self, path: &str, cx: &mut Context<Self>) {
         let target = match app::WorkspacePath::parse(path) {
             Ok(target) => target,
             Err(error) => {
@@ -1259,7 +1296,7 @@ impl LeftSidebarPanel {
                     .child(
                         icon_button(
                             "file-tree-new-file",
-                            Icon::new(IconName::FilePlus),
+                            concept(Concept::NewFile),
                             new_file_label,
                             true,
                             cx,
@@ -1272,7 +1309,7 @@ impl LeftSidebarPanel {
                     .child(
                         icon_button(
                             "file-tree-new-folder",
-                            Icon::new(IconName::FolderPlus),
+                            concept(Concept::NewFolder),
                             new_folder_label,
                             true,
                             cx,
@@ -1297,7 +1334,7 @@ impl LeftSidebarPanel {
                     .child(
                         icon_button(
                             "file-tree-show-hidden",
-                            IconName::Eye,
+                            concept(Concept::ShowHidden),
                             t!("file_tree.action.show_hidden").into_owned(),
                             true,
                             cx,
@@ -1405,21 +1442,26 @@ impl Render for LeftSidebarPanel {
                     )
                     .into_any_element()
             }
-            LeftTab::Assets => {
-                let theme = cx.global::<AppTheme>();
-                typography(
-                    Label::new(t!("file_tree.assets.empty")),
-                    TypographyRole::Caption,
-                    theme.style.default_size,
-                    cx,
+            LeftTab::Assets => v_flex()
+                .flex_1()
+                .w_full()
+                .min_h_0()
+                .p(cx.global::<AppTheme>().style.space.panel_padding)
+                .child(
+                    EmptyState::new(
+                        "file-tree-assets-empty",
+                        Icon::new(concept(Concept::AssetLibrary)),
+                        t!("file_tree.assets.empty"),
+                    )
+                    .variant(EmptyStateVariant::Inline),
                 )
-                .text_color(theme.colors.text.muted)
-                .into_any_element()
-            }
+                .into_any_element(),
             LeftTab::Library => self.library.clone().cached(full_size()).into_any_element(),
             LeftTab::Templates => self.templates_tab(cx),
             LeftTab::Skills => {
-                let mut list = v_flex().w_full().gap_1();
+                let theme = cx.global::<AppTheme>().clone();
+                let size = control_size(cx);
+                let mut rows = Vec::new();
                 for skill in &self.skills {
                     if skill.name.starts_with("protocol/") {
                         continue;
@@ -1436,26 +1478,64 @@ impl Render for LeftSidebarPanel {
                     } else {
                         skill.description.clone().into()
                     };
-                    let tooltip = if description.is_empty() {
-                        label.clone()
-                    } else {
-                        description
-                    };
-                    list = list.child(
-                        action_button(format!("skill-{name}"), true, cx)
-                            .ghost()
-                            .with_size(control_size(cx))
-                            .w_full()
-                            .label(label)
-                            .tooltip(tooltip)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(FileTreeEvent::InsertSkill(name.clone()));
-                            })),
-                    );
+                    let row = Row::new(SharedString::from(format!("skill-{name}")))
+                        .with_size(size)
+                        .multiline()
+                        .label(label.clone())
+                        .hide_label()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(2.))
+                                .child(
+                                    typography(div().truncate(), TypographyRole::Control, size, cx)
+                                        .text_color(theme.colors.text.primary)
+                                        .child(label),
+                                )
+                                .when(!description.is_empty(), |col| {
+                                    col.child(
+                                        typography(
+                                            div().truncate(),
+                                            TypographyRole::Caption,
+                                            size,
+                                            cx,
+                                        )
+                                        .text_color(theme.colors.text.muted)
+                                        .child(description),
+                                    )
+                                }),
+                        )
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(FileTreeEvent::InsertSkill(name.clone()));
+                        }));
+                    rows.push(row);
                 }
-                ScrollRegion::new("file-tree-skills-scroll")
-                    .child(list)
-                    .into_any_element()
+                if rows.is_empty() {
+                    v_flex()
+                        .flex_1()
+                        .w_full()
+                        .min_h_0()
+                        .p(theme.style.space.panel_padding)
+                        .child(
+                            EmptyState::new(
+                                "file-tree-skills-empty",
+                                Icon::new(concept(Concept::Generate)),
+                                t!("file_tree.tab.skills"),
+                            )
+                            .variant(EmptyStateVariant::Inline),
+                        )
+                        .into_any_element()
+                } else {
+                    ScrollRegion::new("file-tree-skills-scroll")
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .gap(theme.style.space.control_gap)
+                                .children(rows),
+                        )
+                        .into_any_element()
+                }
             }
         };
         let theme = cx.global::<AppTheme>().clone();
@@ -1638,6 +1718,10 @@ fn file_row(
             let refreshing = menu_panel
                 .read(cx)
                 .refresh_feedback_visible(cx.background_executor().now());
+            menu_panel.update(cx, |panel, cx| {
+                panel.tree.selected = Some(menu_path.clone());
+                cx.notify();
+            });
             file_row_menu(
                 menu,
                 menu_panel.clone(),
@@ -1734,12 +1818,16 @@ fn entry_icon(row: &TreeRow) -> IconName {
         } else {
             Concept::Folder
         })
-    } else if row.is_canvas {
-        concept(Concept::Canvas)
-    } else if is_document_path(&row.path) {
-        concept(Concept::Document)
     } else {
-        IconName::File
+        file_icon(&row.path, row.is_canvas)
+    }
+}
+
+pub(crate) fn file_icon(path: &str, is_canvas: bool) -> IconName {
+    if is_canvas {
+        concept(Concept::Canvas)
+    } else {
+        crate::design::icons::asset_type(crate::workspace::creative_studio::media_asset_type(path)).0
     }
 }
 
@@ -1933,8 +2021,12 @@ pub(crate) fn is_canvas_path(path: &str) -> bool {
     lowercase.starts_with("canvases/") && lowercase.ends_with(".json")
 }
 
-pub(crate) fn is_document_path(path: &str) -> bool {
-    matches!(extension_of(path).as_str(), "md" | "markdown" | "txt")
+fn valid_rename(source: &str, name: &str) -> bool {
+    let name = name.trim();
+    name != leaf_name(source).trim()
+        && app::WorkspacePath::parse(&directory_of(source, false))
+            .and_then(|parent| parent.join(name))
+            .is_ok()
 }
 
 fn directory_of(path: &str, is_directory: bool) -> String {
@@ -2237,6 +2329,22 @@ mod tests {
     }
 
     #[test]
+    fn media_and_binary_files_are_distinct_from_text_documents() -> Result<(), Box<dyn std::error::Error>> {
+        for (name, icon) in [
+            ("cover.PNG", Concept::Image),
+            ("clip.mp4", Concept::Video),
+            ("music.wav", Concept::Audio),
+            ("notes.md", Concept::Document),
+            ("canvases/main.json", Concept::Canvas),
+        ] {
+            assert_eq!(super::file_icon(name, is_canvas_path(name)), super::concept(icon));
+        }
+        assert!(app::is_binary_extension(&app::WorkspacePath::parse("book.PDF")?));
+        assert!(!app::is_binary_extension(&app::WorkspacePath::parse("notes.json")?));
+        Ok(())
+    }
+
+    #[test]
     fn only_indexed_canvases_open_as_canvas_documents() {
         assert!(is_canvas_path("canvases/main.json"));
         assert!(is_canvas_path("canvases/story/act-one.json"));
@@ -2418,6 +2526,14 @@ mod tests {
             unique_name(".gitignore", &[".gitignore".to_owned()]),
             ".gitignore 2"
         );
+    }
+
+    #[test]
+    fn rename_requires_a_changed_single_name() {
+        for name in ["", " ", " old.md ", ".", "..", "con.txt", "a?", "a/b", "a\\b", "a\nb"] {
+            assert!(!super::valid_rename("docs/old.md", name));
+        }
+        assert!(super::valid_rename("docs/old.md", "新名称.md"));
     }
 
     #[test]

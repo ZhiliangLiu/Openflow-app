@@ -29,6 +29,9 @@ workspace.tab.root_dir:
 workspace.tab.close:
   en: 'Close'
   zh-CN: '关闭'
+workspace.tab.close_target:
+  en: 'Close “%{name}”'
+  zh-CN: '关闭“%{name}”'
 workspace.tab.close_others:
   en: 'Close others'
   zh-CN: '关闭其他标签'

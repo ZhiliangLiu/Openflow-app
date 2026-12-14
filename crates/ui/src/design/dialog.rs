@@ -144,15 +144,21 @@ impl DialogActions {
             .py(theme.style.space.panel_padding)
             .mx(-theme.style.space.panel_padding)
             .bg(theme.colors.surface.sunken)
-            .border_t(theme.style.border.width)
-            .border_color(theme.colors.border.subtle)
+            .border_t(theme.style.border.divider_width)
+            .border_color(theme.border_hairline())
             .rounded_b(theme.style.radius.overlay)
             .when(leading.is_some(), |footer| footer.justify_between())
             .when(leading.is_none(), |footer| footer.justify_end())
             .when_some(disabled_reason, |footer, reason| {
                 footer.child(
                     styled_text(
-                        div().w_full().min_w_0().whitespace_normal(),
+                        div()
+                            .id((id.clone(), "disabled-reason"))
+                            .test_support()
+                            .when(leading.is_none(), |reason_box| reason_box.flex_1())
+                            .when(leading.is_some(), |reason_box| reason_box.w_full())
+                            .min_w_0()
+                            .whitespace_normal(),
                         TypographyRole::Caption,
                         theme.style.default_size,
                         cx,
@@ -164,7 +170,7 @@ impl DialogActions {
             .when_some(leading, |footer, leading| footer.child(leading))
             .child(
                 h_flex()
-                    .gap(metrics.gap)
+                    .gap(theme.style.space.control_padding_x)
                     .flex_wrap()
                     .child(cancel)
                     .when_some(primary, |actions, primary| actions.child(primary)),
@@ -342,6 +348,8 @@ impl AppDialog {
             .entrance(DialogEntrance::FadeSlide)
             .overlay_closable(!dirty)
             .bg(theme.colors.surface.raised)
+            .border(theme.style.border.width)
+            .border_color(theme.colors.border.subtle)
             .rounded(theme.style.radius.overlay)
             .shadow(theme.floating_shadow(Elevation::Overlay))
             .px(theme.style.space.panel_padding)
@@ -426,6 +434,8 @@ impl AppDialog {
             .margin_top(dialog_top_margin(&theme, viewport.height))
             .entrance(DialogEntrance::FadeSlide)
             .bg(theme.colors.surface.raised)
+            .border(theme.style.border.width)
+            .border_color(theme.colors.border.subtle)
             .rounded(theme.style.radius.overlay)
             .shadow(theme.floating_shadow(Elevation::Overlay))
             .px(theme.style.space.panel_padding)

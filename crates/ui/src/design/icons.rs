@@ -64,6 +64,15 @@ pub enum Concept {
     History,
     Fork,
     Back,
+    Edit,
+    Collapse,
+    NewFile,
+    NewFolder,
+    ShowHidden,
+    Entity,
+    Checkpoint,
+    Restore,
+    Branch,
 }
 
 pub fn concept(concept: Concept) -> IconName {
@@ -126,6 +135,15 @@ pub fn concept(concept: Concept) -> IconName {
         Concept::History => IconName::Clock,
         Concept::Fork => IconName::GitFork,
         Concept::Back => IconName::ChevronLeft,
+        Concept::Edit => IconName::SquarePen,
+        Concept::Collapse => IconName::ChevronDown,
+        Concept::NewFile => IconName::FilePlus,
+        Concept::NewFolder => IconName::FolderPlus,
+        Concept::ShowHidden => IconName::Eye,
+        Concept::Entity => IconName::Box,
+        Concept::Checkpoint => IconName::GitCommitHorizontal,
+        Concept::Restore => IconName::ArchiveRestore,
+        Concept::Branch => IconName::GitBranch,
     }
 }
 

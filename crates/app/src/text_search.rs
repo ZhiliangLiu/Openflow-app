@@ -624,7 +624,7 @@ fn record_read_error(report: &mut TextSearchReport, path: WorkspacePath, error: 
     }
 }
 
-fn is_binary_extension(path: &WorkspacePath) -> bool {
+pub fn is_binary_extension(path: &WorkspacePath) -> bool {
     let Some((_, extension)) = path.as_str().rsplit_once('.') else {
         return false;
     };

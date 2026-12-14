@@ -611,9 +611,12 @@ impl PluginsSettingsPage {
                 .variant(EmptyStateVariant::Inline),
             );
         } else {
-            for summary in &plugins {
-                card = card.child(self.render_row(summary, cx));
+            let count = plugins.len();
+            let mut rows = v_flex().w_full();
+            for (index, summary) in plugins.iter().enumerate() {
+                rows = rows.child(self.render_row(summary, index + 1 < count, cx));
             }
+            card = card.child(rows);
         }
         let open_page = action_button("settings-plugins-open", true, cx)
             .outline()
@@ -639,6 +642,7 @@ impl PluginsSettingsPage {
             .child(
                 SettingRow::new(t!("settings.plugins.local_models.title"))
                     .description(t!("settings.plugins.local_models.description"))
+                    .divider(false)
                     .control(
                         StatusBadge::new(
                             StatusTone::Neutral,
@@ -670,7 +674,12 @@ impl PluginsSettingsPage {
         }
     }
 
-    fn render_row(&mut self, summary: &app::InstalledPlugin, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(
+        &mut self,
+        summary: &app::InstalledPlugin,
+        divider: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let plugin_id = summary.plugin().clone();
         let name = SharedString::from(summary.name().to_owned());
@@ -792,14 +801,14 @@ impl PluginsSettingsPage {
         let mut control = h_flex()
             .items_center()
             .flex_wrap()
-            .gap(theme.style.space.control_gap)
-            .child(switch);
+            .gap(theme.style.space.control_gap);
         if let Some(configure) = configure {
             control = control.child(configure);
         }
-        control = control.child(menu);
+        control = control.child(switch).child(menu);
         SettingRow::new(name)
             .description(SharedString::from(description))
+            .divider(divider)
             .control(control)
             .into_any_element()
     }

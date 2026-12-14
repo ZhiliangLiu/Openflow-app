@@ -108,7 +108,7 @@ The borderless badge in the center of the titlebar shows the save state. Use the
 - **Center modes**
   - `Canvas`: Full-width infinite semantic canvas.
   - `Document`: Full-width rich-text / Markdown document editor.
-  - `Split`: Side-by-side canvas and document editors for simultaneous writing and visual assembly.
+  - `Split`: Side-by-side canvas and document editors for simultaneous writing and visual assembly. Drag the divider to resize the panes. Double-click it to restore equal widths.
 
 ![Workspace Split View](../assets/screenshots/en/workspace-split-view.png)
 
@@ -116,14 +116,14 @@ The borderless badge in the center of the titlebar shows the save state. Use the
 
 Click the magnifying-glass search icon in the titlebar to open the **Workspace full-text search** panel across every script, entity XML, generation node, and text file in the project:
 
-- **Search & case sensitivity**: Enter a query, toggle `Match case`, and click `Search` to view match counts grouped by file with line and column numbers.
-- **Selective batch replace**: Enter replacement text, check or uncheck individual files, and click `Replace selected files` to update only the checked files.
+- Enter a query, optionally select `Match case`, then press `Enter` or click `Search`. Changing either setting clears the results.
+- Check the files to change. Verify the file and match counts on the replace button before confirming.
 
 ![Workspace Full-Text Search and Replace](../assets/screenshots/en/workspace-search.png)
 
 ### Tab Bar
 
-The tab bar above the center stage tracks open canvases and documents alongside quick navigation back to `Projects` and `Workspace`. Right-click any tab for `Close` (`Cmd/Ctrl+W`), `Close others`, `Close all`, and `Reopen closed tab` (`Cmd/Ctrl+Shift+T`).
+Right-click a tab to see which tab the close command targets. `Close others` is available when more than one tab is open. You can also close all tabs or reopen the last closed tab with `Cmd/Ctrl+Shift+T`.
 
 ![Workspace Tab Bar Context Menu](../assets/screenshots/en/workspace-tab-context-menu.png)
 
@@ -140,7 +140,9 @@ Toggle the left panel with `Cmd/Ctrl+B` (when focus is outside the Rich Text Edi
 | `Templates` | `Drafting` and `Fragment` templates across `Built-in`, `Global`, and `Project` scopes with side preview. |
 | `Library` | Semantic index of all project entities, generation nodes, and documents. |
 
-Right-clicking any row in the `Files` tree opens the file context menu for creating files or folders, renaming (`F2`), copying paths, revealing in your system file manager, or moving files to project `Trash`.
+Right-click a file or folder to select it and open its menu. Press `F2` to rename it. Save becomes available when you enter a valid, different name.
+
+**Check the project-relative path before deleting.** Deletion from the file tree permanently removes the file or the entire folder and its contents from disk. You cannot restore these items from project Trash.
 
 ![Workspace File Tree Context Menu](../assets/screenshots/en/workspace-file-tree-context-menu.png)
 

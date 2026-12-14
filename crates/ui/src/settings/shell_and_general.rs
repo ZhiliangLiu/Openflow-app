@@ -2567,7 +2567,7 @@ impl SettingsShell {
                 theme.style.layout.page_padding_x
             }
         };
-        let cap = theme.style.layout.reading_width + padding_x * 2.;
+        let _ = padding_x;
         let plugin_detail =
             section == SettingsSection::Plugins && self.plugins_page.read(cx).is_detail();
         let plugin_title = (section == SettingsSection::Plugins)
@@ -2597,7 +2597,7 @@ impl SettingsShell {
             .h_full()
             .items_start()
             .track_focus(&self.page_focus)
-            .child(v_flex().w_full().max_w(cap).h_full().min_h_0().child(page))
+            .child(v_flex().w_full().flex_1().h_full().min_h_0().child(page))
             .into_any_element()
     }
 

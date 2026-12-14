@@ -81,8 +81,8 @@ doc.search.preview_replace:
   en: 'Preview replace'
   zh-CN: '预览替换'
 doc.search.confirm_replace:
-  en: 'Replace selected files'
-  zh-CN: '确认替换勾选文件'
+  en: 'Replace %{matches} in %{files}'
+  zh-CN: '替换 %{files} 中的 %{matches}'
 doc.search.stop_replace:
   en: 'Stop remaining'
   zh-CN: '停止后续替换'

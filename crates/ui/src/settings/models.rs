@@ -245,7 +245,7 @@ fn availability_badge(state: MediaAvailability) -> (StatusTone, String) {
             t!("models.media.status_ready").into_owned(),
         ),
         MediaAvailability::NeedsConfiguration => (
-            StatusTone::Neutral,
+            StatusTone::Warning,
             t!("models.media.status_unconfigured").into_owned(),
         ),
         MediaAvailability::SourceDisabled => (
@@ -1376,13 +1376,17 @@ impl Render for ModelEditor {
             .w_full()
             .min_w_0()
             .gap(theme.style.space.section_gap)
-            .child(
-                Field::new(t!("models.text.model_id")).required().child(
+            .child({
+                let mut field = Field::new(t!("models.text.model_id"));
+                if !editing {
+                    field = field.required();
+                }
+                field.child(
                     input_field(&self.model_id, true, false, window, cx)
                         .readonly(editing)
                         .aria_label(t!("models.text.model_id").into_owned()),
-                ),
-            )
+                )
+            })
             .child(
                 Field::new(t!("models.text.model_label")).required().child(
                     input_field(&self.label, true, false, window, cx)
@@ -3789,15 +3793,20 @@ impl MediaModelsPage {
                 media_type,
             );
             let status = availability_badge(availability);
-            let missing = entry.missing_fields();
-            let mut status_cell = v_flex().min_w_0().gap_0p5();
-            status_cell = status_cell.child(StatusBadge::new(status.0, status.1));
-            if !missing.is_empty() {
-                status_cell = status_cell.child(caption(
-                    t!("models.media.missing_fields", fields = missing.join(", ")),
-                    cx,
-                ));
-            }
+            let status_cell = div()
+                .id(SharedString::from(format!("media-model-status-{provider}-{model_id}")))
+                .min_w_0()
+                .child(StatusBadge::new(status.0, status.1))
+                .when(!entry.missing_fields().is_empty(), |cell| {
+                    let details = t!(
+                        "models.media.missing_fields",
+                        fields = entry.missing_fields().join(", ")
+                    )
+                    .into_owned();
+                    cell.tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(details.clone()).build(window, cx)
+                    })
+                });
             let row = TableRow::new(format!("media-model-row-{provider}-{model_id}"))
                 .cell(model.label.clone())
                 .cell(entry.descriptor().label.clone())

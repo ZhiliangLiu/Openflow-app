@@ -319,6 +319,11 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
             .clone();
         (!disabled).then_some(handle)
     });
+    let show_actions = selected
+        || (interactive && handle.contains_focused(window, cx))
+        || actions_handle
+            .as_ref()
+            .is_some_and(|handle| handle.contains_focused(window, cx));
     let group = SharedString::from(format!("{}-group", row.id));
     let base = theme.colors.surface.panel;
     let selected_base = theme.state_layer(base, Interaction::Selected);
@@ -366,6 +371,7 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
     let mut element = div()
         .id(row.id.clone())
         .relative()
+        .w_full()
         .test_support()
         .group(group.clone())
         .flex()
@@ -430,7 +436,11 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
                     .bottom_0()
                     .w(theme.style.focus_ring_width())
                     .rounded_l(radius)
-                    .bg(theme.colors.accent.default),
+                    .bg(if row.region_focused {
+                        theme.colors.accent.default
+                    } else {
+                        theme.colors.text.muted
+                    }),
             )
         })
         .when_some(row.leading, |this, leading| {
@@ -468,7 +478,7 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
                     .id(ElementId::Name(format!("{}-trailing", row.id).into()))
                     .test_support()
                     .flex_shrink_0()
-                    .when(overlay_actions && selected, |slot| slot.opacity(0.))
+                    .when(overlay_actions && show_actions, |slot| slot.opacity(0.))
                     .when(overlay_actions, |slot| {
                         slot.group_hover(group_for_trailing, |style| style.opacity(0.))
                     })
@@ -494,12 +504,9 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
                             .rounded_r(radius)
                             .bg(action_backdrop)
                     })
-                    .opacity(if selected { 1. } else { 0. })
-                    .group_hover(group_for_actions, |style| style.opacity(1.))
-                    .when_some(actions_handle, |this, handle| {
-                        this.track_focus(&handle)
-                            .in_focus(|style| style.opacity(1.))
-                    })
+                    .when(!show_actions, |slot| slot.invisible().opacity(0.))
+                    .group_hover(group_for_actions, |style| style.visible().opacity(1.))
+                    .when_some(actions_handle, |this, handle| this.track_focus(&handle))
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(actions),
             )
@@ -850,6 +857,25 @@ mod tests {
         });
         assert_eq!(action_clicks.get(), 1);
         assert_eq!(row_clicks.get(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn keyboard_focus_reveals_row_actions(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) = cx.add_window_view(|_, _| RowHost {
+            row_clicks: Rc::new(Cell::new(0)),
+            action_clicks: Rc::new(Cell::new(0)),
+            with_action: true,
+            selected: false,
+            disabled: false,
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.focus_next(cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("row").focused(), Some(true));
+            assert!(window.find("row-actions").visible());
+        });
     }
 
     #[gpui_kit::test]

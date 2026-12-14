@@ -33,7 +33,7 @@ use super::count_badge::CountBadge;
 use super::icons::{Concept, concept};
 use super::rolling_number::RollingNumber;
 use super::toast::Toast;
-use super::{action_button, icon_button, typography};
+use super::{StatusDot, StatusTone, action_button, icon_button, typography};
 
 const SOURCE_SEPARATOR: &str = " · ";
 
@@ -195,11 +195,16 @@ impl Selectable for TaskCenterButton {
 impl RenderOnce for TaskCenterButton {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let label = t!("tasks.entry").into_owned();
+        let description = if self.attention {
+            format!("{label} · {}", t!("home.activity.needs_attention"))
+        } else {
+            label.clone()
+        };
         let button = action_button(self.id, true, cx)
             .ghost()
             .icon(Icon::new(concept(Concept::Tasks)))
-            .accessibility_label(label.clone())
-            .tooltip(label.clone())
+            .accessibility_label(description.clone())
+            .tooltip(description)
             .selected(self.open)
             .when(self.icon_only, |button| button.xsmall())
             .when(!self.icon_only, |button| button.label(label))
@@ -207,11 +212,10 @@ impl RenderOnce for TaskCenterButton {
                 button.track_focus(focus)
             })
             .when(self.count > 0, |button| {
-                button.child(
-                    CountBadge::new(self.count)
-                        .id("task-center-count")
-                        .attention(self.attention),
-                )
+                button.child(CountBadge::new(self.count).id("task-center-count"))
+            })
+            .when(self.attention, |button| {
+                button.child(StatusDot::new(StatusTone::Warning))
             });
         if let Some(handler) = self.on_click {
             button.on_click(move |event, window, cx| handler(event, window, cx))
@@ -508,10 +512,6 @@ fn render_panel(
     let groups = group_tasks(&tasks);
     let active_count = groups.active.len();
     let recent_count = groups.recent.len();
-    let attention = groups
-        .recent
-        .iter()
-        .any(|row| needs_attention(row.task.state()));
     let can_clear = groups.has_clearable();
     let active_rows = groups
         .active
@@ -583,11 +583,7 @@ fn render_panel(
                         .child(t!("tasks.title").into_owned()),
                 )
                 .when(active_count > 0, |row| {
-                    row.child(
-                        CountBadge::new(active_count)
-                            .id("task-center-active-count")
-                            .attention(attention),
-                    )
+                    row.child(CountBadge::new(active_count).id("task-center-active-count"))
                 }),
         )
         .child(
@@ -618,7 +614,7 @@ fn render_panel(
                     .w_full()
                     .flex_shrink_0()
                     .h(style.border.divider_width)
-                    .bg(colors.border.default),
+                    .bg(theme.border_hairline()),
             )
         })
         .when(recent_count > 0, move |list| {
@@ -697,7 +693,8 @@ fn popover_width(theme: &AppTheme, viewport_width: Pixels) -> Pixels {
 
 fn popover_max_height(theme: &AppTheme, viewport_height: Pixels) -> Pixels {
     let layout = &theme.style.layout;
-    (viewport_height - layout.overlay_edge_margin * 2.).clamp(Pixels::ZERO, layout.dialog_lg)
+    let budget = (viewport_height * 0.65).min(viewport_height - layout.overlay_edge_margin * 2.);
+    budget.clamp(Pixels::ZERO, layout.dialog_lg)
 }
 
 fn task_elapsed_label(state: &TaskState, elapsed: Duration) -> Option<String> {
@@ -732,15 +729,18 @@ fn render_row(
         format!("{type_label}{SOURCE_SEPARATOR}{name}")
     };
     let tooltip = title.clone();
-    let stage = task
-        .progress()
-        .and_then(|progress| progress.stage())
-        .map(localize_stage)
-        .filter(|stage| !stage.is_empty() && stage != &state_label);
+    let active = is_active(task.state());
+    let stage = active
+        .then(|| {
+            task.progress()
+                .and_then(|progress| progress.stage())
+                .map(localize_stage)
+                .filter(|stage| !stage.is_empty() && stage != &state_label)
+        })
+        .flatten();
     let source = task_source_label(task.source()).filter(|source| !source.is_empty());
     let failure_reason = task_failure_reason(task.state());
     let elapsed = task_elapsed_label(task.state(), task.elapsed(cx.background_executor().now()));
-    let active = is_active(task.state());
     let requesting_cancel = actions.cancelling.contains(&id) || task.cancellation_requested();
     let cancel_label = if requesting_cancel {
         t!("tasks.action.cancelling")
@@ -780,7 +780,7 @@ fn render_row(
                 true,
                 cx,
             )
-            .ghost()
+            .outline()
             .xsmall()
             .label(t!("tasks.action.retry"))
             .on_click(move |_, _, cx| {
@@ -805,7 +805,7 @@ fn render_row(
             !resuming,
             cx,
         )
-        .ghost()
+        .outline()
         .xsmall()
         .label(label)
         .on_click(move |_, window, cx| {
@@ -825,7 +825,7 @@ fn render_row(
             true,
             cx,
         )
-        .ghost()
+        .outline()
         .xsmall()
         .label(t!("tasks.action.open_result"))
         .on_click(move |_, window, cx| {
@@ -864,14 +864,19 @@ fn render_row(
                             .child(elapsed),
                     )
                 })
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(style.space.control_gap)
-                        .when(active, |actions| actions.child(cancel))
-                        .when_some(retry, |actions, retry| actions.child(retry))
-                        .when_some(resume, |actions, resume| actions.child(resume))
-                        .when_some(open, |actions, open| actions.child(open)),
+                .when(
+                    active || retry.is_some() || resume.is_some() || open.is_some(),
+                    |row| {
+                        row.child(
+                            h_flex()
+                                .items_center()
+                                .gap(style.space.control_gap)
+                                .when(active, |actions| actions.child(cancel))
+                                .when_some(retry, |actions, retry| actions.child(retry))
+                                .when_some(resume, |actions, resume| actions.child(resume))
+                                .when_some(open, |actions, open| actions.child(open)),
+                        )
+                    },
                 ),
         )
         .child(
@@ -955,7 +960,7 @@ fn task_status(state: &TaskState, queue_position: Option<u32>, cx: &App) -> (Hsl
     let colors = &cx.global::<AppTheme>().colors;
     let tone = match state {
         TaskState::Queued | TaskState::Cancelled => colors.text.muted,
-        TaskState::Running => colors.text.secondary,
+        TaskState::Running => colors.accent.default,
         TaskState::Succeeded => colors.status.success,
         TaskState::Failed(_) => colors.status.danger,
         TaskState::Interrupted | TaskState::ResultUnknown(_) => colors.status.warning,
@@ -1236,7 +1241,7 @@ mod tests {
         });
         let button = window.update(|window, _| window.find("task-button"));
         assert_eq!(button.role(), Some(Role::Button));
-        assert_eq!(button.label(), Some("Tasks"));
+        assert_eq!(button.label(), Some("Tasks · Needs attention"));
         assert!(button.visible());
     }
 
@@ -1316,6 +1321,7 @@ mod tests {
         assert_eq!(states.iter().filter(|state| is_active(state)).count(), 2);
         assert!(!needs_attention(&TaskState::Succeeded));
         assert!(needs_attention(&TaskState::Interrupted));
+        assert!(!is_active(&TaskState::Interrupted));
     }
 
     #[test]
@@ -1555,15 +1561,12 @@ mod tests {
         let theme = theme();
         let layout = &theme.style.layout;
         assert_eq!(popover_width(&theme, px(1280.)), layout.dialog_sm);
-        assert_eq!(popover_max_height(&theme, px(960.)), layout.dialog_lg);
+        assert_eq!(popover_max_height(&theme, px(1200.)), layout.dialog_lg);
         assert_eq!(
             popover_width(&theme, layout.dialog_sm),
             layout.dialog_sm - layout.overlay_edge_margin * 2.
         );
-        assert_eq!(
-            popover_max_height(&theme, layout.dialog_lg),
-            layout.dialog_lg - layout.overlay_edge_margin * 2.
-        );
+        assert_eq!(popover_max_height(&theme, px(700.)), px(700. * 0.65));
         assert_eq!(popover_max_height(&theme, px(0.)), px(0.));
     }
 }

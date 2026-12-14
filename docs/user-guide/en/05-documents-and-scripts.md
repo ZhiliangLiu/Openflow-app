@@ -10,7 +10,7 @@ Open any Markdown file from the `Files` or `Library` tab to edit it in `Document
 | :--- | :--- |
 | `Rich text` | WYSIWYG editing with formatted headings, inline marks, lists, interactive `@` reference pills, and visual table editing. |
 | `Source` | Raw Markdown and YAML front matter view for direct syntax editing. If a file contains structures unsupported by the rich-text editor, Openflow displays `Rich text editing is unavailable for this document; use the source view.`. |
-| `Preview` | Clean read-only rendered view of the document with resolved media previews. |
+| `Preview` | Read the rendered document with media and resolved reference names. Names refresh when the project index changes. Use `Source` to see the original references. |
 
 ![Openflow Document Editor in Rich Text Mode](../assets/screenshots/en/document-editor.png)
 
@@ -94,11 +94,9 @@ Open the `Outline` tab in the Workspace left panel to view a live hierarchical l
 
 ## Workspace Search and Replace
 
-Open **Workspace search** from the Command Palette (`Search project files`) to search and replace across every text document in the project:
+Click the magnifying glass in the title bar and enter literal text. Optionally select `Match case`, then press `Enter` or click `Search`. Changing the query or case setting clears the previous results. Search again to continue.
 
-- **Search input**: Enter a literal search query (`Search text (literal match)`) and optionally toggle `Match case`.
-- **`Displayed` vs `Source` mode**: Search against rendered display text (matching resolved labels as shown to readers) or raw Markdown `Source` (including front matter and `@{...}` syntax).
-- **Safe batch replace**: Enter replacement text (`Replace with (empty to delete)`), click `Preview replace` to review affected files and match counts (`N matches in M files`), uncheck any files you want to skip, and click `Replace selected files` (use `Stop remaining` to halt a long batch). Files exceeding the single-file display cap are automatically excluded from automated replace (`Matches in this file exceed the display limit and are excluded from replace.`).
+Review the matches grouped by file. Enter the replacement text or leave it empty to delete the matches. Uncheck files you want to skip, then verify the match and file counts on the replace button before clicking it. Files that exceed the match display limit are excluded.
 
 ## Script-Canvas Bidirectional Sync
 

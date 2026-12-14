@@ -3135,19 +3135,24 @@ impl MarkdownPlugin for ReferenceChipPlugin {
             ReferenceDisposition::Pending => {
                 (theme.colors.surface.sunken, theme.colors.text.secondary)
             }
-            ReferenceDisposition::Broken => {
-                (theme.colors.surface.sunken, theme.colors.status.danger)
-            }
+            ReferenceDisposition::Broken => (
+                theme.surface_tint(theme.colors.status.danger),
+                theme.colors.status.danger,
+            ),
         };
-        let mut border = match data.category {
-            ReferenceCategory::Media => theme.colors.status.info,
-            ReferenceCategory::Section => theme.colors.border.subtle,
-            ReferenceCategory::Entity
-            | ReferenceCategory::Variant
-            | ReferenceCategory::Document
-            | ReferenceCategory::Generation
-            | ReferenceCategory::Selector
-            | ReferenceCategory::Unknown => theme.colors.border.subtle,
+        let mut border = if data.disposition == ReferenceDisposition::Broken {
+            theme.colors.status.danger.opacity(0.35)
+        } else {
+            match data.category {
+                ReferenceCategory::Media => theme.colors.status.info,
+                ReferenceCategory::Section => theme.colors.border.subtle,
+                ReferenceCategory::Entity
+                | ReferenceCategory::Variant
+                | ReferenceCategory::Document
+                | ReferenceCategory::Generation
+                | ReferenceCategory::Selector
+                | ReferenceCategory::Unknown => theme.colors.border.subtle,
+            }
         };
         if selected {
             background = theme.colors.state.selected;

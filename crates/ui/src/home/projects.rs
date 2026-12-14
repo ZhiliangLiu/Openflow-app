@@ -317,9 +317,12 @@ fn sort_project_indices(
 }
 
 pub(crate) fn project_metadata([canvases, opened]: [Option<&str>; 2]) -> Option<String> {
-    let canvases = canvases.filter(|part| !part.is_empty())?;
-    let opened = opened.filter(|part| !part.is_empty())?;
-    Some(format!("{canvases} · {opened}"))
+    let parts: Vec<&str> = [canvases, opened]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2835,14 +2838,23 @@ mod tests {
     }
 
     #[test]
-    fn project_metadata_requires_both_values() {
+    fn project_metadata_joins_present_values() {
         assert_eq!(
             project_metadata([Some("2 canvases"), Some("just now")]),
             Some("2 canvases · just now".to_owned())
         );
-        assert_eq!(project_metadata([Some("2 canvases"), None]), None);
-        assert_eq!(project_metadata([None, Some("just now")]), None);
-        assert_eq!(project_metadata([Some(""), Some("just now")]), None);
+        assert_eq!(
+            project_metadata([Some("2 canvases"), None]),
+            Some("2 canvases".to_owned())
+        );
+        assert_eq!(
+            project_metadata([None, Some("just now")]),
+            Some("just now".to_owned())
+        );
+        assert_eq!(
+            project_metadata([Some(""), Some("just now")]),
+            Some("just now".to_owned())
+        );
         assert_eq!(project_metadata([None, None]), None);
     }
 
