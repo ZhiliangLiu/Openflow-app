@@ -500,8 +500,12 @@ fn generation_recipe_source_refuses_an_invalid_node() -> TestResult {
 fn generation_parameter_names_and_xml_escaping_follow_the_writer_rules() {
     assert!(is_generation_parameter_name("aspect-ratio"));
     assert!(is_generation_parameter_name("duration2"));
-    assert!(!is_generation_parameter_name("Bad_Name"));
+    assert!(is_generation_parameter_name("aspect_ratio"));
+    assert!(is_generation_parameter_name("imageSize"));
+    assert!(!is_generation_parameter_name("Bad Name"));
     assert!(!is_generation_parameter_name("note x"));
+    assert!(!is_generation_parameter_name("_bad"));
+    assert!(!is_generation_parameter_name("bad:name"));
     assert_eq!(escape_xml_text("a & <b>"), "a &amp; &lt;b&gt;");
     assert_eq!(
         escape_xml_attribute("say \"hi\" & <bye>"),
@@ -595,12 +599,12 @@ fn input_ref_requires_role_and_target() -> TestResult {
 }
 
 #[test]
-fn parameter_names_are_lowercase_hyphenated() -> TestResult {
+fn parameter_names_require_an_ascii_letter_start() -> TestResult {
     let source = fixture("node-bad-param-name.xml")?;
     let parsed = parse_generation_node(&source, "revision-1");
     let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_XML)?;
-    assert_eq!(field_of(&diagnostic)?, "params.aspect_ratio");
-    assert_eq!(source_slice(&source, diagnostic.range())?, "aspect_ratio");
+    assert_eq!(field_of(&diagnostic)?, "params._aspect_ratio");
+    assert_eq!(source_slice(&source, diagnostic.range())?, "_aspect_ratio");
     Ok(())
 }
 
