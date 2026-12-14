@@ -27,10 +27,6 @@ fn scroll_handle(key: &SharedString) -> ScrollHandle {
     })
 }
 
-pub fn shared_scroll_handle(key: impl Into<SharedString>) -> ScrollHandle {
-    scroll_handle(&key.into())
-}
-
 pub fn persistent_scroll_handle(
     id: impl Into<ElementId>,
     window: &mut Window,

@@ -10,6 +10,8 @@ const MODULES: &[&str] = &[
     "canvas",
     "connectors",
     "document",
+    // Integration test binaries are named after their `tests/integration` target.
+    "integration",
     "local_models",
     "logging",
     "media",
@@ -25,8 +27,6 @@ const MODULES: &[&str] = &[
     "types",
     "ui",
     "workspace",
-    // Integration test binaries are named after their `tests/integration` target.
-    "integration",
 ];
 
 pub struct Secret<T>(T);

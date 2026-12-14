@@ -25,8 +25,8 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels, Render,
-    SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    WeakEntity, Window, div, px,
+    ScrollHandle, SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Task, WeakEntity, Window, div, px,
 };
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
@@ -50,7 +50,6 @@ use crate::design::{
     InlineAlert, OverlayHeader, OverlayPanel, PageScaffold, PageWidth, Row, ScrollRegion,
     SearchField, SegmentedControl, SegmentedItem, SelectionBar, SplitPanel, StatusTone, Surface,
     SurfaceVariant, ToolbarSeparator, action_button, contain_vertical_scroll,
-    shared_scroll_handle,
 };
 use crate::format;
 use crate::home::projects::RevealBatch;
@@ -2099,8 +2098,9 @@ impl AssetLibraryView {
                 let confirm_targets = targets.clone();
                 let confirm_directory = directory.clone();
                 let confirm_epoch = epoch.clone();
+                let names_scroll = ScrollHandle::new();
                 window.open_app_dialog(cx, move |_window, cx| {
-                    let names_scroll = shared_scroll_handle("assets-bulk-delete-names-scroll");
+                    let names_scroll = names_scroll.clone();
                     let confirm_view = confirm_view.clone();
                     let confirm_targets = confirm_targets.clone();
                     let confirm_directory = confirm_directory.clone();
@@ -4092,8 +4092,9 @@ fn theme_control_gap(cx: &App) -> Pixels {
 
 fn open_failure_dialog(failures: Vec<(String, String)>, window: &mut Window, cx: &mut App) {
     let failures = Rc::new(failures);
+    let list_scroll = ScrollHandle::new();
     window.open_app_dialog(cx, move |_window, cx| {
-        let list_scroll = shared_scroll_handle("assets-delete-failures-scroll");
+        let list_scroll = list_scroll.clone();
         let theme = cx.global::<AppTheme>().clone();
         let rows: Vec<AnyElement> = failures
             .iter()
