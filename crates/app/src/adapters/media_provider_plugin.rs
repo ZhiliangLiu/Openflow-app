@@ -4353,7 +4353,7 @@ mod tests {
         schemas["gemini-nano-banana-3"] = schema;
         parse_provider_catalog(
             "google",
-            &Version::new(1, 1, 0),
+            &Version::new(1, 2, 0),
             &catalog(current_descriptor(), schemas),
             &grants("https://generativelanguage.googleapis.com"),
             no_loopback(),
@@ -4445,6 +4445,94 @@ mod tests {
     }
 
     #[test]
+    fn exact_plugin_v1_2_schema_documents_deserialize() {
+        for (preset, expected) in [
+            ("ref-brace", PromptSlotSyntax::ref_brace()),
+            ("picture-tag", PromptSlotSyntax::picture_tag()),
+            ("kling-tag", PromptSlotSyntax::kling_tag()),
+            ("image-index", PromptSlotSyntax::image_index()),
+            ("qwen-image-tag", PromptSlotSyntax::qwen_image_tag()),
+            ("semantic-omit", PromptSlotSyntax::semantic_omit()),
+        ] {
+            let schema = parse_single_schema(schema_with_syntax(json!(preset)));
+            assert_eq!(schema.prompt_slot_syntax, Some(expected));
+            assert_eq!(schema.input_roles[0].max_bytes, Some(6_291_456));
+        }
+
+        let structured = parse_single_schema(schema_with_syntax(json!({
+            "numbering": "per-media-type",
+            "audioOffsetByVideoCount": true,
+            "image": "<Picture {n}>",
+            "video": "<Video {n}>",
+            "audio": "<Audio {n}>"
+        })));
+        assert_eq!(
+            structured.prompt_slot_syntax,
+            Some(PromptSlotSyntax::picture_tag())
+        );
+
+        let sparse = parse_single_schema(schema_with_syntax(json!({
+            "numbering": "per-media-type",
+            "audioOffsetByVideoCount": false,
+            "image": "<image{n}>"
+        })));
+        let sparse_syntax = sparse.prompt_slot_syntax.expect("sparse syntax");
+        assert_eq!(sparse_syntax.numbering, SlotNumbering::PerMediaType);
+        assert!(!sparse_syntax.audio_offset_by_video_count);
+        assert_eq!(sparse_syntax.image.as_deref(), Some("<image{n}>"));
+        assert_eq!(sparse_syntax.video, None);
+        assert_eq!(sparse_syntax.audio, None);
+
+        let single_template = parse_single_schema(schema_with_syntax(json!({
+            "template": "<image{n}>"
+        })));
+        assert_eq!(
+            single_template.prompt_slot_syntax,
+            Some(PromptSlotSyntax::single_template("<image{n}>".to_owned()))
+        );
+
+        let mut empty_groups = schema_with_syntax(json!("ref-brace"));
+        empty_groups["exclusiveRoleGroups"] = json!([]);
+        let opt_out = parse_single_schema(empty_groups);
+        assert_eq!(opt_out.exclusive_role_groups, Some(Vec::new()));
+        assert!(opt_out.effective_exclusive_role_groups().is_empty());
+
+        for (groups, expected_left, expected_right) in [
+            (
+                json!([{ "left": ["first-frame"], "right": ["reference-image", "reference-video", "audio-reference"] }]),
+                vec![providers::ReferenceRole::FirstFrame],
+                vec![
+                    providers::ReferenceRole::ReferenceImage,
+                    providers::ReferenceRole::ReferenceVideo,
+                    providers::ReferenceRole::AudioReference,
+                ],
+            ),
+            (
+                json!([{ "left": ["first-frame", "last-frame"], "right": ["reference-image"] }]),
+                vec![
+                    providers::ReferenceRole::FirstFrame,
+                    providers::ReferenceRole::LastFrame,
+                ],
+                vec![providers::ReferenceRole::ReferenceImage],
+            ),
+            (
+                json!([{ "left": ["audio-reference"], "right": ["reference-image"] }]),
+                vec![providers::ReferenceRole::AudioReference],
+                vec![providers::ReferenceRole::ReferenceImage],
+            ),
+        ] {
+            let mut schema_document = schema_with_syntax(json!("ref-brace"));
+            schema_document["exclusiveRoleGroups"] = groups;
+            let schema = parse_single_schema(schema_document);
+            let parsed = schema.exclusive_role_groups.expect("groups");
+            assert_eq!(parsed.len(), 1);
+            assert_eq!(parsed[0].left, expected_left);
+            assert_eq!(parsed[0].right, expected_right);
+            assert_eq!(schema.effective_exclusive_role_groups().len(), 1);
+        }
+    }
+
+    #[test]
     fn oversized_images_are_reencoded_to_fit_max_bytes() {
         let mut state = 0x1234_5678u32;
         let mut pixels = Vec::with_capacity(256 * 256 * 3);
@@ -4473,22 +4561,25 @@ mod tests {
 
     #[test]
     fn plugin_detail_keys_are_preserved_on_provider_errors() {
-        let detailed = PluginError::new(PluginErrorCode::Trap)
-            .with_domain_code("providers.task_failed")
-            .with_detail_key("providers.colab.service_unavailable");
-        let classified = classify_call_error(detailed, true, false);
-        assert_eq!(classified.code(), "providers.task_failed");
-        assert_eq!(
-            classified.detail_key(),
-            Some("providers.colab.service_unavailable")
-        );
-        let error: types::AppError = classified.into();
-        assert_eq!(
-            error.params().get("detail_key"),
-            Some(&types::ParamValue::Text(
-                "providers.colab.service_unavailable".to_owned()
-            ))
-        );
+        for key in [
+            "providers.colab.service_unavailable",
+            "providers.colab.first_frame_conflict",
+            "providers.colab.media_too_large",
+            "providers.colab.out_of_memory",
+            "providers.colab.workflow_error",
+        ] {
+            let detailed = PluginError::new(PluginErrorCode::Trap)
+                .with_domain_code("providers.task_failed")
+                .with_detail_key(key);
+            let classified = classify_call_error(detailed, true, false);
+            assert_eq!(classified.code(), "providers.task_failed");
+            assert_eq!(classified.detail_key(), Some(key));
+            let error: types::AppError = classified.into();
+            assert_eq!(
+                error.params().get("detail_key"),
+                Some(&types::ParamValue::Text(key.to_owned()))
+            );
+        }
     }
 }
 

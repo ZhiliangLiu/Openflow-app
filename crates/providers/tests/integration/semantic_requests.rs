@@ -1841,6 +1841,33 @@ fn per_modality_slot_syntax_renders_target_model_markers() {
         .unwrap();
         assert_eq!(rendered.request.prompt(), "Describe in motion");
     }
+
+    let frames =
+        ModelParameterSchema::new("colab", "MiniMax-Hailuo-H3", "minimax", MediaType::Video)
+            .with_input_role(InputRoleSpec::single(ReferenceRole::FirstFrame))
+            .with_input_role(InputRoleSpec::single(ReferenceRole::LastFrame));
+    let rendered = render_generation(
+        &frames,
+        MediaSelection::new("colab", "MiniMax-Hailuo-H3"),
+        NeutralRequest::new()
+            .with_attachment(PromptAttachment::new(
+                ReferenceRole::FirstFrame,
+                image("first"),
+            ))
+            .with_attachment(PromptAttachment::new(
+                ReferenceRole::LastFrame,
+                image("last"),
+            ))
+            .with_part(PromptPart::text("From "))
+            .with_part(PromptPart::slot(0))
+            .with_part(PromptPart::text(" to "))
+            .with_part(PromptPart::slot(1)),
+    )
+    .unwrap();
+    assert_eq!(
+        rendered.request.prompt(),
+        "From <Picture 1> to <Picture 2>"
+    );
 }
 
 #[test]

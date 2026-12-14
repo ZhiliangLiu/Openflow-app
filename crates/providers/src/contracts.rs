@@ -2523,6 +2523,13 @@ fn prepare_generation(
     }
     let plan = plan_attachments(schema, &effective, &occurrences);
     let syntax = schema.effective_prompt_slot_syntax();
+    let mut modality_indexes: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut modality_counts: BTreeMap<Option<MediaType>, usize> = BTreeMap::new();
+    for slot in &plan.slots {
+        let next = modality_counts.entry(slot.media_type).or_insert(0);
+        modality_indexes.insert(slot.attachment, *next);
+        *next = next.saturating_add(1);
+    }
     let mut prompt = String::new();
     let mut after_slot = false;
     let mut omitted_slot = false;
@@ -2549,10 +2556,14 @@ fn prepare_generation(
                 let position = slot
                     .reference_position
                     .unwrap_or_else(|| slot.index.saturating_add(1));
+                let modality_index = modality_indexes
+                    .get(&slot.attachment)
+                    .copied()
+                    .unwrap_or(slot.index);
                 let Some(marker) = syntax.render_slot(
                     slot.media_type,
                     position,
-                    slot.index,
+                    modality_index,
                     plan.videos.len(),
                 ) else {
                     omitted_slot = true;
