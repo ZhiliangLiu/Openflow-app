@@ -103,6 +103,7 @@ pub struct SemanticCanvasReceipt {
     snapshot_version: u64,
     node_ids: Vec<NodeId>,
     transaction: crate::project_transaction::TransactionId,
+    revision: FileRevision,
 }
 
 impl SemanticCanvasReceipt {
@@ -111,12 +112,14 @@ impl SemanticCanvasReceipt {
         snapshot_version: u64,
         node_ids: Vec<NodeId>,
         transaction: crate::project_transaction::TransactionId,
+        revision: FileRevision,
     ) -> Self {
         Self {
             path,
             snapshot_version,
             node_ids,
             transaction,
+            revision,
         }
     }
 
@@ -134,6 +137,10 @@ impl SemanticCanvasReceipt {
 
     pub fn transaction(&self) -> &crate::project_transaction::TransactionId {
         &self.transaction
+    }
+
+    pub fn revision(&self) -> &FileRevision {
+        &self.revision
     }
 }
 
@@ -731,12 +738,13 @@ impl AppHandle {
             }
             patches.push(ProjectPatch::canvas(
                 canvas.clone(),
-                revision,
+                revision.clone(),
                 mount_patches,
             ));
             let receipt = handle
                 .commit_locked(ProjectTransaction::new(epoch).with_patches(patches), cancel)
                 .await?;
+            let updated_revision = semantic.source_revision(&canvas).unwrap_or(revision);
             drop(lane);
             Ok(SemanticImageDropReceipt::new(
                 SemanticCanvasReceipt::new(
@@ -744,6 +752,7 @@ impl AppHandle {
                     receipt.snapshot_version(),
                     node_ids,
                     receipt.transaction().clone(),
+                    updated_revision,
                 ),
                 Vec::new(),
             ))
@@ -839,7 +848,7 @@ impl AppHandle {
                 let mut state = handle.state();
                 state.emit(crate::AppEvent::SemanticCanvasChanged {
                     path: edit.path.clone(),
-                    revision: updated_revision,
+                    revision: updated_revision.clone(),
                     snapshot_version: receipt.snapshot_version(),
                 });
             }
@@ -849,6 +858,7 @@ impl AppHandle {
                 snapshot_version: receipt.snapshot_version(),
                 node_ids,
                 transaction: receipt.transaction().clone(),
+                revision: updated_revision,
             })
         })
         .await
@@ -1321,7 +1331,7 @@ impl AppHandle {
                 let mut state = handle.state();
                 state.emit(crate::AppEvent::SemanticCanvasChanged {
                     path: request.canvas.clone(),
-                    revision: updated_revision,
+                    revision: updated_revision.clone(),
                     snapshot_version: receipt.snapshot_version(),
                 });
             }
@@ -1330,6 +1340,7 @@ impl AppHandle {
                 snapshot_version: receipt.snapshot_version(),
                 node_ids,
                 transaction: receipt.transaction().clone(),
+                revision: updated_revision,
             })
         })
         .await

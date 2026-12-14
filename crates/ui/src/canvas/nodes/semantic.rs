@@ -8,10 +8,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use app::{
-    AppError, AppHandle, CanvasDocumentV2, CanvasNode, CanvasNodeData, ErrorCode, Freshness,
-    GroupContent, NodeId, Point, ProjectPatch, ProjectTransaction, ReferenceView,
-    SemanticEntityRequest, SemanticSnapshot, SymbolCategory, SymbolId, SymbolRow, Target,
-    ViewPatch, WorkspacePath,
+    AppError, AppHandle, CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasPatch,
+    CanvasSessionV2, ErrorCode, Freshness, GroupContent, NodeId, Point, ProjectPatch,
+    ProjectTransaction, ReferenceView, SemanticEntityRequest, SemanticSnapshot, SymbolCategory,
+    SymbolId, SymbolRow, Target, ViewPatch, WorkspacePath,
 };
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Selectable as _;
@@ -754,6 +754,19 @@ fn local_position(
     }
 }
 
+fn canvas_after_patches(
+    document: &CanvasDocumentV2,
+    patches: &[ViewPatch],
+) -> Option<CanvasDocumentV2> {
+    let mut session = CanvasSessionV2::open(document.clone());
+    let patch = CanvasPatch::new(session.content_revision()).with_patches(patches.to_vec());
+    if let Err(error) = session.apply(patch) {
+        logging::debug!(reason = ?error, "canvas local edit patch failed");
+        return None;
+    }
+    Some(session.document().clone())
+}
+
 fn selection_roots(document: &CanvasDocumentV2, selection: &Selection) -> Vec<NodeId> {
     let selected: HashSet<NodeId> = selection
         .nodes()
@@ -1422,12 +1435,11 @@ impl SemanticCanvasActions {
         &self,
         patches: Vec<ViewPatch>,
         revision: app::FileRevision,
-    ) -> Result<(), AppError> {
+    ) -> Result<app::SemanticCanvasReceipt, AppError> {
         if patches.is_empty() {
-            return Ok(());
+            return Err(app_error("app.semantic_transaction_invalid"));
         }
-        self.apply_patches_at(patches, revision).await?;
-        Ok(())
+        self.apply_patches_at(patches, revision).await
     }
 
     pub async fn create_entity_and_mount(
@@ -3302,6 +3314,9 @@ impl SemanticCanvasPanel {
         };
         let actions = self.actions(cx);
         let project = self.project_identity(cx);
+        let document = self.document.clone();
+        let applied = patches.clone();
+        let base_revision = revision.clone();
         cx.spawn(async move |this, cx| {
             let result = actions.move_nodes(patches, revision).await;
             if let Some(this) = this.upgrade() {
@@ -3310,7 +3325,13 @@ impl SemanticCanvasPanel {
                         return;
                     }
                     match result {
-                        Ok(()) => panel.reload(cx),
+                        Ok(receipt) => panel.adopt_canvas_edit(
+                            &receipt,
+                            &applied,
+                            document.as_ref(),
+                            &base_revision,
+                            cx,
+                        ),
                         Err(error) => {
                             let stale = error.code().as_str() == "project_model.revision_conflict";
                             ErrorCenter::report("canvas.semantic.move", error, cx);
@@ -3323,6 +3344,42 @@ impl SemanticCanvasPanel {
             }
         })
         .detach();
+    }
+
+    fn adopt_canvas_edit(
+        &mut self,
+        receipt: &app::SemanticCanvasReceipt,
+        patches: &[ViewPatch],
+        base_document: Option<&Arc<CanvasDocumentV2>>,
+        base_revision: &app::FileRevision,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(edit_base) = &mut self.edit_base
+            && edit_base.revision.as_ref() == Some(base_revision)
+        {
+            edit_base.revision = Some(receipt.revision().clone());
+        }
+        let updated = base_document
+            .filter(|base| {
+                self.document
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, base))
+            })
+            .and_then(|base| canvas_after_patches(base, patches));
+        if let Some(updated) = updated {
+            self.load_sequence.begin();
+            self.document = Some(Arc::new(updated));
+            self.revision = Some(receipt.revision().clone());
+            self.refresh_projection(cx);
+            cx.notify();
+            return;
+        }
+        if self.revision.as_ref() == Some(receipt.revision()) {
+            self.refresh_projection(cx);
+            cx.notify();
+            return;
+        }
+        self.reload(cx);
     }
 
     fn copy_selection(&mut self, cx: &mut Context<Self>) {
@@ -3886,6 +3943,9 @@ impl SemanticCanvasPanel {
         };
         let actions = self.actions(cx);
         let project = self.project_identity(cx);
+        let document = self.document.clone();
+        let applied = patches.clone();
+        let base_revision = revision.clone();
         cx.spawn(async move |this, cx| {
             let result = actions.move_nodes(patches, revision).await;
             if let Some(this) = this.upgrade() {
@@ -3894,7 +3954,13 @@ impl SemanticCanvasPanel {
                         return;
                     }
                     match result {
-                        Ok(()) => panel.reload(cx),
+                        Ok(receipt) => panel.adopt_canvas_edit(
+                            &receipt,
+                            &applied,
+                            document.as_ref(),
+                            &base_revision,
+                            cx,
+                        ),
                         Err(error) => {
                             let stale = error.code().as_str() == "project_model.revision_conflict";
                             ErrorCenter::report("canvas.semantic.move", error, cx);
@@ -5599,14 +5665,14 @@ mod tests {
     use super::{
         GROUP_PADDING, GenerationPreview, LoadSequence, Selection, SemanticCanvasEvent,
         SemanticCanvasPanel, SemanticCardType, SemanticGenerationCategory, SemanticInspectorTarget,
-        card_category, card_metrics, card_size, card_title_lines, generation_preview, group_bounds,
-        local_position, media_preview_path, menu_anchor, selection_roots, stepped_zoom,
-        world_positions,
+        canvas_after_patches, card_category, card_metrics, card_size, card_title_lines,
+        generation_preview, group_bounds, local_position, media_preview_path, menu_anchor,
+        selection_roots, stepped_zoom, world_positions,
     };
     use crate::state::AppState;
     use app::{
         CanvasDocumentV2, CanvasNode, CanvasNodeData, CreativeDefaults, GroupContent, MediaContent,
-        NewSemanticProject, NodeId, NoteContent, Point, PrevizContent, ReferenceView,
+        NewSemanticProject, NodeId, NoteContent, Point, PrevizContent, ReferenceView, ViewPatch,
         WorkspacePath,
     };
     use gpui_kit::component::WindowExt as _;
@@ -5667,6 +5733,30 @@ mod tests {
         let cleared = menu_anchor(node_graph::Point::new(880.0, 560.0), surface, 16.0, true);
         assert_eq!(cleared.x, 540.0);
         assert_eq!(cleared.y, 560.0);
+    }
+
+    #[test]
+    fn local_canvas_patches_move_nodes_before_a_reload() {
+        let node = NodeId::parse("card").expect("node id");
+        let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+            .expect("canvas")
+            .with_nodes(vec![CanvasNode::new(
+                node.clone(),
+                CanvasNodeData::Note(NoteContent::new("move me".to_owned())),
+                Point::new(10.0, 20.0).expect("point"),
+            )])
+            .expect("nodes");
+        let updated = canvas_after_patches(
+            &document,
+            &[ViewPatch::MoveNode {
+                node: node.clone(),
+                position: Point::new(80.0, 90.0).expect("point"),
+            }],
+        )
+        .expect("patched canvas");
+        let moved = updated.node(&node).expect("moved node");
+        assert_eq!(moved.position().x(), 80.0);
+        assert_eq!(moved.position().y(), 90.0);
     }
 
     #[test]
