@@ -25,6 +25,8 @@ metadata:
   - `<media id="<media-id>" src="<project-relative-path>" name="<optional-label>" />` (or with child `<alias>` elements).
   - `src` must start with `media/imports/` or `media/outputs/`. Parent traversal (`../`) and absolute paths are forbidden.
   - First `<media>` in document order is the default media for that variant.
+  - Generated images saved to an entity must be stored as independent copies under `media/imports/` (never pointing `<media src="...">` directly at `media/outputs/`), so rerunning or pruning generation takes never breaks entity assets.
+  - `voice` entities do not accept image media bindings.
 - XML constraints: no DTD, no namespaces, no processing instructions, no nested markup inside `<desc>` or `<summary>`. Escape `&` as `&amp;` and `<` as `&lt;`.
 
 ## Minimal Valid Example

@@ -270,3 +270,55 @@ canvas.semantic.reset_zoom:
 canvas.semantic.snap_to_grid:
   en: 'Snap to grid'
   zh-CN: '吸附到网格'
+
+canvas.semantic.audio_mode.tts:
+  en: 'Speech (TTS)'
+  zh-CN: '语音合成'
+canvas.semantic.audio_mode.music:
+  en: 'Music'
+  zh-CN: '音乐'
+canvas.semantic.audio_mode.sfx:
+  en: 'Sound effect'
+  zh-CN: '音效'
+canvas.semantic.entity_generate.character:
+  en: 'Generate lookdev image'
+  zh-CN: '生成定妆图'
+canvas.semantic.entity_generate.location:
+  en: 'Generate scene image'
+  zh-CN: '生成场景图'
+canvas.semantic.entity_generate.prop:
+  en: 'Generate concept image'
+  zh-CN: '生成设定图'
+canvas.semantic.entity_generate.style:
+  en: 'Generate style reference'
+  zh-CN: '生成风格参考图'
+canvas.semantic.entity_generate.other:
+  en: 'Generate reference image'
+  zh-CN: '生成参考图'
+canvas.semantic.entity_generate.with_default_image:
+  en: 'Use default primary image'
+  zh-CN: '参考默认主图'
+canvas.semantic.entity_generate.description_only:
+  en: 'Use current description only'
+  zh-CN: '仅用当前描述'
+canvas.semantic.edge.prompt_desc:
+  en: 'Prompt · Description'
+  zh-CN: '提示词 · 描述'
+canvas.semantic.edge.prompt_image:
+  en: 'Prompt · Primary image'
+  zh-CN: '提示词 · 主图'
+canvas.semantic.edge.prompt_asset:
+  en: 'Prompt · Full asset'
+  zh-CN: '提示词 · 完整资产'
+canvas.semantic.edge.input_reference_image:
+  en: 'Input · Reference image'
+  zh-CN: '输入 · 参考图'
+canvas.semantic.edge.input_first_frame:
+  en: 'Input · First frame'
+  zh-CN: '输入 · 首帧'
+canvas.semantic.edge.input_last_frame:
+  en: 'Input · Last frame'
+  zh-CN: '输入 · 尾帧'
+canvas.semantic.edge.input_asset:
+  en: 'Input · Asset'
+  zh-CN: '输入 · 资产'

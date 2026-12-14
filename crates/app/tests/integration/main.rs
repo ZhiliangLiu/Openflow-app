@@ -55,6 +55,7 @@ mod runtime_bridge;
 mod semantic_agent;
 mod semantic_agent_runtime;
 mod semantic_canvas_api;
+mod generation_node_entity_workflow;
 mod semantic_entity_create;
 mod semantic_generation;
 mod semantic_generation_compile;

@@ -319,6 +319,7 @@ impl CreativeWorkflowService {
             params_digest,
             upstream_revisions,
             media_digests,
+            consumed_references: Vec::new(),
         })
     }
 }
@@ -415,9 +416,23 @@ impl AppHandle {
     }
 
     pub async fn save_adopted_digest_for_node(&self, node: &SymbolId) -> Result<(), AppError> {
-        let snapshot = self.semantic_snapshot()?;
-        let record = CreativeWorkflowService::adopted_digest_record(snapshot.core(), node)
-            .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
+        let (workspace, semantic) = self.semantic_workspace()?;
+        let project_id = semantic.manifest().id().clone();
+        let binding = crate::adoption_binding::read_adoption_binding(
+            &workspace,
+            &project_id,
+            node,
+            &CancellationToken::new(),
+        )
+        .await?;
+        let record = match binding.and_then(|(active, _)| active.consumed_summary) {
+            Some(summary) => summary,
+            None => {
+                let snapshot = self.semantic_snapshot()?;
+                CreativeWorkflowService::adopted_digest_record(snapshot.core(), node)
+                    .ok_or_else(|| app_error("project_model.ref.root_missing"))?
+            }
+        };
         self.save_adopted_digest(node.as_str().to_owned(), record)
             .await
     }

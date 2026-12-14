@@ -1,0 +1,401 @@
+use std::collections::BTreeSet;
+use std::ops::Range;
+
+use crate::compiler::parse_source;
+use crate::contracts::{Diagnostic, SourceFile};
+use crate::schema::escape_xml_attribute;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EntityMediaPlacement {
+    Append,
+    SetPrimary,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntityMediaInsertResult {
+    updated_xml: String,
+    became_primary: bool,
+}
+
+impl EntityMediaInsertResult {
+    pub fn updated_xml(&self) -> &str {
+        &self.updated_xml
+    }
+
+    pub fn became_primary(&self) -> bool {
+        self.became_primary
+    }
+}
+
+pub fn insert_entity_variant_media(
+    source_xml: &str,
+    file_path: &str,
+    variant_id: &str,
+    media_id: &str,
+    media_src: &str,
+    media_name: &str,
+    placement: EntityMediaPlacement,
+) -> Option<EntityMediaInsertResult> {
+    let existing = media_elements(source_xml, variant_id);
+    if existing.iter().any(|(id, _)| id == media_id) {
+        return None;
+    }
+    let became_primary = existing.is_empty() || placement == EntityMediaPlacement::SetPrimary;
+    let element = media_element(media_id, media_src, media_name);
+    let (range, replacement) = match (placement, existing.first()) {
+        (EntityMediaPlacement::SetPrimary, Some((_, first_range))) => {
+            let indent = line_indent(source_xml, first_range.start).unwrap_or_default();
+            let first_line_start = source_xml
+                .get(..first_range.start)?
+                .rfind('\n')
+                .map(|offset| offset + 1)
+                .unwrap_or(first_range.start);
+            if source_xml
+                .get(first_line_start..first_range.start)?
+                .chars()
+                .all(char::is_whitespace)
+            {
+                (
+                    first_line_start..first_line_start,
+                    format!("{indent}{element}\n"),
+                )
+            } else {
+                (first_range.start..first_range.start, format!("{element} "))
+            }
+        }
+        (EntityMediaPlacement::Append, _) | (EntityMediaPlacement::SetPrimary, None) => {
+            append_media_insertion(source_xml, variant_id, &element)?
+        }
+    };
+
+    let mut updated_xml = String::with_capacity(source_xml.len() + replacement.len());
+    updated_xml.push_str(source_xml.get(..range.start)?);
+    updated_xml.push_str(&replacement);
+    updated_xml.push_str(source_xml.get(range.end..)?);
+
+    if !parses_cleanly(file_path, &updated_xml) {
+        return None;
+    }
+    Some(EntityMediaInsertResult {
+        updated_xml,
+        became_primary,
+    })
+}
+
+pub fn reorder_entity_variant_media_span(
+    source_xml: &str,
+    variant_id: &str,
+    order: &[String],
+) -> Option<(Range<usize>, String)> {
+    let elements = media_elements(source_xml, variant_id);
+    if elements.is_empty() || elements.len() != order.len() {
+        return None;
+    }
+    let mut unique = BTreeSet::new();
+    for id in order {
+        if !unique.insert(id.clone()) {
+            return None;
+        }
+    }
+    if !elements.iter().all(|(id, _)| unique.contains(id)) {
+        return None;
+    }
+    for pair in elements.windows(2) {
+        let between = source_xml.get(pair[0].1.end..pair[1].1.start)?;
+        if !between.chars().all(char::is_whitespace) {
+            return None;
+        }
+    }
+    let mut spans = Vec::with_capacity(elements.len());
+    for id in order {
+        let (_, range) = elements.iter().find(|(existing_id, _)| existing_id == id)?;
+        spans.push(source_xml.get(range.clone())?.to_owned());
+    }
+    let full_start = elements.first()?.1.start;
+    let full_end = elements.last()?.1.end;
+    let mut replacement = String::new();
+    for (index, item) in spans.iter().enumerate() {
+        if index > 0 {
+            let between = source_xml.get(elements[index - 1].1.end..elements[index].1.start)?;
+            replacement.push_str(between);
+        }
+        replacement.push_str(item);
+    }
+    Some((full_start..full_end, replacement))
+}
+
+pub fn reorder_entity_variant_media(
+    source_xml: &str,
+    file_path: &str,
+    variant_id: &str,
+    order: &[String],
+) -> Option<String> {
+    let (range, replacement) = reorder_entity_variant_media_span(source_xml, variant_id, order)?;
+    let mut updated_xml = String::with_capacity(source_xml.len());
+    updated_xml.push_str(source_xml.get(..range.start)?);
+    updated_xml.push_str(&replacement);
+    updated_xml.push_str(source_xml.get(range.end..)?);
+
+    if !parses_cleanly(file_path, &updated_xml) {
+        return None;
+    }
+    Some(updated_xml)
+}
+
+fn parses_cleanly(file_path: &str, xml: &str) -> bool {
+    let delta = parse_source(
+        SourceFile::new(
+            file_path.to_owned(),
+            "edit-check".to_owned(),
+            std::sync::Arc::from(xml.as_bytes()),
+        ),
+        None,
+    );
+    !delta.diagnostics().iter().any(Diagnostic::has_error)
+}
+
+fn media_element(id: &str, source: &str, name: &str) -> String {
+    format!(
+        "<media id=\"{}\" src=\"{}\" name=\"{}\" />",
+        escape_xml_attribute(id),
+        escape_xml_attribute(source),
+        escape_xml_attribute(name),
+    )
+}
+
+fn append_media_insertion(
+    source: &str,
+    variant: &str,
+    element: &str,
+) -> Option<(Range<usize>, String)> {
+    let (_, open_end, close_end) = variant_element(source, variant)?;
+    let close_start = close_end.saturating_sub("</variant>".len());
+    let body = source.get(open_end..close_start)?;
+    if !body.contains('\n') {
+        let separator = if source
+            .get(..close_start)?
+            .chars()
+            .last()
+            .is_some_and(char::is_whitespace)
+        {
+            ""
+        } else {
+            " "
+        };
+        return Some((close_start..close_start, format!("{separator}{element}")));
+    }
+    let existing_indent = media_elements(source, variant)
+        .last()
+        .and_then(|(_, range)| line_indent(source, range.start))
+        .or_else(|| element_line_indent(source, "<desc"))
+        .unwrap_or_default();
+    let close_indent = line_indent(source, close_start).unwrap_or_default();
+    let media_indent = if existing_indent.is_empty() {
+        format!("{close_indent}  ")
+    } else {
+        existing_indent
+    };
+    let close_line_start = source
+        .get(..close_start)?
+        .rfind('\n')
+        .map(|offset| offset + 1)
+        .unwrap_or(open_end);
+    if source
+        .get(close_line_start..close_start)?
+        .chars()
+        .all(char::is_whitespace)
+    {
+        Some((
+            close_line_start..close_line_start,
+            format!("{media_indent}{element}\n"),
+        ))
+    } else {
+        let separator = if source
+            .get(..close_start)?
+            .chars()
+            .last()
+            .is_some_and(char::is_whitespace)
+        {
+            ""
+        } else {
+            " "
+        };
+        Some((close_start..close_start, format!("{separator}{element}")))
+    }
+}
+
+fn media_elements(source: &str, variant: &str) -> Vec<(String, Range<usize>)> {
+    let Some((_, open_end, close_end)) = variant_element(source, variant) else {
+        return Vec::new();
+    };
+    let close_start = close_end.saturating_sub("</variant>".len());
+    let mut elements = Vec::new();
+    let mut cursor = open_end;
+    while cursor < close_start {
+        let Some(offset) = source
+            .get(cursor..close_start)
+            .and_then(|rest| rest.find("<media"))
+        else {
+            break;
+        };
+        let start = cursor + offset;
+        let Some(tag_end) = source
+            .get(start..close_start)
+            .and_then(|rest| rest.find('>'))
+            .map(|offset| start + offset + 1)
+        else {
+            break;
+        };
+        let end = if source
+            .get(start..tag_end)
+            .is_some_and(|tag| tag.trim_end().ends_with("/>"))
+        {
+            tag_end
+        } else {
+            let Some(close_offset) = source
+                .get(tag_end..close_start)
+                .and_then(|rest| rest.find("</media>"))
+            else {
+                break;
+            };
+            tag_end + close_offset + "</media>".len()
+        };
+        let id = attribute_value_range(source, start, tag_end, "id")
+            .and_then(|range| source.get(range))
+            .map(str::to_owned)
+            .unwrap_or_default();
+        elements.push((id, start..end));
+        cursor = end;
+    }
+    elements
+}
+
+fn variant_element(source: &str, variant: &str) -> Option<(usize, usize, usize)> {
+    let mut cursor = 0usize;
+    while let Some(offset) = source.get(cursor..)?.find("<variant") {
+        let start = cursor + offset;
+        let tag_end = source.get(start..)?.find('>')? + start + 1;
+        let id = attribute_value_range(source, start, tag_end, "id")
+            .and_then(|range| source.get(range));
+        let close_offset = source.get(tag_end..)?.find("</variant>")?;
+        let close_end = tag_end + close_offset + "</variant>".len();
+        if id == Some(variant) {
+            return Some((start, tag_end, close_end));
+        }
+        cursor = close_end;
+    }
+    None
+}
+
+fn attribute_value_range(
+    source: &str,
+    tag_start: usize,
+    tag_end: usize,
+    name: &str,
+) -> Option<Range<usize>> {
+    let tag = source.get(tag_start..tag_end)?;
+    let pattern = format!("{name}=\"");
+    let offset = tag.find(&pattern)?;
+    let value_start = tag_start + offset + pattern.len();
+    let value_end = source.get(value_start..tag_end)?.find('"')? + value_start;
+    Some(value_start..value_end)
+}
+
+fn line_indent(source: &str, position: usize) -> Option<String> {
+    let line_start = source
+        .get(..position)?
+        .rfind('\n')
+        .map(|offset| offset + 1)
+        .unwrap_or(0);
+    let prefix = source.get(line_start..position)?;
+    let indent: String = prefix
+        .chars()
+        .take_while(|character| *character == ' ' || *character == '\t')
+        .collect();
+    Some(indent)
+}
+
+fn element_line_indent(source: &str, needle: &str) -> Option<String> {
+    let position = source.find(needle)?;
+    line_indent(source, position)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        EntityMediaPlacement, insert_entity_variant_media, reorder_entity_variant_media,
+    };
+
+    #[test]
+    fn append_and_set_primary_preserve_indentation_and_siblings() {
+        let source = "<entity id=\"linxiao\" kind=\"character\" name=\"Lin Xiao\">\n  <alias>Xiao</alias>\n  <variant id=\"default\" name=\"Default\">\n    <desc>Short hair</desc>\n    <media id=\"image-1\" src=\"media/imports/linxiao-default-image-1.png\" name=\"First\" />\n  </variant>\n  <variant id=\"raincoat\" name=\"Raincoat\">\n    <desc>Yellow raincoat</desc>\n  </variant>\n</entity>\n";
+
+        let appended = insert_entity_variant_media(
+            source,
+            "entities/linxiao.xml",
+            "default",
+            "image-2",
+            "media/imports/linxiao-default-image-2.png",
+            "Second",
+            EntityMediaPlacement::Append,
+        )
+        .expect("append succeeds");
+        assert!(!appended.became_primary());
+        assert!(appended.updated_xml().contains("<alias>Xiao</alias>"));
+        assert!(appended.updated_xml().contains("<variant id=\"raincoat\""));
+        let first_pos = appended.updated_xml().find("image-1").expect("first");
+        let second_pos = appended.updated_xml().find("image-2").expect("second");
+        assert!(first_pos < second_pos);
+
+        let primary = insert_entity_variant_media(
+            source,
+            "entities/linxiao.xml",
+            "default",
+            "image-3",
+            "media/imports/linxiao-default-image-3.png",
+            "Hero",
+            EntityMediaPlacement::SetPrimary,
+        )
+        .expect("set primary succeeds");
+        assert!(primary.became_primary());
+        let hero_pos = primary.updated_xml().find("image-3").expect("hero");
+        let old_pos = primary.updated_xml().find("image-1").expect("old");
+        assert!(hero_pos < old_pos);
+
+        let reordered = reorder_entity_variant_media(
+            appended.updated_xml(),
+            "entities/linxiao.xml",
+            "default",
+            &["image-2".to_owned(), "image-1".to_owned()],
+        )
+        .expect("reorder succeeds");
+        assert!(reordered.find("image-2").expect("2") < reordered.find("image-1").expect("1"));
+    }
+
+    #[test]
+    fn append_on_empty_variant_becomes_primary_and_rejects_duplicate_id() {
+        let source = "<entity id=\"linxiao\" kind=\"character\" name=\"Lin Xiao\">\n  <variant id=\"default\" name=\"Default\">\n    <desc>Short hair</desc>\n  </variant>\n</entity>\n";
+        let first = insert_entity_variant_media(
+            source,
+            "entities/linxiao.xml",
+            "default",
+            "image-1",
+            "media/imports/linxiao-default-image-1.png",
+            "Portrait",
+            EntityMediaPlacement::Append,
+        )
+        .expect("first insert succeeds");
+        assert!(first.became_primary());
+        let duplicate = insert_entity_variant_media(
+            first.updated_xml(),
+            "entities/linxiao.xml",
+            "default",
+            "image-1",
+            "media/imports/linxiao-default-image-1.png",
+            "Portrait",
+            EntityMediaPlacement::Append,
+        );
+        assert!(duplicate.is_none());
+    }
+}

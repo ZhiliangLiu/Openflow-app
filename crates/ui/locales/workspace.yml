@@ -140,6 +140,60 @@ workspace.library.new_entity:
 workspace.library.new_entity_command:
   en: 'New entity…'
   zh-CN: '新建实体…'
+workspace.library.new_item:
+  en: 'New'
+  zh-CN: '新建'
+workspace.library.new_generation_node:
+  en: 'New generation node'
+  zh-CN: '新建生成节点'
+workspace.library.select_audio_mode:
+  en: 'Select audio mode'
+  zh-CN: '选择音频模式'
+workspace.library.audio_mode_required:
+  en: 'Select an audio mode before creating an audio node.'
+  zh-CN: '创建音频节点前请先选择音频模式。'
+workspace.library.search_cleared_for_new:
+  en: 'Cleared search to show the new generation node.'
+  zh-CN: '已清空搜索以显示新建的生成节点。'
+workspace.inspector.missing_default_model_title:
+  en: 'No default model configured'
+  zh-CN: '未配置默认模型'
+workspace.inspector.missing_default_model_body:
+  en: 'Configure a default %{kind} model in Settings before running this generation node.'
+  zh-CN: '运行该生成节点前，请先在设置中配置默认%{kind}模型。'
+workspace.inspector.entity_generate_character:
+  en: 'Generate character image'
+  zh-CN: '生成角色图'
+workspace.inspector.entity_generate_location:
+  en: 'Generate location image'
+  zh-CN: '生成场景图'
+workspace.inspector.entity_generate_prop:
+  en: 'Generate prop image'
+  zh-CN: '生成道具图'
+workspace.inspector.entity_generate_style:
+  en: 'Generate style reference'
+  zh-CN: '生成风格图'
+workspace.inspector.entity_generate_other:
+  en: 'Generate reference image'
+  zh-CN: '生成参考图'
+workspace.inspector.entity_generate_with_default_ref:
+  en: 'Reference default primary image'
+  zh-CN: '参考默认主图'
+workspace.inspector.entity_generate_desc_only:
+  en: 'Use current description only'
+  zh-CN: '仅用当前描述'
+workspace.inspector.save_adopted_to_entity:
+  en: 'Save to entity…'
+  zh-CN: '保存到实体…'
+workspace.inspector.reference_mode.full_asset:
+  en: 'Full asset'
+  zh-CN: '完整资产'
+workspace.inspector.reference_mode.desc_only:
+  en: 'Description only (#desc)'
+  zh-CN: '仅描述 (#desc)'
+workspace.inspector.reference_mode.image_only:
+  en: 'Primary image only (#image)'
+  zh-CN: '仅主图 (#image)'
 workspace.library.import_image:
   en: 'Import image'
   zh-CN: '导入图片'

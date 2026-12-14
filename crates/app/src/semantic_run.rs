@@ -1131,8 +1131,11 @@ impl AppHandle {
         cancel: CancellationToken,
     ) -> Result<RunQuote, AppError> {
         self.flush_project_edits().await?;
+        let initial_scope = self.capture_semantic_scope()?;
+        validate_semantic_targets(&initial_scope, &targets)?;
+        self.ensure_freshness_verified_for_targets(&initial_scope, &targets, &cancel)
+            .await?;
         let scope = self.capture_semantic_scope()?;
-        validate_semantic_targets(&scope, &targets)?;
         let plan = if single {
             plan_single_node(&scope, &targets)
         } else {
@@ -2061,4 +2064,40 @@ pub(crate) fn spawn_run_semantic_plan(
                 .await
         },
     )
+}
+
+impl AppHandle {
+    async fn ensure_freshness_verified_for_targets(
+        &self,
+        scope: &SemanticRunScope,
+        targets: &[SymbolId],
+        cancel: &CancellationToken,
+    ) -> Result<(), AppError> {
+        let core = scope.snapshot().core();
+        let mut pending = std::collections::BTreeSet::new();
+        let mut queue: std::collections::VecDeque<SymbolId> = targets.iter().cloned().collect();
+        let mut visited = std::collections::BTreeSet::new();
+        while let Some(node) = queue.pop_front() {
+            if !visited.insert(node.clone()) {
+                continue;
+            }
+            if let Some(row) = core.row(node.as_str())
+                && row.category() == project_model::SymbolCategory::GenerationNode
+            {
+                let freshness = core.freshness(&node);
+                if freshness.is_none() || freshness == Some(Freshness::PendingFacts) {
+                    pending.insert(node.clone());
+                }
+            }
+            for dep in core.dependencies(&node) {
+                queue.push_back(dep.clone());
+            }
+        }
+        if !pending.is_empty() {
+            let epoch = self.project_epoch()?;
+            self.recompute_freshness_for_nodes(&epoch, pending, cancel)
+                .await?;
+        }
+        Ok(())
+    }
 }

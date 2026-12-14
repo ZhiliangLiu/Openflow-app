@@ -40,12 +40,13 @@ pub use plugins::{
     UiEventValue, UiId, UiNode, UiSnapshot, UiSpacing, UiTone, UiTree,
 };
 pub use project_model::{
-    CompilePlan, CompileResult, CreativeDefaults, Diagnostic, FileTextEdits, Freshness,
-    FreshnessInput, ManifestEdit, ManifestField, ManifestValue, MediaFactError, ModelDefaults,
-    ModelSchema, ModelTask, NodeCompileState, OutputVerification, ProjectId, ProjectManifest,
-    RenamePlan, RenameSubject, ResolvedTarget, RunLayers, SkipReason, SkippedNode, SymbolCategory,
-    SymbolId, SymbolRow, Target, TextEdit, Usage, code_actions, complete, definition,
-    escape_xml_attribute, escape_xml_text, hover,
+    AudioMode, CompilePlan, CompileResult, ConsumedFieldKind, ConsumedReferenceDigest,
+    CreativeDefaults, Diagnostic, EntityKind, EntityMediaPlacement, FileTextEdits, Freshness,
+    FreshnessInput, GenerationKind, InputBinding, ManifestEdit, ManifestField, ManifestValue,
+    MediaFactError, ModelDefaults, ModelSchema, ModelTask, NodeCompileState, OutputVerification,
+    ProjectId, ProjectManifest, RenamePlan, RenameSubject, ResolvedTarget, RunLayers, SkipReason,
+    SkippedNode, SymbolCategory, SymbolId, SymbolRow, Target, TextEdit, Usage, code_actions,
+    complete, definition, escape_xml_attribute, escape_xml_text, hover,
 };
 pub use providers::{
     AudioReference, AudioRequest, DiscoveredModel, GeneratedMedia, ImageRequest, KeyBalance,
@@ -86,7 +87,8 @@ pub use crate::project_library::{
 };
 pub use crate::project_overview::project_export_file_name;
 pub use crate::semantic::{
-    BrokenSemanticReference, SemanticEntityReceipt, SemanticEntityRequest, SemanticRelinkRequest,
+    BrokenSemanticReference, SemanticEntityReceipt, SemanticEntityRequest,
+    SemanticGenerationNodeReceipt, SemanticGenerationNodeRequest, SemanticRelinkRequest,
     SemanticRelinkScope,
 };
 pub use crate::semantic_canvas::{
@@ -658,6 +660,31 @@ impl AppHandle {
         let handle = self.clone();
         self.on_runtime(async move { handle.adopt_semantic_take_inner(request, cancel).await })
             .await
+    }
+
+    pub async fn save_entity_image(
+        &self,
+        request: SaveEntityImageRequest,
+        cancel: CancellationToken,
+    ) -> Result<EntityImageReceipt, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.save_entity_image_inner(request, cancel).await })
+            .await
+    }
+
+    pub async fn adopt_semantic_take_and_save(
+        &self,
+        adoption: AdoptSemanticTake,
+        target: EntityMediaTarget,
+        cancel: CancellationToken,
+    ) -> Result<EntityImageReceipt, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle
+                .adopt_semantic_take_and_save_inner(adoption, target, cancel)
+                .await
+        })
+        .await
     }
 }
 
@@ -1976,6 +2003,186 @@ impl AdoptSemanticTake {
 
     pub fn stale_confirmation(&self) -> Option<u64> {
         self.stale_confirmation
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EntityMediaTarget {
+    entity: SymbolId,
+    variant: SymbolId,
+    expected_entity_revision: FileRevision,
+    placement: EntityMediaPlacement,
+    media_name: Option<String>,
+    primary_change_confirmed: bool,
+}
+
+impl EntityMediaTarget {
+    pub fn new(
+        entity: SymbolId,
+        variant: SymbolId,
+        expected_entity_revision: FileRevision,
+        placement: EntityMediaPlacement,
+    ) -> Self {
+        Self {
+            entity,
+            variant,
+            expected_entity_revision,
+            placement,
+            media_name: None,
+            primary_change_confirmed: false,
+        }
+    }
+
+    pub fn with_media_name(mut self, name: impl Into<String>) -> Self {
+        self.media_name = Some(name.into());
+        self
+    }
+
+    pub fn with_primary_change_confirmed(mut self) -> Self {
+        self.primary_change_confirmed = true;
+        self
+    }
+
+    pub fn entity(&self) -> &SymbolId {
+        &self.entity
+    }
+
+    pub fn variant(&self) -> &SymbolId {
+        &self.variant
+    }
+
+    pub fn expected_entity_revision(&self) -> &FileRevision {
+        &self.expected_entity_revision
+    }
+
+    pub fn placement(&self) -> EntityMediaPlacement {
+        self.placement
+    }
+
+    pub fn media_name(&self) -> Option<&str> {
+        self.media_name.as_deref()
+    }
+
+    pub fn primary_change_confirmed(&self) -> bool {
+        self.primary_change_confirmed
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EntityImageSource {
+    Candidate {
+        node: SymbolId,
+        take: CandidateTakeId,
+    },
+    AdoptedOutput {
+        node: SymbolId,
+        expected_result_revision: FileRevision,
+    },
+}
+
+impl EntityImageSource {
+    pub fn candidate(node: SymbolId, take: CandidateTakeId) -> Self {
+        Self::Candidate { node, take }
+    }
+
+    pub fn adopted_output(node: SymbolId, expected_result_revision: FileRevision) -> Self {
+        Self::AdoptedOutput {
+            node,
+            expected_result_revision,
+        }
+    }
+
+    pub fn node(&self) -> &SymbolId {
+        match self {
+            Self::Candidate { node, .. } | Self::AdoptedOutput { node, .. } => node,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SaveEntityImageRequest {
+    epoch: ProjectEpoch,
+    source: EntityImageSource,
+    target: EntityMediaTarget,
+}
+
+impl SaveEntityImageRequest {
+    pub fn new(epoch: ProjectEpoch, source: EntityImageSource, target: EntityMediaTarget) -> Self {
+        Self {
+            epoch,
+            source,
+            target,
+        }
+    }
+
+    pub fn epoch(&self) -> &ProjectEpoch {
+        &self.epoch
+    }
+
+    pub fn source(&self) -> &EntityImageSource {
+        &self.source
+    }
+
+    pub fn target(&self) -> &EntityMediaTarget {
+        &self.target
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct EntityImageReceipt {
+    transaction: TransactionReceipt,
+    entity: SymbolId,
+    variant: SymbolId,
+    media_id: SymbolId,
+    media_path: WorkspacePath,
+    became_primary: bool,
+}
+
+impl EntityImageReceipt {
+    pub(crate) fn new(
+        transaction: TransactionReceipt,
+        entity: SymbolId,
+        variant: SymbolId,
+        media_id: SymbolId,
+        media_path: WorkspacePath,
+        became_primary: bool,
+    ) -> Self {
+        Self {
+            transaction,
+            entity,
+            variant,
+            media_id,
+            media_path,
+            became_primary,
+        }
+    }
+
+    pub fn transaction(&self) -> &TransactionReceipt {
+        &self.transaction
+    }
+
+    pub fn entity(&self) -> &SymbolId {
+        &self.entity
+    }
+
+    pub fn variant(&self) -> &SymbolId {
+        &self.variant
+    }
+
+    pub fn media_id(&self) -> &SymbolId {
+        &self.media_id
+    }
+
+    pub fn media_path(&self) -> &WorkspacePath {
+        &self.media_path
+    }
+
+    pub fn became_primary(&self) -> bool {
+        self.became_primary
     }
 }
 

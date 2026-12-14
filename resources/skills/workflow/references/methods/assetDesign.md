@@ -166,6 +166,8 @@ Tick the acceptance items one by one:
 
 Keep test records: action, shot size, location, pass count; the conclusion is one of three: **pass / revise wording / rebuild**.
 
+**Connecting asset generation nodes to entities**: author each reference-sheet `<image-gen>` node with `@{<entity>#desc}` (or `@{<entity>/<variant>#desc}`) in `<prompt>` instead of pasting raw description prose. When generating a non-default variant that must stay on-model with `default`, add `<ref role="reference-image" target="<entity>/default#image" />` in `<inputs>`. Never treat ordinary node adoption as writing to `entities/*.xml` — only an explicit save-to-entity step imports an independent copy into `media/imports/` and updates the variant's `<media>` list.
+
 **After adoption**: store adopted and candidates separately; video references only the asset's identity, space, structure and inherent color, and does not reproduce the sheet's background, light, grid or number of views; record the version and impact scope, so that when revising you know which segments must be redone along with it.
 
 ## 7. Revising assets and variants

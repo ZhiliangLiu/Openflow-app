@@ -18,7 +18,7 @@ metadata:
   1. Optional `<alias>...</alias>` (repeatable).
   2. Required `<params ... />`.
      - `provider` and `model` must be paired if either is present.
-     - Common attributes: `aspect-ratio`, `resolution`, `duration`, `fps`, `language`, `mode` (audio), `vision` and `doc-glossary` (text).
+     - Common attributes: `aspect-ratio`, `resolution`, `duration`, `fps`, `language`, `mode` (required on `<audio-gen>`: `tts`, `music`, or `sfx`), `vision` and `doc-glossary` (text).
   3. Optional `<inputs>` containing `<ref role="<role>" target="<target>" />`.
      - Valid `role` values: `first-frame`, `last-frame`, `reference-image`, `style-reference`, `inpaint-mask`, `control-depth`, `control-pose`, `reference-video`, `voice-reference`, `audio-reference`, `background-audio`, `lip-sync-audio`, `system-context`, `attachment`.
      - `target` uses semantic address syntax without `@{}` wrappers (e.g. `shot01#first`, `linxiao/default`, `media:imports/a.mp4#first`).
@@ -54,6 +54,20 @@ metadata:
   </markers>
 </video-gen>
 ```
+
+### Entity Reference Image Node (Reusing `#desc`)
+
+```xml
+<image-gen id="linxiao-elder-lookdev" name="Lin Xiao Elder Lookdev">
+  <params provider="studio" model="image-preview" aspect-ratio="16:9" />
+  <inputs>
+    <ref role="reference-image" target="linxiao/default#image" />
+  </inputs>
+  <prompt>@{linxiao/elder#desc}, studio neutral turnaround sheet.</prompt>
+</image-gen>
+```
+
+- Do not add `<delivery>` elements or reverse entity-writeback edges to generation nodes. Saving a generated image back to an entity is always an explicit user action, never a node XML field.
 
 ## Common Errors
 

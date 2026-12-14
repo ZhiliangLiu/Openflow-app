@@ -54,6 +54,7 @@ async fn creative_studio_state_persists_to_the_project_local_state_file() {
                 params_digest: Some("params".into()),
                 upstream_revisions: BTreeMap::from([("char_lin".into(), "rev-3".into())]),
                 media_digests: BTreeMap::new(),
+                consumed_references: Vec::new(),
             },
         )
         .await
@@ -705,6 +706,7 @@ async fn concurrent_creative_state_writes_keep_every_update() {
                         params_digest: None,
                         upstream_revisions: BTreeMap::new(),
                         media_digests: BTreeMap::new(),
+                        consumed_references: Vec::new(),
                     },
                 )
                 .await?;

@@ -1,4 +1,5 @@
 mod adapters;
+mod adoption_binding;
 mod agent_queries;
 mod asset_library;
 mod builtin_assets;

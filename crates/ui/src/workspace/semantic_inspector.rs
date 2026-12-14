@@ -64,6 +64,11 @@ pub enum SemanticInspectorEvent {
     SendToAssistant { reference: String },
     JumpToReference { source: String },
     PreviewMedia { node: String },
+    GenerationNodeCreated {
+        address: String,
+        source_entity: Option<String>,
+        source_variant: Option<String>,
+    },
 }
 
 enum PendingEdit {
@@ -302,6 +307,7 @@ pub struct SemanticInspector {
     conflict: Option<ConflictState>,
     conflict_compare: bool,
     pending_selection: Option<String>,
+    pending_prompt_focus: Option<String>,
     project_id_expanded: bool,
     snapshot_version: Option<u64>,
     description_timer: Option<Task<()>>,
@@ -557,6 +563,7 @@ impl SemanticInspector {
             conflict: None,
             conflict_compare: false,
             pending_selection: None,
+            pending_prompt_focus: None,
             project_id_expanded: false,
             snapshot_version: None,
             description_timer: None,
@@ -966,6 +973,206 @@ impl SemanticInspector {
         self.name_input
             .update(cx, |input, cx| input.focus_handle(cx).focus(window, cx));
         cx.notify();
+    }
+
+    pub fn request_prompt_focus(
+        &mut self,
+        address: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_prompt_focus = Some(address.clone());
+        if self.selected.as_deref() == Some(address.as_str())
+            && let Some(editor) = self.prompt_editor.clone()
+        {
+            self.pending_prompt_focus = None;
+            editor.update(cx, |editor, cx| editor.focus_handle(cx).focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn try_consume_pending_prompt_focus(
+        &mut self,
+        address: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let should_focus = self
+            .pending_prompt_focus
+            .as_deref()
+            .is_some_and(|pending| pending == address);
+        if should_focus
+            && let Some(editor) = self.prompt_editor.clone()
+        {
+            self.pending_prompt_focus = None;
+            editor.update(cx, |editor, cx| editor.focus_handle(cx).focus(window, cx));
+        }
+    }
+
+    fn generate_image_for_selected_entity(
+        &mut self,
+        include_default_primary_ref: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving {
+            return;
+        }
+        if self.description_dirty(cx) {
+            self.commit_description(window, cx);
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        let Ok(epoch) = handle.project_epoch() else {
+            return;
+        };
+        let Ok(snapshot) = handle.semantic_snapshot() else {
+            return;
+        };
+        let Some(selected) = self.selected.clone() else {
+            return;
+        };
+        let Some(row) = snapshot.row(&selected) else {
+            return;
+        };
+        if row.category() != app::SymbolCategory::Entity
+            || row.entity_kind() == Some(app::EntityKind::Voice)
+        {
+            return;
+        }
+        let entity_id = row.root().clone();
+        let variant_str = self
+            .selected_variant
+            .clone()
+            .unwrap_or_else(|| "default".to_owned());
+        let Ok(variant_id) = SymbolId::parse(&variant_str) else {
+            return;
+        };
+        let desc_ref = if variant_str == "default" {
+            format!("@{{{}#desc}}", entity_id.as_str())
+        } else {
+            format!("@{{{}/{}#desc}}", entity_id.as_str(), variant_id.as_str())
+        };
+        let mut request = app::SemanticGenerationNodeRequest::new(
+            epoch,
+            format!("{} {}", row.display_name(), t!("canvas.semantic.generation.image")),
+            GenerationKind::Image,
+        )
+        .with_prompt(desc_ref)
+        .with_source_entity(entity_id.clone(), variant_id.clone());
+        if include_default_primary_ref && variant_str != "default" {
+            request = request.with_input(app::InputBinding::new(
+                "reference-image",
+                format!("{}/default#image", entity_id.as_str()),
+            ));
+        }
+        self.saving = true;
+        self.error = None;
+        cx.notify();
+        let source_entity = Some(entity_id.as_str().to_owned());
+        let source_variant = Some(variant_id.as_str().to_owned());
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle
+                .create_generation_node(request, None, Default::default())
+                .await;
+            if let Err(error) = this.update_in(cx, |inspector, _window, cx| {
+                inspector.saving = false;
+                match result {
+                    Ok(receipt) => {
+                        let address = receipt.id().as_str().to_owned();
+                        cx.emit(SemanticInspectorEvent::GenerationNodeCreated {
+                            address,
+                            source_entity,
+                            source_variant,
+                        });
+                    }
+                    Err(error) => {
+                        inspector.error = Some(crate::i18n::localize_error(&error).message.into());
+                    }
+                }
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "entity generation node create update failed");
+            }
+        })
+        .detach();
+    }
+
+    fn save_adopted_output_to_entity(
+        &mut self,
+        entity_id: SymbolId,
+        variant_id: SymbolId,
+        placement: app::EntityMediaPlacement,
+        confirm_primary_change: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving {
+            return;
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        let Ok(epoch) = handle.project_epoch() else {
+            return;
+        };
+        let Ok(snapshot) = handle.semantic_snapshot() else {
+            return;
+        };
+        let Some(node_address) = self.selected.clone() else {
+            return;
+        };
+        let Ok(node_id) = SymbolId::parse(&node_address) else {
+            return;
+        };
+        if snapshot.core().output_media(&node_id).is_none() {
+            return;
+        }
+        let Some(entity_row) = snapshot.row(entity_id.as_str()) else {
+            return;
+        };
+        let entity_file = entity_row.file().to_owned();
+        self.saving = true;
+        self.generation_error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = async {
+                let result_path =
+                    app::WorkspacePath::parse(&format!("results/{}.json", node_id.as_str()))?;
+                let result_bytes = handle.read_project_file(&result_path).await?;
+                let result_revision = app::FileRevision::from_bytes(&result_bytes);
+                let entity_path = app::WorkspacePath::parse(&entity_file)?;
+                let entity_bytes = handle.read_project_file(&entity_path).await?;
+                let entity_revision = app::FileRevision::from_bytes(&entity_bytes);
+                let mut target = app::EntityMediaTarget::new(
+                    entity_id.clone(),
+                    variant_id.clone(),
+                    entity_revision,
+                    placement,
+                );
+                if confirm_primary_change {
+                    target = target.with_primary_change_confirmed();
+                }
+                let source = app::EntityImageSource::adopted_output(node_id, result_revision);
+                let request = app::SaveEntityImageRequest::new(epoch, source, target);
+                handle.save_entity_image(request, Default::default()).await
+            }
+            .await;
+            if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                inspector.saving = false;
+                match result {
+                    Ok(_) => {
+                        Toast::success(t!("node.candidate.saved_to_entity").into_owned())
+                            .push(window, cx);
+                    }
+                    Err(error) => {
+                        inspector.generation_error =
+                            Some(crate::i18n::localize_error(&error).message.into());
+                    }
+                }
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "save adopted output to entity update failed");
+            }
+        })
+        .detach();
     }
 
     pub fn edit_name(
@@ -4194,7 +4401,125 @@ impl Render for SemanticInspector {
                                 .min_w_0()
                                 .gap_2()
                                 .when(has_variant, |column| {
-                                    column.child(h_flex().w_full().justify_end().child(media_add))
+                                    let entity_gen_button = self
+                                        .selected
+                                        .as_deref()
+                                        .and_then(|address| {
+                                            let snapshot = self
+                                                .app_state
+                                                .read(cx)
+                                                .handle()
+                                                .semantic_snapshot()
+                                                .ok()?;
+                                            let row = snapshot.row(address)?;
+                                            if row.category() != app::SymbolCategory::Entity {
+                                                return None;
+                                            }
+                                            let kind = row.entity_kind()?;
+                                            if kind == app::EntityKind::Voice {
+                                                return None;
+                                            }
+                                            let label = match kind {
+                                                app::EntityKind::Character => {
+                                                    t!("workspace.inspector.entity_generate_character")
+                                                }
+                                                app::EntityKind::Location => {
+                                                    t!("workspace.inspector.entity_generate_location")
+                                                }
+                                                app::EntityKind::Prop => {
+                                                    t!("workspace.inspector.entity_generate_prop")
+                                                }
+                                                app::EntityKind::Style => {
+                                                    t!("workspace.inspector.entity_generate_style")
+                                                }
+                                                _ => t!("workspace.inspector.entity_generate_other"),
+                                            };
+                                            let is_non_default = self
+                                                .selected_variant
+                                                .as_deref()
+                                                .is_some_and(|v| v != "default");
+                                            let default_has_primary = snapshot
+                                                .row(&format!("{}/default", row.root().as_str()))
+                                                .and_then(|default_row| default_row.media_source())
+                                                .is_some();
+                                            Some((label, is_non_default && default_has_primary))
+                                        })
+                                        .map(|(label, show_ref_menu)| {
+                                            if show_ref_menu {
+                                                let inspector_weak = cx.weak_entity();
+                                                action_button(
+                                                    "semantic-inspector-entity-generate-image",
+                                                    !self.saving,
+                                                    cx,
+                                                )
+                                                .xsmall()
+                                                .outline()
+                                                .dropdown_caret(true)
+                                                .label(label)
+                                                .dropdown_menu(move |menu, _, cx| {
+                                                    let with_ref = inspector_weak.clone();
+                                                    let desc_only = inspector_weak.clone();
+                                                    menu.item(
+                                                        check_menu_item(
+                                                            t!("workspace.inspector.entity_generate_with_default_ref"),
+                                                            false,
+                                                            None,
+                                                            cx,
+                                                        )
+                                                        .on_click(move |_, window, cx| {
+                                                            if let Some(inspector) = with_ref.upgrade() {
+                                                                inspector.update(cx, |inspector, cx| {
+                                                                    inspector.generate_image_for_selected_entity(
+                                                                        true, window, cx,
+                                                                    );
+                                                                });
+                                                            }
+                                                        }),
+                                                    )
+                                                    .item(
+                                                        check_menu_item(
+                                                            t!("workspace.inspector.entity_generate_desc_only"),
+                                                            false,
+                                                            None,
+                                                            cx,
+                                                        )
+                                                        .on_click(move |_, window, cx| {
+                                                            if let Some(inspector) = desc_only.upgrade() {
+                                                                inspector.update(cx, |inspector, cx| {
+                                                                    inspector.generate_image_for_selected_entity(
+                                                                        false, window, cx,
+                                                                    );
+                                                                });
+                                                            }
+                                                        }),
+                                                    )
+                                                })
+                                                .into_any_element()
+                                            } else {
+                                                action_button(
+                                                    "semantic-inspector-entity-generate-image",
+                                                    !self.saving,
+                                                    cx,
+                                                )
+                                                .xsmall()
+                                                .outline()
+                                                .label(label)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.generate_image_for_selected_entity(
+                                                        false, window, cx,
+                                                    );
+                                                }))
+                                                .into_any_element()
+                                            }
+                                        });
+                                    column.child(
+                                        h_flex()
+                                            .w_full()
+                                            .justify_end()
+                                            .gap(theme.style.space.control_gap)
+                                            .when_some(entity_gen_button, |row, button| row.child(button))
+                                            .child(media_add),
+                                    )
                                 })
                                 .child(media_list),
                         ),
@@ -4394,6 +4719,9 @@ impl SemanticInspector {
         self.generation_recipe = Some(recipe);
         self.sync_generation_fields(window, cx);
         self.refresh_generation_references(cx);
+        if let Some(node_address) = self.generation_node.clone() {
+            self.try_consume_pending_prompt_focus(&node_address, window, cx);
+        }
         if node_changed
             && self.generation_schema.as_ref().is_some_and(|schema| {
                 self.generation_recipe.as_ref().is_some_and(|recipe| {
@@ -5643,6 +5971,104 @@ impl SemanticInspector {
                         .child(t!("workspace.inspector.generation.saving")),
                 )
             })
+            .when(
+                self.generation_recipe.as_ref().is_some_and(|recipe| {
+                    recipe.provider.trim().is_empty() || recipe.model.trim().is_empty()
+                }),
+                |panel| {
+                    let kind_label = self
+                        .selected
+                        .as_deref()
+                        .and_then(|address| {
+                            self.app_state
+                                .read(cx)
+                                .handle()
+                                .semantic_snapshot()
+                                .ok()
+                                .and_then(|snapshot| {
+                                    snapshot.row(address).and_then(|row| row.generation_kind())
+                                })
+                        })
+                        .map(|kind| match kind {
+                            GenerationKind::Image => t!("canvas.semantic.generation.image"),
+                            GenerationKind::Video => t!("canvas.semantic.generation.video"),
+                            GenerationKind::Text => t!("canvas.semantic.generation.text"),
+                            GenerationKind::Audio => t!("canvas.semantic.generation.audio"),
+                            _ => t!("canvas.semantic.generation.image"),
+                        })
+                        .unwrap_or_else(|| t!("canvas.semantic.generation.image"));
+                    panel.child(
+                        InlineAlert::new(
+                            "generation-missing-default-model",
+                            t!("workspace.inspector.missing_default_model_title"),
+                        )
+                        .tone(StatusTone::Warning)
+                        .detail(t!(
+                            "workspace.inspector.missing_default_model_body",
+                            kind = kind_label
+                        )),
+                    )
+                },
+            )
+            .when(
+                self.selected.as_deref().is_some_and(|address| {
+                    self.app_state
+                        .read(cx)
+                        .handle()
+                        .semantic_snapshot()
+                        .ok()
+                        .and_then(|snapshot| {
+                            let row = snapshot.row(address)?;
+                            let has_output = snapshot.core().output_media(row.root()).is_some();
+                            Some(row.generation_kind() == Some(GenerationKind::Image) && has_output)
+                        })
+                        .unwrap_or(false)
+                }),
+                |panel| {
+                    let inspector_weak = cx.weak_entity();
+                    let targets_state = self.app_state.clone();
+                    panel.child(
+                        h_flex().w_full().justify_end().child(
+                            action_button(
+                                "generation-save-adopted-to-entity",
+                                !self.saving && !self.generation_busy,
+                                cx,
+                            )
+                            .xsmall()
+                            .outline()
+                            .dropdown_caret(true)
+                            .label(t!("workspace.inspector.save_adopted_to_entity"))
+                            .dropdown_menu(move |menu, _, cx| {
+                                crate::canvas::candidate_strip::entity_save_targets(
+                                    &targets_state,
+                                    cx,
+                                )
+                                .into_iter()
+                                .fold(menu, |menu, target| {
+                                    let inspector = inspector_weak.clone();
+                                    menu.item(
+                                        check_menu_item(target.display_label.clone(), false, None, cx)
+                                            .on_click(move |_, window, cx| {
+                                                if let Some(inspector) = inspector.upgrade() {
+                                                    inspector.update(cx, |inspector, cx| {
+                                                        inspector.save_adopted_output_to_entity(
+                                                            target.entity.clone(),
+                                                            target.variant.clone(),
+                                                            app::EntityMediaPlacement::Append,
+                                                            false,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }
+                                            }),
+                                    )
+                                })
+                            }),
+                        ),
+                    )
+                },
+            )
             .when_some(self.generation_error.clone(), |panel, error| {
                 panel.child(
                     InlineAlert::new("generation-recipe-error", error).tone(StatusTone::Danger),
@@ -6713,61 +7139,7 @@ fn media_reorder_replacement(
     variant: &str,
     order: &[String],
 ) -> Option<(Range<usize>, String)> {
-    let elements = media_elements(source, variant);
-    if elements.is_empty() || elements.len() != order.len() {
-        return None;
-    }
-    let mut unique = BTreeSet::new();
-    for id in order {
-        if !unique.insert(id.clone()) {
-            return None;
-        }
-    }
-    if !elements.iter().all(|(id, _)| unique.contains(id)) {
-        return None;
-    }
-    for pair in elements.windows(2) {
-        let between = source.get(pair[0].1.end..pair[1].1.start)?;
-        if !between.chars().all(char::is_whitespace) {
-            return None;
-        }
-    }
-    let first = elements.first()?.1.start;
-    let last = elements.last()?.1.end;
-    let values = elements
-        .iter()
-        .map(|(id, range)| {
-            (
-                id.clone(),
-                source
-                    .get(range.clone())
-                    .map(str::trim)
-                    .unwrap_or_default()
-                    .to_owned(),
-            )
-        })
-        .collect::<Vec<_>>();
-    let line_start = source
-        .get(..first)?
-        .rfind('\n')
-        .map(|offset| offset + 1)
-        .unwrap_or(0);
-    let indent = source
-        .get(line_start..first)?
-        .chars()
-        .take_while(|character| *character == ' ' || *character == '\t')
-        .collect::<String>();
-    let separator = if source.get(first..last)?.contains('\n') {
-        format!("\n{indent}")
-    } else {
-        " ".to_owned()
-    };
-    let mut ordered = Vec::with_capacity(order.len());
-    for id in order {
-        let (_, text) = values.iter().find(|(candidate, _)| candidate == id)?;
-        ordered.push(text.clone());
-    }
-    Some((first..last, ordered.join(&separator)))
+    project_model::reorder_entity_variant_media_span(source, variant, order)
 }
 
 fn media_source_attribute(

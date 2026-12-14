@@ -2326,9 +2326,37 @@ impl AppHandle {
             let root = root.clone();
             let backend = backend.clone();
             let cancel = cancel.clone();
+            let coordinator = Arc::clone(&self.0.media);
             async move {
-                probe_semantic_fact(&workspace, &root, backend, &path, frame_schedule, &cancel)
+                let key = (path.clone(), frame_schedule);
+                let probe = coordinator.join_fact_probe(&key);
+                let shared = probe
+                    .get_or_init(|| async {
+                        probe_semantic_fact(
+                            &workspace,
+                            &root,
+                            backend.clone(),
+                            &path,
+                            frame_schedule,
+                            &cancel,
+                        )
+                        .await
+                        .map(|fact| fact.entry)
+                    })
                     .await
+                    .clone();
+                coordinator.finish_fact_probe(&key, &probe);
+                let entry = match shared {
+                    Err(error)
+                        if error.code().as_str() == "app.cancelled" && !cancel.is_cancelled() =>
+                    {
+                        probe_semantic_fact(&workspace, &root, backend, &path, frame_schedule, &cancel)
+                            .await?
+                            .entry
+                    }
+                    other => other?,
+                };
+                Ok::<_, AppError>(CollectedFact { path, entry })
             }
         }))
         .buffer_unordered(MAX_FACT_CONCURRENCY)

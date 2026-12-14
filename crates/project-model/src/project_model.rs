@@ -2,6 +2,7 @@ pub mod audio_first;
 pub mod compiler;
 pub mod contracts;
 pub mod creative_ops;
+pub mod entity_media_edit;
 pub mod graph;
 pub mod language;
 mod manifest;
@@ -59,9 +60,14 @@ pub use schema::{
     parse_generation_recipe_source, parse_media_output, parse_text_output, transliterate,
     validate_alias_list, validate_alias_value, validate_media_output_source, validate_media_source,
 };
+pub use entity_media_edit::{
+    EntityMediaInsertResult, EntityMediaPlacement, insert_entity_variant_media,
+    reorder_entity_variant_media, reorder_entity_variant_media_span,
+};
 pub use staleness::{
-    AdoptedDigestRecord, CascadeImpactSummary, StalenessCause, StalenessExplanation,
-    content_digest_hex, explain_staleness, summarize_cascade_impact,
+    AdoptedDigestRecord, CascadeImpactSummary, ConsumedFieldKind, ConsumedReferenceDigest,
+    StalenessCause, StalenessExplanation, content_digest_hex, explain_staleness,
+    summarize_cascade_impact,
 };
 pub use syntax::{
     Address, ExpectedToken, FrameIndex, Identifier, IdentifierRole, MAX_IDENTIFIER_BYTES,

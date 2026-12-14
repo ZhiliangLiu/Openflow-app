@@ -45,3 +45,7 @@ Append `#<selector>` to force a specific projection:
 
 - Run `semantic_query` before authoring references to confirm exact IDs and member names.
 - Use `semantic_rename` to rename IDs safely across all referencing files.
+- Choose the narrowest selector for clean staleness propagation:
+  - Use `@{<entity>#desc}` or `@{<entity>/<variant>#desc}` when generating an entity's own reference image so updating the variant's media list does not make the generation node stale.
+  - Use bare `@{<entity>}` or `@{<entity>/<variant>}` in shot/scene nodes when both the text description and primary image should be consumed and trigger staleness on update.
+  - Use `<ref role="reference-image" target="<entity>/default#image" />` in `<inputs>` (a plain target, not an `@` reference) to bind only the primary image.

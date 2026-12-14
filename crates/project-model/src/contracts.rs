@@ -1614,6 +1614,10 @@ impl SemanticUpdate {
         &self.files
     }
 
+    pub fn changes_sources(&self) -> bool {
+        !self.files.is_empty() || !self.directories.is_empty() || self.defaults.is_some()
+    }
+
     pub fn directories(&self) -> &BTreeMap<String, String> {
         &self.directories
     }
@@ -2047,6 +2051,14 @@ impl SemanticSnapshot {
         self.usages_by_target
             .get(&resolved)
             .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn file_reference_targets(&self, path: &str) -> impl Iterator<Item = &Target> + '_ {
+        self.raw_usages
+            .get(path)
+            .into_iter()
+            .flatten()
+            .map(|usage| &usage.target)
     }
 
     pub fn freshness(&self, node: &SymbolId) -> Option<Freshness> {

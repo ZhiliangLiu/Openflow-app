@@ -459,6 +459,7 @@ pub struct TransactionReceipt {
     paths: Vec<WorkspacePath>,
     can_undo: bool,
     can_redo: bool,
+    recorded_in_history: bool,
 }
 
 impl TransactionReceipt {
@@ -484,6 +485,10 @@ impl TransactionReceipt {
 
     pub fn can_redo(&self) -> bool {
         self.can_redo
+    }
+
+    pub fn recorded_in_history(&self) -> bool {
+        self.recorded_in_history
     }
 }
 
@@ -545,16 +550,16 @@ pub(crate) struct UndoStack {
 }
 
 impl UndoStack {
-    pub(crate) fn record(&mut self, transaction: &str, files: Vec<StepFile>) {
+    pub(crate) fn record(&mut self, transaction: &str, files: Vec<StepFile>) -> bool {
         if files.is_empty() {
-            return;
+            return false;
         }
         self.redo_bytes = 0;
         self.redo.clear();
         self.push_undo(UndoStep {
             id: transaction.to_owned(),
             segments: vec![files],
-        });
+        })
     }
 
     pub(crate) fn append_agent_step(&mut self, turn: &AgentTurnKey, files: Vec<StepFile>) {
@@ -617,14 +622,14 @@ impl UndoStack {
         true
     }
 
-    fn push_undo(&mut self, step: UndoStep) {
+    fn push_undo(&mut self, step: UndoStep) -> bool {
         let size = step.byte_size();
         if size > MAXIMUM_UNDO_BYTES {
             logging::debug!(
                 bytes = u64::try_from(size).unwrap_or(u64::MAX),
                 "app.undo_step_exceeds_the_memory_budget"
             );
-            return;
+            return false;
         }
         while self.undo.len() >= MAXIMUM_UNDO_STEPS
             || self
@@ -642,6 +647,7 @@ impl UndoStack {
         }
         self.undo_bytes = self.undo_bytes.saturating_add(size);
         self.undo.push(step);
+        true
     }
 
     pub(crate) fn peek_undo(&self) -> Option<&UndoStep> {
@@ -2222,6 +2228,7 @@ impl AppHandle {
             paths: step_paths(&files),
             can_undo: outcome.can_undo,
             can_redo: outcome.can_redo,
+            recorded_in_history: outcome.recorded_in_history,
         })
     }
 
@@ -2346,6 +2353,7 @@ impl AppHandle {
             paths,
             can_undo: outcome.can_undo,
             can_redo: outcome.can_redo,
+            recorded_in_history: outcome.recorded_in_history,
         };
         Ok((receipt, outcome.snapshot))
     }
@@ -2460,6 +2468,7 @@ impl AppHandle {
             paths,
             can_undo: outcome.can_undo,
             can_redo: outcome.can_redo,
+            recorded_in_history: outcome.recorded_in_history,
         };
         Ok((receipt, outcome.snapshot))
     }
@@ -2567,6 +2576,7 @@ impl AppHandle {
             paths,
             can_undo: outcome.can_undo,
             can_redo: outcome.can_redo,
+            recorded_in_history: outcome.recorded_in_history,
         }))
     }
 
@@ -2629,6 +2639,7 @@ impl AppHandle {
             paths: Vec::new(),
             can_undo: semantic.can_undo(),
             can_redo: semantic.can_redo(),
+            recorded_in_history: false,
         }
     }
 
@@ -2855,6 +2866,32 @@ impl AppHandle {
     ) -> Result<(), AppError> {
         self.refresh_file_revisions(project_id, semantic, files)
             .await;
+        let recompute_nodes = crate::semantic::collect_affected_nodes(
+            None,
+            outcome.snapshot.core(),
+            &paths,
+            &[],
+            paths.iter().any(|path| path.as_str() == "project.toml"),
+        );
+        let recompute_epoch = semantic.epoch().clone();
+        if !recompute_nodes.is_empty() {
+            let handle = self.clone();
+            tokio::spawn(async move {
+                if let Err(error) = handle
+                    .recompute_freshness_for_nodes(
+                        &recompute_epoch,
+                        recompute_nodes,
+                        &CancellationToken::new(),
+                    )
+                    .await
+                {
+                    logging::warn!(
+                        error.code = error.code().as_str(),
+                        "app.semantic_freshness_update_failed"
+                    );
+                }
+            });
+        }
         let snapshot = Arc::clone(&outcome.snapshot);
         let symbols = outcome.symbols.clone();
         let semantic_project = semantic.epoch().project().clone();

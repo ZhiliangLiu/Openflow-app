@@ -186,6 +186,7 @@ fn staleness_cascade_and_contact_sheet_use_dependencies_and_locks() {
             params_digest: Some(content_digest_hex("old params")),
             upstream_revisions: BTreeMap::from([("char_lin".to_string(), "rev-old".to_string())]),
             media_digests: BTreeMap::new(),
+            consumed_references: Vec::new(),
         },
     )]);
     let explanation =

@@ -585,6 +585,12 @@ pub enum SemanticLibraryEvent {
     AddToCanvas { addresses: Vec<String> },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CreateTargetMode {
+    Entity,
+    GenerationNode,
+}
+
 pub struct SemanticLibrary {
     app_state: Entity<AppState>,
     search: Entity<InputState>,
@@ -597,8 +603,12 @@ pub struct SemanticLibrary {
     pending_selection: Option<String>,
     snapshot_version: Option<u64>,
     creating: bool,
+    create_mode: CreateTargetMode,
     create_kind: EntityCategory,
+    create_generation_kind: app::GenerationKind,
+    create_audio_mode: Option<app::AudioMode>,
     create_error: Option<SharedString>,
+    search_cleared_notice: Option<SharedString>,
     create_image: Option<PathBuf>,
     saving: bool,
     batch: Vec<BatchImage>,
@@ -690,8 +700,12 @@ impl SemanticLibrary {
             pending_selection: None,
             snapshot_version: None,
             creating: false,
+            create_mode: CreateTargetMode::Entity,
             create_kind: EntityCategory::default(),
+            create_generation_kind: app::GenerationKind::Image,
+            create_audio_mode: None,
             create_error: None,
+            search_cleared_notice: None,
             create_image: None,
             saving: false,
             batch: Vec::new(),
@@ -994,12 +1008,29 @@ impl SemanticLibrary {
     }
 
     pub fn begin_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin_create_with_mode(CreateTargetMode::Entity, window, cx);
+    }
+
+    pub fn begin_create_generation_node(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin_create_with_mode(CreateTargetMode::GenerationNode, window, cx);
+    }
+
+    fn begin_create_with_mode(
+        &mut self,
+        mode: CreateTargetMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.create_mode = mode;
         if self.creating {
+            self.create_error = None;
+            cx.notify();
             self.create_focus.focus(window, cx);
             return;
         }
         self.creating = true;
         self.create_error = None;
+        self.search_cleared_notice = None;
         self.create_image = None;
         self.create_name.update(cx, |input, cx| {
             input.set_value("", window, cx);
@@ -1008,6 +1039,29 @@ impl SemanticLibrary {
         self.create_focus.focus(window, cx);
         self.create_name
             .update(cx, |input, cx| input.focus_handle(cx).focus(window, cx));
+    }
+
+    pub fn set_create_generation_kind(
+        &mut self,
+        kind: app::GenerationKind,
+        cx: &mut Context<Self>,
+    ) {
+        if self.create_generation_kind != kind {
+            self.create_generation_kind = kind;
+            if kind != app::GenerationKind::Audio {
+                self.create_audio_mode = None;
+            }
+            self.create_error = None;
+            cx.notify();
+        }
+    }
+
+    pub fn set_create_audio_mode(&mut self, mode: app::AudioMode, cx: &mut Context<Self>) {
+        if self.create_audio_mode != Some(mode) {
+            self.create_audio_mode = Some(mode);
+            self.create_error = None;
+            cx.notify();
+        }
     }
 
     pub fn cancel_create(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1095,9 +1149,79 @@ impl SemanticLibrary {
             cx.notify();
             return;
         }
+        let handle = self.app_state.read(cx).handle().clone();
+        if self.create_mode == CreateTargetMode::GenerationNode {
+            let gen_kind = self.create_generation_kind;
+            let audio_mode = self.create_audio_mode;
+            if gen_kind == app::GenerationKind::Audio && audio_mode.is_none() {
+                self.create_error = Some(t!("workspace.library.audio_mode_required").into());
+                cx.notify();
+                return;
+            }
+            let Ok(epoch) = handle.project_epoch() else {
+                self.create_error = Some(t!("node.candidate.project_unavailable").into());
+                cx.notify();
+                return;
+            };
+            let mut request = app::SemanticGenerationNodeRequest::new(epoch, name.clone(), gen_kind);
+            if let Some(mode) = audio_mode {
+                request = request.with_audio_mode(mode);
+            }
+            self.saving = true;
+            self.create_error = None;
+            cx.notify();
+            cx.spawn_in(window, async move |this, cx| {
+                let result = handle
+                    .create_generation_node(request, None, Default::default())
+                    .await;
+                if let Err(error) = this.update_in(cx, |library, window, cx| {
+                    library.saving = false;
+                    match result {
+                        Ok(created) => {
+                            let address = created.id().as_str().to_owned();
+                            library.creating = false;
+                            library.create_error = None;
+                            if library.filter != LibraryFilter::All
+                                && library.filter != LibraryFilter::GenerationNodes
+                            {
+                                library.filter = LibraryFilter::GenerationNodes;
+                            }
+                            let current_query = library.search.read(cx).value().trim().to_owned();
+                            if !current_query.is_empty()
+                                && !name.to_lowercase().contains(&current_query.to_lowercase())
+                                && !address.to_lowercase().contains(&current_query.to_lowercase())
+                            {
+                                library.search.update(cx, |input, cx| {
+                                    input.set_value("", window, cx);
+                                });
+                                library.search_cleared_notice =
+                                    Some(t!("workspace.library.search_cleared_for_new").into());
+                            }
+                            library.set_single_selection(address.clone());
+                            library.pending_selection = Some(address.clone());
+                            library.create_name.update(cx, |input, cx| {
+                                input.set_value("", window, cx);
+                            });
+                            library.scroll.scroll_to_item(0, ScrollStrategy::Nearest);
+                            cx.emit(SemanticLibraryEvent::Created { address });
+                        }
+                        Err(error) => {
+                            library.pending_selection = None;
+                            library.create_error =
+                                Some(crate::i18n::localize_error(&error).message.into());
+                        }
+                    }
+                    window.refresh();
+                    cx.notify();
+                }) {
+                    logging::warn!(reason = ?error, "library create generation node update failed");
+                }
+            })
+            .detach();
+            return;
+        }
         let kind = self.create_kind;
         let image = self.create_image.clone();
-        let handle = self.app_state.read(cx).handle().clone();
         let mut request = app::SemanticEntityRequest::new(name, kind.as_str());
         if let Some(image) = image {
             request = request.with_image(image);
@@ -1571,7 +1695,96 @@ impl Render for SemanticLibrary {
                 .child(zone)
                 .into_any_element()
         };
-        let can_submit = !self.saving && !self.create_name.read(cx).value().trim().is_empty();
+        let can_submit = !self.saving
+            && !self.create_name.read(cx).value().trim().is_empty()
+            && (self.create_mode != CreateTargetMode::GenerationNode
+                || self.create_generation_kind != app::GenerationKind::Audio
+                || self.create_audio_mode.is_some());
+        let create_gen_kind = self.create_generation_kind;
+        let gen_kind_label = match create_gen_kind {
+            app::GenerationKind::Image => t!("canvas.semantic.generation.image"),
+            app::GenerationKind::Video => t!("canvas.semantic.generation.video"),
+            app::GenerationKind::Text => t!("canvas.semantic.generation.text"),
+            app::GenerationKind::Audio => t!("canvas.semantic.generation.audio"),
+            _ => t!("canvas.semantic.generation.image"),
+        };
+        let generation_kind_menu = action_button("semantic-library-create-gen-kind", true, cx)
+            .outline()
+            .xsmall()
+            .min_w_0()
+            .dropdown_caret(true)
+            .label(gen_kind_label)
+            .dropdown_menu({
+                let panel = cx.entity().downgrade();
+                move |menu, _, cx| {
+                    let options = [
+                        (app::GenerationKind::Image, "canvas.semantic.generation.image"),
+                        (app::GenerationKind::Video, "canvas.semantic.generation.video"),
+                        (app::GenerationKind::Text, "canvas.semantic.generation.text"),
+                        (app::GenerationKind::Audio, "canvas.semantic.generation.audio"),
+                    ];
+                    options.into_iter().fold(menu, |menu, (kind, key)| {
+                        let panel = panel.clone();
+                        menu.item(
+                            check_menu_item(t!(key), kind == create_gen_kind, None, cx)
+                                .on_click(move |_, _, cx| {
+                                    if let Some(panel) = panel.upgrade() {
+                                        panel.update(cx, |library, cx| {
+                                            library.set_create_generation_kind(kind, cx);
+                                        });
+                                    }
+                                }),
+                        )
+                    })
+                }
+            })
+            .into_any_element();
+        let current_audio_mode = self.create_audio_mode;
+        let audio_mode_menu = (self.create_mode == CreateTargetMode::GenerationNode
+            && self.create_generation_kind == app::GenerationKind::Audio)
+            .then(|| {
+                let label = match current_audio_mode {
+                    Some(app::AudioMode::Tts) => t!("canvas.semantic.audio_mode.tts"),
+                    Some(app::AudioMode::Music) => t!("canvas.semantic.audio_mode.music"),
+                    Some(app::AudioMode::SoundEffect) => t!("canvas.semantic.audio_mode.sfx"),
+                    Some(_) | None => t!("workspace.library.select_audio_mode"),
+                };
+                action_button("semantic-library-create-audio-mode", true, cx)
+                    .outline()
+                    .xsmall()
+                    .min_w_0()
+                    .dropdown_caret(true)
+                    .label(label)
+                    .dropdown_menu({
+                        let panel = cx.entity().downgrade();
+                        move |menu, _, cx| {
+                            let modes = [
+                                (app::AudioMode::Tts, "canvas.semantic.audio_mode.tts"),
+                                (app::AudioMode::Music, "canvas.semantic.audio_mode.music"),
+                                (app::AudioMode::SoundEffect, "canvas.semantic.audio_mode.sfx"),
+                            ];
+                            modes.into_iter().fold(menu, |menu, (mode, key)| {
+                                let panel = panel.clone();
+                                menu.item(
+                                    check_menu_item(
+                                        t!(key),
+                                        current_audio_mode == Some(mode),
+                                        None,
+                                        cx,
+                                    )
+                                    .on_click(move |_, _, cx| {
+                                        if let Some(panel) = panel.upgrade() {
+                                            panel.update(cx, |library, cx| {
+                                                library.set_create_audio_mode(mode, cx);
+                                            });
+                                        }
+                                    }),
+                                )
+                            })
+                        }
+                    })
+                    .into_any_element()
+            });
         let create_row = self.creating.then(|| {
             v_flex()
                 .id("semantic-library-create")
@@ -1607,7 +1820,12 @@ impl Render for SemanticLibrary {
                                 cx,
                             )),
                         )
-                        .child(category_menu)
+                        .child(if self.create_mode == CreateTargetMode::GenerationNode {
+                            generation_kind_menu
+                        } else {
+                            category_menu
+                        })
+                        .children(audio_mode_menu)
                         .child(
                             action_button("semantic-library-create-submit", can_submit, cx)
                                 .xsmall()
@@ -1632,7 +1850,9 @@ impl Render for SemanticLibrary {
                             )),
                         ),
                 )
-                .child(image_drop)
+                .when(self.create_mode == CreateTargetMode::Entity, |row| {
+                    row.child(image_drop)
+                })
                 .when_some(self.create_error.clone(), |row, error| {
                     row.child(
                         typography(div(), TypographyRole::Caption, Size::Small, cx)
@@ -1918,10 +2138,47 @@ impl Render for SemanticLibrary {
                                 action_button("semantic-library-new", true, cx)
                                     .xsmall()
                                     .outline()
-                                    .label(t!("workspace.library.new_entity"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.begin_create(window, cx);
-                                    })),
+                                    .dropdown_caret(true)
+                                    .label(t!("workspace.library.new_item"))
+                                    .dropdown_menu({
+                                        let panel = cx.entity().downgrade();
+                                        move |menu, _, cx| {
+                                            let entity_panel = panel.clone();
+                                            let node_panel = panel.clone();
+                                            menu.item(
+                                                check_menu_item(
+                                                    t!("workspace.library.new_entity"),
+                                                    false,
+                                                    None,
+                                                    cx,
+                                                )
+                                                .on_click(move |_, window, cx| {
+                                                    if let Some(panel) = entity_panel.upgrade() {
+                                                        panel.update(cx, |library, cx| {
+                                                            library.begin_create(window, cx);
+                                                        });
+                                                    }
+                                                }),
+                                            )
+                                            .item(
+                                                check_menu_item(
+                                                    t!("workspace.library.new_generation_node"),
+                                                    false,
+                                                    None,
+                                                    cx,
+                                                )
+                                                .on_click(move |_, window, cx| {
+                                                    if let Some(panel) = node_panel.upgrade() {
+                                                        panel.update(cx, |library, cx| {
+                                                            library.begin_create_generation_node(
+                                                                window, cx,
+                                                            );
+                                                        });
+                                                    }
+                                                }),
+                                            )
+                                        }
+                                    }),
                             ),
                     )
                     .child(
@@ -1936,6 +2193,37 @@ impl Render for SemanticLibrary {
                     ),
             )
             .when_some(create_row, |library, row| library.child(row))
+            .when_some(self.search_cleared_notice.clone(), |library, notice| {
+                library.child(
+                    h_flex()
+                        .id("semantic-library-search-cleared-notice")
+                        .w_full()
+                        .px(theme.style.space.panel_inset)
+                        .py(px(4.))
+                        .items_center()
+                        .justify_between()
+                        .gap(theme.style.space.control_gap)
+                        .child(
+                            typography(div().flex_1().min_w_0(), TypographyRole::Caption, Size::Small, cx)
+                                .text_color(theme.colors.text.muted)
+                                .child(notice),
+                        )
+                        .child(
+                            icon_button(
+                                "semantic-library-dismiss-search-notice",
+                                Icon::new(concept(Concept::Close)),
+                                t!("workspace.library.batch_dismiss"),
+                                true,
+                                cx,
+                            )
+                            .xsmall()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.search_cleared_notice = None;
+                                cx.notify();
+                            })),
+                        ),
+                )
+            })
             .when_some(batch_panel, |library, panel| library.child(panel))
             .child(
                 v_flex()

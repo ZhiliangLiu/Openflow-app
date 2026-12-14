@@ -505,12 +505,7 @@ fn sending_to_the_assistant_emits_the_canonical_reference(cx: &mut TestAppContex
                     ui::workspace::semantic_inspector::SemanticInspectorEvent::SendToAssistant {
                         reference,
                     } => *captured.borrow_mut() = Some(reference.clone()),
-                    ui::workspace::semantic_inspector::SemanticInspectorEvent::JumpToReference {
-                        ..
-                    } => {}
-                    ui::workspace::semantic_inspector::SemanticInspectorEvent::PreviewMedia {
-                        ..
-                    } => {}
+                    _ => {}
                 }
             },
         )

@@ -169,6 +169,33 @@ pub fn line_for_edge<'a>(
         .find(|line| projection_edge_id(line) == edge)
 }
 
+pub fn projection_edge_hover_label(line: &ProjectionLine) -> String {
+    match line.purpose() {
+        ProjectionPurpose::Prompt => {
+            if line.address().contains("#desc") {
+                t!("canvas.semantic.edge.prompt_desc").into_owned()
+            } else if line.address().contains("#image") {
+                t!("canvas.semantic.edge.prompt_image").into_owned()
+            } else {
+                t!("canvas.semantic.edge.prompt_asset").into_owned()
+            }
+        }
+        ProjectionPurpose::Input => {
+            if line.roles().iter().any(|role| role == "first-frame") {
+                t!("canvas.semantic.edge.input_first_frame").into_owned()
+            } else if line.roles().iter().any(|role| role == "last-frame") {
+                t!("canvas.semantic.edge.input_last_frame").into_owned()
+            } else if line.roles().iter().any(|role| role == "reference-image")
+                || line.address().contains("#image")
+            {
+                t!("canvas.semantic.edge.input_reference_image").into_owned()
+            } else {
+                t!("canvas.semantic.edge.input_asset").into_owned()
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SemanticCardType {
     Reference,
@@ -1371,6 +1398,7 @@ pub enum SemanticInspectorTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SemanticCanvasEvent {
     OpenInspector(SemanticInspectorTarget),
+    OpenInspectorAndFocusPrompt(SemanticInspectorTarget),
 }
 
 impl gpui_kit::EventEmitter<SemanticCanvasEvent> for SemanticCanvasPanel {}
@@ -1498,6 +1526,17 @@ impl SemanticCanvasActions {
             perf.record_import(timer.elapsed(), 1);
         }
         result
+    }
+
+    pub async fn create_generation_node_and_mount(
+        &self,
+        request: app::SemanticGenerationNodeRequest,
+        drop: Point,
+    ) -> Result<app::SemanticGenerationNodeReceipt, AppError> {
+        let mount = app::SemanticCanvasMount::new(self.path.clone(), drop);
+        self.handle
+            .create_generation_node(request, Some(mount), Default::default())
+            .await
     }
 
     pub async fn copy_nodes(
@@ -2894,6 +2933,7 @@ impl SemanticCanvasPanel {
                 address.clone(),
                 multi,
                 plugin_actions.clone(),
+                cx,
             )
             .build_in(menu, window, cx)
         });
@@ -3738,6 +3778,147 @@ impl SemanticCanvasPanel {
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| match result {
                     Ok(_) => panel.reload(cx),
+                    Err(error) => {
+                        ErrorCenter::report("canvas.semantic.create", error, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn create_generation_node(
+        &mut self,
+        kind: app::GenerationKind,
+        audio_mode: Option<app::AudioMode>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(at) = self.add_at.take() else {
+            return;
+        };
+        let Ok(epoch) = self.app_state.read(cx).handle().project_epoch() else {
+            return;
+        };
+        let actions = self.actions(cx);
+        let default_name = match kind {
+            app::GenerationKind::Image => t!("canvas.semantic.generation.image").into_owned(),
+            app::GenerationKind::Video => t!("canvas.semantic.generation.video").into_owned(),
+            app::GenerationKind::Text => t!("canvas.semantic.generation.text").into_owned(),
+            app::GenerationKind::Audio => match audio_mode {
+                Some(app::AudioMode::Tts) => t!("canvas.semantic.audio_mode.tts").into_owned(),
+                Some(app::AudioMode::Music) => t!("canvas.semantic.audio_mode.music").into_owned(),
+                Some(app::AudioMode::SoundEffect) => {
+                    t!("canvas.semantic.audio_mode.sfx").into_owned()
+                }
+                Some(_) | None => t!("canvas.semantic.generation.audio").into_owned(),
+            },
+            _ => t!("canvas.semantic.generation.image").into_owned(),
+        };
+        let mut request = app::SemanticGenerationNodeRequest::new(epoch, default_name, kind);
+        if let Some(mode) = audio_mode {
+            request = request.with_audio_mode(mode);
+        }
+        cx.spawn(async move |this, cx| {
+            let result = actions.create_generation_node_and_mount(request, at).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |panel, cx| match result {
+                    Ok(receipt) => {
+                        let address = receipt.id().as_str().to_owned();
+                        panel.reload(cx);
+                        cx.emit(SemanticCanvasEvent::OpenInspectorAndFocusPrompt(
+                            SemanticInspectorTarget::Address(address),
+                        ));
+                    }
+                    Err(error) => {
+                        ErrorCenter::report("canvas.semantic.create", error, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn generate_image_for_entity(
+        &mut self,
+        entity_address: String,
+        include_default_primary_ref: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self.app_state.read(cx).handle().clone();
+        let Ok(epoch) = handle.project_epoch() else {
+            return;
+        };
+        let Ok(snapshot) = handle.semantic_snapshot() else {
+            return;
+        };
+        let Some(row) = snapshot.row(&entity_address) else {
+            return;
+        };
+        let (entity_id, variant_id, display_name) = match row.category() {
+            app::SymbolCategory::Entity => {
+                if row.entity_kind() == Some(app::EntityKind::Voice) {
+                    return;
+                }
+                let Ok(default_variant) = app::SymbolId::parse("default") else {
+                    return;
+                };
+                (row.root().clone(), default_variant, row.display_name().to_owned())
+            }
+            app::SymbolCategory::Variant => {
+                if snapshot
+                    .row(row.root().as_str())
+                    .and_then(|parent| parent.entity_kind())
+                    == Some(app::EntityKind::Voice)
+                {
+                    return;
+                }
+                let Some(variant_id) = row.members().first().cloned() else {
+                    return;
+                };
+                (row.root().clone(), variant_id, row.display_name().to_owned())
+            }
+            _ => return,
+        };
+        let desc_ref = if variant_id.as_str() == "default" {
+            format!("@{{{}#desc}}", entity_id.as_str())
+        } else {
+            format!("@{{{}/{}#desc}}", entity_id.as_str(), variant_id.as_str())
+        };
+        let mut request = app::SemanticGenerationNodeRequest::new(
+            epoch,
+            format!("{} {}", display_name, t!("canvas.semantic.generation.image")),
+            app::GenerationKind::Image,
+        )
+        .with_prompt(desc_ref)
+        .with_source_entity(entity_id.clone(), variant_id.clone());
+        if include_default_primary_ref && variant_id.as_str() != "default" {
+            request = request.with_input(app::InputBinding::new(
+                "reference-image",
+                format!("{}/default#image", entity_id.as_str()),
+            ));
+        }
+        let at = self
+            .projection
+            .cards()
+            .iter()
+            .find(|card| card.address() == Some(entity_address.as_str()))
+            .and_then(|card| Point::new(card.position().x() + 360.0, card.position().y()).ok())
+            .or_else(|| self.viewport_center());
+        let Some(at) = at else {
+            return;
+        };
+        let actions = self.actions(cx);
+        cx.spawn(async move |this, cx| {
+            let result = actions.create_generation_node_and_mount(request, at).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |panel, cx| match result {
+                    Ok(receipt) => {
+                        let address = receipt.id().as_str().to_owned();
+                        panel.reload(cx);
+                        cx.emit(SemanticCanvasEvent::OpenInspectorAndFocusPrompt(
+                            SemanticInspectorTarget::Address(address),
+                        ));
+                    }
                     Err(error) => {
                         ErrorCenter::report("canvas.semantic.create", error, cx);
                     }
@@ -5602,14 +5783,69 @@ fn image_drop_menu(panel: WeakEntity<SemanticCanvasPanel>) -> AppMenu {
 }
 
 fn add_node_menu(panel: WeakEntity<SemanticCanvasPanel>) -> AppMenu {
+    let audio_menu = AppMenu::new()
+        .item(generation_node_item(
+            panel.clone(),
+            app::GenerationKind::Audio,
+            Some(app::AudioMode::Tts),
+            "canvas.semantic.audio_mode.tts",
+        ))
+        .item(generation_node_item(
+            panel.clone(),
+            app::GenerationKind::Audio,
+            Some(app::AudioMode::Music),
+            "canvas.semantic.audio_mode.music",
+        ))
+        .item(generation_node_item(
+            panel.clone(),
+            app::GenerationKind::Audio,
+            Some(app::AudioMode::SoundEffect),
+            "canvas.semantic.audio_mode.sfx",
+        ));
     let entity_menu = AppMenu::new()
         .item(category_item(panel.clone(), "character"))
         .item(category_item(panel.clone(), "location"))
         .item(category_item(panel.clone(), "prop"))
         .item(category_item(panel.clone(), "style"))
         .item(category_item(panel.clone(), "voice"))
-        .item(category_item(panel, "other"));
-    AppMenu::new().submenu(t!("canvas.semantic.new_entity"), entity_menu)
+        .item(category_item(panel.clone(), "other"));
+    AppMenu::new()
+        .item(generation_node_item(
+            panel.clone(),
+            app::GenerationKind::Image,
+            None,
+            "canvas.semantic.generation.image",
+        ))
+        .item(generation_node_item(
+            panel.clone(),
+            app::GenerationKind::Video,
+            None,
+            "canvas.semantic.generation.video",
+        ))
+        .item(generation_node_item(
+            panel.clone(),
+            app::GenerationKind::Text,
+            None,
+            "canvas.semantic.generation.text",
+        ))
+        .submenu(t!("canvas.semantic.generation.audio"), audio_menu)
+        .separator()
+        .submenu(t!("canvas.semantic.new_entity"), entity_menu)
+}
+
+fn generation_node_item(
+    panel: WeakEntity<SemanticCanvasPanel>,
+    kind: app::GenerationKind,
+    audio_mode: Option<app::AudioMode>,
+    label_key: &'static str,
+) -> AppMenuItem {
+    AppMenuItem::new(t!(label_key)).on_select(move |_, _, cx| {
+        if let Some(panel) = panel.upgrade() {
+            panel.update(cx, |panel, cx| {
+                panel.create_generation_node(kind, audio_mode, cx);
+            });
+        }
+    })
 }
 
 fn node_menu(
@@ -5617,6 +5853,7 @@ fn node_menu(
     address: Option<String>,
     multi: bool,
     plugin_actions: Vec<app::PluginNodeAction>,
+    cx: &App,
 ) -> AppMenu {
     let delete_panel = panel.clone();
     let mut menu = AppMenu::new();
@@ -5647,6 +5884,103 @@ fn node_menu(
     }
     if let Some(address) = address {
         leading = true;
+        if !multi
+            && let Some(entity_action) = panel.upgrade().and_then(|panel_entity| {
+                let snapshot = panel_entity
+                    .read(cx)
+                    .app_state
+                    .read(cx)
+                    .handle()
+                    .semantic_snapshot()
+                    .ok()?;
+                let row = snapshot.row(&address)?;
+                let (kind, is_non_default, default_has_primary) = match row.category() {
+                    app::SymbolCategory::Entity => (row.entity_kind()?, false, false),
+                    app::SymbolCategory::Variant => {
+                        let parent = snapshot.row(row.root().as_str())?;
+                        let non_default = row
+                            .members()
+                            .first()
+                            .is_some_and(|member| member.as_str() != "default");
+                        let default_primary = snapshot
+                            .row(&format!("{}/default", row.root().as_str()))
+                            .and_then(|default_row| default_row.media_source())
+                            .is_some();
+                        (parent.entity_kind()?, non_default, default_primary)
+                    }
+                    _ => return None,
+                };
+                if kind == app::EntityKind::Voice {
+                    return None;
+                }
+                let label = match kind {
+                    app::EntityKind::Character => t!("canvas.semantic.entity_generate.character"),
+                    app::EntityKind::Location => t!("canvas.semantic.entity_generate.location"),
+                    app::EntityKind::Prop => t!("canvas.semantic.entity_generate.prop"),
+                    app::EntityKind::Style => t!("canvas.semantic.entity_generate.style"),
+                    _ => t!("canvas.semantic.entity_generate.other"),
+                };
+                Some((label, is_non_default && default_has_primary))
+            })
+        {
+            let (label, show_ref_submenu) = entity_action;
+            if show_ref_submenu {
+                let ref_panel = panel.clone();
+                let ref_addr = address.clone();
+                let desc_panel = panel.clone();
+                let desc_addr = address.clone();
+                menu = menu.submenu(
+                    label,
+                        AppMenu::new()
+                            .item(
+                                AppMenuItem::new(t!(
+                                    "canvas.semantic.entity_generate.with_default_image"
+                                ))
+                                .on_select(move |_, _, cx| {
+                                    if let Some(panel) = ref_panel.upgrade() {
+                                        panel.update(cx, |panel, cx| {
+                                            panel.generate_image_for_entity(
+                                                ref_addr.clone(),
+                                                true,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                }),
+                            )
+                            .item(
+                                AppMenuItem::new(t!(
+                                    "canvas.semantic.entity_generate.description_only"
+                                ))
+                                .on_select(move |_, _, cx| {
+                                    if let Some(panel) = desc_panel.upgrade() {
+                                        panel.update(cx, |panel, cx| {
+                                            panel.generate_image_for_entity(
+                                                desc_addr.clone(),
+                                                false,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                }),
+                            ),
+                );
+            } else {
+                let gen_panel = panel.clone();
+                let gen_addr = address.clone();
+                menu = menu.item(
+                    AppMenuItem::new(label)
+                        .concept(Concept::Image)
+                        .on_select(move |_, _, cx| {
+                            if let Some(panel) = gen_panel.upgrade() {
+                                panel.update(cx, |panel, cx| {
+                                    panel.generate_image_for_entity(gen_addr.clone(), false, cx);
+                                });
+                            }
+                        }),
+                );
+            }
+        }
         menu = menu.item(
             AppMenuItem::new(t!("canvas.semantic.node_menu.copy_address"))
                 .concept(Concept::Copy)

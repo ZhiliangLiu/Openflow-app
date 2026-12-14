@@ -464,6 +464,81 @@ pub fn apply_reference_edit(
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReferenceSelectorMode {
+    FullAsset,
+    DescriptionOnly,
+    PrimaryImageOnly,
+}
+
+impl ReferenceSelectorMode {
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::FullAsset => "workspace.inspector.reference_mode.full_asset",
+            Self::DescriptionOnly => "workspace.inspector.reference_mode.desc_only",
+            Self::PrimaryImageOnly => "workspace.inspector.reference_mode.image_only",
+        }
+    }
+
+    pub fn from_reference(reference: &str) -> Self {
+        let inner = reference
+            .strip_prefix("@{")
+            .and_then(|value| value.strip_suffix('}'))
+            .or_else(|| reference.strip_prefix('@'))
+            .unwrap_or(reference);
+        if inner.ends_with("#desc") {
+            Self::DescriptionOnly
+        } else if inner.ends_with("#image") {
+            Self::PrimaryImageOnly
+        } else {
+            Self::FullAsset
+        }
+    }
+}
+
+pub fn rewrite_reference_selector(
+    reference: &str,
+    mode: ReferenceSelectorMode,
+) -> Option<String> {
+    let (wrapped, inner) = if let Some(inner) = reference
+        .strip_prefix("@{")
+        .and_then(|value| value.strip_suffix('}'))
+    {
+        (true, inner)
+    } else if let Some(inner) = reference.strip_prefix('@') {
+        (false, inner)
+    } else {
+        return None;
+    };
+    let base = inner.split('#').next()?.trim();
+    if base.is_empty() {
+        return None;
+    }
+    let rewritten_inner = match mode {
+        ReferenceSelectorMode::FullAsset => base.to_owned(),
+        ReferenceSelectorMode::DescriptionOnly => format!("{base}#desc"),
+        ReferenceSelectorMode::PrimaryImageOnly => format!("{base}#image"),
+    };
+    if wrapped {
+        Some(format!("@{{{rewritten_inner}}}"))
+    } else {
+        Some(format!("@{rewritten_inner}"))
+    }
+}
+
+pub fn switch_reference_selector_at_caret(
+    editor: &gpui_kit::Entity<rich_text::RichTextEditor>,
+    expected: &str,
+    mode: ReferenceSelectorMode,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<bool, rich_text::EditError> {
+    let Some(replacement) = rewrite_reference_selector(expected, mode) else {
+        return Ok(false);
+    };
+    apply_reference_edit(editor, expected, &replacement, window, cx)
+}
+
 pub fn reference_catalog(snapshot: &project_model::SemanticSnapshot) -> ReferenceCatalog {
     reference_catalog_for(snapshot, &[])
 }
@@ -1236,7 +1311,7 @@ mod tests {
 
     use super::{
         MentionAcceptance, MentionCandidate, MentionCandidateKind, MentionPicker, MentionState,
-        candidate_badge, candidate_group_label, diagnostic_key, diagnostic_message,
+        ReferenceSelectorMode, rewrite_reference_selector, candidate_badge, candidate_group_label, diagnostic_key, diagnostic_message,
         reference_addresses, reference_at_offset, reference_display_name,
     };
 
@@ -1581,5 +1656,33 @@ mod tests {
         assert!(preview.right() <= popover.right());
         assert!(preview_name.right() <= popover.right());
         assert!(preview_text.right() <= popover.right());
+    }
+
+    #[test]
+    fn rewrites_reference_selector_modes_preserving_variant_and_wrapper() {
+        assert_eq!(
+            rewrite_reference_selector("@hero/battle#desc", ReferenceSelectorMode::FullAsset),
+            Some("@hero/battle".to_owned())
+        );
+        assert_eq!(
+            rewrite_reference_selector("@hero/battle", ReferenceSelectorMode::DescriptionOnly),
+            Some("@hero/battle#desc".to_owned())
+        );
+        assert_eq!(
+            rewrite_reference_selector("@{hero/battle#desc}", ReferenceSelectorMode::PrimaryImageOnly),
+            Some("@{hero/battle#image}".to_owned())
+        );
+        assert_eq!(
+            ReferenceSelectorMode::from_reference("@hero/battle#desc"),
+            ReferenceSelectorMode::DescriptionOnly
+        );
+        assert_eq!(
+            ReferenceSelectorMode::from_reference("@{hero#image}"),
+            ReferenceSelectorMode::PrimaryImageOnly
+        );
+        assert_eq!(
+            ReferenceSelectorMode::from_reference("@hero"),
+            ReferenceSelectorMode::FullAsset
+        );
     }
 }

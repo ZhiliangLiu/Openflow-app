@@ -602,3 +602,13 @@ error.agent.sandbox_unavailable:
 error.agent.approval_invalid:
   en: 'This approval request is no longer valid.'
   zh-CN: '此审批请求已失效。'
+
+error.app.entity_media_incompatible_target:
+  en: 'The selected entity or candidate does not support image media.'
+  zh-CN: '所选实体或候选不支持图片媒体。'
+error.app.entity_media_incompatible_primary:
+  en: 'The target variant primary media is not an image. Choose another variant.'
+  zh-CN: '目标变体的首条媒体不是图片类型，请选择适合图片的变体。'
+error.app.entity_primary_self_read_confirmation_required:
+  en: 'Saving changes a primary image read by this node. Confirm to continue.'
+  zh-CN: '保存会改变当前节点正在读取的主图，请确认后继续。'

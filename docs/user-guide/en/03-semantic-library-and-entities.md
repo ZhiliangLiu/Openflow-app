@@ -149,6 +149,12 @@ Append a `#selector` to extract a specific text field, image, output artifact, o
 
 When a video frame selector (`#first`, `#last`, `#time(ms)`, `#frame(idx)`, or `#ratio(bps)`) is compiled for the first time, Openflow probes the video's media metadata and extracts the frame automatically.
 
+### Creating Generation Nodes from the Library & Entities
+
+- **From the Semantic Library**: Open **New ▸ New generation node** to create an Image, Video, Text, or Audio node inline (`Audio` requires selecting `Speech (TTS)`, `Music`, or `Sound effect`). After creation, the library switches to the **Generation nodes** filter (clearing any blocking search query with a subtle notice) and focuses the new node's prompt editor in the Inspector.
+- **From an Entity or Variant**: For visual entities (`character`, `location`, `prop`, `style`, `other`; excluding `voice`), use the entity-specific generate button in the Inspector or the Canvas right-click menu to create an image generation node pre-filled with `@{entity#desc}` (or `@{entity/variant#desc}`). When generating for a non-default variant whose `default` variant already has a primary image, you can choose between **Reference default primary image** and **Use current description only**.
+- **Explicit Saving Back to Entity Media**: Generating or adopting takes never writes to an entity automatically. To save a candidate or adopted image into an entity variant, choose **Adopt and save to ...** or **Save to entity...** (`Add to media list` or `Set as primary image`). Each save imports an independent copy under `media/imports/` and updates the entity XML in one undoable transaction.
+
 ---
 
 [← Previous: Projects and Workspace](02-projects-and-workspace.md) | [Index](README.md) | [Next: Canvas and Generation →](04-canvas-and-generation.md)

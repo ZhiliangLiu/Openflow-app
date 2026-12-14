@@ -1668,7 +1668,7 @@ mod tests {
             assert!(window.has_active_dialog(cx));
             assert!(
                 window
-                    .try_find(("new-project", "disabled-reason"))
+                    .try_find((gpui_kit::ElementId::from("new-project"), "disabled-reason"))
                     .is_some()
             );
         });

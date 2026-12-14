@@ -71,10 +71,14 @@ impl CoordinatorState {
     }
 }
 
+pub(crate) type SharedFactProbe =
+    Arc<tokio::sync::OnceCell<Result<project_model::MediaFactEntry, AppError>>>;
+
 pub(crate) struct MediaCoordinator {
     state: StdMutex<CoordinatorState>,
     write_lock: AsyncMutex<()>,
     writes_notify: Arc<tokio::sync::Notify>,
+    fact_probes: StdMutex<HashMap<(String, bool), SharedFactProbe>>,
 }
 
 impl Default for MediaCoordinator {
@@ -89,6 +93,28 @@ impl MediaCoordinator {
             state: StdMutex::new(CoordinatorState::default()),
             write_lock: AsyncMutex::new(()),
             writes_notify: Arc::new(tokio::sync::Notify::new()),
+            fact_probes: StdMutex::new(HashMap::new()),
+        }
+    }
+
+    pub(crate) fn join_fact_probe(&self, key: &(String, bool)) -> SharedFactProbe {
+        let mut probes = self
+            .fact_probes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        Arc::clone(probes.entry(key.clone()).or_default())
+    }
+
+    pub(crate) fn finish_fact_probe(&self, key: &(String, bool), probe: &SharedFactProbe) {
+        let mut probes = self
+            .fact_probes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if probes
+            .get(key)
+            .is_some_and(|current| Arc::ptr_eq(current, probe))
+        {
+            probes.remove(key);
         }
     }
 
@@ -1187,6 +1213,34 @@ pub(crate) async fn rekey_generation_ownership(
             error => error.into(),
         })?;
         coordinator.remember_semantic_rename(task_id, from.clone(), to.clone());
+    }
+    if let Some((mut binding, _)) =
+        crate::adoption_binding::read_adoption_binding(workspace, project, from, cancel).await?
+    {
+        binding.node_id = to.as_str().to_owned();
+        let target_path = crate::adoption_binding::AdoptedNodeBinding::path_for_node(to)?;
+        let target_revision =
+            crate::adoption_binding::read_adoption_binding_revision(workspace, to, cancel).await?;
+        let encoded = crate::adoption_binding::encode_adoption_binding(&binding)?;
+        let write_mode = match target_revision {
+            Some(revision) => WriteMode::Overwrite {
+                expected: Some(revision),
+            },
+            None => WriteMode::CreateNew,
+        };
+        write_semantic_file(
+            workspace,
+            &target_path,
+            &encoded,
+            write_mode,
+            WriteOptions::default()
+                .owner_only()
+                .with_cancel(cancel.clone()),
+        )
+        .await
+        .map_err(AppError::from)?;
+        let old_path = crate::adoption_binding::AdoptedNodeBinding::path_for_node(from)?;
+        remove_workspace_entry(workspace, &old_path, false, cancel).await?;
     }
     Ok(())
 }
@@ -3117,6 +3171,38 @@ impl AppHandle {
         request: AdoptSemanticTake,
         cancel: CancellationToken,
     ) -> Result<TransactionReceipt, AppError> {
+        let (receipt, _) = self
+            .adopt_semantic_take_with_optional_save(request, None, cancel)
+            .await?;
+        Ok(receipt)
+    }
+
+    pub(crate) async fn adopt_semantic_take_and_save_inner(
+        &self,
+        request: AdoptSemanticTake,
+        target: crate::contracts::EntityMediaTarget,
+        cancel: CancellationToken,
+    ) -> Result<crate::contracts::EntityImageReceipt, AppError> {
+        let (receipt, saved) = self
+            .adopt_semantic_take_with_optional_save(request, Some(target), cancel)
+            .await?;
+        let saved = saved.ok_or_else(|| app_error("app.semantic_transaction_invalid"))?;
+        Ok(crate::contracts::EntityImageReceipt::new(
+            receipt,
+            saved.entity,
+            saved.variant,
+            saved.media_id,
+            saved.media_path,
+            saved.became_primary,
+        ))
+    }
+
+    async fn adopt_semantic_take_with_optional_save(
+        &self,
+        request: AdoptSemanticTake,
+        save_target: Option<crate::contracts::EntityMediaTarget>,
+        cancel: CancellationToken,
+    ) -> Result<(TransactionReceipt, Option<PreparedEntityImageMeta>), AppError> {
         if cancel.is_cancelled() {
             return Err(app_error("app.cancelled"));
         }
@@ -3161,7 +3247,7 @@ impl AppHandle {
         let stale_confirmed = match request.stale_confirmation() {
             Some(confirmed) => {
                 if confirmed != request.expected_snapshot_version()
-                    || snapshot.version() != request.expected_snapshot_version()
+                    || !snapshot.content_matches_version(request.expected_snapshot_version())
                 {
                     return Err(app_error("project_model.stale_plan"));
                 }
@@ -3212,6 +3298,33 @@ impl AppHandle {
         let staged = WorkspacePath::parse(&candidate.path)?;
         let (candidate_bytes, candidate_revision) =
             read_candidate_bytes(&workspace, &staged, &candidate, &cancel).await?;
+        let output_revision = candidate_revision.as_str().to_owned();
+        let prepared_entity_save = match save_target.as_ref() {
+            Some(target) => {
+                if candidate.text_path.is_some() {
+                    return Err(app_error("app.entity_media_incompatible_target"));
+                }
+                let verified_extension = detect_verified_image_extension(&candidate_bytes)
+                    .ok_or_else(|| app_error("project_model.invalid_schema"))?;
+                let validated = ValidatedImageBytes {
+                    bytes: candidate_bytes.clone(),
+                    extension: verified_extension,
+                    default_name: row.display_name().to_owned(),
+                };
+                Some(
+                    build_entity_image_patches(
+                        &workspace,
+                        snapshot.core(),
+                        request.node(),
+                        &validated,
+                        target,
+                        &cancel,
+                    )
+                    .await?,
+                )
+            }
+            None => None,
+        };
         let candidate_trash = semantic_trash_id(&staged);
         let mut patches = Vec::new();
         let new_output = if candidate.text_path.is_some() {
@@ -3340,6 +3453,43 @@ impl AppHandle {
                     .await?;
             }
         }
+        let binding_path = crate::adoption_binding::AdoptedNodeBinding::path_for_node(request.node())?;
+        let binding_revision = crate::adoption_binding::read_adoption_binding_revision(
+            &workspace,
+            request.node(),
+            &cancel,
+        )
+        .await?;
+        if binding_revision.is_none() {
+            create_semantic_directory(
+                &workspace,
+                &WorkspacePath::parse(crate::adoption_binding::ADOPTION_BINDING_DIRECTORY)?,
+            )
+            .await?;
+        }
+        let consumed_summary = crate::creative_workflow::CreativeWorkflowService::adopted_digest_record(
+            snapshot.core(),
+            request.node(),
+        );
+        let binding = crate::adoption_binding::AdoptedNodeBinding {
+            version: crate::adoption_binding::ADOPTION_BINDING_VERSION,
+            project_id: project.as_str().to_owned(),
+            node_id: request.node().as_str().to_owned(),
+            task_id: task_id.as_str().to_owned(),
+            output_index: index,
+            run_fingerprint: loaded.record.fingerprint.clone(),
+            output_revision,
+            consumed_summary,
+        };
+        let binding_bytes = crate::adoption_binding::encode_adoption_binding(&binding)?;
+        patches.push(ProjectPatch::write(binding_path, binding_bytes, binding_revision));
+        let saved_meta = if let Some(prepared) = prepared_entity_save {
+            patches.extend(prepared.patches);
+            Some(prepared.meta)
+        } else {
+            None
+        };
+        let previous_snapshot = snapshot.core().clone();
         let transaction = ProjectTransaction::new(request.epoch().clone()).with_patches(patches);
         let receipt = self
             .commit_project_edit(transaction, cancel.clone())
@@ -3354,32 +3504,23 @@ impl AppHandle {
             loaded.clone(),
         )?;
         log_semantic_terminal(store.mark_adopted(&cancel).await);
-        if !stale_confirmed {
-            let freshness = project_model::FreshnessInput::new(
-                request.node().clone(),
-                project_model::NodeCompileState::ready(loaded.record.fingerprint.clone()),
-                project_model::OutputVerification::Verified,
-            )
-            .with_run_fingerprint(loaded.record.fingerprint.clone());
-            let mut applied = false;
-            for _ in 0..4 {
-                if cancel.is_cancelled() {
-                    return Err(app_error("app.cancelled"));
-                }
-                let version = match self.semantic_snapshot() {
-                    Ok(snapshot) => snapshot.version(),
-                    Err(_) => break,
-                };
-                if self
-                    .apply_freshness_inputs(version, vec![freshness.clone()], Vec::new())
-                    .is_ok()
-                {
-                    applied = true;
-                    break;
-                }
-            }
-            if !applied {
-                logging::warn!("app.semantic_freshness_update_failed");
+        if let Ok(updated_snapshot) = self.semantic_snapshot() {
+            let mut affected = crate::semantic::collect_affected_nodes(
+                Some(&previous_snapshot),
+                updated_snapshot.core(),
+                receipt.paths(),
+                &[],
+                false,
+            );
+            affected.insert(request.node().clone());
+            if let Err(error) = self
+                .recompute_freshness_for_nodes(request.epoch(), affected, &cancel)
+                .await
+            {
+                logging::warn!(
+                    error.code = error.code().as_str(),
+                    "app.semantic_freshness_update_failed"
+                );
             }
         }
         if let Err(error) = self.save_adopted_digest_for_node(request.node()).await {
@@ -3388,7 +3529,144 @@ impl AppHandle {
                 "app.adopted_digest_persistence_failed"
             );
         }
-        Ok(receipt)
+        Ok((receipt, saved_meta))
+    }
+
+    pub(crate) async fn save_entity_image_inner(
+        &self,
+        request: crate::contracts::SaveEntityImageRequest,
+        cancel: CancellationToken,
+    ) -> Result<crate::contracts::EntityImageReceipt, AppError> {
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        self.state().available()?;
+        let (workspace, semantic) = self.semantic_workspace()?;
+        if request.epoch().project() != semantic.epoch().project()
+            || request.epoch().session() != semantic.epoch().session()
+        {
+            return Err(app_error("project_model.stale_plan"));
+        }
+        let snapshot = semantic.snapshot();
+        let project = semantic.manifest().id().clone();
+        let source_node = request.source().node().clone();
+        let node_row = snapshot
+            .row(source_node.as_str())
+            .ok_or_else(|| app_error("app.not_found"))?;
+        let default_name = node_row.display_name().to_owned();
+        let validated = match request.source() {
+            crate::contracts::EntityImageSource::Candidate { node, take } => {
+                let task_id = take.task().clone();
+                let loaded = {
+                    let _lane = self.0.media.write_lock.lock().await;
+                    read_semantic_record(&workspace, project.as_str(), &task_id).await?
+                };
+                let Some(loaded) = loaded else {
+                    return Err(app_error("app.task_not_resumable"));
+                };
+                if loaded.record.node != node.as_str() || !loaded.record.state.exposes_candidates() {
+                    return Err(app_error("app.task_not_resumable"));
+                }
+                let index = take.output_index();
+                let candidate = loaded
+                    .record
+                    .candidates
+                    .iter()
+                    .find(|candidate| candidate.index == index)
+                    .cloned()
+                    .ok_or_else(|| app_error("project_model.media_purged"))?;
+                if candidate.is_expired(now_milliseconds()) {
+                    return Err(app_error("project_model.media_purged"));
+                }
+                if candidate.text_path.is_some() {
+                    return Err(app_error("app.entity_media_incompatible_target"));
+                }
+                let staged = WorkspacePath::parse(&candidate.path)?;
+                let (bytes, _) =
+                    read_candidate_bytes(&workspace, &staged, &candidate, &cancel).await?;
+                let verified_extension = detect_verified_image_extension(&bytes)
+                    .ok_or_else(|| app_error("project_model.invalid_schema"))?;
+                ValidatedImageBytes {
+                    bytes,
+                    extension: verified_extension,
+                    default_name,
+                }
+            }
+            crate::contracts::EntityImageSource::AdoptedOutput {
+                node,
+                expected_result_revision,
+            } => {
+                let result_json = WorkspacePath::parse(&format!("results/{}.json", node.as_str()))?;
+                let existing_output = read_output_source(&workspace, &result_json, &cancel).await?;
+                let Some((media_source, owner, result_revision)) = existing_output else {
+                    return Err(app_error("app.not_found"));
+                };
+                if owner != node.as_str() {
+                    return Err(app_error("project_model.output_owner_conflict"));
+                }
+                if &result_revision != expected_result_revision {
+                    return Err(app_error("project_model.stale_plan"));
+                }
+                let media_path = WorkspacePath::parse(&media_source)?;
+                let (bytes, _) = workspace
+                    .read(&media_path, &cancel)
+                    .await
+                    .map_err(|error| match error {
+                        WorkspaceError::NotFound => app_error("project_model.media_purged"),
+                        error => error.into(),
+                    })?
+                    .into_parts();
+                let verified_extension = detect_verified_image_extension(&bytes)
+                    .ok_or_else(|| app_error("project_model.invalid_schema"))?;
+                ValidatedImageBytes {
+                    bytes,
+                    extension: verified_extension,
+                    default_name,
+                }
+            }
+        };
+
+        let prepared = build_entity_image_patches(
+            &workspace,
+            snapshot.core(),
+            &source_node,
+            &validated,
+            request.target(),
+            &cancel,
+        )
+        .await?;
+        let previous_snapshot = snapshot.core().clone();
+        let transaction =
+            ProjectTransaction::new(request.epoch().clone()).with_patches(prepared.patches);
+        let receipt = self
+            .commit_project_edit(transaction, cancel.clone())
+            .await?;
+        if let Ok(updated_snapshot) = self.semantic_snapshot() {
+            let affected = crate::semantic::collect_affected_nodes(
+                Some(&previous_snapshot),
+                updated_snapshot.core(),
+                receipt.paths(),
+                &[],
+                false,
+            );
+            if let Err(error) = self
+                .recompute_freshness_for_nodes(request.epoch(), affected, &cancel)
+                .await
+            {
+                logging::warn!(
+                    error.code = error.code().as_str(),
+                    "app.semantic_freshness_update_failed"
+                );
+            }
+        }
+        Ok(crate::contracts::EntityImageReceipt::new(
+            receipt,
+            prepared.meta.entity,
+            prepared.meta.variant,
+            prepared.meta.media_id,
+            prepared.meta.media_path,
+            prepared.meta.became_primary,
+        ))
     }
 
     pub(crate) async fn external_semantic_output_exists(
@@ -3540,6 +3818,14 @@ impl AppHandle {
                 )?,
                 expected_json_revision,
             ));
+            if let Some(binding_revision) =
+                crate::adoption_binding::read_adoption_binding_revision(&workspace, &node, &cancel)
+                    .await?
+            {
+                let binding_path =
+                    crate::adoption_binding::AdoptedNodeBinding::path_for_node(&node)?;
+                patches.push(ProjectPatch::delete(binding_path, binding_revision));
+            }
             let transaction = ProjectTransaction::new(epoch).with_patches(patches);
             self.commit_project_edit(transaction, cancel.clone()).await
         }
@@ -4281,4 +4567,210 @@ mod ffmpeg_resolution_tests {
         let settings = settings.as_object().expect("settings object").clone();
         assert_eq!(resolve_ffmpeg(Some(&settings)), Some(ffmpeg));
     }
+}
+
+struct ValidatedImageBytes {
+    bytes: Vec<u8>,
+    extension: &'static str,
+    default_name: String,
+}
+
+struct PreparedEntityImageMeta {
+    entity: SymbolId,
+    variant: SymbolId,
+    media_id: SymbolId,
+    media_path: WorkspacePath,
+    became_primary: bool,
+}
+
+struct PreparedEntityImageSave {
+    patches: Vec<ProjectPatch>,
+    meta: PreparedEntityImageMeta,
+}
+
+fn detect_verified_image_extension(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
+        return Some("png");
+    }
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return Some("jpg");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("webp");
+    }
+    None
+}
+
+fn is_image_media_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".webp")
+}
+
+fn node_reads_variant_primary_image(
+    snapshot: &project_model::SemanticSnapshot,
+    source_node: &SymbolId,
+    entity: &SymbolId,
+    variant: &SymbolId,
+) -> bool {
+    let Some(node_row) = snapshot.row(source_node.as_str()) else {
+        return false;
+    };
+    snapshot
+        .file_reference_targets(node_row.file())
+        .any(|target| {
+            target.root() == Some(entity)
+                && match target.members() {
+                    [] => variant.is_base_variant(),
+                    [member] => member == variant,
+                    _ => false,
+                }
+                && matches!(
+                    target.selector(),
+                    None | Some(project_model::SelectorValue::Image)
+                )
+        })
+}
+
+async fn allocate_unique_entity_media_slot(
+    workspace: &Workspace,
+    entity: &SymbolId,
+    variant: &SymbolId,
+    existing_media_ids: &std::collections::BTreeSet<String>,
+    extension: &str,
+    cancel: &CancellationToken,
+) -> Result<(SymbolId, WorkspacePath), AppError> {
+    for sequence in 1u32..=10_000u32 {
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        let candidate_id = format!("image-{sequence}");
+        if existing_media_ids.contains(&candidate_id) {
+            continue;
+        }
+        let media_id = SymbolId::parse(&candidate_id)
+            .map_err(|_| app_error("project_model.invalid_schema"))?;
+        let candidate_path_text = format!(
+            "media/imports/{}-{}-{}.{extension}",
+            entity.as_str(),
+            variant.as_str(),
+            media_id.as_str(),
+        );
+        let media_path = WorkspacePath::parse(&candidate_path_text)?;
+        match workspace.stat(&media_path).await {
+            Ok(None) => return Ok((media_id, media_path)),
+            Ok(Some(_)) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(app_error("app.conflict"))
+}
+
+async fn build_entity_image_patches(
+    workspace: &Workspace,
+    snapshot: &project_model::SemanticSnapshot,
+    source_node: &SymbolId,
+    image: &ValidatedImageBytes,
+    target: &crate::contracts::EntityMediaTarget,
+    cancel: &CancellationToken,
+) -> Result<PreparedEntityImageSave, AppError> {
+    let entity_row = snapshot
+        .row(target.entity().as_str())
+        .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
+    if entity_row.category() != project_model::SymbolCategory::Entity {
+        return Err(app_error("project_model.invalid_schema"));
+    }
+    if entity_row.entity_kind() == Some(project_model::EntityKind::Voice) {
+        return Err(app_error("app.entity_media_incompatible_target"));
+    }
+    let variant_address = format!("{}/{}", target.entity().as_str(), target.variant().as_str());
+    let variant_row = snapshot
+        .row(&variant_address)
+        .ok_or_else(|| app_error("project_model.ref.member_missing"))?;
+    if variant_row.category() != project_model::SymbolCategory::Variant {
+        return Err(app_error("project_model.invalid_schema"));
+    }
+
+    let media_prefix = format!("{variant_address}/");
+    let existing_media_ids: std::collections::BTreeSet<String> = snapshot
+        .symbols()
+        .filter(|row| {
+            row.category() == project_model::SymbolCategory::Media
+                && row.address().starts_with(&media_prefix)
+        })
+        .filter_map(|row| row.members().last().map(|id| id.as_str().to_owned()))
+        .collect();
+    let first_media_source = variant_row.media_source().map(str::to_owned);
+    if let Some(primary_src) = first_media_source.as_deref()
+        && !is_image_media_path(primary_src)
+    {
+        return Err(app_error("app.entity_media_incompatible_primary"));
+    }
+
+    let will_change_primary = first_media_source.is_none()
+        || target.placement() == project_model::EntityMediaPlacement::SetPrimary;
+    if will_change_primary
+        && !target.primary_change_confirmed()
+        && node_reads_variant_primary_image(snapshot, source_node, target.entity(), target.variant())
+    {
+        return Err(app_error("app.entity_primary_self_read_confirmation_required"));
+    }
+
+    let entity_path = WorkspacePath::parse(entity_row.file())?;
+    let entity_content = workspace.read(&entity_path, cancel).await?;
+    let (entity_bytes, current_revision) = entity_content.into_parts();
+    if &current_revision != target.expected_entity_revision() {
+        return Err(app_error("app.conflict"));
+    }
+    let source_xml = String::from_utf8(entity_bytes)
+        .map_err(|_| app_error("project_model.invalid_schema"))?;
+
+    let (media_id, media_path) = allocate_unique_entity_media_slot(
+        workspace,
+        target.entity(),
+        target.variant(),
+        &existing_media_ids,
+        image.extension,
+        cancel,
+    )
+    .await?;
+
+    let media_name = target
+        .media_name()
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
+        .unwrap_or(&image.default_name);
+
+    let edit_result = project_model::insert_entity_variant_media(
+        &source_xml,
+        entity_path.as_str(),
+        target.variant().as_str(),
+        media_id.as_str(),
+        media_path.as_str(),
+        media_name,
+        target.placement(),
+    )
+    .ok_or_else(|| app_error("project_model.invalid_schema"))?;
+
+    let patches = vec![
+        ProjectPatch::write(media_path.clone(), image.bytes.clone(), None),
+        ProjectPatch::write(
+            entity_path,
+            edit_result.updated_xml().as_bytes().to_vec(),
+            Some(current_revision),
+        ),
+    ];
+
+    Ok(PreparedEntityImageSave {
+        patches,
+        meta: PreparedEntityImageMeta {
+            entity: target.entity().clone(),
+            variant: target.variant().clone(),
+            media_id,
+            media_path,
+            became_primary: edit_result.became_primary(),
+        },
+    })
 }

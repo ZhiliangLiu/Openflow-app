@@ -501,9 +501,25 @@ impl WorkspaceShell {
                     this.open_inspector(address.clone(), window, cx);
                 }
                 SemanticLibraryEvent::Created { address } => {
+                    let is_generation_node = this
+                        .app_state
+                        .read(cx)
+                        .handle()
+                        .semantic_snapshot()
+                        .ok()
+                        .is_some_and(|snapshot| {
+                            snapshot.row(address).is_some_and(|row| {
+                                row.category() == app::SymbolCategory::GenerationNode
+                            })
+                        });
                     this.open_inspector(address.clone(), window, cx);
-                    this.inspector
-                        .update(cx, |inspector, cx| inspector.focus_name(window, cx));
+                    this.inspector.update(cx, |inspector, cx| {
+                        if is_generation_node {
+                            inspector.request_prompt_focus(address.clone(), window, cx);
+                        } else {
+                            inspector.focus_name(window, cx);
+                        }
+                    });
                 }
                 SemanticLibraryEvent::DragStarted { .. } => this.begin_library_drag(cx),
                 SemanticLibraryEvent::AddToCanvas { addresses } => {
@@ -540,6 +556,12 @@ impl WorkspaceShell {
                             "reference jump skipped by the project index"
                         );
                     }
+                }
+                SemanticInspectorEvent::GenerationNodeCreated { address, .. } => {
+                    this.open_inspector(address.clone(), window, cx);
+                    this.inspector.update(cx, |inspector, cx| {
+                        inspector.request_prompt_focus(address.clone(), window, cx);
+                    });
                 }
                 SemanticInspectorEvent::PreviewMedia { node } => {
                     let Ok(node) = app::NodeId::parse(node) else {
@@ -1708,6 +1730,7 @@ impl WorkspaceShell {
                             "snapshot-rev-001".to_owned(),
                         )]),
                         media_digests: BTreeMap::new(),
+                        consumed_references: Vec::new(),
                     },
                 )]);
                 self.creative_studio.update(cx, |panel, cx| {
@@ -4941,8 +4964,10 @@ fn subscribe_canvas_events(
     cx: &mut Context<WorkspaceShell>,
 ) -> Subscription {
     cx.subscribe(panel, |_this, _, event: &SemanticCanvasEvent, cx| {
-        let SemanticCanvasEvent::OpenInspector(target) = event;
-        let target = target.clone();
+        let (target, focus_prompt) = match event {
+            SemanticCanvasEvent::OpenInspector(target) => (target.clone(), false),
+            SemanticCanvasEvent::OpenInspectorAndFocusPrompt(target) => (target.clone(), true),
+        };
         let workspace = cx.weak_entity();
         cx.spawn(async move |_this, cx| {
             let Some(window) = cx.update(|cx| cx.active_window()) else {
@@ -4954,6 +4979,13 @@ fn subscribe_canvas_events(
             if let Err(error) = window.update(cx, |_, window, cx| {
                 workspace.update(cx, |workspace, cx| {
                     workspace.open_inspector_target(target.clone(), window, cx);
+                    if focus_prompt
+                        && let SemanticInspectorTarget::Address(address) = &target
+                    {
+                        workspace.inspector.update(cx, |inspector, cx| {
+                            inspector.request_prompt_focus(address.clone(), window, cx);
+                        });
+                    }
                 });
             }) {
                 logging::warn!(reason = ?error, "canvas inspector open failed");

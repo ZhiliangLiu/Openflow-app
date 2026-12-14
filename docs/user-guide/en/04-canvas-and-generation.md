@@ -172,3 +172,9 @@ Select one or more canvas nodes and press `Cmd/Ctrl+K` (while focus is on the Wo
 ---
 
 [← Previous: Semantic Library and Entities](03-semantic-library-and-entities.md) | [Index](README.md) | [Next: Documents and Scripts →](05-documents-and-scripts.md)
+
+## Creating Generation Nodes and Saving Entity References
+
+From the canvas toolbar, pressing `Tab`, or right-clicking empty canvas space, you can directly create **Image**, **Video**, **Text**, or **Audio** (Speech TTS, Music, or Sound Effect) generation nodes. New nodes inherit project default models by default and commit both the node file and canvas card in a single undoable transaction.
+
+To save a generated image as an entity reference asset, explicitly choose **Save to entity...** or **Adopt and save** on a candidate take or adopted output, choosing either **Add to media list** or **Set as primary image**. Regular adoption and automatic cascades never modify entity assets.
