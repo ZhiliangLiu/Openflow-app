@@ -43,9 +43,10 @@ use crate::design::{
     MentionState, ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent, ScrollRegion,
     SearchField, SegmentedControl, SegmentedItem, StatusBadge, StatusDot, StatusTone, Surface,
     SurfaceVariant, action_button, apply_mention, apply_reference_edit, check_menu_item,
-    format_diagnostic, format_diagnostic_error, icon_button, input_style, reference_addresses,
-    reference_at_offset, reference_catalog_for, select_style, selection_switch, tab_style,
-    textarea_style, typography,
+    format_diagnostic, format_diagnostic_error, icon_button, input_style, mention_refinement_marker,
+    reference_addresses, reference_at_offset, reference_catalog_for,
+    reopen_closed_chip_for_refinement, select_style, selection_switch, tab_style, textarea_style,
+    typography,
 };
 use crate::settings::{SettingsChoice, choice_select, is_select_confirm};
 use crate::state::{AppState, ErrorCenter};
@@ -5936,8 +5937,13 @@ impl SemanticInspector {
         if result.candidates().is_empty() {
             self.prompt_mention.clear();
         } else {
-            self.prompt_mention
-                .refresh(result.candidates().to_vec(), result.range().clone());
+            self.prompt_mention.refresh_with_navigation(
+                result.candidates().to_vec(),
+                result.range().clone(),
+                result.breadcrumb().cloned(),
+                result.step_back(),
+                result.can_step_back_on_left(),
+            );
         }
     }
 
@@ -5953,7 +5959,8 @@ impl SemanticInspector {
         if let Err(error) = apply_mention(&editor, &acceptance, window, cx) {
             logging::warn!(reason = ?error, "generation reference insertion refused");
         }
-        self.prompt_mention.clear();
+        self.refresh_generation_references(cx);
+        self.refresh_prompt_mention(cx);
         cx.notify();
     }
 
@@ -6092,30 +6099,84 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self
+            .prompt_editor
+            .as_ref()
+            .is_some_and(|editor| editor.read(cx).is_composing())
+        {
+            return false;
+        }
+        let key = event.keystroke.key.as_str();
+        let shift = event.keystroke.modifiers.shift;
         if self.prompt_mention.is_active() {
-            match event.keystroke.key.as_str() {
-                "up" => {
-                    self.prompt_mention.move_up();
-                    cx.notify();
+            if key == "up" {
+                self.prompt_mention.move_up();
+                cx.notify();
+                return true;
+            }
+            if key == "down" {
+                self.prompt_mention.move_down();
+                cx.notify();
+                return true;
+            }
+            if key == "enter" || key == "tab" {
+                if let Some(acceptance) = self.prompt_mention.acceptance() {
+                    self.apply_prompt_mention(acceptance, window, cx);
+                }
+                return true;
+            }
+            if key == "escape" {
+                if let Some(acceptance) = self.prompt_mention.escape_restore() {
+                    self.apply_prompt_mention(acceptance, window, cx);
+                }
+                self.prompt_mention.clear();
+                cx.notify();
+                return true;
+            }
+            if key == "right" {
+                if let Some(acceptance) = self.prompt_mention.refinement('/') {
+                    self.apply_prompt_mention(acceptance, window, cx);
                     return true;
                 }
-                "down" => {
-                    self.prompt_mention.move_down();
-                    cx.notify();
+                return false;
+            }
+            if key == "left" {
+                if self.prompt_mention.can_step_back_on_left()
+                    && let Some(acceptance) = self.prompt_mention.step_back()
+                {
+                    self.apply_prompt_mention(acceptance, window, cx);
                     return true;
                 }
-                "enter" => {
-                    if let Some(acceptance) = self.prompt_mention.acceptance() {
-                        self.apply_prompt_mention(acceptance, window, cx);
-                    }
-                    return true;
+                return false;
+            }
+            if let Some(marker) = mention_refinement_marker(key, shift) {
+                if let Some(acceptance) = self.prompt_mention.refinement(marker) {
+                    self.apply_prompt_mention(acceptance, window, cx);
                 }
-                "escape" => {
-                    self.prompt_mention.clear();
-                    cx.notify();
-                    return true;
-                }
-                _ => {}
+                return true;
+            }
+        } else if let Some(marker) = mention_refinement_marker(key, shift) {
+            let caret = self
+                .prompt_editor
+                .as_ref()
+                .and_then(|editor| editor.read(cx).caret_source());
+            let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
+            if let (Some(caret), Some(snapshot)) = (caret, snapshot)
+                && !caret.in_code()
+                && let Some(reopened) = reopen_closed_chip_for_refinement(
+                    snapshot.core(),
+                    caret.text(),
+                    caret.offset(),
+                    marker,
+                )
+            {
+                self.prompt_mention.set_reopen_restore(
+                    reopened.restore_start(),
+                    reopened.restore_text().to_owned(),
+                );
+                let acceptance = reopened.acceptance().clone();
+                self.apply_prompt_mention(acceptance, window, cx);
+                return true;
             }
         }
         let command = if cfg!(target_os = "macos") {
@@ -6123,7 +6184,7 @@ impl SemanticInspector {
         } else {
             event.keystroke.modifiers.control
         };
-        if command && event.keystroke.key == "enter" && !event.keystroke.modifiers.shift {
+        if command && key == "enter" && !event.keystroke.modifiers.shift {
             self.apply_generation_edits(window, cx);
             return true;
         }
@@ -6201,8 +6262,10 @@ impl SemanticInspector {
         let state_stale = matches!(status, SemanticCardStatus::Stale);
         let picker = self.prompt_mention.is_active().then(|| {
             let panel = cx.weak_entity();
-            MentionPicker::new("generation-prompt-mention", &self.prompt_mention).on_pick(
-                move |index, window, cx| {
+            let drill_panel = cx.weak_entity();
+            let back_panel = cx.weak_entity();
+            MentionPicker::new("generation-prompt-mention", &self.prompt_mention)
+                .on_pick(move |index, window, cx| {
                     if let Some(panel) = panel.upgrade() {
                         let acceptance = panel.update(cx, |inspector, _cx| {
                             inspector.prompt_mention.select(index);
@@ -6214,8 +6277,27 @@ impl SemanticInspector {
                             });
                         }
                     }
-                },
-            )
+                })
+                .on_drill(move |index, window, cx| {
+                    if let Some(panel) = drill_panel.upgrade() {
+                        panel.update(cx, |inspector, cx| {
+                            if let Some(acceptance) =
+                                inspector.prompt_mention.refinement_at(index, '/')
+                            {
+                                inspector.apply_prompt_mention(acceptance, window, cx);
+                            }
+                        });
+                    }
+                })
+                .on_back(move |window, cx| {
+                    if let Some(panel) = back_panel.upgrade() {
+                        panel.update(cx, |inspector, cx| {
+                            if let Some(acceptance) = inspector.prompt_mention.step_back() {
+                                inspector.apply_prompt_mention(acceptance, window, cx);
+                            }
+                        });
+                    }
+                })
         });
         let prompt_focused = self
             .prompt_editor

@@ -153,11 +153,47 @@ doc.mention.title:
   en: 'Insert reference'
   zh-CN: '插入引用'
 doc.mention.hint:
-  en: '↑↓ preview · / members · # selector · Enter insert · Esc close'
-  zh-CN: '↑↓ 预览 · / 成员 · # 选择器 · Enter 插入 · Esc 关闭'
+  en: '↑↓ preview · / or → expand · # selector · Enter insert · Esc close'
+  zh-CN: '↑↓ 预览 · / 或 → 展开下级 · # 选择器 · Enter 插入 · Esc 关闭'
+doc.mention.hint_selector:
+  en: '↑↓ preview · Enter insert · ← back · Esc close'
+  zh-CN: '↑↓ 预览 · Enter 插入 · ← 返回 · Esc 关闭'
+doc.mention.hint_leaf:
+  en: '↑↓ preview · # selector · Enter insert · Esc close'
+  zh-CN: '↑↓ 预览 · # 选择器 · Enter 插入 · Esc 关闭'
+doc.mention.hint_plain:
+  en: '↑↓ preview · Enter insert · Esc close'
+  zh-CN: '↑↓ 预览 · Enter 插入 · Esc 关闭'
+doc.mention.back:
+  en: 'Back'
+  zh-CN: '返回'
+doc.mention.drill_tooltip:
+  en: 'Show children'
+  zh-CN: '展开下级'
 doc.mention.empty:
   en: 'No matching reference'
   zh-CN: '没有匹配的引用'
+doc.mention.selector.name:
+  en: 'Name only'
+  zh-CN: '仅引用名称'
+doc.mention.selector.summary:
+  en: 'Summary text only'
+  zh-CN: '仅引用摘要文本'
+doc.mention.selector.desc:
+  en: 'Description text only'
+  zh-CN: '仅引用文字描述'
+doc.mention.selector.image:
+  en: 'Primary image only'
+  zh-CN: '仅引用主图'
+doc.mention.selector.output:
+  en: 'Generated output'
+  zh-CN: '引用生成输出'
+doc.mention.selector.first:
+  en: 'First frame of video'
+  zh-CN: '引用视频首帧'
+doc.mention.selector.last:
+  en: 'Last frame of video'
+  zh-CN: '引用视频尾帧'
 doc.reference.category.entity:
   en: 'Entity'
   zh-CN: '实体'
