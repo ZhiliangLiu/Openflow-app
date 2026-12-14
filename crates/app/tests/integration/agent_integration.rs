@@ -324,6 +324,143 @@ async fn create_semantic_project_at(handle: &AppHandle, root: &Path, name: &str)
         .expect("create semantic project");
 }
 
+fn agent_run_tasks(handle: &AppHandle) -> Vec<TaskSnapshot> {
+    let (snapshot, _) = handle.subscribe();
+    snapshot
+        .tasks()
+        .iter()
+        .filter(|task| task.task_type() == TaskType::AgentRun)
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn agent_send_and_resend_register_one_task_per_run() {
+    let temp = TempDir::new().expect("temp dir");
+    let project_dir = temp.path().join("project-agent-run-task");
+    let (mut app, handle) = start_app(&temp).await;
+    let server = FakeProviderServer::start(vec![
+        sse_text_response(None, "first"),
+        sse_text_response(None, "second"),
+    ]);
+    let selection = configure_provider(&handle, &server.base_url).await;
+    create_semantic_project_at(&handle, &project_dir, "project-agent-run-task").await;
+    handle
+        .open_semantic_project(ProjectLocation::new(project_dir))
+        .await
+        .expect("open project");
+    let session = handle.open_agent_session(None).await.expect("open session");
+
+    let task = handle
+        .send_agent_message(AgentMessage::new(
+            session.clone(),
+            UserMessage::new("first"),
+            RunOptions::new(selection.clone()),
+        ))
+        .await
+        .expect("send");
+    let output = task.result().await.expect("send result");
+    assert_eq!(output.outcome(), &RunOutcome::Completed);
+    let tasks = agent_run_tasks(&handle);
+    assert_eq!(tasks.len(), 1);
+    assert!(matches!(tasks[0].state(), TaskState::Succeeded));
+
+    let (snapshot, _) = handle
+        .subscribe_agent_session(&session)
+        .await
+        .expect("session snapshot");
+    let message_id = snapshot
+        .messages
+        .iter()
+        .find(|message| message.role == SessionMessageRole::User)
+        .expect("user message")
+        .id
+        .clone();
+    let resend = handle
+        .apply_agent_command(
+            &session,
+            AgentCommand::Resend {
+                message_id,
+                options: RunOptions::new(selection),
+            },
+        )
+        .await
+        .expect("resend");
+    let AgentCommandResult::Started(task) = resend else {
+        panic!("resend did not start");
+    };
+    let output = task.result().await.expect("resend result");
+    assert_eq!(output.outcome(), &RunOutcome::Completed);
+    let tasks = agent_run_tasks(&handle);
+    assert_eq!(tasks.len(), 2);
+    assert!(
+        tasks
+            .iter()
+            .all(|task| matches!(task.state(), TaskState::Succeeded))
+    );
+    assert_eq!(server.count(), 2);
+
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn agent_run_task_cancels_and_closes_project_without_duplicates() {
+    let temp = TempDir::new().expect("temp dir");
+    let project_dir = temp.path().join("project-agent-run-cleanup");
+    let (mut app, handle) = start_app(&temp).await;
+    let (release_cancel, held_cancel) = mpsc::channel();
+    let (release_close, held_close) = mpsc::channel();
+    let server = FakeProviderServer::start(vec![
+        ScriptedResponse::held_sse(Vec::new(), held_cancel),
+        ScriptedResponse::held_sse(Vec::new(), held_close),
+    ]);
+    let selection = configure_provider(&handle, &server.base_url).await;
+    create_semantic_project_at(&handle, &project_dir, "project-agent-run-cleanup").await;
+    handle
+        .open_semantic_project(ProjectLocation::new(project_dir))
+        .await
+        .expect("open project");
+    let session = handle.open_agent_session(None).await.expect("open session");
+
+    let task = handle
+        .send_agent_message(AgentMessage::new(
+            session.clone(),
+            UserMessage::new("cancel me"),
+            RunOptions::new(selection.clone()),
+        ))
+        .await
+        .expect("send cancelled run");
+    handle.cancel(task.id()).expect("cancel task");
+    let output = task.result().await.expect("cancelled result");
+    assert_eq!(output.outcome(), &RunOutcome::Cancelled);
+    let tasks = agent_run_tasks(&handle);
+    assert_eq!(tasks.len(), 1);
+    assert!(matches!(tasks[0].state(), TaskState::Cancelled));
+    drop(release_cancel);
+
+    let task = handle
+        .send_agent_message(AgentMessage::new(
+            session.clone(),
+            UserMessage::new("close me"),
+            RunOptions::new(selection),
+        ))
+        .await
+        .expect("send run for project close");
+    handle.close_project().await.expect("close project");
+    let output = task.result().await.expect("closed result");
+    assert_eq!(output.outcome(), &RunOutcome::Cancelled);
+    let tasks = agent_run_tasks(&handle);
+    assert_eq!(tasks.len(), 2);
+    assert!(
+        tasks
+            .iter()
+            .all(|task| matches!(task.state(), TaskState::Cancelled))
+    );
+    drop(release_close);
+
+    app.shutdown().await.expect("shutdown");
+}
+
 #[tokio::test]
 async fn send_streams_thinking_mutates_semantic_canvas_undoes_saves_and_reopens() {
     let temp = TempDir::new().expect("temp dir");

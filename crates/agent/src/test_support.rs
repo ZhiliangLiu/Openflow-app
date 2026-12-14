@@ -17,7 +17,7 @@ use crate::contracts::{
     WorkspaceFiles, WorkspaceId,
 };
 use crate::execution::SandboxedFiles;
-use crate::runtime::{RunKind, RuntimeInner, SessionOpenRequest};
+use crate::runtime::{RunAdmissionMode, RunKind, RuntimeInner, SessionOpenRequest};
 use crate::sandbox::{CommandRequest, SandboxPolicy};
 use crate::session::SubAgentRecord;
 
@@ -488,6 +488,7 @@ pub async fn build_system_prompt(
             RunOptions::new(selection.clone()),
             RunKind::Chat,
             None,
+            RunAdmissionMode::Internal,
         )?)
     } else {
         None
