@@ -477,7 +477,7 @@ impl GraphData {
             .and_then(|record| record.geometry.as_ref().map(Arc::clone))
     }
 
-    pub(crate) fn version(&self) -> u64 {
+    pub fn version(&self) -> u64 {
         self.version
     }
 
@@ -1060,7 +1060,7 @@ mod tests {
         data.draw_order(&mut ids, &Selection::default());
         assert_eq!(ids, vec![c.id.clone(), a.id.clone(), b.id.clone()]);
         let area = Rect::new(Point::new(-10.0, -10.0), Size::new(1000.0, 200.0));
-        assert_eq!(data.nodes_in(area), vec![c.id.clone(), a.id, b.id]);
+        assert_eq!(data.nodes_in(area), vec![c.id.clone(), a.id.clone(), b.id.clone()]);
         assert_eq!(data.node_sequence(&NodeId::new("c")), Some(0));
         let version = data.version();
         data.replace(vec![b, c, a], Vec::new());

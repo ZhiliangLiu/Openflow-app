@@ -2328,7 +2328,20 @@ impl AppHandle {
             let cancel = cancel.clone();
             let coordinator = Arc::clone(&self.0.media);
             async move {
-                let key = (path.clone(), frame_schedule);
+                let key = (root.path().to_path_buf(), path.clone(), frame_schedule);
+                let info = match WorkspacePath::parse(&path) {
+                    Ok(workspace_path) => match workspace.stat(&workspace_path).await {
+                        Ok(Some(info)) if info.entry_type() == EntryType::File => Some(info),
+                        Ok(_) | Err(_) => None,
+                    },
+                    Err(_) => None,
+                };
+                if let Some(entry) = info
+                    .as_ref()
+                    .and_then(|info| coordinator.cached_fact(&key, info))
+                {
+                    return Ok(CollectedFact { path, entry });
+                }
                 let probe = coordinator.join_fact_probe(&key);
                 let shared = probe
                     .get_or_init(|| async {
@@ -2356,6 +2369,11 @@ impl AppHandle {
                     }
                     other => other?,
                 };
+                if let Some(info) = &info
+                    && entry.error().is_none()
+                {
+                    coordinator.remember_fact(key, info, entry.clone());
+                }
                 Ok::<_, AppError>(CollectedFact { path, entry })
             }
         }))

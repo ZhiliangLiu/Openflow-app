@@ -6647,7 +6647,7 @@ mod tests {
             cx.add_window_view(|_, cx| SemanticCanvasPanel::from_view(state, view, cx));
         let note_a = node_graph::NodeId::new("note-a");
         let note_b = node_graph::NodeId::new("note-b");
-        let version = cx.update(|cx| panel.read(cx).graph.read(cx).version());
+        let version = window.update(|_, cx| panel.read(cx).graph.read(cx).version());
         window.update(|window, cx| {
             panel.update(cx, |panel, cx| {
                 panel.handle_event(
@@ -6660,13 +6660,13 @@ mod tests {
                 );
             });
         });
-        assert!(cx.update(|cx| panel.read(cx).graph.read(cx).version()) > version);
-        let raised_version = cx.update(|cx| panel.read(cx).graph.read(cx).version());
+        assert!(window.update(|_, cx| panel.read(cx).graph.read(cx).version()) > version);
+        let raised_version = window.update(|_, cx| panel.read(cx).graph.read(cx).version());
         window.update(|_, cx| {
             panel.update(cx, |panel, cx| panel.clear_selection(cx));
         });
         assert_eq!(
-            cx.update(|cx| panel.read(cx).graph.read(cx).version()),
+            window.update(|_, cx| panel.read(cx).graph.read(cx).version()),
             raised_version
         );
         let bytes = runtime

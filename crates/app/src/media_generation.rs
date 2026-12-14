@@ -74,11 +74,21 @@ impl CoordinatorState {
 pub(crate) type SharedFactProbe =
     Arc<tokio::sync::OnceCell<Result<project_model::MediaFactEntry, AppError>>>;
 
+pub(crate) type FactProbeKey = (PathBuf, String, bool);
+
+struct CachedFactProbe {
+    size: u64,
+    modified: SystemTime,
+    identity: workspace::FileIdentity,
+    entry: project_model::MediaFactEntry,
+}
+
 pub(crate) struct MediaCoordinator {
     state: StdMutex<CoordinatorState>,
     write_lock: AsyncMutex<()>,
     writes_notify: Arc<tokio::sync::Notify>,
-    fact_probes: StdMutex<HashMap<(String, bool), SharedFactProbe>>,
+    fact_probes: StdMutex<HashMap<FactProbeKey, SharedFactProbe>>,
+    fact_cache: StdMutex<HashMap<FactProbeKey, CachedFactProbe>>,
 }
 
 impl Default for MediaCoordinator {
@@ -94,10 +104,51 @@ impl MediaCoordinator {
             write_lock: AsyncMutex::new(()),
             writes_notify: Arc::new(tokio::sync::Notify::new()),
             fact_probes: StdMutex::new(HashMap::new()),
+            fact_cache: StdMutex::new(HashMap::new()),
         }
     }
 
-    pub(crate) fn join_fact_probe(&self, key: &(String, bool)) -> SharedFactProbe {
+    pub(crate) fn cached_fact(
+        &self,
+        key: &FactProbeKey,
+        info: &workspace::FileInfo,
+    ) -> Option<project_model::MediaFactEntry> {
+        let cache = self
+            .fact_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        cache
+            .get(key)
+            .filter(|cached| {
+                cached.size == info.size()
+                    && cached.modified == info.modified()
+                    && &cached.identity == info.identity()
+            })
+            .map(|cached| cached.entry.clone())
+    }
+
+    pub(crate) fn remember_fact(
+        &self,
+        key: FactProbeKey,
+        info: &workspace::FileInfo,
+        entry: project_model::MediaFactEntry,
+    ) {
+        let mut cache = self
+            .fact_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        cache.insert(
+            key,
+            CachedFactProbe {
+                size: info.size(),
+                modified: info.modified(),
+                identity: info.identity().clone(),
+                entry,
+            },
+        );
+    }
+
+    pub(crate) fn join_fact_probe(&self, key: &FactProbeKey) -> SharedFactProbe {
         let mut probes = self
             .fact_probes
             .lock()
@@ -105,7 +156,7 @@ impl MediaCoordinator {
         Arc::clone(probes.entry(key.clone()).or_default())
     }
 
-    pub(crate) fn finish_fact_probe(&self, key: &(String, bool), probe: &SharedFactProbe) {
+    pub(crate) fn finish_fact_probe(&self, key: &FactProbeKey, probe: &SharedFactProbe) {
         let mut probes = self
             .fact_probes
             .lock()

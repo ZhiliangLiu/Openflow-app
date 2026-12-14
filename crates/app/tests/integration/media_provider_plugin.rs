@@ -226,12 +226,6 @@ fn rule_has_no_secret(settings: &Map<String, Value>, secret: &str) -> bool {
         .all(|value| value.as_str() != Some(secret))
 }
 
-fn has_header(headers: &[(String, String)], name: &str) -> bool {
-    headers
-        .iter()
-        .any(|(header, _)| header.eq_ignore_ascii_case(name))
-}
-
 fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     headers
         .iter()
