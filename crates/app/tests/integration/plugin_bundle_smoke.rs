@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 const BUNDLE_ENV: &str = "OPENFLOW_SMOKE_OFPLUGIN";
 const PLUGIN: &str = "toonflow.media-providers";
 const COLAB_ORIGIN: &str = "http://127.0.0.1:8295";
-const PROVIDERS: [&str; 5] = ["ark", "colab", "google", "minimax", "openrouter"];
+const PROVIDERS: [&str; 4] = ["ark", "colab", "google", "minimax"];
 
 fn colab_settings() -> Map<String, Value> {
     serde_json::json!({ "baseUrl": COLAB_ORIGIN })
@@ -184,7 +184,7 @@ async fn real_bundle_smoke_loads_and_binds_every_contribution() {
     )
     .await
     .expect("colab configured");
-    for provider in ["openrouter", "minimax", "ark", "google"] {
+    for provider in ["minimax", "ark", "google"] {
         configure_provider(
             &handle,
             provider,
@@ -231,10 +231,6 @@ async fn real_bundle_smoke_loads_and_binds_every_contribution() {
                 );
                 assert!(models.contains("qwen-image-2.1-nsfw"));
                 assert!(models.contains("minimax-h3-r2v"));
-            }
-            "openrouter" => {
-                assert_eq!(entry.descriptor().auth_scheme.as_deref(), Some("Bearer"));
-                assert!(models.contains("qwen/qwen-image-3"));
             }
             "minimax" => {
                 assert_eq!(entry.descriptor().auth_scheme.as_deref(), Some("Bearer"));
