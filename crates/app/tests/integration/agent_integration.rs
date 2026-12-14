@@ -446,6 +446,64 @@ async fn send_streams_thinking_mutates_semantic_canvas_undoes_saves_and_reopens(
 }
 
 #[tokio::test]
+async fn user_message_event_arrives_while_the_provider_is_held() {
+    let temp = TempDir::new().expect("temp dir");
+    let project_dir = temp.path().join("project-user-message");
+    let (mut app, handle) = start_app(&temp).await;
+    create_semantic_project_at(&handle, &project_dir, "project-user-message").await;
+
+    let (release_tx, release_rx) = mpsc::channel();
+    let server =
+        FakeProviderServer::start(vec![ScriptedResponse::held_sse(Vec::new(), release_rx)]);
+    let selection = configure_provider(&handle, &server.base_url).await;
+    handle
+        .open_semantic_project(ProjectLocation::new(project_dir))
+        .await
+        .expect("open project");
+    let session = handle.open_agent_session(None).await.expect("open session");
+    let (_, mut events) = handle
+        .subscribe_agent_session(&session)
+        .await
+        .expect("subscribe");
+
+    let task = handle
+        .send_agent_message(AgentMessage::new(
+            session.clone(),
+            UserMessage::new("Show up before the model"),
+            RunOptions::new(selection),
+        ))
+        .await
+        .expect("send");
+
+    let mut user_message = None;
+    while user_message.is_none() {
+        let delivery = tokio::time::timeout(Duration::from_secs(10), events.next())
+            .await
+            .expect("the user message event before the held provider output")
+            .expect("session events");
+        if let SessionDelivery::Event { event, .. } = delivery {
+            match event {
+                AgentEvent::UserMessage(view) => user_message = Some(view),
+                AgentEvent::Text { .. } | AgentEvent::Thinking { .. } => {
+                    panic!("assistant output arrived before the user message")
+                }
+                AgentEvent::Done { .. } => panic!("the run finished before the user message"),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(
+        user_message.expect("user message").content,
+        "Show up before the model"
+    );
+
+    drop(release_tx);
+    let output = task.result().await.expect("task result");
+    assert_eq!(output.outcome(), &RunOutcome::Completed);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn cancel_during_stream_and_resubscribe_recovers_state() {
     let temp = TempDir::new().expect("temp dir");
     let project_dir = temp.path().join("project-cancel");

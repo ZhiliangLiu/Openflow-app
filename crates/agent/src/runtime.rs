@@ -1090,17 +1090,6 @@ impl AgentRuntime {
             .inner
             .inline_text_attachments(session.workspace(), &message.attachments, &cancel)
             .await?;
-        let frozen = if message.content.trim().is_empty()
-            && message.attachments.is_empty()
-            && message.mentions.is_empty()
-            && message.automation.is_none()
-        {
-            None
-        } else {
-            self.inner
-                .freeze_project_context(&state, &message, &cancel)
-                .await?
-        };
         let internal = InternalRun {
             run_id: types::RunId::new(),
             workspace: session.workspace().clone(),
@@ -1115,7 +1104,7 @@ impl AgentRuntime {
                 text_attachments,
                 options,
                 RunKind::Chat,
-                frozen,
+                None,
             )
             .map(SendOutcome::Prepared)
     }
@@ -2242,6 +2231,7 @@ impl RuntimeInner {
                 return RunOutcome::Failed(error);
             }
         }
+        let mut pending_context = None;
         let view = if message.content.trim().is_empty()
             && message.attachments.is_empty()
             && message.mentions.is_empty()
@@ -2249,13 +2239,7 @@ impl RuntimeInner {
         {
             None
         } else {
-            let frozen = match frozen {
-                Some(frozen) => Some(frozen),
-                None => match self.freeze_project_context(&state, &message, &cancel).await {
-                    Ok(frozen) => frozen,
-                    Err(error) => return RunOutcome::Failed(error),
-                },
-            };
+            let has_context = frozen.is_some();
             match self
                 .append_user(
                     &state,
@@ -2270,7 +2254,10 @@ impl RuntimeInner {
                 .await
             {
                 Ok((id, view)) => {
-                    turn.set(id);
+                    turn.set(id.clone());
+                    if !has_context {
+                        pending_context = Some(id);
+                    }
                     Some(view)
                 }
                 Err(error) => return RunOutcome::Failed(error),
@@ -2278,6 +2265,15 @@ impl RuntimeInner {
         };
         if let Some(view) = view {
             state.publish(AgentEvent::UserMessage(view));
+        }
+        if let Some(entry_id) = pending_context {
+            let frozen = match self.freeze_project_context(&state, &message, &cancel).await {
+                Ok(frozen) => frozen,
+                Err(error) => return RunOutcome::Failed(error),
+            };
+            if let Err(error) = self.append_user_context(&state, &entry_id, frozen).await {
+                return RunOutcome::Failed(error);
+            }
         }
         self.publish_stats(&state, &selection);
         let tools = match self
@@ -2687,6 +2683,30 @@ impl RuntimeInner {
             automation,
         };
         Ok((entry_id, view))
+    }
+
+    async fn append_user_context(
+        &self,
+        state: &SessionState,
+        entry_id: &str,
+        frozen: Option<FrozenProjectContext>,
+    ) -> Result<(), AgentError> {
+        let Some(frozen) = frozen else {
+            return Ok(());
+        };
+        let session_id = state.handle.session_id().as_str().to_owned();
+        let timestamp = now_iso(self.dependencies.clock.as_ref());
+        self.commit(state, |document| {
+            crate::context::append_project_context(
+                document,
+                entry_id,
+                &session_id,
+                &frozen,
+                &timestamp,
+            )
+        })
+        .await?;
+        Ok(())
     }
 
     async fn start_goal_round(
