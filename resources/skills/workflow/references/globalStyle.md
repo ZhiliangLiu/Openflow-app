@@ -1,6 +1,6 @@
 # Determining the style
 
-**Style is not a word; it is a set of values on a group of axes.** Determining the style has exactly one job: turn what the user gives you into a point, write it as one fixed block of text, and freeze it.
+**Style is not a word; it is a set of values on a group of axes.** Determining the style has exactly one job: turn what the user gives you into a point, write it as one fixed set of axis lines, and freeze it.
 
 Every rule below follows from that sentence; they are not a list of patches.
 
@@ -10,7 +10,9 @@ Every picture has a position on these fourteen axes:
 
 Medium and craft / Period feel / Shape and line / Realism / Palette / Light and shadow / Material and texture / Body proportions / Space and composition / Information density / Camera language / Tone / Finish / Boundary
 
-The **boundary** axis governs "which side it most easily drifts to", but it must be written positively: state what that side should look like, and do not write "no X". This text is pasted verbatim at the very front of every asset image prompt, and "no 3D" or "not vivid" would bring 3D and vividness into the reference images, which then carry into every video through those references.
+The stored text writes one axis per line, and an asset image prompt takes only the lines its type needs ([asset image prompt structure](methods/formatRules/assets.md)).
+
+The **boundary** axis governs "which side it most easily drifts to", but it must be written positively: state what that side should look like, and do not write "no X". This line is copied verbatim into the asset image prompts that take style lines, and "no 3D" or "not vivid" would bring 3D and vividness into the reference images, which then carry into every video through those references.
 
 The **camera language** axis records only the film's viewing-angle and shot-size habits (mostly eye level, many close shots, camera at human eye height); it does not record in-shot movement: push, pull, pan and track are set in each prompt and must also obey the chosen model's rules.
 
@@ -104,9 +106,9 @@ Neither needs a special methodology; both are direct consequences of the axis-sp
 
 ## 7. What it looks like when written
 
-Once "Disney" is translated, it comes out roughly like the paragraph below. Every item lands on a value, with no pointer and no negative sentence (tone, period feel, realism and information density are not written here; add them per film in actual delivery):
+Once "Disney" is translated, it comes out roughly like the paragraph below. The example shows the values; the stored text prefixes each line with its axis name (section 10) so an image type can select its lines. Every item lands on a value, with no pointer and no negative sentence (tone, period feel, realism and information density are omitted from this example; add them per film in actual delivery):
 
-Write the final paragraph in the user's language. Use plain, observable descriptions without model names, platform names, or source titles. For Chinese output, express style terms in Chinese and avoid mixing in English prose. Keep any required model syntax in model prompts as specified by the selected format.
+Write the final text in the user's language. Use plain, observable descriptions without model names, platform names, or source titles. For Chinese output, express style terms in Chinese and avoid mixing in English prose. Keep any required model syntax in model prompts as specified by the selected format.
 
 ```
 经典二维手绘动画，赛璐璐上色。闭合的黑色描边，粗细均匀，转角圆润，线条连续。
@@ -121,9 +123,9 @@ Write the final paragraph in the user's language. Use plain, observable descript
 笔触平滑；明暗反差温和，暗部透亮。
 ```
 
-The paragraph contains none of the characters 迪士尼 (Disney) and no words like "classic" or "premium" — it passes the remove-the-pointer rule. What were originally meant to be "no 3D, no low saturation" became "always flat two-dimensional drawing" and "colours saturated and bright".
+The text contains none of the characters 迪士尼 (Disney) and no words like "classic" or "premium" — it passes the remove-the-pointer rule. What were originally meant to be "no 3D, no low saturation" became "always flat two-dimensional drawing" and "colours saturated and bright".
 
-This paragraph corresponds only to the hand-drawn route. For 3D, replace the whole paragraph rather than changing a few words.
+This text corresponds only to the hand-drawn route. For 3D, replace the whole text rather than changing a few words.
 
 ## 8. Verification
 
@@ -133,46 +135,46 @@ Before each style image or rerun, follow [generation authorization](methods/canv
 
 **One image for confirmation.** After the text is final, produce only one image to show them. If they are not satisfied, change the text and regenerate this one image until they say it is fine; do not produce several at once for them to choose from, and do not change the reference image.
 
-**How to produce it.** The same block of text and the same subject, one image. Each revision changes only the text, not the image.
+**How to produce it.** The same style text and the same subject, one image; the confirmation image takes all lines. Each revision changes only the text, not the image.
 
 **They look at the image.** If they approve, freeze it; if they point out what does not look right, **change the text and regenerate this image, do not change the image**; if they cannot say, ask them to point at one thing that is wrong, then change one sentence.
 
-**It can be skipped.** If the user says they do not need to see the image, are short of time, or trust you, confirm the text version and tell them they can flag anything that looks wrong later. In the same round, record "Art style: user confirmed without viewing an image" in the existing `## Production preferences` or `## 生产偏好` section of AGENTS.md. For Chinese output, use "画风：用户未看图确认". If the section cannot be written, use the project working draft. Keep the note out of the style paragraph because asset prompts copy that paragraph verbatim.
+**It can be skipped.** If the user says they do not need to see the image, are short of time, or trust you, confirm the text version and tell them they can flag anything that looks wrong later. In the same round, record "Art style: user confirmed without viewing an image" in the existing `## Production preferences` or `## 生产偏好` section of AGENTS.md. For Chinese output, use "画风：用户未看图确认". If the section cannot be written, use the project working draft. Keep the note out of the style text because asset prompts copy the style lines verbatim.
 
 **Rule out interference before judging.** First equalise scene complexity and randomness, then judge whether the prompt is the problem.
 
 ## 9. Freezing
 
-Once final, this text is a constant for the whole film. Copy it into prompts as described in section 10.
+Once final, each line is a constant for the whole film. Copy the selected lines into prompts as described in [asset image prompt structure](methods/formatRules/assets.md).
 
 Rewriting with synonyms makes constraints drift, and it is not worth gambling a whole film on it.
 
 **"The same block" guarantees that nothing changes; it cannot guarantee that the block itself is single-valued.**
 Two answers inside one block still wobble when you paste the same block, and it wobbles at the whole-shot level. Single value is guaranteed by the single-value rule, not by freezing.
 
-Use one language for the frozen style paragraph. Pasting both side by side means rewriting in every shot.
+Use one language for the frozen style text. Pasting both side by side means rewriting in every shot.
 
 ## 10. Landing it: write into the project directory's AGENTS.md
 
 Once final, the style text is written permanently into **the project directory's AGENTS.md** (at the same level as the canvas), not scattered through prompts or storyboard cards.
 
-- Use the existing style section, `## Art style` or `## 画风`. In a new project use the heading in [preferences](preferences.md). Put only the final paragraph in its body; do not write story, dialogue, storyboards or assets, or explanations, nor notes such as the confirmation date, the user's exact words or "confirmed as text" (文字确认).
+- Use the existing style section, `## Art style` or `## 画风`. In a new project use the heading in [preferences](preferences.md). Put only the final text in its body, one axis per line with the axis name at the start, and delete axes this film does not use; do not write story, dialogue, storyboards or assets, or explanations, nor notes such as the confirmation date, the user's exact words or "confirmed as text" (文字确认).
 - The style section stores text only: the confirmation image is not written into AGENTS.md, not attached to the canvas, not used as a reference image and not added to the asset library.
-- What lands on disk is the paragraph they saw and approved, unchanged. If you want to change one sentence before writing, show them the full revised text first and write only after they agree. After writing, read the section back and compare it character by character with the approved paragraph; rewrite if a single character differs.
+- What lands on disk is the text they saw and approved, unchanged. If you want to change one sentence before writing, show them the full revised text first and write only after they agree. After writing, read the section back and compare it character by character with the approved text; rewrite if a single character differs.
 - For a film that generates no images at all, this section records the style of text cards, subtitles and packaging (typeface, size, colour, position), and no confirmation image is produced.
 - For a film that is mainly live action with generation only filling insert shots, write this text from the existing live-action footage (light, colour tone, grain, lens character), and at confirmation compare the generated image side by side with a live-action screenshot.
 - Keep the rest of AGENTS.md (model, aspect ratio, production preferences and anything the user wrote); change only the style section.
-- It is the film's single source: every asset image prompt copies verbatim from this section, without a separate copy or rewrite. Video prompts do not paste the style text; the visual style comes in through the already fixed reference images. Only when one video has no reference images at all is the style text pasted at the start.
+- It is the film's single source: each asset image prompt copies the lines its type needs from this section, verbatim, without a separate copy or rewrite. Video prompts do not paste the style text; the visual style comes in through the already fixed reference images. Only when one video has no reference images at all is the style text pasted at the start.
 - To change the style, change only this section and then redo what is affected; do not go through dozens of prompts changing words one by one.
 - Before writing to disk, check six things: is it the final version; are there leftover pointers (titles, director names, reference images, words like "Chinese-animation feel"); have storyboards or dialogue leaked in; are there negative sentences (those beginning with 不, 无, 别, 避免, 不要 — "no", "without", "don't", "avoid", "not" — rewrite them positively); are there ambiguous values or words that cannot be pictured ("seven or eight heads tall", "cinematic feel"); does it name this film's locations, props or characters ("roller shutter door", "electric scooter", "cat hair") — the style section says how to draw, not what to draw, so write materials in general terms such as "metal with rust and scratches"; weather (rain, snow), location types (street scene, street-front shop) and specific objects (cardboard box, phone screen, light box) also count as "what to draw" and belong in scenes and prompts, not in the style section.
 
-In the same round, create an art style note node on the current canvas with `addCanvasNode` and put the style paragraph in its `data.text`; verify the saved text as described in [saving finalized work](methods/canvasAndDelivery.md#6-saving-finalized-work). The `AGENTS.md` section stays the source of truth, so update the note from it when the paragraph changes. If note creation is unavailable, tell the user once that the art style is stored in AGENTS.md for now.
+In the same round, create an art style note node on the current canvas with `addCanvasNode` and put the style text in its `data.text`; verify the saved text as described in [saving finalized work](methods/canvasAndDelivery.md#6-saving-finalized-work). The `AGENTS.md` section stays the source of truth, so update the note from it when the text changes. If note creation is unavailable, tell the user once that the art style is stored in AGENTS.md for now.
 
 ## 11. What not to do
 
 - Do not write the pointer into the prompt as-is (word, title, director's name, platform name, file name)
 - Do not let one axis land on two values
-- Do not write negative sentences in the style text (it is pasted verbatim into every asset image prompt)
+- Do not write negative sentences in the style text (each selected line is pasted verbatim into the asset image prompts that need it)
 - Do not write in-shot movement in the style section (push, pull, pan and track are set in each prompt)
 - Do not fix conflict by filling values
 - Do not replace the text block with an image (images are evidence and acceptance, not the carrier)
@@ -180,5 +182,6 @@ In the same round, create an art style note node on the current canvas with `add
 - Do not run two languages side by side
 - Do not rely on rolling several times and hoping
 - Do not scatter the style into each storyboard card (store a single copy in `AGENTS.md`, mount it as a canvas note, and copy from there when producing asset images)
+- Do not paste the whole style block into an asset prompt by default; select the lines by image type ([asset image prompt structure](methods/formatRules/assets.md))
 - Follow the language rule in section 7. MiniMax H3 key names, tags, and vocabulary lists are model syntax.
 - Do not promise 100% consistency

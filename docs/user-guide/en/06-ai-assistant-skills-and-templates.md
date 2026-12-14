@@ -121,6 +121,8 @@ Open the `Skills` tab in the Workspace left panel to inspect the skills availabl
 | `Project migration guide` | `project-migration` | Guides supervised migration from a read-only legacy V1 project into a validated V2 semantic project |
 | `Create template` | `template-authoring` | Turns a repeated writing or prompting pattern into a project template saved under `.agents/templates` |
 
+The `workflow` skill also governs how image prompts use the project style. Asset image prompts carry only the style lines the image type needs: a character sheet or portrait takes identity and material lines, a scene takes space and light, a prop takes structure and material, and retouching takes none. The complete style stays frozen in the project `AGENTS.md`, one axis per line.
+
 Openflow also supports **Protocol skills**—standardized skill packages stored in your workspace or global configuration that extend the Assistant with custom workflows and references. Built-in skill names follow the app language; hover a skill to read its localized description. Custom skills always show their own name and description.
 
 ## Templates Tab
@@ -161,7 +163,7 @@ Select a template to see its content under the `Template` heading. Built-in temp
 | `Storyboard table` | `Drafting` | `doc/storyboard-table.md` | Structured shot breakdown table for `docs/*.md` |
 | `Location scene design` | `Drafting` | `location/scene-design.md` | Spatial layout, architecture, materials, and lighting skeleton for location entities |
 | `Prop design` | `Drafting` | `prop/design.md` | Shape, scale, material, and marking skeleton for story-critical prop entities |
-| `Global art direction` | `Drafting` | `style/art-direction.md` | Project-wide visual style skeleton for style entities |
+| `Global art direction` | `Drafting` | `style/art-direction.md` | Project-wide visual style skeleton, one axis per line, for style entities |
 | `Voice profile` | `Drafting` | `voice/profile.md` | Speaker timbre, pacing, and delivery skeleton for voice entities |
 | `Location establishing shot` | `Fragment` | `framing/location-establishing.md` | 3/4 wide spatial establishing view preset for empty location reference images |
 | `Cinematic mood lighting` | `Fragment` | `lighting/cinematic-mood.md` | Directional key and rim lighting preset for narrative keyframes |

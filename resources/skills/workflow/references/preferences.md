@@ -22,7 +22,7 @@ AGENTS.md has four fixed sections: Art style, Model, Aspect ratio, Production pr
 # AGENTS
 
 ## Art style
-(finalized art-style text, in the user's language, pasted verbatim; do not include confirmation images)
+(finalized art-style text in the user's language, one axis per line with the axis name at the start; do not include confirmation images)
 
 ## Model
 - Image: (TBD)
