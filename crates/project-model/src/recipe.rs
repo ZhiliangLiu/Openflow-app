@@ -137,7 +137,7 @@ impl SubgraphRecipe {
                     errors.push(recipe_error(
                         "project_model.recipe.invalid_param_name",
                         key,
-                        "a lowercase hyphenated parameter name",
+                        "ascii-parameter-name",
                     ));
                 }
             }

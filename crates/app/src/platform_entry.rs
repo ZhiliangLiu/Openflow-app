@@ -1624,18 +1624,45 @@ fn creative_values(parameters: &TypedParams) -> CreativeValues {
     creative
 }
 
-fn parameter_overrides(parameters: &TypedParams) -> Map<String, Value> {
+fn parameter_overrides(
+    parameters: &TypedParams,
+    provider_schema: &ModelParameterSchema,
+    explicit_parameters: &BTreeSet<String>,
+) -> Map<String, Value> {
     let mut overrides = Map::new();
     for (name, value) in parameters.iter() {
         if is_structural_parameter(name) && name != "mode" {
             continue;
         }
-        if is_creative_parameter(name) {
+        if is_creative_parameter(name)
+            && !explicit_creative_override(name, provider_schema, explicit_parameters)
+        {
             continue;
         }
         overrides.insert(name.clone(), Value::String(value.clone()));
     }
     overrides
+}
+
+fn explicit_creative_override(
+    name: &str,
+    provider_schema: &ModelParameterSchema,
+    explicit_parameters: &BTreeSet<String>,
+) -> bool {
+    explicit_parameters.contains(name)
+        && provider_schema
+            .parameter(name)
+            .is_some_and(|parameter| parameter.creative.is_none())
+}
+
+fn explicit_parameter_names(scope: &SemanticRunScope, node: &SymbolId) -> BTreeSet<String> {
+    scope
+        .snapshot()
+        .core()
+        .row(node.as_str())
+        .and_then(|row| row.generation_params())
+        .map(|params| params.attributes().keys().cloned().collect())
+        .unwrap_or_default()
 }
 
 fn schema_failure(diagnostic: &SchemaDiagnostic) -> AppError {
@@ -2617,9 +2644,14 @@ impl AppHandle {
                 _ => {}
             }
         }
+        let explicit_parameters = explicit_parameter_names(scope, plan.node());
         let mut neutral =
             providers::NeutralRequest::new().with_creative(creative_values(plan.params()));
-        for (name, value) in parameter_overrides(plan.params()) {
+        for (name, value) in parameter_overrides(
+            plan.params(),
+            &provider_schema,
+            &explicit_parameters,
+        ) {
             neutral = neutral.with_override(name, value);
         }
         for part in parts {
@@ -2835,7 +2867,11 @@ fn build_semantic_price_request(
     })?;
     let parameters = provider_schema.resolve(
         &creative_values(plan.params()),
-        &parameter_overrides(plan.params()),
+        &parameter_overrides(
+            plan.params(),
+            provider_schema,
+            &resolved.explicit_parameters,
+        ),
     );
     if !parameters.diagnostics.is_empty() {
         return Err(parameters
@@ -3092,5 +3128,47 @@ fn frame_selector(
             _,
         ) => Err(app_error("project_model.ref.selector_out_of_bounds")),
         (Some(_), _) => Err(app_error("project_model.ref.selector_out_of_bounds")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::explicit_creative_override;
+
+    use std::collections::BTreeSet;
+
+    use providers::{
+        CreativeField, MediaType, ModelParameterSchema, ParameterSpec, ParameterValueType,
+    };
+    use serde_json::Value;
+
+    fn resolution_schema(provider: &str, creative: Option<CreativeField>) -> ModelParameterSchema {
+        let parameter = ParameterSpec::new(
+            "resolution",
+            ParameterValueType::Enumeration {
+                values: vec![Value::String("2K".to_owned())],
+            },
+        );
+        let parameter = match creative {
+            Some(field) => parameter.with_creative(field),
+            None => parameter,
+        };
+        ModelParameterSchema::new(provider, "model", "family", MediaType::Video)
+            .with_parameter(parameter)
+    }
+
+    #[test]
+    fn explicit_plain_creative_parameters_override_provider_defaults() {
+        let plain = resolution_schema("minimax", None);
+        let creative = resolution_schema("volcengine", Some(CreativeField::Resolution));
+        let explicit = BTreeSet::from(["resolution".to_owned()]);
+        let omitted = BTreeSet::new();
+        assert!(explicit_creative_override("resolution", &plain, &explicit));
+        assert!(!explicit_creative_override("resolution", &plain, &omitted));
+        assert!(!explicit_creative_override(
+            "resolution",
+            &creative,
+            &explicit
+        ));
     }
 }

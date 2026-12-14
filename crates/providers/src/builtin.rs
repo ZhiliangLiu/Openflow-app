@@ -985,7 +985,7 @@ fn number_enumeration(values: &[u64]) -> ParameterValueType {
 }
 
 fn image_size_value_map() -> BTreeMap<String, String> {
-    (1u32..=IMAGE_TIER_2K_MAX_SHORT_SIDE)
+    let mut map: BTreeMap<String, String> = (1u32..=IMAGE_TIER_2K_MAX_SHORT_SIDE)
         .map(|short_side| {
             let tier = if short_side <= IMAGE_TIER_1K_MAX_SHORT_SIDE {
                 "1K"
@@ -996,7 +996,11 @@ fn image_size_value_map() -> BTreeMap<String, String> {
             };
             (format!("{short_side}p"), tier.to_owned())
         })
-        .collect()
+        .collect();
+    for tier in IMAGE_SIZES {
+        map.insert(tier.to_owned(), tier.to_owned());
+    }
+    map
 }
 
 fn descriptor(video_model: &str, image_model: &str) -> ProviderDescriptor {
@@ -1296,6 +1300,26 @@ mod tests {
         );
         assert_eq!(image_pixel_size("1K", None).unwrap(), None);
         assert_eq!(image_pixel_size("1024x1024", Some("16:9")).unwrap(), None);
+    }
+
+    #[test]
+    fn seedream_resolution_accepts_declared_tiers() {
+        let schema = seedream_schema(PROVIDER_ID, DEFAULT_IMAGE_MODEL);
+        for tier in IMAGE_SIZES {
+            let resolved = schema.resolve(
+                &CreativeValues::new().with_resolution(tier),
+                &BTreeMap::new(),
+            );
+            assert!(resolved.diagnostics.is_empty(), "{tier}");
+            assert_eq!(
+                resolved
+                    .values
+                    .get("resolution")
+                    .and_then(Value::as_str),
+                Some(*tier),
+                "{tier}"
+            );
+        }
     }
 
     #[test]

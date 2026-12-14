@@ -1198,6 +1198,8 @@ fn error_param(error: &app::AppError, key: &str) -> Option<String> {
 
 fn format_diagnostic_parts(code: &str, field: Option<&str>, expected: Option<&str>) -> String {
     let key = diagnostic_key(code);
+    let field = field.filter(|value| !value.is_empty());
+    let expected = expected.filter(|value| !value.is_empty());
     let message = match (field, expected) {
         (Some(field), Some(expected)) => t!(&key, field = field, expected = expected).into_owned(),
         (Some(field), None) => t!(&key, field = field).into_owned(),
@@ -1207,12 +1209,15 @@ fn format_diagnostic_parts(code: &str, field: Option<&str>, expected: Option<&st
     if message == key || message.contains("translation missing") {
         return t!("semantic_diagnostics.project_model.unknown", code = code).into_owned();
     }
-    if !message.contains("%{field}") && !message.contains("%{expected}") {
+    if !message.contains("%{") {
         return message;
     }
     let generic_key = format!("{key}_generic");
     let generic = t!(&generic_key).into_owned();
-    if generic == generic_key || generic.contains("translation missing") {
+    if generic == generic_key
+        || generic.contains("translation missing")
+        || generic.contains("%{")
+    {
         return t!("semantic_diagnostics.project_model.unknown", code = code).into_owned();
     }
     generic
@@ -1649,10 +1654,26 @@ mod tests {
             "project_model.manifest.unknown_key",
             "project_model.manifest.required_field",
             "project_model.manifest.read_only_field",
+            "project_model.unknown",
         ] {
             let message = diagnostic_message(code);
             assert!(!message.contains("%{"), "{message}");
         }
+    }
+
+    #[test]
+    fn format_diagnostic_never_leaks_a_missing_parameter_placeholder() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let diagnostic = Diagnostic::new(
+            DiagnosticCode::new("manifest.invalid_value"),
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("resolution");
+        let message = format_diagnostic(&diagnostic);
+        assert!(!message.contains("%{"), "{message}");
+        assert!(!message.contains("resolution"), "{message}");
     }
 
     #[test]

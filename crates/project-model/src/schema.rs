@@ -2666,7 +2666,10 @@ fn valid_creative_parameter(name: &str, value: &str) -> bool {
                 }
         }
         "resolution" => {
-            if let Some(digits) = value.strip_suffix('p') {
+            if let Some(digits) = value
+                .strip_suffix('p')
+                .or_else(|| value.strip_suffix('P'))
+            {
                 return positive_integer(digits).is_some();
             }
             if let Some(digits) = value.strip_suffix('k').or_else(|| value.strip_suffix('K')) {
@@ -2702,15 +2705,16 @@ fn creative_parameter_expected(name: &str) -> &'static str {
 }
 
 fn positive_decimal(value: &str) -> Option<f64> {
-    let mut dots = 0;
-    for byte in value.bytes() {
-        match byte {
-            b'0'..=b'9' => {}
-            b'.' => dots += 1,
-            _ => return None,
-        }
-    }
-    if dots > 1 {
+    let mut parts = value.split('.');
+    let whole = parts.next()?;
+    let fraction = parts.next();
+    if parts.next().is_some()
+        || whole.is_empty()
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || fraction.is_some_and(|digits| {
+            digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    {
         return None;
     }
     let parsed = value.parse::<f64>().ok()?;
@@ -3405,7 +3409,9 @@ mod tests {
         for value in ["16:9", "1:1", "adaptive", "auto"] {
             assert!(valid_creative_parameter("aspect-ratio", value), "{value}");
         }
-        for value in ["4k", "4K", "1K", "1.5K", "2K", "1080p", "1024x1024"] {
+        for value in [
+            "4k", "4K", "1K", "1.5K", "2K", "1080p", "768P", "480P", "1024x1024",
+        ] {
             assert!(valid_creative_parameter("resolution", value), "{value}");
         }
         assert!(valid_creative_parameter("fps", "24"));
@@ -3417,7 +3423,10 @@ mod tests {
         for value in ["16:", "0:9", "wide", "16:9:1", ""] {
             assert!(!valid_creative_parameter("aspect-ratio", value), "{value}");
         }
-        for value in ["0K", "K", "1024x", "abc", "0p", "1.5.2K", "-1K", "1024x0"] {
+        for value in [
+            "0K", "K", "1024x", "abc", "0p", "1.5.2K", "-1K", "1024x0", ".K", "NaNK", "infK",
+            ".5K", "1.K",
+        ] {
             assert!(!valid_creative_parameter("resolution", value), "{value}");
         }
         assert!(!valid_creative_parameter("fps", "0"));
