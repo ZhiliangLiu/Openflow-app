@@ -176,7 +176,7 @@ impl AppHandle {
                 app.finish_task_execution(&task_id, execution_id, TaskState::Succeeded);
                 logging::info!(
                     task_id = %task_id,
-                    provider = %draft.config.id,
+                    provider_id = %draft.config.id,
                     duration_ms = started.elapsed().as_millis() as u64,
                     "app.model_discovery_finished"
                 );
@@ -202,13 +202,13 @@ impl AppHandle {
             match &outcome {
                 Ok(_) => logging::info!(
                     task_id = %task_id,
-                    provider = %draft.config.id,
+                    provider_id = %draft.config.id,
                     duration_ms = started.elapsed().as_millis() as u64,
                     "app.model_discovery_finished"
                 ),
                 Err(error) => logging::warn!(
                     task_id = %task_id,
-                    provider = %draft.config.id,
+                    provider_id = %draft.config.id,
                     error.code = %error.code(),
                     "app.model_discovery_failed"
                 ),
@@ -324,10 +324,10 @@ impl AppHandle {
                     }
                     match &change {
                         MediaProviderChange::Configure { provider, .. } => {
-                            logging::info!(provider = %provider, "app.provider_settings_updated");
+                            logging::info!(provider_id = %provider, "app.provider_settings_updated");
                         }
                         MediaProviderChange::Clear { provider } => {
-                            logging::info!(provider = %provider, "app.provider_settings_cleared");
+                            logging::info!(provider_id = %provider, "app.provider_settings_cleared");
                         }
                         _ => {}
                     }
@@ -391,7 +391,7 @@ impl AppHandle {
             app.finish_task_execution(&task_id, execution_id, terminal);
             logging::info!(
                 task_id = %task_id,
-                provider = %provider,
+                provider_id = %provider,
                 from_cache = outcome.as_ref().map(ProviderBalanceSnapshot::from_cache).unwrap_or(false),
                 duration_ms = started.elapsed().as_millis() as u64,
                 "app.media_balance_query_finished"
@@ -588,8 +588,8 @@ async fn select_plugin_provider(
         .await
         .map_err(map_settings_error)?;
     logging::info!(
-        provider = %provider,
-        plugin = plugin.as_str(),
+        provider_id = %provider,
+        plugin_id = plugin.as_str(),
         "media provider source selected"
     );
     Ok(())
@@ -632,7 +632,7 @@ async fn plugin_media_provider_choices(
                 Ok(provider) => provider,
                 Err(error) => {
                     logging::warn!(
-                        plugin = %instance.handle.id().as_str(),
+                        plugin_id = %instance.handle.id().as_str(),
                         provider_id = %provider_id,
                         error.code = %error.code().as_str(),
                         "media provider choice skipped"
@@ -650,7 +650,7 @@ async fn plugin_media_provider_choices(
                 Ok(Ok(catalog)) => catalog,
                 Ok(Err(error)) => {
                     logging::warn!(
-                        plugin = %instance.handle.id().as_str(),
+                        plugin_id = %instance.handle.id().as_str(),
                         provider_id = %provider_id,
                         error.code = %error.code().as_str(),
                         "media provider choice bind failed"
@@ -659,7 +659,7 @@ async fn plugin_media_provider_choices(
                 }
                 Err(_) => {
                     logging::warn!(
-                        plugin = %instance.handle.id().as_str(),
+                        plugin_id = %instance.handle.id().as_str(),
                         provider_id = %provider_id,
                         "media provider choice bind timed out"
                     );
@@ -686,7 +686,7 @@ async fn plugin_media_provider_choices(
                 Ok(parsed) => parsed,
                 Err(error) => {
                     logging::warn!(
-                        plugin = %instance.handle.id().as_str(),
+                        plugin_id = %instance.handle.id().as_str(),
                         provider_id = %provider_id,
                         error.code = %error.code().as_str(),
                         "media provider choice catalog rejected"
@@ -824,7 +824,7 @@ fn text_model_choices(handle: &AppHandle) -> Result<Vec<TextModelChoice>, AppErr
             Ok(parsed) => parsed,
             Err(error) => {
                 logging::warn!(
-                    provider = value
+                    provider_id = value
                         .get("id")
                         .and_then(serde_json::Value::as_str)
                         .unwrap_or_default(),
@@ -836,7 +836,7 @@ fn text_model_choices(handle: &AppHandle) -> Result<Vec<TextModelChoice>, AppErr
         };
         if seen.contains(&config.id) {
             logging::warn!(
-                provider = %config.id,
+                provider_id = %config.id,
                 error.code = "providers.invalid_config",
                 "app.text_model_choices_skipped_a_duplicate_provider"
             );

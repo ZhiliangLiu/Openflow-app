@@ -4371,7 +4371,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                             Ok(candidates) => candidates,
                             Err(error) => {
                                 logging::warn!(
-                                    code = %error.code().as_str(),
+                                    error.code = %error.code().as_str(),
                                     "creative studio candidates unavailable"
                                 );
                                 error_message = Some(crate::i18n::localize_error(&error).message);
@@ -4380,7 +4380,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                         },
                         Err(error) => {
                             logging::warn!(
-                                code = %error.code().as_str(),
+                                error.code = %error.code().as_str(),
                                 "creative studio candidate task rejected"
                             );
                             error_message = Some(crate::i18n::localize_error(&error).message);
@@ -4734,7 +4734,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                         Ok(view) => Some((path.clone(), view)),
                         Err(error) => {
                             logging::warn!(
-                                code = %error.code().as_str(),
+                                error.code = %error.code().as_str(),
                                 "instantiated recipe canvas reload skipped"
                             );
                             None

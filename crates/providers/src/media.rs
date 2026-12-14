@@ -72,27 +72,28 @@ pub(crate) fn generate(
     cancel: CancellationToken,
 ) -> BoxStream<'static, TaskEvent<Vec<GeneratedMedia>>> {
     Box::pin(async_stream::stream! {
+        let started = Instant::now();
         yield TaskEvent::Started { task_id: task_id.clone() };
         let selection = request.selection().clone();
         let media_type = request.media_type();
         logging::info!(task_id = %task_id, provider_id = %selection.provider_id, media_type = media_type.as_str(), "providers.media_task_started");
         let Some((adapter, descriptor, connection_revision)) = registered(&client, &selection.provider_id) else {
-            yield failed(&task_id, ProviderError::unsupported("media provider is not registered"));
+            yield failed(&task_id, started, ProviderError::unsupported("media provider is not registered"));
             return;
         };
         if let Err(error) = validate_request(&descriptor, &request) {
-            yield failed(&task_id, error);
+            yield failed(&task_id, started, error);
             return;
         }
         let schema = match client.registry.semantic_model_schema(&selection.provider_id, &selection.model) {
             Ok(schema) => schema,
             Err(_) => {
-                yield failed(&task_id, ProviderError::unsupported("selected media model has no parameter schema"));
+                yield failed(&task_id, started, ProviderError::unsupported("selected media model has no parameter schema"));
                 return;
             }
         };
         if !schema.validate_generation_request(&request).is_empty() {
-            yield failed(&task_id, ProviderError::invalid_config("media request parameters are invalid"));
+            yield failed(&task_id, started, ProviderError::invalid_config("media request parameters are invalid"));
             return;
         }
         let mut checkpoint = MediaCheckpoint::prepared(
@@ -106,7 +107,7 @@ pub(crate) fn generate(
             return;
         }
         if cancel.is_cancelled() {
-            yield cancelled(&task_id);
+            yield cancelled(&task_id, started);
             return;
         }
         yield stage_progress(&task_id, PROGRESS_SUBMITTING);
@@ -118,18 +119,18 @@ pub(crate) fn generate(
         let submission = match generated {
             Ok(Ok(submission)) => submission,
             Ok(Err(error)) => {
-                yield generate_error(&task_id, error, cancel.is_cancelled());
+                yield generate_error(&task_id, started, error, cancel.is_cancelled());
                 return;
             }
             Err(_) => {
-                yield result_unknown(&task_id, ProviderError::ResultUnknown { remote_id: None });
+                yield result_unknown(&task_id, started, ProviderError::ResultUnknown { remote_id: None });
                 return;
             }
         };
         match submission {
             MediaSubmission::Complete(assets) => {
                 if let Err(error) = validate_assets(&assets, media_type) {
-                    yield failed(&task_id, error);
+                    yield failed(&task_id, started, error);
                     return;
                 }
                 checkpoint.stage = Some(SubmissionStage::ResultsAvailable);
@@ -141,7 +142,7 @@ pub(crate) fn generate(
                     if let Err(delivery) = deliver_inline_assets(&client, &task_id, &assets).await {
                         logging::warn!(task_id = %task_id, error.code = delivery.code(), "providers.media_inline_asset_delivery_failed");
                     }
-                    yield result_unknown(&task_id, ProviderError::ResultUnknown { remote_id: None });
+                    yield result_unknown(&task_id, started, ProviderError::ResultUnknown { remote_id: None });
                     return;
                 }
                 let verified = BTreeSet::new();
@@ -154,15 +155,15 @@ pub(crate) fn generate(
                 };
                 match finish_assets(&client, &task_id, &source, assets, &verified, &mut checkpoint, &cancel).await {
                     Ok(output) => match deliver_inline_assets(&client, &task_id, &output).await {
-                        Ok(()) => yield succeeded(&task_id, output),
+                        Ok(()) => yield succeeded(&task_id, started, output),
                         Err(error) => {
                             logging::warn!(task_id = %task_id, error.code = error.code(), "providers.media_inline_asset_delivery_failed");
-                            yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                            yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                                 remote_id: remote_identifier(&checkpoint),
                             });
                         }
                     },
-                    Err(error) => yield download_error(&task_id, error, remote_identifier(&checkpoint)),
+                    Err(error) => yield download_error(&task_id, started, error, remote_identifier(&checkpoint)),
                 }
             }
             MediaSubmission::Accepted(data) => {
@@ -171,11 +172,11 @@ pub(crate) fn generate(
                     let cancel_context = PluginContext::new(Some(task_id.clone()), cancel.clone());
                     match adapter.cancel(data.clone(), cancel_context).await {
                         Ok(MediaCancel::Confirmed) => {
-                            yield failed(&task_id, error);
+                            yield failed(&task_id, started, error);
                             return;
                         }
                         Ok(MediaCancel::NotCancellable) | Err(_) => {
-                            yield result_unknown(&task_id, ProviderError::ResultUnknown { remote_id: remote });
+                            yield result_unknown(&task_id, started, ProviderError::ResultUnknown { remote_id: remote });
                             return;
                         }
                     }
@@ -189,13 +190,13 @@ pub(crate) fn generate(
                 let mut stage = PollStage::new(descriptor.timeouts.task, cancel.clone());
                 loop {
                     if cancel.is_cancelled() {
-                        yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                        yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                             remote_id: remote.clone(),
                         });
                         return;
                     }
                     if stage.expired() {
-                        yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                        yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                             remote_id: remote.clone(),
                         });
                         return;
@@ -205,7 +206,7 @@ pub(crate) fn generate(
                         Ok(MediaPoll::Pending(fraction)) => {
                             yield polling_progress(&task_id, fraction);
                             if stage.sleep_next().await == PollWait::Cancelled {
-                                yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                                yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                                     remote_id: remote.clone(),
                                 });
                                 return;
@@ -213,7 +214,7 @@ pub(crate) fn generate(
                         }
                         Ok(MediaPoll::Complete(assets)) => {
                             if let Err(error) = validate_assets(&assets, media_type) {
-                                yield accepted_result_unknown(&task_id, error, remote.clone());
+                                yield accepted_result_unknown(&task_id, started, error, remote.clone());
                                 return;
                             }
                             checkpoint.stage = Some(SubmissionStage::ResultsAvailable);
@@ -225,7 +226,7 @@ pub(crate) fn generate(
                                 if let Err(delivery) = deliver_inline_assets(&client, &task_id, &assets).await {
                                     logging::warn!(task_id = %task_id, error.code = delivery.code(), "providers.media_inline_asset_delivery_failed");
                                 }
-                                yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                                yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                                     remote_id: remote.clone(),
                                 });
                                 return;
@@ -240,39 +241,39 @@ pub(crate) fn generate(
                             };
                             match finish_assets(&client, &task_id, &source, assets, &verified, &mut checkpoint, &cancel).await {
                                 Ok(output) => match deliver_inline_assets(&client, &task_id, &output).await {
-                                    Ok(()) => yield succeeded(&task_id, output),
+                                    Ok(()) => yield succeeded(&task_id, started, output),
                                     Err(error) => {
                                         logging::warn!(task_id = %task_id, error.code = error.code(), "providers.media_inline_asset_delivery_failed");
-                                        yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                                        yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                                             remote_id: remote_identifier(&checkpoint),
                                         });
                                     }
                                 },
-                                Err(error) => yield download_error(&task_id, error, remote_identifier(&checkpoint)),
+                                Err(error) => yield download_error(&task_id, started, error, remote_identifier(&checkpoint)),
                             }
                             return;
                         }
                         Ok(MediaPoll::Failed(error)) => {
-                            yield poll_failed(&task_id, error, remote.clone());
+                            yield poll_failed(&task_id, started, error, remote.clone());
                             return;
                         }
                         Ok(MediaPoll::Cancelled) => {
-                            yield cancelled(&task_id);
+                            yield cancelled(&task_id, started);
                             return;
                         }
                         Err(ProviderError::Cancelled) => {
                             if cancel.is_cancelled() {
-                                yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                                yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                                     remote_id: remote.clone(),
                                 });
                             } else {
-                                yield cancelled(&task_id);
+                                yield cancelled(&task_id, started);
                             }
                             return;
                         }
                         Err(error) if error.retryable() => {
                             if stage.sleep_next().await == PollWait::Cancelled {
-                                yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                                yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                                     remote_id: remote.clone(),
                                 });
                                 return;
@@ -280,9 +281,9 @@ pub(crate) fn generate(
                         }
                         Err(error) => {
                             if matches!(error, ProviderError::TaskFailed { .. }) {
-                                yield failed(&task_id, error);
+                                yield failed(&task_id, started, error);
                             } else {
-                                yield accepted_result_unknown(&task_id, error, remote.clone());
+                                yield accepted_result_unknown(&task_id, started, error, remote.clone());
                             }
                             return;
                         }
@@ -306,15 +307,16 @@ pub(crate) fn resume(
         }
     }
     Box::pin(async_stream::stream! {
+        let started = Instant::now();
         yield TaskEvent::Started { task_id: task_id.clone() };
         if checkpoint.version > 1 {
-            yield failed(&task_id, ProviderError::invalid_config(
+            yield failed(&task_id, started, ProviderError::invalid_config(
                 "checkpoint version is newer than this build supports",
             ));
             return;
         }
         let Some((adapter, descriptor, connection_revision)) = registered(&client, &checkpoint.provider_id) else {
-            yield failed(&task_id, ProviderError::unsupported("media provider is not registered"));
+            yield failed(&task_id, started, ProviderError::unsupported("media provider is not registered"));
             return;
         };
         let identity_changed = !checkpoint.adapter_identity.is_empty()
@@ -330,13 +332,13 @@ pub(crate) fn resume(
         }
         if !verified_indices.is_empty() {
             let Some(asset_count) = checkpoint.asset_count else {
-                yield failed(&task_id, ProviderError::invalid_config(
+                yield failed(&task_id, started, ProviderError::invalid_config(
                     "verified asset indexes require a recorded asset count",
                 ));
                 return;
             };
             if verified_indices.iter().any(|index| *index >= asset_count) {
-                yield failed(&task_id, ProviderError::invalid_config(
+                yield failed(&task_id, started, ProviderError::invalid_config(
                     "verified asset index is outside the checkpoint asset count",
                 ));
                 return;
@@ -346,7 +348,7 @@ pub(crate) fn resume(
             && (checkpoint.assets.iter().any(|asset| asset.index >= count)
                 || checkpoint.files.iter().any(|file| file.index >= count))
         {
-            yield failed(&task_id, ProviderError::invalid_config(
+            yield failed(&task_id, started, ProviderError::invalid_config(
                 "checkpoint asset indexes are outside the recorded count",
             ));
             return;
@@ -356,7 +358,7 @@ pub(crate) fn resume(
             && verified_indices.len() == asset_count
             && verified_indices.iter().all(|index| *index < asset_count)
         {
-            yield succeeded(&task_id, Vec::new());
+            yield succeeded(&task_id, started, Vec::new());
             return;
         }
         let missing_remote_id = checkpoint
@@ -380,37 +382,37 @@ pub(crate) fn resume(
             };
             match finish_assets(&client, &task_id, &source, assets, &verified_indices, &mut checkpoint, &cancel).await {
                 Ok(output) => match deliver_inline_assets(&client, &task_id, &output).await {
-                    Ok(()) => yield succeeded(&task_id, output),
+                    Ok(()) => yield succeeded(&task_id, started, output),
                     Err(error) => {
                         logging::warn!(task_id = %task_id, error.code = error.code(), "providers.media_inline_asset_delivery_failed");
-                        yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                        yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                             remote_id: remote_identifier(&checkpoint),
                         });
                     }
                 },
-                Err(error) => yield download_error(&task_id, error, remote_identifier(&checkpoint)),
+                Err(error) => yield download_error(&task_id, started, error, remote_identifier(&checkpoint)),
             }
             return;
         }
         let Some(data) = checkpoint.provider_data.clone() else {
-            yield result_unknown(&task_id, ProviderError::ResultUnknown { remote_id: None });
+            yield result_unknown(&task_id, started, ProviderError::ResultUnknown { remote_id: None });
             return;
         };
         let remote = remote_id(&data);
         if remote.is_none() {
-            yield result_unknown(&task_id, ProviderError::ResultUnknown { remote_id: None });
+            yield result_unknown(&task_id, started, ProviderError::ResultUnknown { remote_id: None });
             return;
         }
         let mut stage = PollStage::new(descriptor.timeouts.task, cancel.clone());
         loop {
             if cancel.is_cancelled() {
-                yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                     remote_id: remote.clone(),
                 });
                 return;
             }
             if stage.expired() {
-                yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                     remote_id: remote.clone(),
                 });
                 return;
@@ -420,7 +422,7 @@ pub(crate) fn resume(
                 Ok(MediaPoll::Pending(fraction)) => {
                     yield polling_progress(&task_id, fraction);
                     if stage.sleep_next().await == PollWait::Cancelled {
-                        yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                        yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                             remote_id: remote.clone(),
                         });
                         return;
@@ -428,13 +430,13 @@ pub(crate) fn resume(
                 }
                 Ok(MediaPoll::Complete(assets)) => {
                     let Some(kind) = assets.first().map(|asset| asset.kind) else {
-                        yield failed(&task_id, ProviderError::bad_response(
+                        yield failed(&task_id, started, ProviderError::bad_response(
                             "media provider returned no results",
                         ));
                         return;
                     };
                     if let Err(error) = validate_assets(&assets, kind) {
-                        yield accepted_result_unknown(&task_id, error, remote.clone());
+                        yield accepted_result_unknown(&task_id, started, error, remote.clone());
                         return;
                     }
                     let count_changed = checkpoint
@@ -450,7 +452,7 @@ pub(crate) fn resume(
                             actual = assets.len(),
                             "providers.media_resume_result_set_changed"
                         );
-                        yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                        yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                             remote_id: remote.clone(),
                         });
                         return;
@@ -464,7 +466,7 @@ pub(crate) fn resume(
                         if let Err(delivery) = deliver_inline_assets(&client, &task_id, &assets).await {
                             logging::warn!(task_id = %task_id, error.code = delivery.code(), "providers.media_inline_asset_delivery_failed");
                         }
-                        yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                        yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                             remote_id: remote.clone(),
                         });
                         return;
@@ -478,39 +480,39 @@ pub(crate) fn resume(
                     };
                     match finish_assets(&client, &task_id, &source, assets, &verified_indices, &mut checkpoint, &cancel).await {
                         Ok(output) => match deliver_inline_assets(&client, &task_id, &output).await {
-                            Ok(()) => yield succeeded(&task_id, output),
+                            Ok(()) => yield succeeded(&task_id, started, output),
                             Err(error) => {
                                 logging::warn!(task_id = %task_id, error.code = error.code(), "providers.media_inline_asset_delivery_failed");
-                                yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                                yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                                     remote_id: remote_identifier(&checkpoint),
                                 });
                             }
                         },
-                        Err(error) => yield download_error(&task_id, error, remote_identifier(&checkpoint)),
+                        Err(error) => yield download_error(&task_id, started, error, remote_identifier(&checkpoint)),
                     }
                     return;
                 }
                 Ok(MediaPoll::Failed(error)) => {
-                    yield poll_failed(&task_id, error, remote.clone());
+                    yield poll_failed(&task_id, started, error, remote.clone());
                     return;
                 }
                 Ok(MediaPoll::Cancelled) => {
-                    yield cancelled(&task_id);
+                    yield cancelled(&task_id, started);
                     return;
                 }
                 Err(ProviderError::Cancelled) => {
                     if cancel.is_cancelled() {
-                        yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                        yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                             remote_id: remote.clone(),
                         });
                     } else {
-                        yield cancelled(&task_id);
+                        yield cancelled(&task_id, started);
                     }
                     return;
                 }
                 Err(error) if error.retryable() => {
                     if stage.sleep_next().await == PollWait::Cancelled {
-                        yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                        yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                             remote_id: remote.clone(),
                         });
                         return;
@@ -518,9 +520,9 @@ pub(crate) fn resume(
                 }
                 Err(error) => {
                     if matches!(error, ProviderError::TaskFailed { .. }) {
-                        yield failed(&task_id, error);
+                        yield failed(&task_id, started, error);
                     } else {
-                        yield accepted_result_unknown(&task_id, error, remote.clone());
+                        yield accepted_result_unknown(&task_id, started, error, remote.clone());
                     }
                     return;
                 }
@@ -1654,8 +1656,17 @@ fn failed_event(task_id: &TaskId, error: ProviderError) -> TaskEvent<Vec<Generat
     }
 }
 
-fn failed(task_id: &TaskId, error: ProviderError) -> TaskEvent<Vec<GeneratedMedia>> {
-    logging::warn!(task_id = %task_id, error.code = error.code(), "providers.media_task_failed");
+fn failed(
+    task_id: &TaskId,
+    started: Instant,
+    error: ProviderError,
+) -> TaskEvent<Vec<GeneratedMedia>> {
+    logging::warn!(
+        task_id = %task_id,
+        error.code = error.code(),
+        duration_ms = started.elapsed().as_millis() as u64,
+        "providers.media_task_failed"
+    );
     failed_event(task_id, error)
 }
 
@@ -1666,21 +1677,43 @@ fn unknown_event(task_id: &TaskId, error: ProviderError) -> TaskEvent<Vec<Genera
     }
 }
 
-fn result_unknown(task_id: &TaskId, error: ProviderError) -> TaskEvent<Vec<GeneratedMedia>> {
-    logging::warn!(task_id = %task_id, error.code = error.code(), "providers.media_task_result_unknown");
+fn result_unknown(
+    task_id: &TaskId,
+    started: Instant,
+    error: ProviderError,
+) -> TaskEvent<Vec<GeneratedMedia>> {
+    logging::warn!(
+        task_id = %task_id,
+        error.code = error.code(),
+        duration_ms = started.elapsed().as_millis() as u64,
+        "providers.media_task_result_unknown"
+    );
     unknown_event(task_id, error)
 }
 
-fn succeeded(task_id: &TaskId, output: Vec<GeneratedMedia>) -> TaskEvent<Vec<GeneratedMedia>> {
-    logging::info!(task_id = %task_id, items = output.len(), "providers.media_task_succeeded");
+fn succeeded(
+    task_id: &TaskId,
+    started: Instant,
+    output: Vec<GeneratedMedia>,
+) -> TaskEvent<Vec<GeneratedMedia>> {
+    logging::info!(
+        task_id = %task_id,
+        items = output.len(),
+        duration_ms = started.elapsed().as_millis() as u64,
+        "providers.media_task_succeeded"
+    );
     TaskEvent::Succeeded {
         task_id: task_id.clone(),
         output,
     }
 }
 
-fn cancelled(task_id: &TaskId) -> TaskEvent<Vec<GeneratedMedia>> {
-    logging::info!(task_id = %task_id, "providers.media_task_cancelled");
+fn cancelled(task_id: &TaskId, started: Instant) -> TaskEvent<Vec<GeneratedMedia>> {
+    logging::info!(
+        task_id = %task_id,
+        duration_ms = started.elapsed().as_millis() as u64,
+        "providers.media_task_cancelled"
+    );
     TaskEvent::Cancelled {
         task_id: task_id.clone(),
     }
@@ -1688,36 +1721,43 @@ fn cancelled(task_id: &TaskId) -> TaskEvent<Vec<GeneratedMedia>> {
 
 fn generate_error(
     task_id: &TaskId,
+    started: Instant,
     error: ProviderError,
     locally_cancelled: bool,
 ) -> TaskEvent<Vec<GeneratedMedia>> {
     match error {
         ProviderError::Cancelled => {
             if locally_cancelled {
-                result_unknown(task_id, ProviderError::ResultUnknown { remote_id: None })
+                result_unknown(
+                    task_id,
+                    started,
+                    ProviderError::ResultUnknown { remote_id: None },
+                )
             } else {
-                cancelled(task_id)
+                cancelled(task_id, started)
             }
         }
-        ProviderError::TaskFailed { .. } => failed(task_id, error),
-        error if error.is_local() => failed(task_id, error),
-        error => result_unknown(task_id, error),
+        ProviderError::TaskFailed { .. } => failed(task_id, started, error),
+        error if error.is_local() => failed(task_id, started, error),
+        error => result_unknown(task_id, started, error),
     }
 }
 
 fn download_error(
     task_id: &TaskId,
+    started: Instant,
     error: ProviderError,
     remote_id: Option<String>,
 ) -> TaskEvent<Vec<GeneratedMedia>> {
     match error {
         ProviderError::Cancelled => {
-            result_unknown(task_id, ProviderError::ResultUnknown { remote_id })
+            result_unknown(task_id, started, ProviderError::ResultUnknown { remote_id })
         }
         ProviderError::ResultUnknown {
             remote_id: existing,
         } => result_unknown(
             task_id,
+            started,
             ProviderError::ResultUnknown {
                 remote_id: existing.or(remote_id),
             },
@@ -1725,25 +1765,27 @@ fn download_error(
         ProviderError::Network { .. }
         | ProviderError::Server { .. }
         | ProviderError::RateLimited { .. } => {
-            result_unknown(task_id, ProviderError::ResultUnknown { remote_id })
+            result_unknown(task_id, started, ProviderError::ResultUnknown { remote_id })
         }
-        error => failed(task_id, error),
+        error => failed(task_id, started, error),
     }
 }
 
 fn poll_failed(
     task_id: &TaskId,
+    started: Instant,
     error: ProviderError,
     remote_id: Option<String>,
 ) -> TaskEvent<Vec<GeneratedMedia>> {
     match error {
-        ProviderError::TaskFailed { .. } => failed(task_id, error),
-        error => accepted_result_unknown(task_id, error, remote_id),
+        ProviderError::TaskFailed { .. } => failed(task_id, started, error),
+        error => accepted_result_unknown(task_id, started, error, remote_id),
     }
 }
 
 fn accepted_result_unknown(
     task_id: &TaskId,
+    started: Instant,
     error: ProviderError,
     remote_id: Option<String>,
 ) -> TaskEvent<Vec<GeneratedMedia>> {
@@ -1753,7 +1795,7 @@ fn accepted_result_unknown(
         } => existing.or(remote_id),
         _ => remote_id,
     };
-    result_unknown(task_id, ProviderError::ResultUnknown { remote_id })
+    result_unknown(task_id, started, ProviderError::ResultUnknown { remote_id })
 }
 
 fn validate_task_data(data: &ProviderTaskData) -> Result<(), ProviderError> {

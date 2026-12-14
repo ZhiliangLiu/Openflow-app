@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use logging::Instrument as _;
 use semver::Version;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -23,6 +24,30 @@ use crate::contracts::{
 use crate::package::{VerifiedPackage, inspect_package};
 use crate::scope::{MediaLeaseGuard, PluginScope};
 use crate::ui_schema::{UiEvent, UiEventKind, UiEventValue, UiSnapshot, UiTree};
+
+fn call_purpose_label(purpose: CallPurpose) -> &'static str {
+    match purpose {
+        CallPurpose::Activate => "activate",
+        CallPurpose::Deactivate => "deactivate",
+        CallPurpose::RenderSettings => "render_settings",
+        CallPurpose::SettingsEvent => "settings_event",
+        CallPurpose::NodeAction => "node_action",
+        CallPurpose::HostEvent => "host_event",
+        CallPurpose::ProviderBind => "provider_bind",
+        CallPurpose::ProviderGenerate => "provider_generate",
+        CallPurpose::ProviderResume => "provider_resume",
+        CallPurpose::ProviderCancel => "provider_cancel",
+        CallPurpose::ProviderPrice => "provider_price",
+        CallPurpose::ProviderBalance => "provider_balance",
+    }
+}
+
+fn slow_call_threshold_ms(purpose: CallPurpose) -> u64 {
+    match purpose {
+        CallPurpose::ProviderGenerate | CallPurpose::ProviderResume => 30_000,
+        _ => 1_000,
+    }
+}
 
 const HOSTCALL_FUEL: usize = 262_144;
 const MEDIA_HOSTCALL_FUEL: usize = MAX_CALL_STAGING_BYTES as usize + 1024 * 1024;
@@ -714,20 +739,67 @@ impl PluginHost {
         grants: PermissionGrants,
         services: Arc<dyn HostServices>,
     ) -> Result<PluginHandle, PluginError> {
-        let verified = VerifiedPackage::parse(&package)?;
+        let started = Instant::now();
+        let verified = match VerifiedPackage::parse(&package) {
+            Ok(verified) => verified,
+            Err(error) => {
+                logging::warn!(
+                    error.code = error.code().as_str(),
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "plugins.load_failed"
+                );
+                return Err(error);
+            }
+        };
         let manifest = verified.manifest().clone();
         let world = manifest.world();
         let digest = verified.digest().clone();
-        let component = self
+        let component = match self
             .component_async(&verified, self.config.activation_timeout)
-            .await?;
-        let store_permit = self
+            .await
+        {
+            Ok(component) => component,
+            Err(error) => {
+                logging::warn!(
+                    plugin_id = %manifest.id(),
+                    error.code = error.code().as_str(),
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "plugins.load_failed"
+                );
+                return Err(error);
+            }
+        };
+        let store_permit = match self
             .live_stores
             .clone()
             .try_acquire_owned()
-            .map_err(|_| resource_limit())?;
+            .map_err(|_| resource_limit())
+        {
+            Ok(permit) => permit,
+            Err(error) => {
+                logging::warn!(
+                    plugin_id = %manifest.id(),
+                    error.code = error.code().as_str(),
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "plugins.load_failed"
+                );
+                return Err(error);
+            }
+        };
         let generation = self.next_generation();
-        let localization = verified.localization()?;
+        let localization = match verified.localization() {
+            Ok(localization) => localization,
+            Err(error) => {
+                logging::warn!(
+                    plugin_id = %manifest.id(),
+                    generation = generation.get(),
+                    error.code = error.code().as_str(),
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "plugins.load_failed"
+                );
+                return Err(error);
+            }
+        };
         let scope = PluginScope::new(manifest.id().clone(), digest.clone(), generation, grants);
         let meta = Arc::new(PluginMeta {
             manifest,
@@ -738,7 +810,7 @@ impl PluginHost {
             scope,
             services,
         });
-        let world_store = activate_world(
+        let world_store = match activate_world(
             &self.engine,
             &self.interactive_linker,
             &self.media_linker,
@@ -749,7 +821,20 @@ impl PluginHost {
             &component,
             meta.clone(),
         )
-        .await?;
+        .await
+        {
+            Ok(world_store) => world_store,
+            Err(error) => {
+                logging::warn!(
+                    plugin_id = %meta.manifest.id(),
+                    generation = generation.get(),
+                    error.code = error.code().as_str(),
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "plugins.load_failed"
+                );
+                return Err(error);
+            }
+        };
         let reactivator = Arc::new(Reactivator {
             engine: self.engine.clone(),
             interactive_linker: self.interactive_linker.clone(),
@@ -802,6 +887,12 @@ impl PluginHost {
                 .insert((meta.manifest.id().clone(), generation), handle.clone());
             state.active.insert(meta.manifest.id().clone(), generation);
         }
+        logging::info!(
+            plugin_id = %meta.manifest.id(),
+            generation = generation.get(),
+            duration_ms = started.elapsed().as_millis() as u64,
+            "plugins.loaded"
+        );
         Ok(handle)
     }
 
@@ -842,7 +933,7 @@ impl PluginHost {
             if timed_out {
                 join.abort();
                 if join.await.is_err() {
-                    logging::warn!("plugin actor did not stop after abort");
+                    logging::warn!("plugins.actor_abort_timeout");
                 }
             }
         }
@@ -1460,52 +1551,83 @@ impl PluginHandle {
         timeout_override: Option<Duration>,
         build: impl FnOnce(CallContext, oneshot::Sender<Result<T, PluginError>>) -> Command,
     ) -> Result<T, PluginError> {
-        if self.state() != PluginState::Active {
-            return Err(stale_handle());
+        let operation = call_purpose_label(purpose);
+        let span = logging::info_span!("plugin", plugin_id = %self.id(), operation);
+        let started = Instant::now();
+        let result = async {
+            if self.state() != PluginState::Active {
+                return Err(stale_handle());
+            }
+            let base = self.shared.timeout_for(purpose);
+            let timeout = timeout_override
+                .filter(|_| purpose == CallPurpose::ProviderGenerate)
+                .map(|timeout| timeout.min(self.shared.provider_generate_long_timeout))
+                .unwrap_or(base);
+            let pool = if timeout > self.shared.provider_generate_timeout {
+                self.shared.long_inflight.clone()
+            } else {
+                self.shared.inflight.clone()
+            };
+            let deadline = Instant::now() + timeout;
+            let context = CallContext::new(
+                self.id().clone(),
+                self.digest().clone(),
+                self.generation(),
+                purpose,
+                deadline,
+                cancel.clone(),
+            )
+            .with_provider_context(provider.auth, provider.dispatch, provider.download_budget);
+            let deadline_handle = context.deadline_handle();
+            let permit =
+                match tokio::time::timeout_at(deadline.into(), pool.acquire_owned()).await {
+                    Err(_) => return Err(timeout_error()),
+                    Ok(Err(_)) => return Err(stale_handle()),
+                    Ok(Ok(permit)) => permit,
+                };
+            let (sender, receiver) = oneshot::channel();
+            match self.shared.sender.try_send(build(context, sender)) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full(_)) => return Err(resource_limit()),
+                Err(mpsc::error::TrySendError::Closed(_)) => return Err(stale_handle()),
+            }
+            let result = tokio::select! {
+                biased;
+                reply = receiver => match reply {
+                    Ok(result) => result,
+                    Err(_) => Err(stale_handle()),
+                },
+                () = cancel.cancelled() => Err(cancelled_error()),
+                () = deadline_handle.expired() => Err(timeout_error()),
+            };
+            drop(permit);
+            result
         }
-        let base = self.shared.timeout_for(purpose);
-        let timeout = timeout_override
-            .filter(|_| purpose == CallPurpose::ProviderGenerate)
-            .map(|timeout| timeout.min(self.shared.provider_generate_long_timeout))
-            .unwrap_or(base);
-        let pool = if timeout > self.shared.provider_generate_timeout {
-            self.shared.long_inflight.clone()
-        } else {
-            self.shared.inflight.clone()
-        };
-        let deadline = Instant::now() + timeout;
-        let context = CallContext::new(
-            self.id().clone(),
-            self.digest().clone(),
-            self.generation(),
-            purpose,
-            deadline,
-            cancel.clone(),
-        )
-        .with_provider_context(provider.auth, provider.dispatch, provider.download_budget);
-        let deadline_handle = context.deadline_handle();
-        let permit = match tokio::time::timeout_at(deadline.into(), pool.acquire_owned()).await
-        {
-            Err(_) => return Err(timeout_error()),
-            Ok(Err(_)) => return Err(stale_handle()),
-            Ok(Ok(permit)) => permit,
-        };
-        let (sender, receiver) = oneshot::channel();
-        match self.shared.sender.try_send(build(context, sender)) {
-            Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(_)) => return Err(resource_limit()),
-            Err(mpsc::error::TrySendError::Closed(_)) => return Err(stale_handle()),
+        .instrument(span)
+        .await;
+        let duration_ms = started.elapsed().as_millis() as u64;
+        match &result {
+            Err(error) if error.code() != PluginErrorCode::Cancelled => {
+                logging::warn!(
+                    plugin_id = %self.id(),
+                    operation,
+                    generation = self.generation().get(),
+                    error.code = error.code().as_str(),
+                    duration_ms,
+                    "plugins.call_failed"
+                );
+            }
+            Ok(_) if duration_ms >= slow_call_threshold_ms(purpose) => {
+                logging::warn!(
+                    plugin_id = %self.id(),
+                    operation,
+                    generation = self.generation().get(),
+                    duration_ms,
+                    "plugins.call_slow"
+                );
+            }
+            Ok(_) | Err(_) => {}
         }
-        let result = tokio::select! {
-            biased;
-            reply = receiver => match reply {
-                Ok(result) => result,
-                Err(_) => Err(stale_handle()),
-            },
-            () = cancel.cancelled() => Err(cancelled_error()),
-            () = deadline_handle.expired() => Err(timeout_error()),
-        };
-        drop(permit);
         result
     }
 
@@ -2973,7 +3095,7 @@ async fn shutdown_actor(
         logging::warn!(
             plugin_id = %shared.meta.manifest.id(),
             generation = shared.meta.generation.get(),
-            "plugin deactivation exceeded its budget"
+            "plugins.deactivation_budget_exceeded"
         );
     }
     shared.mark_disabled();
@@ -3005,8 +3127,11 @@ fn start_call(store: &mut Store<StoreData>, shared: &HandleShared, context: Call
 }
 
 fn reset_fuel(store: &mut Store<StoreData>, fuel: u64) {
-    if let Err(error) = store.set_fuel(fuel) {
-        logging::warn!(error = %error, "failed to reset plugin fuel");
+    if store.set_fuel(fuel).is_err() {
+        logging::warn!(
+            error.code = "plugins.fuel_reset_failed",
+            "plugins.fuel_reset_failed"
+        );
     }
 }
 

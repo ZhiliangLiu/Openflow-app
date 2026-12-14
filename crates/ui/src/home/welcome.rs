@@ -277,7 +277,7 @@ impl WelcomeView {
                                 .any(|provider| !provider.config().models.is_empty()),
                         ),
                         Err(error) => {
-                            logging::warn!(code = %error.code(), "text provider settings unavailable");
+                            logging::warn!(error.code = %error.code(), "text provider settings unavailable");
                             ModelQuery::Failed
                         }
                     };

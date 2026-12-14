@@ -238,7 +238,10 @@ pub(crate) fn resolve_peers(
                 return Err(AgentError::Cancelled);
             }
             if !ancestors.insert(current.as_str().to_owned()) {
-                logging::warn!(code = "agent.session_invalid", "agent.team_ancestry_loop");
+                logging::warn!(
+                    error.code = "agent.session_invalid",
+                    "agent.team_ancestry_loop"
+                );
                 return Err(AgentError::SessionInvalid);
             }
             let node = load_peer(store.as_ref(), &workspace, current.clone()).await?;
@@ -256,7 +259,7 @@ pub(crate) fn resolve_peers(
                 .any(|child| child.file == node.file.as_str())
             {
                 logging::warn!(
-                    code = "agent.session_invalid",
+                    error.code = "agent.session_invalid",
                     "agent.team_parent_record_missing"
                 );
                 return Err(AgentError::SessionInvalid);
@@ -281,7 +284,7 @@ pub(crate) fn resolve_peers(
         while let Some((pending_file, record)) = pending.pop() {
             if !visited.insert(pending_file.as_str().to_owned()) {
                 logging::warn!(
-                    code = "agent.session_invalid",
+                    error.code = "agent.session_invalid",
                     "agent.team_duplicate_member"
                 );
                 return Err(AgentError::SessionInvalid);
@@ -329,7 +332,7 @@ pub(crate) fn resolve_peers(
             for child in &node.children {
                 if child.parent_file != node.file.as_str() {
                     logging::warn!(
-                        code = "agent.session_invalid",
+                        error.code = "agent.session_invalid",
                         "agent.team_child_record_mismatch"
                     );
                     return Err(AgentError::SessionInvalid);
@@ -341,7 +344,10 @@ pub(crate) fn resolve_peers(
             }
         }
         if !members.iter().any(|member| member.file == file) {
-            logging::warn!(code = "agent.session_invalid", "agent.team_self_missing");
+            logging::warn!(
+                error.code = "agent.session_invalid",
+                "agent.team_self_missing"
+            );
             return Err(AgentError::SessionInvalid);
         }
         Ok(TeamPeers {
@@ -384,7 +390,7 @@ async fn load_peer(
             if info.file == file.as_str() && info.parent_file == parent.as_str() => {}
         _ => {
             logging::warn!(
-                code = "agent.session_invalid",
+                error.code = "agent.session_invalid",
                 "agent.team_membership_mismatch"
             );
             return Err(AgentError::SessionInvalid);

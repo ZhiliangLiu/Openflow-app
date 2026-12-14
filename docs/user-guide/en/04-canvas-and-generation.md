@@ -20,7 +20,23 @@ Because `canvases/*.json` stores only visual layout, card placement, notes, grou
 | Level of Detail (LOD) | Cards choose their layout from the on-screen card size (canvas size × zoom), so zooming reveals or hides whole rows instead of squeezing text. A standard-width card shows its full layout at about `0.72x` and keeps fewer rows as it shrinks; below `0.45x` every card collapses to a category-colored block so large graphs stay fast and legible. |
 | Grid Snap | Optional grid snapping aligns dragged cards cleanly on spatial coordinates. |
 | Minimap | When the graph extends beyond the viewport and there is room beside the run bar, drag the viewport on the minimap to pan. Widen the canvas to make room. |
-| Auto-Layout (`Arrange on canvas`) | Automatically arranges selected or mounted cards in **Horizontal**, **Vertical**, or **Grid** layouts. |
+| Arrange canvas (`Alt+Shift+F`) | Arranges the whole canvas, or the current selection when two or more cards are selected. See [Canvas Arrangement](#canvas-arrangement). |
+
+### Canvas Arrangement
+
+Three entry points run the same arrangement engine:
+
+| Entry point | Scope |
+| :--- | :--- |
+| `Arrange canvas` in the top-left canvas toolbar, or `Alt+Shift+F` (macOS `Option+Shift+F`) | The whole canvas, or the current selection when two or more cards are selected. |
+| `Arrange canvas` in the empty-canvas context menu | The whole canvas, or the current selection when two or more cards are selected. |
+| `Arrange` in the multi-selection card context menu | The current selection, with `Smart arrange`, `Arrange horizontally`, `Arrange vertically`, and `Arrange in grid`. |
+
+Smart arrangement follows the projected `Input` and `Prompt` edges. Connected cards flow left to right in dependency order, and cards feeding a structural `Input` slot sit above cards feeding a `Prompt` slot of the same target. Cards without connections collect below the connected flows and cluster by card type and semantic role (characters, locations, documents, media, notes, and so on), so each type forms a readable block.
+
+`Arrange horizontally`, `Arrange vertically`, and `Arrange in grid` only order the selected cards along the chosen axis; they do not regroup them by type.
+
+Whole-canvas arrangement never moves cards that sit inside a `Group`; the group moves as one card and its internal relative positions stay intact. When the arranged selection sits inside a group, the group bounds resize to fit the arranged children. After arranging, the view fits the result automatically so the arranged cards stay in frame.
 
 ### Card Detail Tiers and Preview
 
@@ -141,14 +157,14 @@ Every generation node displays one of seven freshness badges derived from its re
 
 ## Context Menu, Clipboard, and Inline AI Prompt (`Cmd/Ctrl+K`)
 
-Right-click empty canvas space to access canvas-level actions (adding nodes, pasting, auto-layout, and viewport helpers):
+Right-click empty canvas space to access canvas-level actions (adding nodes, pasting, `Arrange canvas`, and viewport helpers):
 
 ![Canvas Background Context Menu](../assets/screenshots/en/canvas-context-menu.png)
 
 Right-click any canvas card or multi-selection to open the **node context menu**:
 
 - `Copy address`: Copies the `@{...}` semantic reference address(es) to your clipboard.
-- `Arrange on canvas`: Applies Horizontal, Vertical, or Grid auto-layout.
+- `Arrange`: Opens `Smart arrange`, `Arrange horizontally`, `Arrange vertically`, and `Arrange in grid` for the selected cards.
 - `Group`: Wraps the selection in a `Group` frame.
 - `Remove from canvas`: Unmounts the selected card(s) from the current canvas view.
 

@@ -19,3 +19,14 @@ pub use runtime::*;
 pub use scope::*;
 #[allow(unused_imports, reason = "filled by a later Sprint A task")]
 pub use ui_schema::*;
+
+pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
+    "plugins.actor_abort_timeout",
+    "plugins.call_failed",
+    "plugins.call_slow",
+    "plugins.deactivation_budget_exceeded",
+    "plugins.fuel_reset_failed",
+    "plugins.load_failed",
+    "plugins.loaded",
+])
+.with_numeric_fields(&["generation"]);
