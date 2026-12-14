@@ -768,6 +768,9 @@ fn plan_diagnostic_code(code: &'static str) -> &'static str {
         "model_unavailable" => "project_model.model_unavailable",
         "invalid_parameter" => "project_model.invalid_parameter",
         "required_slot_unavailable" => "project_model.required_slot_unavailable",
+        "unsupported_input_role" => "project_model.unsupported_input_role",
+        "incompatible_input_media" => "project_model.incompatible_input_media",
+        "upstream_output_pending" => "project_model.upstream_output_pending",
         "limit_exceeded" => "project_model.limit_exceeded",
         "implicit_slot_dropped" => "project_model.implicit_slot_dropped",
         "no_variant_media" => "project_model.no_variant_media",
@@ -831,14 +834,20 @@ fn normalize_price(price: Option<ProviderPrice>) -> Option<ProviderPrice> {
 }
 
 fn is_pending_upstream(diagnostics: &[Diagnostic]) -> bool {
-    !diagnostics.is_empty()
-        && diagnostics.iter().all(|diagnostic| {
-            let code = diagnostic.code().as_str();
-            code == "missing_output"
-                || code == "project_model.missing_output"
-                || code == "output_unverified"
-                || code == "project_model.output_unverified"
-        })
+    let mut pending = false;
+    for diagnostic in diagnostics {
+        match diagnostic.code().as_str() {
+            "missing_output"
+            | "project_model.missing_output"
+            | "output_unverified"
+            | "project_model.output_unverified"
+            | "upstream_output_pending"
+            | "project_model.upstream_output_pending" => pending = true,
+            _ if diagnostic.has_error() => return false,
+            _ => {}
+        }
+    }
+    pending
 }
 
 fn quote_state(price: Option<ProviderPrice>) -> RunQuoteState {
@@ -1102,7 +1111,7 @@ impl AppHandle {
             )]));
         }
         match self
-            .prepare_semantic_generation(&scope, &node, &cancel)
+            .preview_semantic_generation(&scope, &node, &cancel)
             .await?
         {
             PreparedSemanticGeneration::Invalid(diagnostics) => {

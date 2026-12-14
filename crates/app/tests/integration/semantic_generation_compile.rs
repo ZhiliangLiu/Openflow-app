@@ -813,6 +813,83 @@ async fn compiled_preview_exposes_text_slot_markers_and_resolved_sources() {
 }
 
 #[tokio::test]
+async fn preview_compilation_binds_pending_upstream_and_execution_rejects_it() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(FakeFacts::new());
+    facts.insert("pic.png", image_facts(16));
+    let provider = Arc::new(FakeProvider::image(
+        "fake",
+        "image-model",
+        image_schema("fake", "image-model"),
+    ));
+    let ports = PlatformPorts::default()
+        .with_semantic_media_facts(Arc::clone(&facts) as Arc<dyn MediaFactsBackend>)
+        .with_semantic_media_provider(provider);
+    let (mut app, handle) = start_with_ports(&temp, ports).await;
+    let (_, _) = create_project(&handle, &temp, "fake", "image-model").await;
+    let follow = r#"<image-gen id="follow" name="Follow">
+  <params provider="fake" model="image-model" quality="high" />
+  <prompt>与阳墓村时期@{hero}是同一个人。</prompt>
+</image-gen>
+"#;
+    handle
+        .write_project_file(
+            &ParsedPath::parse("nodes/follow.xml").expect("node path"),
+            follow,
+            None,
+        )
+        .await
+        .expect("write node");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    let node = SymbolId::parse("follow").expect("follow symbol");
+    let preview = handle
+        .preview_compilation(node.clone())
+        .expect("preview handle")
+        .result()
+        .await
+        .expect("preview");
+    let plan = match preview {
+        app::CompileResult::Ready(plan) => plan,
+        app::CompileResult::Invalid(diagnostics) => {
+            panic!("preview should be ready: {diagnostics:?}")
+        }
+        app::CompileResult::Pending(_) => panic!("preview should be ready"),
+        _ => panic!("preview should be ready"),
+    };
+    assert!(plan.diagnostics().iter().any(|diagnostic| {
+        diagnostic.code().as_str() == "upstream_output_pending"
+            && diagnostic.severity().as_str() == "warning"
+    }));
+    assert!(plan.slots().iter().any(|slot| {
+        slot.source().pending_upstream().is_some_and(|(node, name)| {
+            node.as_str() == "hero" && name == "Hero"
+        })
+    }));
+    let scope = handle.capture_semantic_run_scope().expect("scope");
+    let cancel = CancellationToken::new();
+    let prepared = handle
+        .prepare_semantic_generation(&scope, &node, &cancel)
+        .await
+        .expect("prepare");
+    match prepared {
+        PreparedSemanticGeneration::Invalid(diagnostics) => assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.code().as_str() == "upstream_output_pending"
+                    && diagnostic.severity().as_str() == "error"
+            })
+        ),
+        PreparedSemanticGeneration::Ready(_) => {
+            panic!("execution must not ignore a pending upstream output")
+        }
+        _ => panic!("unexpected prepared generation"),
+    }
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn bad_defaults_and_undeclared_schemas_are_rejected() {
     let temp = tempfile::tempdir().expect("temp");
     let facts = Arc::new(FakeFacts::new());

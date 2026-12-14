@@ -1249,6 +1249,72 @@ fn slot_parts_render_each_reference_once_and_share_prompt_markers() {
 }
 
 #[test]
+fn image_slot_parts_render_numbered_reference_markers_in_attachment_order() {
+    let registry = builtin_registry();
+    let schema = registry.model_schema(PROVIDER_ID, IMAGE_MODEL).unwrap();
+    let neutral = NeutralRequest::new()
+        .with_attachment(PromptAttachment::new(
+            ReferenceRole::ReferenceImage,
+            image("su-bai"),
+        ))
+        .with_attachment(PromptAttachment::new(
+            ReferenceRole::ReferenceImage,
+            image("outfit"),
+        ))
+        .with_part(PromptPart::text("与阳墓村时期"))
+        .with_part(PromptPart::slot(0))
+        .with_part(PromptPart::text("是同一个人，"))
+        .with_part(PromptPart::slot(1))
+        .with_part(PromptPart::text("的服装"));
+
+    let lowered = lower_generation(&schema, &neutral).unwrap();
+    assert_eq!(
+        lowered.prompt,
+        "与阳墓村时期 Image 1 是同一个人， Image 2 的服装"
+    );
+    assert_eq!(lowered.slots.len(), 2);
+    assert_eq!(lowered.slots[0].occurrences, 1);
+    assert_eq!(lowered.slots[1].occurrences, 1);
+
+    let rendered = render_generation(
+        &schema,
+        MediaSelection::new(PROVIDER_ID, IMAGE_MODEL),
+        neutral,
+    )
+    .unwrap();
+    let MediaRequest::Image(request) = rendered.request else {
+        panic!("expected an image request");
+    };
+    assert_eq!(
+        request.prompt,
+        "与阳墓村时期 Image 1 是同一个人， Image 2 的服装"
+    );
+    assert_eq!(request.images.len(), 2);
+}
+
+#[test]
+fn video_slot_parts_separate_adjacent_text_without_double_spacing() {
+    let registry = builtin_registry();
+    let schema = registry.model_schema(PROVIDER_ID, VIDEO_MODEL).unwrap();
+    let neutral = NeutralRequest::new()
+        .with_attachment(PromptAttachment::new(
+            ReferenceRole::ReferenceImage,
+            image("su-bai"),
+        ))
+        .with_part(PromptPart::text("与阳墓村时期"))
+        .with_part(PromptPart::slot(0))
+        .with_part(PromptPart::text("是同一个人"))
+        .with_part(PromptPart::text(" with "))
+        .with_part(PromptPart::slot(0));
+
+    let lowered = lower_generation(&schema, &neutral).unwrap();
+    assert_eq!(
+        lowered.prompt,
+        "与阳墓村时期 {{ref 1}} 是同一个人 with {{ref 1}}"
+    );
+}
+
+#[test]
 fn lowering_reports_parameter_origins_and_slot_metadata_before_materializing() {
     let registry = builtin_registry();
     let schema = registry.model_schema(PROVIDER_ID, IMAGE_MODEL).unwrap();

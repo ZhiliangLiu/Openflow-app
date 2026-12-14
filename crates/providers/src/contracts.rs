@@ -2176,23 +2176,37 @@ fn prepare_generation(
     }
     let plan = plan_attachments(schema, &effective, &occurrences);
     let mut prompt = String::new();
+    let mut after_slot = false;
     for part in &neutral.parts {
         match part {
-            PromptPart::Text(text) => prompt.push_str(text),
-            PromptPart::Media { .. } => {}
-            PromptPart::Slot { index } => {
-                if schema.media_type != Some(MediaType::Video) {
+            PromptPart::Text(text) => {
+                if text.is_empty() {
                     continue;
                 }
+                if after_slot
+                    && !prompt.chars().last().is_some_and(char::is_whitespace)
+                    && text.chars().next().is_some_and(is_word_character)
+                {
+                    prompt.push(' ');
+                }
+                prompt.push_str(text);
+                after_slot = false;
+            }
+            PromptPart::Media { .. } => {}
+            PromptPart::Slot { index } => {
                 let Some(slot) = plan.slots.iter().find(|slot| slot.attachment == *index) else {
                     continue;
                 };
-                let Some(position) = slot.reference_position else {
+                let Some(marker) = slot_prompt_marker(schema.media_type, &plan, slot) else {
                     continue;
                 };
-                prompt.push_str("{{ref ");
-                prompt.push_str(&position.to_string());
-                prompt.push_str("}}");
+                if prompt.chars().last().is_some_and(|character| {
+                    !character.is_whitespace() && !is_opening_delimiter(character)
+                }) {
+                    prompt.push(' ');
+                }
+                prompt.push_str(&marker);
+                after_slot = true;
             }
         }
     }
@@ -2257,6 +2271,40 @@ fn prepare_generation(
         },
         plan,
     ))
+}
+
+fn is_word_character(character: char) -> bool {
+    character.is_alphanumeric() || character == '_'
+}
+
+fn is_opening_delimiter(character: char) -> bool {
+    matches!(
+        character,
+        '(' | '（' | '[' | '【' | '{' | '“' | '"' | '\'' | '‘' | '《' | '<'
+    )
+}
+
+fn slot_prompt_marker(
+    media_type: Option<MediaType>,
+    plan: &AttachmentPlan,
+    slot: &PlannedSlot,
+) -> Option<String> {
+    match media_type {
+        Some(MediaType::Video) => {
+            let position = slot.reference_position?;
+            Some(format!("{{{{ref {position}}}}}"))
+        }
+        Some(MediaType::Image) => {
+            let position = slot.reference_position.or_else(|| {
+                plan.images
+                    .iter()
+                    .position(|attachment| *attachment == slot.attachment)
+                    .map(|index| index + 1)
+            })?;
+            Some(format!("Image {position}"))
+        }
+        Some(MediaType::Audio) | None => None,
+    }
 }
 
 fn plan_attachments(

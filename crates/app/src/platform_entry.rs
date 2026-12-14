@@ -15,12 +15,12 @@ use media::contracts::{
 };
 use media::playback::PixelSize;
 use project_model::{
-    AudioMode, CompilePlan, CompileResult, Diagnostic, DiagnosticCode, GenerationKind, InputRole,
-    MarkerTime, MediaFactCategory, MediaFactEntry, MediaFactError,
+    AudioMode, CompileMode, CompilePlan, CompileResult, Diagnostic, DiagnosticCode, GenerationKind,
+    InputRole, MarkerTime, MediaFactCategory, MediaFactEntry, MediaFactError,
     MediaFacts as SemanticMediaFacts, MediaType as SemanticMediaType, ModelSchema, ModelTask,
     ParameterRule, ParameterValueType, PromptPart, SelectorValue,
     SemanticSnapshot as CoreSemanticSnapshot, Severity, SlotSource, SlotTransform, SymbolId,
-    Target, TimeMilliseconds, TypedParams, compile, resolve,
+    Target, TimeMilliseconds, TypedParams, compile_with_mode, resolve,
 };
 use providers::{
     CreativeField, CreativeValues, MediaInput, MediaSelection, ModelParameterSchema,
@@ -1680,7 +1680,7 @@ fn slot_source_path(snapshot: &CoreSemanticSnapshot, source: &SlotSource) -> Opt
                 .ok()
                 .and_then(|target| target.media().map(|media| media.path().to_owned()))
         }
-        SlotSource::TextOutput { .. } => None,
+        SlotSource::TextOutput { .. } | SlotSource::PendingUpstream { .. } => None,
         _ => None,
     }
 }
@@ -1887,8 +1887,41 @@ impl AppHandle {
             Ok(resolved) => resolved,
             Err(diagnostics) => return Ok(PreparedSemanticGeneration::Invalid(diagnostics)),
         };
-        self.prepare_semantic_generation_with_resolved(scope, node, resolved, cancel)
-            .await
+        self.prepare_semantic_generation_with_resolved(
+            scope,
+            node,
+            resolved,
+            cancel,
+            CompileMode::Execution,
+        )
+        .await
+    }
+
+    pub(crate) async fn preview_semantic_generation(
+        &self,
+        scope: &SemanticRunScope,
+        node: &SymbolId,
+        cancel: &CancellationToken,
+    ) -> Result<PreparedSemanticGeneration, AppError> {
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        self.ensure_semantic_scope_current(scope)?;
+        let resolved = match self
+            .resolve_semantic_node_schema(scope, node, cancel)
+            .await?
+        {
+            Ok(resolved) => resolved,
+            Err(diagnostics) => return Ok(PreparedSemanticGeneration::Invalid(diagnostics)),
+        };
+        self.prepare_semantic_generation_with_resolved(
+            scope,
+            node,
+            resolved,
+            cancel,
+            CompileMode::Preview,
+        )
+        .await
     }
 
     pub(crate) async fn prepare_semantic_generation_neutral(
@@ -1905,8 +1938,14 @@ impl AppHandle {
             Ok(resolved) => resolved,
             Err(diagnostics) => return Ok(PreparedSemanticGeneration::Invalid(diagnostics)),
         };
-        self.prepare_semantic_generation_with_resolved(scope, node, resolved, cancel)
-            .await
+        self.prepare_semantic_generation_with_resolved(
+            scope,
+            node,
+            resolved,
+            cancel,
+            CompileMode::Execution,
+        )
+        .await
     }
 
     async fn prepare_semantic_generation_with_resolved(
@@ -1915,6 +1954,7 @@ impl AppHandle {
         node: &SymbolId,
         resolved: SemanticNodeSchema,
         cancel: &CancellationToken,
+        mode: CompileMode,
     ) -> Result<PreparedSemanticGeneration, AppError> {
         let snapshot = scope.snapshot();
         let core = snapshot.core();
@@ -1926,7 +1966,7 @@ impl AppHandle {
         }
         let mut attempted = HashSet::new();
         for _ in 0..MAX_FACT_ROUNDS {
-            let result = compile(core, node, &resolved.schema, &facts);
+            let result = compile_with_mode(core, node, &resolved.schema, &facts, mode);
             match result {
                 CompileResult::Invalid(diagnostics) => {
                     return Ok(PreparedSemanticGeneration::Invalid(diagnostics));
@@ -1994,6 +2034,18 @@ impl AppHandle {
                             collected.insert(result.path, result.entry);
                         }
                         continue;
+                    }
+                    if mode == CompileMode::Preview {
+                        let fingerprint = plan.fingerprint().to_owned();
+                        return Ok(PreparedSemanticGeneration::Ready(
+                            PreparedSemanticRequest::new(
+                                plan,
+                                RenderInputs::new(Vec::new()),
+                                fingerprint,
+                                resolved.identity,
+                                None,
+                            ),
+                        ));
                     }
                     let sources = match self
                         .build_semantic_media_sources(core, &plan, &facts, &resolved)
@@ -2498,7 +2550,7 @@ impl AppHandle {
                     };
                     (path, selector, time_range, media_type)
                 }
-                SlotSource::TextOutput { .. } => {
+                SlotSource::TextOutput { .. } | SlotSource::PendingUpstream { .. } => {
                     return Err(vec![resolved.diagnostic(
                         DiagnosticCode::MODEL_UNAVAILABLE,
                         Some("media"),

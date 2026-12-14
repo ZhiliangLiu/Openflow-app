@@ -42,13 +42,13 @@ pub use plugins::{
     UiEventValue, UiId, UiNode, UiSnapshot, UiSpacing, UiTone, UiTree,
 };
 pub use project_model::{
-    AudioMode, CompilePlan, CompileResult, ConsumedFieldKind, ConsumedReferenceDigest,
+    AudioMode, CompileMode, CompilePlan, CompileResult, ConsumedFieldKind, ConsumedReferenceDigest,
     CreativeDefaults, Diagnostic, EntityKind, EntityMediaPlacement, FileTextEdits, Freshness,
     FreshnessInput, GenerationKind, InputBinding, ManifestEdit, ManifestField, ManifestValue,
     MediaFactError, ModelDefaults, ModelSchema, ModelTask, NodeCompileState, OutputVerification,
     ProjectId, ProjectManifest, RenamePlan, RenameSubject, ResolvedTarget, RunLayers, SkipReason,
-    SkippedNode, SymbolCategory, SymbolId, SymbolRow, Target, TextEdit, Usage, code_actions,
-    complete, definition, escape_xml_attribute, escape_xml_text, hover,
+    SkippedNode, SlotSource, SymbolCategory, SymbolId, SymbolRow, Target, TextEdit, Usage,
+    code_actions, complete, definition, escape_xml_attribute, escape_xml_text, hover,
 };
 pub use providers::{
     AudioReference, AudioRequest, DiscoveredModel, GeneratedMedia, ImageRequest, KeyBalance,
