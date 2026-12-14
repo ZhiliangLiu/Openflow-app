@@ -1,6 +1,6 @@
 use canvas::{
-    ArrangeScope, Arrangement, CanvasDocumentV2, CanvasError, CanvasPatch, CanvasSessionV2, NodeId,
-    Point, ProjectionLine, ProjectionPurpose, Size,
+    ArrangeScope, Arrangement, CanvasDocumentV2, CanvasError, CanvasPatch, CanvasSessionV2,
+    NodeId, NodeLayoutHint, Point, ProjectionLine, ProjectionPurpose, SemanticNodeRole, Size,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -713,4 +713,254 @@ fn rank_assignment_matches_dagre_reference() {
             .collect::<Vec<_>>();
         assert_eq!(actual, expected);
     }
+}
+
+fn arrangement_points(arrangement: &Arrangement) -> HashMap<NodeId, Point> {
+    arrangement.positions().iter().cloned().collect()
+}
+
+#[test]
+fn smart_layout_places_structural_inputs_above_prompt_inputs() {
+    let document = parse_document(json!({
+        "openflowCanvas": true,
+        "version": 2,
+        "id": "layout",
+        "name": "Layout",
+        "nodes": [
+            node("structural", 0.0, 0.0),
+            node("prompt", 0.0, 0.0),
+            node("target", 600.0, 0.0)
+        ]
+    }));
+    let lines = [
+        ProjectionLine::new(
+            id("structural"),
+            id("target"),
+            ProjectionPurpose::StructuralInput,
+        ),
+        ProjectionLine::new(id("prompt"), id("target"), ProjectionPurpose::Prompt),
+    ];
+    let measured = measured(&[
+        ("structural", 200.0, 120.0),
+        ("prompt", 200.0, 120.0),
+        ("target", 200.0, 120.0),
+    ]);
+    let arrangement = document
+        .arrangement_input(ArrangeScope::All, &measured, None, &lines)
+        .unwrap()
+        .compute()
+        .unwrap();
+    let positions = arrangement_points(&arrangement);
+    let structural = positions[&id("structural")];
+    let prompt = positions[&id("prompt")];
+    assert_eq!(structural.x(), prompt.x());
+    assert!(structural.y() < prompt.y());
+}
+
+#[test]
+fn smart_layout_orders_a_rank_by_semantic_role() {
+    let document = parse_document(json!({
+        "openflowCanvas": true,
+        "version": 2,
+        "id": "layout",
+        "name": "Layout",
+        "nodes": [
+            node("character", 0.0, 0.0),
+            node("location", 0.0, 0.0),
+            node("document", 0.0, 0.0),
+            node("target", 600.0, 0.0)
+        ]
+    }));
+    let lines = [
+        ProjectionLine::new(id("character"), id("target"), ProjectionPurpose::StructuralInput),
+        ProjectionLine::new(id("location"), id("target"), ProjectionPurpose::StructuralInput),
+        ProjectionLine::new(id("document"), id("target"), ProjectionPurpose::StructuralInput),
+    ];
+    let measured = measured(&[
+        ("character", 200.0, 120.0),
+        ("location", 200.0, 120.0),
+        ("document", 200.0, 120.0),
+        ("target", 200.0, 120.0),
+    ]);
+    let hints = [
+        (
+            id("character"),
+            NodeLayoutHint::new(SemanticNodeRole::Character),
+        ),
+        (
+            id("location"),
+            NodeLayoutHint::new(SemanticNodeRole::Location),
+        ),
+        (
+            id("document"),
+            NodeLayoutHint::new(SemanticNodeRole::Document),
+        ),
+    ];
+    let arrangement = document
+        .arrangement_input(ArrangeScope::All, &measured, None, &lines)
+        .unwrap()
+        .with_node_hints(&hints)
+        .compute()
+        .unwrap();
+    let positions = arrangement_points(&arrangement);
+    let character = positions[&id("character")];
+    let location = positions[&id("location")];
+    let document = positions[&id("document")];
+    assert_eq!(character.x(), location.x());
+    assert_eq!(location.x(), document.x());
+    assert!(character.y() < location.y());
+    assert!(location.y() < document.y());
+}
+
+#[test]
+fn smart_layout_clusters_isolated_nodes_below_connected_flows() {
+    let document = parse_document(json!({
+        "openflowCanvas": true,
+        "version": 2,
+        "id": "layout",
+        "name": "Layout",
+        "nodes": [
+            node("flow-a", 0.0, 0.0),
+            node("flow-b", 600.0, 0.0),
+            node("hero", 0.0, 900.0),
+            node("hero-2", 100.0, 900.0),
+            node("plate", 200.0, 900.0)
+        ]
+    }));
+    let lines = [ProjectionLine::new(
+        id("flow-a"),
+        id("flow-b"),
+        ProjectionPurpose::StructuralInput,
+    )];
+    let measured = measured(&[
+        ("flow-a", 200.0, 120.0),
+        ("flow-b", 200.0, 120.0),
+        ("hero", 120.0, 80.0),
+        ("hero-2", 120.0, 80.0),
+        ("plate", 160.0, 120.0),
+    ]);
+    let hints = [
+        (id("hero"), NodeLayoutHint::new(SemanticNodeRole::Character)),
+        (
+            id("hero-2"),
+            NodeLayoutHint::new(SemanticNodeRole::Character),
+        ),
+        (id("plate"), NodeLayoutHint::new(SemanticNodeRole::Media)),
+    ];
+    let available = Some(size(4000.0, 2000.0));
+    let arrangement = document
+        .arrangement_input(ArrangeScope::All, &measured, available, &lines)
+        .unwrap()
+        .with_node_hints(&hints)
+        .compute()
+        .unwrap();
+    let positions = arrangement_points(&arrangement);
+    let sizes = measured.iter().cloned().collect::<HashMap<_, _>>();
+    let rectangle = |name: &str| {
+        let position = positions[&id(name)];
+        let size = sizes[&id(name)];
+        Rectangle {
+            left: position.x(),
+            top: position.y(),
+            width: size.width(),
+            height: size.height(),
+        }
+    };
+    let flow_a = rectangle("flow-a");
+    let flow_b = rectangle("flow-b");
+    let hero = rectangle("hero");
+    let hero_two = rectangle("hero-2");
+    let plate = rectangle("plate");
+    assert!(flow_a.left < flow_b.left);
+    assert!(hero.top >= flow_a.bottom());
+    assert!(hero.top >= flow_b.bottom());
+    assert_eq!(hero.top, hero_two.top);
+    assert!(hero.left < hero_two.left);
+    assert!(plate.left > hero_two.left);
+    let boxes = [flow_a, flow_b, hero, hero_two, plate];
+    for (index, first) in boxes.iter().enumerate() {
+        for second in &boxes[index + 1..] {
+            assert!(!first.overlaps(*second));
+        }
+    }
+}
+
+#[test]
+fn smart_selection_arranges_selected_nodes_and_resizes_the_parent_group() {
+    let document = parse_document(json!({
+        "openflowCanvas": true,
+        "version": 2,
+        "id": "layout",
+        "name": "Layout",
+        "nodes": [
+            {
+                "id": "group",
+                "type": "group",
+                "position": {"x": 100, "y": 50},
+                "size": {"width": 300, "height": 220},
+                "data": {"name": "group"}
+            },
+            {
+                "id": "a",
+                "type": "note",
+                "parentNode": "group",
+                "position": {"x": 40, "y": 30},
+                "data": {"text": "a"}
+            },
+            {
+                "id": "b",
+                "type": "note",
+                "parentNode": "group",
+                "position": {"x": 140, "y": 140},
+                "data": {"text": "b"}
+            },
+            node("outside", 700.0, 400.0)
+        ]
+    }));
+    let line = ProjectionLine::new(id("a"), id("b"), ProjectionPurpose::StructuralInput);
+    let measured = measured(&[
+        ("a", 100.0, 60.0),
+        ("b", 100.0, 60.0),
+        ("group", 300.0, 220.0),
+        ("outside", 80.0, 80.0),
+    ]);
+    let arrangement = document
+        .arrangement_input(
+            ArrangeScope::SmartSelection(vec![id("a"), id("b")]),
+            &measured,
+            None,
+            &[line],
+        )
+        .unwrap()
+        .compute()
+        .unwrap();
+    let mut session = CanvasSessionV2::open(document);
+    apply_arrangement(&mut session, arrangement);
+    let group = session.document().node(&id("group")).unwrap();
+    let a = session.document().node(&id("a")).unwrap();
+    let b = session.document().node(&id("b")).unwrap();
+    let outside = session.document().node(&id("outside")).unwrap();
+    assert_eq!(a.parent(), Some(&id("group")));
+    assert_eq!(b.parent(), Some(&id("group")));
+    assert_eq!(outside.position(), point(700.0, 400.0));
+    let world_a = Point::new(group.position().x() + a.position().x(), group.position().y() + a.position().y()).unwrap();
+    let world_b = Point::new(group.position().x() + b.position().x(), group.position().y() + b.position().y()).unwrap();
+    assert!(world_a.x() < world_b.x());
+    let group_size = group.size().expect("group size");
+    assert_ne!(group_size, size(300.0, 220.0));
+    assert!(group_size.width() > 0.0);
+    assert!(group_size.height() > 0.0);
+    let first = Rectangle {
+        left: world_a.x(),
+        top: world_a.y(),
+        width: 100.0,
+        height: 60.0,
+    };
+    let second = Rectangle {
+        left: world_b.x(),
+        top: world_b.y(),
+        width: 100.0,
+        height: 60.0,
+    };
+    assert!(!first.overlaps(second));
 }

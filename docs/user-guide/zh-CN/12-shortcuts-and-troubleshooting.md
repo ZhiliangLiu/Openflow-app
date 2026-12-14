@@ -49,6 +49,7 @@
 | 快捷键 | 功能 |
 | --- | --- |
 | `Tab` | 在画布中快速添加节点 |
+| `Alt+Shift+F` | 排列整张画布；选中两个或更多节点时排列当前选区（macOS 为 `Option+Shift+F`） |
 | `Cmd/Ctrl+K` | 对已框选的未锁定节点唤出内联 AI 修改指令栏 |
 | `Cmd/Ctrl+C` / `Cmd/Ctrl+V` | 复制 / 粘贴所选节点 |
 | `Cmd/Ctrl+Z` | 撤销画布操作 |
