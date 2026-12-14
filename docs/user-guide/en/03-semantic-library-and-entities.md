@@ -38,11 +38,16 @@ Select any entity in `Library` or on a canvas to open it in the right-panel `Ins
 
 ![Semantic Entity Inspector](../assets/screenshots/en/semantic-inspector.png)
 
+The Inspector keeps creative content first. The sticky header holds the editable `Name`, the entity category tag, `Locate on Canvas`, and `Send to Assistant`. Below it, the selected variant's `Media` gallery and `Description` come before the collapsed **Identity & Advanced** section, which holds the ID, aliases, reference count, diagnostics, and the hold-to-delete action.
+
+- **`Locate on Canvas`** switches the center panel to the canvas when needed, pans smoothly to the card for the selected entity or variant, selects and raises it, and focuses the canvas. Inspecting a variant locates its entity card when only the entity root is mounted. When the object is not on the active canvas, Openflow shows a brief message instead of changing the view.
+- **`Send to Assistant`** inserts the selected object into the AI Assistant composer as a context reference.
+
 Click `Copy ID` beside the entity ID to copy it to the clipboard.
 
 ### Aliases
 
-Aliases make entities easy to find in search and `@` autocomplete without changing their stable IDs (`Aliases help search and never change references.`).
+Aliases make entities easy to find in search and `@` autocomplete without changing their stable IDs (`Aliases help search and never change references.`). They live in the collapsed **Identity & Advanced** section.
 
 - Each object supports up to **8 aliases**.
 - Each alias must be **1 to 64 characters** with no control characters and cannot duplicate an existing alias on the same object.
@@ -53,7 +58,7 @@ Aliases make entities easy to find in search and `@` autocomplete without changi
 Entities support multiple **variants** so a single character or location can carry different costumes, ages, weather states, or damage states without creating duplicate entities:
 
 - Every entity has a **base variant** (`default`) that stays first and cannot be deleted (`The base variant stays first and cannot be deleted.`).
-- Additional variants have their own `Variant name`, variant ID, `Description`, and media list, and can be deleted via `Delete variant`.
+- Additional variants have their own `Variant name`, variant ID, `Description`, and media list. Variant tabs sit directly under the header, and `Delete variant` is inside **Identity & Advanced**.
 - Click `Add variant` beside the variant tabs, enter a `Variant name`, and click `Add variant`. Openflow adds the variant before `</entity>` with a unique ID and an empty `<desc />` element, then selects it. The dialog stays open with an error when the name is empty, already used, or contains control characters, so you can correct it and retry.
 - References can target either the entity as a whole (`@{lin}`) or a specific variant (`@{lin/raincoat}`).
 
@@ -71,10 +76,10 @@ Each variant holds an ordered list of bound media files (such as portraits, turn
 
 ### Editing and Reference Awareness
 
-The Inspector tracks live reference counts (`Referenced N times`), lists any validation issues under `Problems`, and provides:
+The collapsed **Identity & Advanced** section tracks live reference counts (`Referenced N times`), lists any validation issues under `Problems`, and provides:
 
-- **`Send to Assistant`**: Inserts the entity into the AI Assistant composer as a context reference.
-- **Safe deletion**: Hold the delete button (`Hold to delete <name> (referenced N times)`) to prevent accidental deletion; an inline `Undo` toast restores it immediately if needed.
+- **`Send to Assistant`**: The icon in the sticky header inserts the entity into the AI Assistant composer as a context reference.
+- **Safe deletion**: Hold the delete button (`Hold to delete <name> (referenced N times)`) inside **Identity & Advanced** to prevent accidental deletion; an inline `Undo` toast restores it immediately if needed.
 
 ### Changing an Entity ID (`Change ID`)
 
@@ -99,11 +104,13 @@ If the AI Assistant or an external editor modifies the entity file while you hav
 
 The right-panel `Inspector` also adapts to standalone `Media` and `Previz` scene cards selected on the canvas:
 
-- **Media card Inspector**: Displays a clickable preview thumbnail, file name, project-relative path with `Copy path`, media type, file size, dimensions, duration, and provenance (`Generated` with provider, model, prompt, parameters, and timestamp, or `Imported`).
+- **Media card Inspector**: Keeps the clickable preview and, for generated media, the prompt at the top; file name, project-relative path with `Copy path`, media type, file size, dimensions, duration, and provenance (`Generated` with provider, model, parameters, and timestamp, or `Imported`) follow below. Its sticky header offers `Locate on Canvas` to select and center the media card.
 
 ![Media Card Details in Inspector](../assets/screenshots/en/semantic-media-inspector.png)
 
-- **Scene (`Previz`) card Inspector**: Displays the scene name, source path, and status alongside a notice that interactive scene editing is not yet available directly inside the Inspector.
+- **Scene (`Previz`) card Inspector**: Displays the scene name, source path, and status alongside a notice that interactive scene editing is not yet available directly inside the Inspector. Its sticky header also offers `Locate on Canvas`.
+
+![Scene Card Details in Inspector](../assets/screenshots/en/semantic-scene-inspector.png)
 
 ![Scene Card Details in Inspector](../assets/screenshots/en/semantic-scene-inspector.png)
 

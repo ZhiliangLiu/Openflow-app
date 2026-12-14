@@ -401,6 +401,28 @@ impl SemanticProjection {
     }
 }
 
+fn locate_card<'a>(cards: &'a [SemanticCard], address: &str) -> Option<&'a SemanticCard> {
+    if let Some(card) = cards
+        .iter()
+        .find(|card| card.address() == Some(address))
+    {
+        return Some(card);
+    }
+    let root = Target::parse(address).ok()?.root()?.clone();
+    if let Some(card) = cards.iter().find(|card| {
+        card.address()
+            .and_then(|address| Target::parse(address).ok())
+            .is_some_and(|target| target.root() == Some(&root) && target.members().is_empty())
+    }) {
+        return Some(card);
+    }
+    cards.iter().find(|card| {
+        card.address()
+            .and_then(|address| Target::parse(address).ok())
+            .is_some_and(|target| target.root() == Some(&root))
+    })
+}
+
 struct MountedReference {
     node: NodeId,
     address: String,
@@ -2138,6 +2160,26 @@ impl SemanticCanvasPanel {
     pub fn focus_node(&mut self, node: &app::NodeId, cx: &mut Context<Self>) {
         let id = node_graph::NodeId::new(node.as_str().to_owned());
         self.controller.focus_node_on_layout(id.clone());
+        self.select_focused_node(id, cx);
+    }
+
+    pub fn focus_node_in_window(
+        &mut self,
+        node: &app::NodeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = node_graph::NodeId::new(node.as_str().to_owned());
+        if self.controller.is_attached() {
+            self.controller.focus_node(id.clone(), window);
+        } else {
+            self.controller.focus_node_on_layout(id.clone());
+        }
+        self.select_focused_node(id, cx);
+        self.focus_handle.focus(window, cx);
+    }
+
+    fn select_focused_node(&mut self, id: node_graph::NodeId, cx: &mut Context<Self>) {
         self.selection = Selection::new([id.clone()], []);
         self.raise_nodes(vec![id], cx);
         let base = self.edit_base(cx);
@@ -2576,30 +2618,40 @@ impl SemanticCanvasPanel {
         });
     }
 
+    pub fn can_locate_address(&self, address: &str) -> bool {
+        locate_card(self.projection.cards(), address).is_some()
+    }
+
+    pub fn can_locate_node(&self, node: &app::NodeId) -> bool {
+        self.projection
+            .card(&node_graph::NodeId::new(node.as_str().to_owned()))
+            .is_some()
+    }
+
+    pub fn reveal_address(
+        &mut self,
+        address: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let card = locate_card(self.projection.cards(), address).cloned();
+        let Some(card) = card else {
+            return false;
+        };
+        let Ok(node) = app::NodeId::parse(card.id().as_str()) else {
+            return false;
+        };
+        self.focus_node_in_window(&node, window, cx);
+        true
+    }
+
     pub fn reveal_symbol(
         &mut self,
         symbol: &app::SymbolId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let card = self
-            .projection
-            .cards()
-            .iter()
-            .find(|card| {
-                card.address()
-                    .and_then(|address| Target::parse(address).ok())
-                    .is_some_and(|target| {
-                        target.root() == Some(symbol) && target.members().is_empty()
-                    })
-            })
-            .cloned();
-        let Some(card) = card else {
-            return false;
-        };
-        self.focus_node(card.id(), cx);
-        self.focus_handle.focus(window, cx);
-        true
+        self.reveal_address(symbol.as_str(), window, cx)
     }
 
     fn locate_symbol(&mut self, symbol: &SymbolId, window: &mut Window, cx: &mut Context<Self>) {
@@ -6415,8 +6467,8 @@ mod tests {
         SemanticCardType, SemanticGenerationCategory, SemanticInspectorTarget, SemanticProjection,
         canvas_after_patches, card_category, card_concept, card_metrics, card_size,
         card_size_signature, card_title_lines, coalesce_move_patches, generation_preview,
-        group_bounds, local_position, media_preview_path, menu_anchor, selection_roots,
-        stepped_zoom, world_positions,
+        group_bounds, local_position, locate_card, media_preview_path, menu_anchor,
+        selection_roots, stepped_zoom, world_positions,
     };
     use crate::design::icons::Concept;
     use crate::state::AppState;
@@ -6476,6 +6528,17 @@ mod tests {
         }
     }
 
+    fn address_card(id: &str, address: &str) -> SemanticCard {
+        let mut card = projection_card(
+            &NodeId::parse(id).expect("node id"),
+            address,
+            SemanticCardType::Reference,
+            None,
+        );
+        card.address = Some(address.to_owned());
+        card
+    }
+
     fn canvas_projection(
         cards: Vec<SemanticCard>,
         lines: Vec<ProjectionLine>,
@@ -6531,6 +6594,38 @@ mod tests {
             card_category(SemanticCardType::Previz, None),
             Category::Video
         );
+    }
+
+    #[test]
+    fn locate_card_matches_generation_entity_and_variant_addresses() {
+        let cards = vec![
+            address_card("shot-card", "shot"),
+            address_card("hero-card", "hero"),
+            address_card("hero-variant-card", "hero/lin"),
+        ];
+        assert_eq!(
+            locate_card(&cards, "shot").map(|card| card.id().as_str()),
+            Some("shot-card")
+        );
+        assert_eq!(
+            locate_card(&cards, "hero").map(|card| card.id().as_str()),
+            Some("hero-card")
+        );
+        assert_eq!(
+            locate_card(&cards, "hero/lin").map(|card| card.id().as_str()),
+            Some("hero-variant-card")
+        );
+        let root_only = vec![address_card("hero-card", "hero")];
+        assert_eq!(
+            locate_card(&root_only, "hero/lin").map(|card| card.id().as_str()),
+            Some("hero-card")
+        );
+        let variant_only = vec![address_card("hero-variant-card", "hero/lin")];
+        assert_eq!(
+            locate_card(&variant_only, "hero/other").map(|card| card.id().as_str()),
+            Some("hero-variant-card")
+        );
+        assert!(locate_card(&cards, "missing").is_none());
     }
 
     #[test]

@@ -158,7 +158,7 @@ Switching to the `Assets` tab in the left sidebar shows the project-level assets
 
 Toggle the right panel with `Cmd/Ctrl+J`. It switches between:
 
-- **`Inspector`**: Context-sensitive editor for the selected entity, generation node recipe, document reference, or broken links.
+- **`Inspector`**: Context-sensitive editor for the selected entity, generation node recipe, document reference, or broken links. Its sticky header keeps `Name`, `Locate on Canvas`, and `Send to Assistant` visible, while identity and advanced controls collapse below the primary content.
 - **`Assistant`**: The embedded AI Assistant conversation panel with `@` mentions, `/` skills, Plan Mode, and approval cards.
 
 ### Status Bar

@@ -188,8 +188,12 @@ impl GraphController {
         self.state.borrow_mut().pending = Some(ViewportRequest::Node(id));
     }
 
-    pub(crate) fn focus_node(&self, id: NodeId, window: &Window) {
+    pub fn focus_node(&self, id: NodeId, window: &Window) {
         self.request(ViewportRequest::Node(id), window);
+    }
+
+    pub fn is_attached(&self) -> bool {
+        self.inputs().is_some()
     }
 
     fn request(&self, request: ViewportRequest, window: &Window) {

@@ -156,11 +156,11 @@ workspace.library.search_cleared_for_new:
   en: 'Cleared search to show the new generation node.'
   zh-CN: '已清空搜索以显示新建的生成节点。'
 workspace.inspector.missing_default_model_title:
-  en: 'No default model configured'
-  zh-CN: '未配置默认模型'
+  en: 'No model configured'
+  zh-CN: '未配置模型'
 workspace.inspector.missing_default_model_body:
-  en: 'Configure a default %{kind} model in Settings before running this generation node.'
-  zh-CN: '运行该生成节点前，请先在设置中配置默认%{kind}模型。'
+  en: 'Choose a provider and model, or configure a default model in Settings.'
+  zh-CN: '选择供应商和模型，或前往设置配置默认模型。'
 workspace.inspector.entity_generate_character:
   en: 'Generate character image'
   zh-CN: '生成角色图'
@@ -258,8 +258,17 @@ workspace.inspector.open_command:
   en: 'Open inspector'
   zh-CN: '打开检查器'
 workspace.inspector.locate:
-  en: 'Locate'
-  zh-CN: '定位'
+  en: 'Locate on Canvas'
+  zh-CN: '在画布中定位'
+workspace.inspector.not_on_canvas:
+  en: 'This object is not on the current canvas.'
+  zh-CN: '当前画布中无此节点。'
+workspace.inspector.no_canvas:
+  en: 'Open a canvas to locate or run this node.'
+  zh-CN: '请先打开画布，再定位或运行此节点。'
+workspace.inspector.identity_advanced:
+  en: 'Identity & Advanced'
+  zh-CN: '身份与高级'
 workspace.inspector.name:
   en: 'Name'
   zh-CN: '名称'
@@ -299,6 +308,9 @@ workspace.inspector.alias_duplicate:
 workspace.inspector.description:
   en: 'Description'
   zh-CN: '描述'
+workspace.inspector.summary:
+  en: 'Summary'
+  zh-CN: '摘要'
 workspace.inspector.media:
   en: 'Media'
   zh-CN: '媒体'

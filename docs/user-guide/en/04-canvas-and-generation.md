@@ -58,8 +58,10 @@ Double-click a `Media` card, or a `Reference` card with a previewable media file
 Single-clicking a card selects it and, for `Reference`, `Media`, and `Previz` cards, opens the right-panel `Inspector` when it is closed:
 
 - `Reference`: the entity, document, or generation node behind the card, with its usual editing fields.
-- `Media`: a preview thumbnail (click it to open the same preview dialog as a double-click), file name, project-relative path with `Copy path`, media type, format (MIME type), file size, image or video dimensions, video or audio duration, the generation source, and a `Show in file manager` action for a readable file. Generated media shows `Generated` with the provider, model, prompt, parameters, and generation time; other media shows `Imported`. Missing metadata rows are omitted, and a missing or unreadable file shows a warning instead of failing.
+- `Media`: a preview thumbnail (click it to open the same preview dialog as a double-click), with any generated prompt next to it, followed by file name, project-relative path with `Copy path`, media type, format (MIME type), file size, image or video dimensions, video or audio duration, the generation source, and a `Show in file manager` action for a readable file. Generated media shows `Generated` with the provider, model, parameters, and generation time; other media shows `Imported`. Missing metadata rows are omitted, and a missing or unreadable file shows a warning instead of failing.
 - `Previz`: the scene name, source path, and status, together with the `Scene editing is not available yet.` notice.
+
+Every Inspector mode has `Locate on Canvas` in its sticky header. It switches the center panel to the canvas when needed, pans smoothly to the card, selects and raises it, and focuses the canvas. Inspecting a variant locates the entity card when only the entity root is mounted. When the object is not on the active canvas, a brief message appears and the view stays where it is.
 - `Note` and `Group`: selection only.
 
 ## Canvas Node Types
@@ -108,13 +110,16 @@ Openflow does not maintain fragile manual-only wiring that drifts out of sync wi
 
 ## Generation Recipe Editor (`Inspector`)
 
-Selecting a generation node opens the **Generation recipe** editor in the right-panel `Inspector`:
+Selecting a generation node opens the focused **Generation recipe** editor in the right-panel `Inspector`. The sticky header holds the editable `Name`, the generation kind tag, the freshness badge, `Locate on Canvas`, and `Send to Assistant`. The scrollable body keeps the prompt and model selection first; identity and advanced controls stay collapsed under **Identity & Advanced**.
 
-- **`Provider` and `Model`**: Select the target provider and model. Providers contributed by plugins appear after the plugin is installed and its media provider is added in **Settings > Media models**. Audio results from plugin providers are WAV only; Openflow does not transcode audio. Changing the model automatically rechecks all parameters against the new model's schema and highlights any unsupported fields (`Not accepted by this model`) with a one-click `Remove incompatible parameters` fix.
-- **`Parameters`**: Generated dynamically from the selected model's schema, displaying `required` markers, `default` values, allowed enums (`one of`), numeric `range`, and character limits (`up to N characters`).
-- **`Prompt`**: Supports live `@` autocomplete for project entities, variants, nodes, documents, and `#selectors`.
-- **`Preview compiled result`**: Compiles the recipe without spending credits, showing the deterministic recipe fingerprint, number of bound slots, and whether media inputs are `content bound`, `content not yet bound`, or `Waiting for media facts`.
-- **`Apply recipe` (`Cmd/Ctrl+Enter`)**: Writes the updated recipe file atomically to `nodes/*.xml`.
+- **`Prompt`**: Comes first and stays comfortably sized (about eight lines, scrollable). It supports live `@` autocomplete for project entities, variants, nodes, documents, and `#selectors`. The helper row shows `@ reference · ⌘↵ save`; `Save recipe` writes pending edits immediately, and `Preview compile` compiles without spending credits.
+- **`Provider` and `Model`**: Two cascading dropdowns list only the configured providers and models for this node's kind (image, video, audio, or text). Choosing a provider immediately selects its first available model, and changing the model reloads **Model parameters** right away. A provider or model ID stored in the recipe but missing from the configured list stays selectable and is marked `(unavailable)` instead of being dropped. Providers contributed by plugins appear after the plugin is installed and its media provider is added in **Settings > Media models**. Audio results from plugin providers are WAV only; Openflow does not transcode audio.
+- **`Model parameters`**: A disclosure, expanded by default when the model schema has fields, generated dynamically from the selected model's schema with `required` markers, `default` values, allowed enums (`one of`), numeric `range`, and character limits (`up to N characters`). Unsupported fields appear as `Not accepted by this model` with a one-click `Remove incompatible parameters` fix. When the schema is unavailable, existing parameters are shown as compact key/value rows.
+- **`Preview compile`**: Compiles the recipe without spending credits, showing the deterministic recipe fingerprint, number of bound slots, and whether media inputs are `content bound`, `content not yet bound`, or `Waiting for media facts`.
+- **`Save recipe` (`Cmd/Ctrl+Enter`)**: Writes the updated recipe file atomically to `nodes/*.xml`. The footer's **`Generate Image`**, **`Generate Video`**, **`Generate Audio`**, or **`Generate Text`** button saves pending prompt, provider, model, and parameter edits first, then plans and starts this single node.
+- **Missing or unavailable models**: An unconfigured recipe shows one warning, `No model configured`, with a hint to choose a provider and model or configure a default in Settings. Choosing a provider and model that the provider no longer serves shows only the single unavailable-model warning, never both at once. The footer button stays disabled with an explanatory tooltip until a provider and model are selected.
+- **Running**: While this node is queued or generating, the footer swaps the button for a running indicator and `Cancel`. If the plan needs cost confirmation or a stale-upstream choice, Openflow opens the canvas Run Bar with this node already targeted instead of bypassing the confirmation.
+- **`Identity & Advanced`**: Collapsed by default; holds the ID, `Change ID`, ID details, aliases, reference count, diagnostics, and the hold-to-confirm delete action.
 
 ## Run Bar and Candidate Takes
 

@@ -8,10 +8,11 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::description_list::{DescriptionItem, DescriptionList};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::DropdownMenu;
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
-    Disableable as _, Icon, Sizable, Size, Size as ComponentSize, WindowExt as _,
+    Disableable as _, Icon, IndexPath, Sizable, Size, Size as ComponentSize, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -37,13 +38,14 @@ use crate::design::media::preview::{MediaPreview, preview_dialog_size, preview_d
 use crate::design::toast::Toast;
 use crate::design::{
     AppDialog, DialogActions, DialogSize, Disclosure, EmptyState, EmptyStateVariant, Field,
-    HoldToConfirmButton, IconButton, InlineAlert, MentionAcceptance, MentionPicker, MentionState,
-    ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent, ScrollRegion, SearchField,
-    SegmentedControl, SegmentedItem, StatusBadge, StatusTone, Surface, SurfaceVariant,
-    action_button, apply_mention, apply_reference_edit, check_menu_item, diagnostic_message,
-    icon_button, input_style, reference_addresses, reference_at_offset, reference_catalog_for,
-    selection_switch, tab_style, textarea_style, typography,
+    FieldRow, HoldToConfirmButton, IconButton, InlineAlert, MentionAcceptance, MentionPicker,
+    MentionState, ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent, ScrollRegion,
+    SearchField, SegmentedControl, SegmentedItem, StatusBadge, StatusDot, StatusTone, Surface,
+    SurfaceVariant, action_button, apply_mention, apply_reference_edit, check_menu_item,
+    diagnostic_message, icon_button, input_style, reference_addresses, reference_at_offset,
+    reference_catalog_for, select_style, selection_switch, tab_style, textarea_style, typography,
 };
+use crate::settings::{SettingsChoice, choice_select, is_select_confirm};
 use crate::state::{AppState, ErrorCenter};
 use crate::workspace::pose_studio::PoseStudioPanel;
 use crate::workspace::semantic_library::{
@@ -68,6 +70,13 @@ pub enum SemanticInspectorEvent {
         address: String,
         source_entity: Option<String>,
         source_variant: Option<String>,
+    },
+    LocateOnCanvas {
+        address: Option<String>,
+        node: Option<String>,
+    },
+    RunGeneration {
+        node: String,
     },
 }
 
@@ -190,6 +199,107 @@ fn media_warning(details: Option<&app::MediaFileInfo>) -> Option<SharedString> {
     })
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct GenerationModelChoice {
+    provider: String,
+    provider_label: String,
+    model: String,
+    model_label: String,
+    kind: GenerationKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GenerationWarningKind {
+    MissingModel,
+    UnavailableModel,
+}
+
+fn generation_warning_kind(
+    provider: &str,
+    model: &str,
+    has_schema_error: bool,
+) -> Option<GenerationWarningKind> {
+    if provider.trim().is_empty() || model.trim().is_empty() {
+        Some(GenerationWarningKind::MissingModel)
+    } else if has_schema_error {
+        Some(GenerationWarningKind::UnavailableModel)
+    } else {
+        None
+    }
+}
+
+fn generation_provider_options(
+    choices: &[GenerationModelChoice],
+    kind: GenerationKind,
+    current: &str,
+) -> Vec<(String, String)> {
+    let mut options = Vec::new();
+    for choice in choices.iter().filter(|choice| choice.kind == kind) {
+        if options
+            .iter()
+            .any(|(id, _)| id.as_str() == choice.provider)
+        {
+            continue;
+        }
+        options.push((choice.provider.clone(), choice.provider_label.clone()));
+    }
+    if !current.is_empty() && !options.iter().any(|(id, _)| id.as_str() == current) {
+        options.push((
+            current.to_owned(),
+            t!(
+                "workspace.inspector.generation.unavailable_choice",
+                id = current
+            )
+            .into_owned(),
+        ));
+    }
+    options
+}
+
+fn generation_model_options(
+    choices: &[GenerationModelChoice],
+    kind: GenerationKind,
+    provider: &str,
+    current: &str,
+) -> Vec<(String, String)> {
+    if provider.is_empty() {
+        return Vec::new();
+    }
+    let mut options = choices
+        .iter()
+        .filter(|choice| choice.kind == kind && choice.provider == provider)
+        .map(|choice| (choice.model.clone(), choice.model_label.clone()))
+        .collect::<Vec<_>>();
+    if !current.is_empty() && !options.iter().any(|(id, _)| id.as_str() == current) {
+        options.push((
+            current.to_owned(),
+            t!(
+                "workspace.inspector.generation.unavailable_choice",
+                id = current
+            )
+            .into_owned(),
+        ));
+    }
+    options
+}
+
+fn generation_plan_can_run_directly(quote: &app::RunQuote) -> bool {
+    if quote.layers().is_empty() {
+        return false;
+    }
+    quote.entries().iter().all(|entry| {
+        if !entry.diagnostics().is_empty() {
+            return false;
+        }
+        match entry.reason() {
+            app::RunQuoteReason::Scheduled { prerequisite } => {
+                !prerequisite && matches!(entry.quote(), app::RunQuoteState::Known(_))
+            }
+            _ => true,
+        }
+    })
+}
+
 struct ConflictState {
     file: String,
     latest: String,
@@ -276,8 +386,13 @@ pub struct SemanticInspector {
     description_input: Entity<TextareaState>,
     rename_input: Entity<InputState>,
     relink_search: Entity<InputState>,
-    provider_input: Entity<InputState>,
-    model_input: Entity<InputState>,
+    provider_select: Entity<SelectState<Vec<SettingsChoice<String>>>>,
+    model_select: Entity<SelectState<Vec<SettingsChoice<String>>>>,
+    generation_choices: Vec<GenerationModelChoice>,
+    generation_choices_loading: bool,
+    generation_kind: Option<GenerationKind>,
+    generation_params_expanded: bool,
+    generation_task: Option<app::TaskId>,
     params_input: Entity<TextareaState>,
     prompt_mention: MentionState,
     prompt_editor: Option<Entity<RichTextEditor>>,
@@ -309,6 +424,7 @@ pub struct SemanticInspector {
     pending_selection: Option<String>,
     pending_prompt_focus: Option<String>,
     project_id_expanded: bool,
+    identity_expanded: bool,
     snapshot_version: Option<u64>,
     description_timer: Option<Task<()>>,
     description_source: Option<String>,
@@ -384,14 +500,10 @@ impl SemanticInspector {
             InputState::new(window, cx)
                 .placeholder(t!("workspace.inspector.relink_search").into_owned())
         });
-        let provider_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(t!("workspace.inspector.generation.provider").into_owned())
-        });
-        let model_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(t!("workspace.inspector.generation.model").into_owned())
-        });
+        let provider_select: Entity<SelectState<Vec<SettingsChoice<String>>>> =
+            choice_select(Vec::new(), None, window, cx);
+        let model_select: Entity<SelectState<Vec<SettingsChoice<String>>>> =
+            choice_select(Vec::new(), None, window, cx);
         let params_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder(t!("workspace.inspector.generation.params_placeholder").into_owned())
@@ -457,19 +569,21 @@ impl SemanticInspector {
             },
         );
         let provider_subscription = cx.subscribe_in(
-            &provider_input,
+            &provider_select,
             window,
-            |this, _, event, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.commit_generation_model(window, cx),
-                InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            |this, _, event: &SelectEvent<Vec<SettingsChoice<String>>>, window, cx| {
+                if let Some(provider) = is_select_confirm(event).cloned() {
+                    this.select_generation_provider(provider, window, cx);
+                }
             },
         );
         let model_subscription = cx.subscribe_in(
-            &model_input,
+            &model_select,
             window,
-            |this, _, event, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.commit_generation_model(window, cx),
-                InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            |this, _, event: &SelectEvent<Vec<SettingsChoice<String>>>, window, cx| {
+                if let Some(model) = is_select_confirm(event).cloned() {
+                    this.select_generation_model(model, window, cx);
+                }
             },
         );
         let params_subscription = cx.subscribe_in(
@@ -491,13 +605,31 @@ impl SemanticInspector {
                 crate::state::AppStateEvent::ExternalChange { path, .. } => {
                     this.media_file_changed(path.as_str(), window, cx);
                 }
+                crate::state::AppStateEvent::SettingsChanged
+                | crate::state::AppStateEvent::CapabilitiesChanged
+                | crate::state::AppStateEvent::LocalModelsChanged => {
+                    this.refresh_generation_choices(window, cx);
+                }
+                crate::state::AppStateEvent::TasksUpdated => {
+                    if let Some(task) = this.generation_task.clone()
+                        && let Some(snapshot) = this
+                            .app_state
+                            .read(cx)
+                            .tasks()
+                            .iter()
+                            .find(|snapshot| snapshot.id() == &task)
+                        && !matches!(
+                            snapshot.state(),
+                            app::TaskState::Queued | app::TaskState::Running
+                        )
+                    {
+                        this.generation_task = None;
+                    }
+                    cx.notify();
+                }
                 crate::state::AppStateEvent::ProjectsListChanged
                 | crate::state::AppStateEvent::DocumentChanged
-                | crate::state::AppStateEvent::TasksUpdated
                 | crate::state::AppStateEvent::PendingInteractionsUpdated
-                | crate::state::AppStateEvent::CapabilitiesChanged
-                | crate::state::AppStateEvent::LocalModelsChanged
-                | crate::state::AppStateEvent::SettingsChanged
                 | crate::state::AppStateEvent::RepositoryChanged
                 | crate::state::AppStateEvent::TrashChanged
                 | crate::state::AppStateEvent::PluginsChanged
@@ -516,7 +648,7 @@ impl SemanticInspector {
         let handle = app_state.read(cx).handle().clone();
         let thumbnails = cx.new(|cx| ThumbnailCache::new(handle, THUMBNAIL_BUDGET, cx));
         let thumbnails_subscription = cx.observe(&thumbnails, |_, _, cx| cx.notify());
-        Self {
+        let mut inspector = Self {
             app_state,
             selected: None,
             canvas_card: None,
@@ -532,8 +664,13 @@ impl SemanticInspector {
             description_input,
             rename_input,
             relink_search,
-            provider_input,
-            model_input,
+            provider_select,
+            model_select,
+            generation_choices: Vec::new(),
+            generation_choices_loading: false,
+            generation_kind: None,
+            generation_params_expanded: true,
+            generation_task: None,
             params_input,
             prompt_mention: MentionState::default(),
             prompt_editor: None,
@@ -565,6 +702,7 @@ impl SemanticInspector {
             pending_selection: None,
             pending_prompt_focus: None,
             project_id_expanded: false,
+            identity_expanded: false,
             snapshot_version: None,
             description_timer: None,
             description_source: None,
@@ -592,7 +730,9 @@ impl SemanticInspector {
                 observed,
                 reference_details_subscription,
             ],
-        }
+        };
+        inspector.refresh_generation_choices(window, cx);
+        inspector
     }
 
     pub fn select(
@@ -667,6 +807,7 @@ impl SemanticInspector {
         self.error = None;
         self.renaming = false;
         self.rename_error = None;
+        self.identity_expanded = false;
         self.pose_studio = None;
         self.pose_studio_open = false;
         self.pose_studio_target = None;
@@ -865,6 +1006,7 @@ impl SemanticInspector {
             .and_then(|snapshot| variant_selection(snapshot, &address));
         self.pending_selection = None;
         self.project_id_expanded = false;
+        self.identity_expanded = false;
         if self.pose_studio_target.as_deref() != Some(address.as_str()) {
             self.pose_studio = None;
             self.pose_studio_open = false;
@@ -910,6 +1052,7 @@ impl SemanticInspector {
         self.conflict_compare = false;
         self.pending_selection = None;
         self.project_id_expanded = false;
+        self.identity_expanded = false;
         self.last_saved_name.clear();
         self.last_saved_aliases.clear();
         self.last_saved_description.clear();
@@ -951,6 +1094,9 @@ impl SemanticInspector {
         self.generation_schema_error = None;
         self.generation_busy = false;
         self.generation_error = None;
+        self.generation_kind = None;
+        self.generation_params_expanded = true;
+        self.generation_task = None;
         self.incompatible_params.clear();
         self.prompt_mention.clear();
         self.prompt_editor = None;
@@ -1329,20 +1475,32 @@ impl SemanticInspector {
         });
     }
 
-    pub fn locate_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.selected_row(cx) else {
-            return;
-        };
-        if row.category() != app::SymbolCategory::GenerationNode {
-            return;
-        }
+    pub fn locate_selected(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(address) = self.selected.clone() else {
             return;
         };
-        self.apply_generation_edits(window, cx);
-        cx.emit(SemanticInspectorEvent::JumpToReference {
-            source: format!("@{{{address}}}"),
+        cx.emit(SemanticInspectorEvent::LocateOnCanvas {
+            address: Some(address),
+            node: None,
         });
+    }
+
+    fn locate_canvas_card(&mut self, cx: &mut Context<Self>) {
+        match &self.canvas_card {
+            Some(CanvasCardSelection::Media(card)) => {
+                cx.emit(SemanticInspectorEvent::LocateOnCanvas {
+                    address: None,
+                    node: Some(card.node.clone()),
+                });
+            }
+            Some(CanvasCardSelection::Scene(card)) => {
+                cx.emit(SemanticInspectorEvent::LocateOnCanvas {
+                    address: Some(card.src.clone()),
+                    node: None,
+                });
+            }
+            None => {}
+        }
     }
 
     pub fn selected_drag(&self, cx: &App) -> Option<SemanticLibraryDrag> {
@@ -3149,6 +3307,26 @@ fn entity_kind_label(row: &app::SymbolRow) -> SharedString {
     }
 }
 
+fn generation_status_label(
+    row: &app::SymbolRow,
+    snapshot: &app::SemanticSnapshot,
+) -> (StatusTone, &'static str) {
+    if row.generation_locked() {
+        return (StatusTone::Warning, "canvas.semantic.status.locked");
+    }
+    let status = SemanticCardStatus::from_freshness(snapshot.freshness(row.root()));
+    (status.tone(), status.label_key())
+}
+
+fn generation_action_key(row: &app::SymbolRow) -> &'static str {
+    match row.generation_kind() {
+        Some(GenerationKind::Video) => "workspace.inspector.generation.generate_video",
+        Some(GenerationKind::Audio) => "workspace.inspector.generation.generate_audio",
+        Some(GenerationKind::Text) => "workspace.inspector.generation.generate_text",
+        _ => "workspace.inspector.generation.generate_image",
+    }
+}
+
 fn category_concept(row: &app::SymbolRow) -> Concept {
     if row.category() == app::SymbolCategory::GenerationNode {
         return match row.generation_kind() {
@@ -4114,13 +4292,443 @@ impl Render for SemanticInspector {
                 .into_any_element()
         });
         let title_drag = self.selected_drag(cx);
-        let section_divider = || {
-            div()
-                .w_full()
-                .border_t(theme.style.border.divider_width)
-                .border_color(theme.border_hairline())
+        let generation_state = is_generation.then(|| generation_status_label(&row, &snapshot));
+        let generation_kind = row.generation_kind();
+        let generation_output = snapshot.core().output_media(row.root()).is_some();
+        let name_focused = self.name_input.read(cx).focus_handle(cx).is_focused(window);
+        let type_tag = Tag::new()
+            .outline()
+            .with_size(Size::Small)
+            .flex_shrink_0()
+            .child(category.clone());
+        let header_actions = h_flex()
+            .items_center()
+            .gap_1()
+            .child(
+                icon_button(
+                    "semantic-inspector-locate",
+                    Icon::new(concept(Concept::Focus)),
+                    t!("workspace.inspector.locate"),
+                    true,
+                    cx,
+                )
+                .xsmall()
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.locate_selected(window, cx);
+                })),
+            )
+            .child(
+                icon_button(
+                    "semantic-inspector-send-assistant",
+                    Icon::new(concept(Concept::Assistant)),
+                    t!("workspace.inspector.send_to_assistant"),
+                    true,
+                    cx,
+                )
+                .xsmall()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.send_to_assistant(cx);
+                })),
+            );
+        let header = h_flex()
+            .id("semantic-inspector-header")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .items_center()
+            .gap_2()
+            .px(theme.style.layout.inspector_padding)
+            .py(theme.style.space.control_gap)
+            .border_b(theme.style.border.divider_width)
+            .border_color(theme.border_hairline())
+            .child(
+                Icon::new(concept(category_concept(&row)))
+                    .with_size(Size::Small)
+                    .text_color(theme.colors.text.secondary)
+                    .flex_shrink_0(),
+            )
+            .child(
+                div().flex_1().min_w_0().child(input_style(
+                    Input::new(&self.name_input)
+                        .w_full()
+                        .aria_label(t!("workspace.inspector.name").into_owned()),
+                    size,
+                    !self.saving,
+                    name_focused,
+                    false,
+                    cx,
+                )),
+            )
+            .child(type_tag)
+            .when_some(generation_state, |row, (tone, label)| {
+                row.child(StatusBadge::new(tone, t!(label)))
+            })
+            .when_some(save_state.clone(), |row, (label, color)| {
+                row.child(
+                    typography(div(), TypographyRole::Caption, Size::Small, cx)
+                        .text_color(color)
+                        .flex_shrink_0()
+                        .child(label),
+                )
+            })
+            .child(header_actions)
+            .when_some(title_drag, |header, payload| {
+                header.on_drag(payload, |value: &SemanticLibraryDrag, _, _, cx| {
+                    cx.new(|_| SemanticLibraryDragPreview::new(value.name().to_owned()))
+                })
+            });
+        let id_details = Disclosure::new("semantic-inspector-id-details")
+            .with_size(Size::Small)
+            .expanded(self.project_id_expanded)
+            .summary(
+                typography(div(), TypographyRole::Caption, Size::Small, cx)
+                    .text_color(theme.colors.text.secondary)
+                    .child(t!("workspace.inspector.id_details")),
+            )
+            .on_change(cx.listener(|this, expanded, window, cx| {
+                this.project_id_expanded = *expanded;
+                window.refresh();
+                cx.notify();
+            }))
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        typography(div(), TypographyRole::Caption, Size::Small, cx)
+                            .text_color(theme.colors.text.secondary)
+                            .child(t!("workspace.inspector.id_hint")),
+                    )
+                    .child(
+                        typography(
+                            div().truncate(),
+                            TypographyRole::Caption,
+                            Size::Small,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.muted)
+                        .child(t!(
+                            "workspace.inspector.project_id",
+                            id = snapshot.project_id()
+                        )),
+                    ),
+            );
+        let variant_field = has_variant.then(|| {
+            Field::new(t!("workspace.inspector.variant_name"))
+                .description(t!("workspace.inspector.variant_name_hint"))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div().flex_1().min_w_0().child(input_style(
+                                Input::new(&self.variant_name_input)
+                                    .w_full()
+                                    .aria_label(
+                                        t!("workspace.inspector.variant_name").into_owned(),
+                                    ),
+                                size,
+                                !self.saving,
+                                self.variant_name_input
+                                    .read(cx)
+                                    .focus_handle(cx)
+                                    .is_focused(window),
+                                false,
+                                cx,
+                            )),
+                        )
+                        .when_some(variant_delete, |row, delete| row.child(delete)),
+                )
+        });
+        let aliases_field = Field::new(t!("workspace.inspector.aliases"))
+            .description(t!("workspace.inspector.aliases_hint"))
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap_1()
+                    .child(h_flex().flex_wrap().gap_1().children(alias_chips))
+                    .child(input_style(
+                        Input::new(&self.alias_input)
+                            .w_full()
+                            .aria_label(t!("workspace.inspector.add_alias").into_owned()),
+                        size,
+                        !self.saving,
+                        self.alias_input
+                            .read(cx)
+                            .focus_handle(cx)
+                            .is_focused(window),
+                        false,
+                        cx,
+                    )),
+            );
+        let delete_action = {
+            let panel = cx.entity().downgrade();
+            let name = row.display_name().to_owned();
+            HoldToConfirmButton::new(
+                "semantic-inspector-delete",
+                t!(
+                    "workspace.inspector.delete_object",
+                    name = name,
+                    count = references
+                ),
+            )
+            .on_confirm(move |window, cx| {
+                if let Some(panel) = panel.upgrade() {
+                    panel.update(cx, |inspector, cx| {
+                        inspector.delete_selected(window, cx);
+                    });
+                }
+            })
+            .xsmall()
         };
-        let inspector = v_flex()
+        let identity = Disclosure::new("semantic-inspector-identity-advanced")
+            .with_size(size)
+            .expanded(self.identity_expanded)
+            .summary(
+                typography(div(), TypographyRole::Caption, size, cx)
+                    .text_color(theme.colors.text.secondary)
+                    .child(t!("workspace.inspector.identity_advanced")),
+            )
+            .on_change(cx.listener(|this, expanded, window, cx| {
+                this.identity_expanded = *expanded;
+                window.refresh();
+                cx.notify();
+            }))
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(theme.style.space.section_gap)
+                    .child(
+                        Field::new(t!("workspace.inspector.id"))
+                            .child(v_flex().w_full().min_w_0().gap_1().child(id_row).child(id_details)),
+                    )
+                    .when_some(variant_field, |panel, field| panel.child(field))
+                    .when_some(category_editor, |panel, editor| {
+                        panel.child(Field::new(t!("workspace.inspector.category")).child(editor))
+                    })
+                    .child(aliases_field)
+                    .child(
+                        typography(div(), TypographyRole::Caption, size, cx)
+                            .text_color(theme.colors.text.secondary)
+                            .child(t!(
+                                "workspace.inspector.reference_count",
+                                count = references
+                            )),
+                    )
+                    .when(!diagnostics.is_empty(), |panel| {
+                        panel.child(
+                            Field::new(t!("workspace.inspector.diagnostics"))
+                                .child(diagnostics_view),
+                        )
+                    })
+                    .child(delete_action),
+            );
+        let variant_header = has_variant.then(|| {
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .items_center()
+                        .gap_1()
+                        .child(variant_tabs)
+                        .child(
+                            icon_button(
+                                "semantic-inspector-add-variant",
+                                Icon::new(concept(Concept::Add)),
+                                t!("workspace.inspector.add_variant"),
+                                !self.saving,
+                                cx,
+                            )
+                            .xsmall()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_add_variant(window, cx);
+                            })),
+                        ),
+                )
+                .child(
+                    typography(div().truncate(), TypographyRole::Caption, size, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(t!(
+                            "workspace.inspector.variant_id",
+                            id = selected_variant_value.clone()
+                        )),
+                )
+        });
+        let entity_generate = has_variant
+            .then(|| {
+                let kind = row.entity_kind()?;
+                if kind == app::EntityKind::Voice {
+                    return None;
+                }
+                let label = match kind {
+                    app::EntityKind::Character => t!("workspace.inspector.entity_generate_character"),
+                    app::EntityKind::Location => t!("workspace.inspector.entity_generate_location"),
+                    app::EntityKind::Prop => t!("workspace.inspector.entity_generate_prop"),
+                    app::EntityKind::Style => t!("workspace.inspector.entity_generate_style"),
+                    _ => t!("workspace.inspector.entity_generate_other"),
+                };
+                let is_non_default = self
+                    .selected_variant
+                    .as_deref()
+                    .is_some_and(|variant| variant != "default");
+                let default_has_primary = snapshot
+                    .row(&format!("{}/default", row.root().as_str()))
+                    .and_then(|default_row| default_row.media_source())
+                    .is_some();
+                Some((label, is_non_default && default_has_primary))
+            })
+            .flatten()
+            .map(|(label, show_ref_menu)| {
+                if show_ref_menu {
+                    let inspector_weak = cx.weak_entity();
+                    let with_ref = inspector_weak.clone();
+                    let desc_only = inspector_weak;
+                    action_button("semantic-inspector-entity-generate-image", !self.saving, cx)
+                        .xsmall()
+                        .outline()
+                        .dropdown_caret(true)
+                        .label(label)
+                        .dropdown_menu(move |menu, _, cx| {
+                            let with_ref = with_ref.clone();
+                            let desc_only = desc_only.clone();
+                            menu.item(
+                                check_menu_item(
+                                    t!("workspace.inspector.entity_generate_with_default_ref"),
+                                    false,
+                                    None,
+                                    cx,
+                                )
+                                .on_click(move |_, window, cx| {
+                                    if let Some(inspector) = with_ref.upgrade() {
+                                        inspector.update(cx, |inspector, cx| {
+                                            inspector.generate_image_for_selected_entity(
+                                                true, window, cx,
+                                            );
+                                        });
+                                    }
+                                }),
+                            )
+                            .item(
+                                check_menu_item(
+                                    t!("workspace.inspector.entity_generate_desc_only"),
+                                    false,
+                                    None,
+                                    cx,
+                                )
+                                .on_click(move |_, window, cx| {
+                                    if let Some(inspector) = desc_only.upgrade() {
+                                        inspector.update(cx, |inspector, cx| {
+                                            inspector.generate_image_for_selected_entity(
+                                                false, window, cx,
+                                            );
+                                        });
+                                    }
+                                }),
+                            )
+                        })
+                        .into_any_element()
+                } else {
+                    action_button("semantic-inspector-entity-generate-image", !self.saving, cx)
+                        .xsmall()
+                        .outline()
+                        .label(label)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.generate_image_for_selected_entity(false, window, cx);
+                        }))
+                        .into_any_element()
+                }
+            });
+        let media_section = is_entity.then(|| {
+            Field::new(t!("workspace.inspector.media"))
+                .description(t!("workspace.inspector.media_formats"))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_2()
+                        .when(has_variant, |column| {
+                            column.child(
+                                h_flex()
+                                    .w_full()
+                                    .justify_end()
+                                    .gap(theme.style.space.control_gap)
+                                    .when_some(entity_generate, |row, button| row.child(button))
+                                    .child(media_add),
+                            )
+                        })
+                        .child(media_list),
+                )
+        });
+        let description_field = has_variant.then(|| {
+            Field::new(t!("workspace.inspector.description")).child(textarea_style(
+                Textarea::new(&self.description_input).w_full(),
+                !self.saving,
+                self.description_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window),
+                false,
+                cx,
+            ))
+        });
+        let document_summary = (!is_generation && !is_entity)
+            .then(|| row.summary().or_else(|| row.description()))
+            .flatten()
+            .map(|text| {
+                Field::new(t!("workspace.inspector.summary")).child(
+                    typography(div(), TypographyRole::Body, size, cx)
+                        .text_color(theme.colors.text.secondary)
+                        .child(text.to_owned()),
+                )
+            });
+        let pose_studio = (is_generation && generation_kind == Some(GenerationKind::Image)).then(|| {
+            let open = self.pose_studio_open;
+            let toggle_label = if open {
+                t!("pose.studio.close")
+            } else {
+                t!("pose.studio.open")
+            };
+            let studio = self.pose_studio.clone().filter(|_| open);
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.control_gap)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            typography(div(), TypographyRole::FieldLabel, size, cx)
+                                .child(t!("pose.studio.title")),
+                        )
+                        .child(
+                            action_button("semantic-inspector-pose-studio", true, cx)
+                                .xsmall()
+                                .outline()
+                                .label(toggle_label)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_pose_studio(window, cx);
+                                })),
+                        ),
+                )
+                .when_some(studio, |column, studio| column.child(studio))
+        });
+        let mut body = v_flex()
+            .id("semantic-inspector")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.section_gap)
             .on_children_prepainted(move |_, window, cx| {
                 if interest_cache.read(cx).matches_interest(&media_interests, &[]) {
                     return;
@@ -4142,487 +4750,185 @@ impl Render for SemanticInspector {
                         cache.replace_interest(media_interests, Vec::new(), window, cx);
                     });
                 });
-            })
-            .w_full()
-            .min_w_0()
-            .gap(theme.style.space.section_gap)
-            .child(
-                h_flex()
-                    .id("semantic-inspector-title")
-                    .test_support()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Icon::new(concept(category_concept(&row)))
-                            .with_size(Size::Small)
-                            .text_color(theme.colors.text.secondary)
-                            .flex_shrink_0(),
-                    )
-                    .child(
-                        typography(
-                            div().flex_1().min_w_0().truncate(),
-                            TypographyRole::SectionTitle,
-                            size,
-                            cx,
-                        )
-                        .child(row.display_name().to_owned()),
-                    )
-                    .child(
-                        Tag::new()
-                            .outline()
-                            .with_size(Size::Small)
-                            .flex_shrink_0()
-                            .child(category.clone()),
-                    )
-                    .when_some(save_state, |row, (label, color)| {
-                        row.child(
-                            typography(div(), TypographyRole::Caption, Size::Small, cx)
-                                .text_color(color)
-                                .child(label),
-                        )
-                    })
-                    .when_some(title_drag, |title, payload| {
-                        title.on_drag(payload, |value: &SemanticLibraryDrag, _, _, cx| {
-                            cx.new(|_| SemanticLibraryDragPreview::new(value.name().to_owned()))
-                        })
-                    }),
-            )
-            .when_some(conflict_view, |panel, conflict| panel.child(conflict))
-            .child(section_divider())
-            .child(
-                Field::new(t!("workspace.inspector.name")).child(input_style(
-                    Input::new(&self.name_input)
-                        .w_full()
-                        .aria_label(t!("workspace.inspector.name").into_owned()),
-                    size,
-                    !self.saving,
-                    self.name_input.read(cx).focus_handle(cx).is_focused(window),
-                    false,
-                    cx,
-                )),
-            )
-            .child(
-                Field::new(t!("workspace.inspector.id")).child(
-                    v_flex().w_full().min_w_0().gap_1().child(id_row).child(
-                        Disclosure::new("semantic-inspector-id-details")
-                            .with_size(Size::Small)
-                            .expanded(self.project_id_expanded)
-                            .summary(
-                                typography(div(), TypographyRole::Caption, Size::Small, cx)
-                                    .text_color(theme.colors.text.secondary)
-                                    .child(t!("workspace.inspector.id_details")),
-                            )
-                            .on_change(cx.listener(|this, expanded, window, cx| {
-                                this.project_id_expanded = *expanded;
-                                window.refresh();
-                                cx.notify();
-                            }))
-                            .child(
-                                v_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .gap_1()
-                                    .child(
-                                        typography(div(), TypographyRole::Caption, Size::Small, cx)
-                                            .text_color(theme.colors.text.secondary)
-                                            .child(t!("workspace.inspector.id_hint")),
-                                    )
-                                    .child(
-                                        typography(
-                                            div().truncate(),
-                                            TypographyRole::Caption,
-                                            Size::Small,
-                                            cx,
-                                        )
-                                        .text_color(theme.colors.text.muted)
-                                        .child(t!(
-                                            "workspace.inspector.project_id",
-                                            id = snapshot.project_id()
-                                        )),
-                                    ),
-                            ),
-                    ),
-                ),
-            )
-            .when_some(category_editor, |panel, editor| {
-                panel.child(Field::new(t!("workspace.inspector.category")).child(editor))
-            })
-            .when(is_generation, |panel| {
-                panel
-                    .child(section_divider())
-                    .child(self.generation_form(&row, &snapshot, window, cx))
-            })
-            .when(
-                is_generation
-                    && row.generation_kind().map(|kind| kind.tag_name()) == Some("image-gen"),
-                |panel| {
-                    let open = self.pose_studio_open;
-                    let toggle_label = if open {
-                        t!("pose.studio.close")
-                    } else {
-                        t!("pose.studio.open")
-                    };
-                    let studio = self.pose_studio.clone().filter(|_| open);
-                    panel.child(
-                        Field::new(t!("pose.studio.title"))
-                            .when(!open, |field| {
-                                field.description(t!("pose.studio.section_description"))
-                            })
-                            .child(
-                                v_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .gap(theme.style.space.control_gap)
-                                    .child(
-                                        action_button("semantic-inspector-pose-studio", true, cx)
-                                            .xsmall()
-                                            .outline()
-                                            .label(toggle_label)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.toggle_pose_studio(window, cx);
-                                            })),
-                                    )
-                                    .when_some(studio, |column, studio| column.child(studio)),
-                            ),
-                    )
-                },
-            )
-            .child(
-                Field::new(t!("workspace.inspector.aliases"))
-                    .description(t!("workspace.inspector.aliases_hint"))
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .gap_1()
-                            .child(h_flex().flex_wrap().gap_1().children(alias_chips))
-                            .child(input_style(
-                                Input::new(&self.alias_input)
-                                    .w_full()
-                                    .aria_label(t!("workspace.inspector.add_alias").into_owned()),
-                                size,
-                                !self.saving,
-                                self.alias_input
-                                    .read(cx)
-                                    .focus_handle(cx)
-                                    .is_focused(window),
-                                false,
-                                cx,
-                            )),
-                    ),
-            )
-            .when(has_variant, |panel| {
-                panel
-                    .child(section_divider())
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                h_flex()
-                                    .min_w_0()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(variant_tabs)
-                                    .child(
-                                        icon_button(
-                                            "semantic-inspector-add-variant",
-                                            Icon::new(concept(Concept::Add)),
-                                            t!("workspace.inspector.add_variant"),
-                                            !self.saving,
-                                            cx,
-                                        )
-                                        .xsmall()
-                                        .on_click(
-                                            cx.listener(|this, _, window, cx| {
-                                                this.open_add_variant(window, cx);
-                                            }),
-                                        ),
-                                    ),
-                            )
-                            .child(
-                                typography(div().truncate(), TypographyRole::Caption, size, cx)
-                                    .text_color(theme.colors.text.muted)
-                                    .child(t!(
-                                        "workspace.inspector.variant_id",
-                                        id = selected_variant_value.clone()
-                                    )),
-                            ),
-                    )
-                    .child(
-                        Field::new(t!("workspace.inspector.variant_name"))
-                            .description(t!("workspace.inspector.variant_name_hint"))
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div().flex_1().min_w_0().child(input_style(
-                                            Input::new(&self.variant_name_input)
-                                                .w_full()
-                                                .aria_label(
-                                                    t!("workspace.inspector.variant_name")
-                                                        .into_owned(),
-                                                ),
-                                            size,
-                                            !self.saving,
-                                            self.variant_name_input
-                                                .read(cx)
-                                                .focus_handle(cx)
-                                                .is_focused(window),
-                                            false,
-                                            cx,
-                                        )),
-                                    )
-                                    .when_some(variant_delete, |row, delete| row.child(delete)),
-                            ),
-                    )
-                    .child(
-                        Field::new(t!("workspace.inspector.description")).child(textarea_style(
-                            Textarea::new(&self.description_input).w_full(),
-                            !self.saving,
-                            self.description_input
-                                .read(cx)
-                                .focus_handle(cx)
-                                .is_focused(window),
-                            false,
-                            cx,
-                        )),
-                    )
-            })
-            .when(!is_generation, |panel| {
-                panel.child(section_divider()).child(
-                    Field::new(t!("workspace.inspector.media"))
-                        .description(t!("workspace.inspector.media_formats"))
-                        .child(
-                            v_flex()
-                                .w_full()
-                                .min_w_0()
-                                .gap_2()
-                                .when(has_variant, |column| {
-                                    let entity_gen_button = self
-                                        .selected
-                                        .as_deref()
-                                        .and_then(|address| {
-                                            let snapshot = self
-                                                .app_state
-                                                .read(cx)
-                                                .handle()
-                                                .semantic_snapshot()
-                                                .ok()?;
-                                            let row = snapshot.row(address)?;
-                                            if row.category() != app::SymbolCategory::Entity {
-                                                return None;
-                                            }
-                                            let kind = row.entity_kind()?;
-                                            if kind == app::EntityKind::Voice {
-                                                return None;
-                                            }
-                                            let label = match kind {
-                                                app::EntityKind::Character => {
-                                                    t!("workspace.inspector.entity_generate_character")
-                                                }
-                                                app::EntityKind::Location => {
-                                                    t!("workspace.inspector.entity_generate_location")
-                                                }
-                                                app::EntityKind::Prop => {
-                                                    t!("workspace.inspector.entity_generate_prop")
-                                                }
-                                                app::EntityKind::Style => {
-                                                    t!("workspace.inspector.entity_generate_style")
-                                                }
-                                                _ => t!("workspace.inspector.entity_generate_other"),
-                                            };
-                                            let is_non_default = self
-                                                .selected_variant
-                                                .as_deref()
-                                                .is_some_and(|v| v != "default");
-                                            let default_has_primary = snapshot
-                                                .row(&format!("{}/default", row.root().as_str()))
-                                                .and_then(|default_row| default_row.media_source())
-                                                .is_some();
-                                            Some((label, is_non_default && default_has_primary))
-                                        })
-                                        .map(|(label, show_ref_menu)| {
-                                            if show_ref_menu {
-                                                let inspector_weak = cx.weak_entity();
-                                                action_button(
-                                                    "semantic-inspector-entity-generate-image",
-                                                    !self.saving,
-                                                    cx,
-                                                )
-                                                .xsmall()
-                                                .outline()
-                                                .dropdown_caret(true)
-                                                .label(label)
-                                                .dropdown_menu(move |menu, _, cx| {
-                                                    let with_ref = inspector_weak.clone();
-                                                    let desc_only = inspector_weak.clone();
-                                                    menu.item(
-                                                        check_menu_item(
-                                                            t!("workspace.inspector.entity_generate_with_default_ref"),
-                                                            false,
-                                                            None,
-                                                            cx,
-                                                        )
-                                                        .on_click(move |_, window, cx| {
-                                                            if let Some(inspector) = with_ref.upgrade() {
-                                                                inspector.update(cx, |inspector, cx| {
-                                                                    inspector.generate_image_for_selected_entity(
-                                                                        true, window, cx,
-                                                                    );
-                                                                });
-                                                            }
-                                                        }),
-                                                    )
-                                                    .item(
-                                                        check_menu_item(
-                                                            t!("workspace.inspector.entity_generate_desc_only"),
-                                                            false,
-                                                            None,
-                                                            cx,
-                                                        )
-                                                        .on_click(move |_, window, cx| {
-                                                            if let Some(inspector) = desc_only.upgrade() {
-                                                                inspector.update(cx, |inspector, cx| {
-                                                                    inspector.generate_image_for_selected_entity(
-                                                                        false, window, cx,
-                                                                    );
-                                                                });
-                                                            }
-                                                        }),
-                                                    )
-                                                })
-                                                .into_any_element()
-                                            } else {
-                                                action_button(
-                                                    "semantic-inspector-entity-generate-image",
-                                                    !self.saving,
-                                                    cx,
-                                                )
-                                                .xsmall()
-                                                .outline()
-                                                .label(label)
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.generate_image_for_selected_entity(
-                                                        false, window, cx,
-                                                    );
-                                                }))
-                                                .into_any_element()
-                                            }
-                                        });
-                                    column.child(
-                                        h_flex()
-                                            .w_full()
-                                            .justify_end()
-                                            .gap(theme.style.space.control_gap)
-                                            .when_some(entity_gen_button, |row, button| row.child(button))
-                                            .child(media_add),
-                                    )
-                                })
-                                .child(media_list),
-                        ),
-                )
-            })
-            .when_some(broken_links, |panel, links| {
-                panel.child(Field::new(t!("workspace.inspector.broken_links")).child(links))
-            })
-            .child(section_divider())
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        typography(div(), TypographyRole::Caption, size, cx)
-                            .text_color(theme.colors.text.secondary)
-                            .child(t!(
-                                "workspace.inspector.reference_count",
-                                count = references
-                            )),
-                    )
-                    .child(
-                        action_button("semantic-inspector-send-assistant", true, cx)
-                            .xsmall()
-                            .outline()
-                            .label(t!("workspace.inspector.send_to_assistant"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.send_to_assistant(cx);
-                            })),
-                    ),
-            )
-            .when(!diagnostics.is_empty(), |panel| {
-                panel.child(section_divider()).child(
-                    Field::new(t!("workspace.inspector.diagnostics")).child(diagnostics_view),
-                )
-            })
-            .when_some(self.error.clone(), |panel, error| {
-                panel.child(
-                    InlineAlert::new("semantic-inspector-error", error).tone(StatusTone::Danger),
-                )
             });
-        let footer = {
-            let panel = cx.entity().downgrade();
-            let name = row.display_name().to_owned();
-            v_flex()
-                .w_full()
-                .px(theme.style.layout.inspector_padding)
-                .py(theme.style.space.section_gap)
-                .border_t(theme.style.border.divider_width)
-                .border_color(theme.border_hairline())
-                .child(
-                    HoldToConfirmButton::new(
-                        "semantic-inspector-delete",
-                        t!(
-                            "workspace.inspector.delete_object",
-                            name = name,
-                            count = references
-                        ),
-                    )
-                    .on_confirm(move |window, cx| {
-                        if let Some(panel) = panel.upgrade() {
-                            panel.update(cx, |inspector, cx| {
-                                inspector.delete_selected(window, cx);
-                            });
-                        }
-                    })
-                    .xsmall(),
-                )
-        };
+        if let Some(conflict) = conflict_view {
+            body = body.child(conflict);
+        }
+        if let Some(links) = broken_links {
+            body = body.child(Field::new(t!("workspace.inspector.broken_links")).child(links));
+        }
+        if let Some(error) = self.error.clone() {
+            body = body.child(
+                InlineAlert::new("semantic-inspector-error", error).tone(StatusTone::Danger),
+            );
+        }
+        if is_generation {
+            body = body.child(self.generation_form(&row, &snapshot, window, cx));
+            if let Some(studio) = pose_studio {
+                body = body.child(studio);
+            }
+        } else if is_entity {
+            if let Some(header) = variant_header {
+                body = body.child(header);
+            }
+            if let Some(media) = media_section {
+                body = body.child(media);
+            }
+            if let Some(description) = description_field {
+                body = body.child(description);
+            }
+        } else if let Some(summary) = document_summary {
+            body = body.child(summary);
+        }
+        body = body.child(identity);
+        let footer = is_generation.then(|| {
+            self.generation_footer(&row, &snapshot, generation_output, window, cx)
+        });
         v_flex()
             .size_full()
             .min_h_0()
             .bg(theme.colors.surface.panel)
+            .child(header)
             .child(
                 div().flex_1().min_h_0().w_full().child(
                     ScrollRegion::new("semantic-inspector-scroll")
                         .restore_key("semantic-inspector-scroll")
                         .scrollbar(true)
                         .child(
-                            v_flex()
-                                .id("semantic-inspector")
-                                .test_support()
+                            div()
                                 .w_full()
                                 .min_w_0()
                                 .px(theme.style.layout.inspector_padding)
                                 .pt(theme.style.layout.inspector_padding)
                                 .pb(theme.style.layout.section_gap)
-                                .child(inspector),
+                                .child(body),
                         ),
                 ),
             )
-            .child(footer)
+            .when_some(footer, |panel, footer| panel.child(footer))
             .child(self.reference_details.clone())
             .into_any_element()
     }
 }
 
 impl SemanticInspector {
+    fn generation_footer(
+        &self,
+        row: &app::SymbolRow,
+        _snapshot: &app::SemanticSnapshot,
+        has_output: bool,
+        _window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let running = self.generation_task_active(cx);
+        let configured = self.generation_recipe.as_ref().is_some_and(|recipe| {
+            !recipe.provider.trim().is_empty() && !recipe.model.trim().is_empty()
+        });
+        let can_generate = !self.saving && !self.generation_busy && !running && configured;
+        let has_image_output = has_output && row.generation_kind() == Some(GenerationKind::Image);
+        let preview = action_button("generation-preview", !self.saving && !self.generation_busy, cx)
+            .xsmall()
+            .outline()
+            .label(t!("workspace.inspector.generation.preview"))
+            .on_click(cx.listener(|inspector, _, window, cx| {
+                inspector.preview_generation(window, cx);
+            }));
+        let save_to_entity = has_image_output.then(|| {
+            let inspector_weak = cx.weak_entity();
+            let targets_state = self.app_state.clone();
+            action_button(
+                "generation-save-adopted-to-entity",
+                !self.saving && !self.generation_busy,
+                cx,
+            )
+            .xsmall()
+            .outline()
+            .dropdown_caret(true)
+            .label(t!("workspace.inspector.save_adopted_to_entity"))
+            .dropdown_menu(move |menu, _, cx| {
+                crate::canvas::candidate_strip::entity_save_targets(&targets_state, cx)
+                    .into_iter()
+                    .fold(menu, |menu, target| {
+                        let inspector = inspector_weak.clone();
+                        menu.item(
+                            check_menu_item(target.display_label.clone(), false, None, cx)
+                                .on_click(move |_, window, cx| {
+                                    if let Some(inspector) = inspector.upgrade() {
+                                        inspector.update(cx, |inspector, cx| {
+                                            inspector.save_adopted_output_to_entity(
+                                                target.entity.clone(),
+                                                target.variant.clone(),
+                                                app::EntityMediaPlacement::Append,
+                                                false,
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                }),
+                        )
+                    })
+            })
+        });
+        let mut generate =
+            action_button("generation-generate", can_generate, cx).primary().label(t!(
+                generation_action_key(row)
+            ));
+        if !configured {
+            generate = generate
+                .tooltip(t!("workspace.inspector.missing_default_model_body").into_owned());
+        } else if self.saving || self.generation_busy {
+            generate = generate.tooltip(t!("workspace.inspector.generation.saving").into_owned());
+        }
+        let trailing = if running {
+            action_button("generation-cancel-run", true, cx)
+                .xsmall()
+                .danger()
+                .label(t!("workspace.inspector.generation.cancel"))
+                .on_click(cx.listener(|inspector, _, _, cx| {
+                    inspector.cancel_generation_run(cx);
+                }))
+                .into_any_element()
+        } else {
+            generate
+                .on_click(cx.listener(|inspector, _, window, cx| {
+                    inspector.generate_selected(window, cx);
+                }))
+                .into_any_element()
+        };
+        h_flex()
+            .id("semantic-inspector-generation-footer")
+            .test_support()
+            .w_full()
+            .flex_shrink_0()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px(theme.style.layout.inspector_padding)
+            .py(theme.style.space.control_gap)
+            .border_t(theme.style.border.divider_width)
+            .border_color(theme.border_hairline())
+            .bg(theme.colors.surface.panel)
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .items_center()
+                    .gap(theme.style.space.control_gap)
+                    .when(running, |row| {
+                        row.child(StatusDot::new(StatusTone::Running)).child(
+                            typography(div(), TypographyRole::Caption, Size::Small, cx)
+                                .text_color(theme.colors.text.secondary)
+                                .child(t!("workspace.inspector.generation.running")),
+                        )
+                    })
+                    .when(!running && has_output, |row| row.child(preview))
+                    .when_some(save_to_entity, |row, menu| row.child(menu)),
+            )
+            .child(trailing)
+            .into_any_element()
+    }
+
     fn sync_generation_inputs(
         &mut self,
         snapshot: &app::SemanticSnapshot,
@@ -4637,6 +4943,7 @@ impl SemanticInspector {
             self.reset_generation_form();
             return;
         }
+        self.generation_kind = row.generation_kind();
         let Some(recipe) = GenerationRecipe::from_row(row) else {
             self.reset_generation_form();
             self.generation_node = Some(address.to_owned());
@@ -4654,6 +4961,7 @@ impl SemanticInspector {
             self.generation_preview = None;
             self.incompatible_params.clear();
             self.generation_error = None;
+            self.generation_params_expanded = true;
             self.generation_node = Some(address.to_owned());
             let editor = match RichTextEditor::open(&recipe.prompt, window, cx) {
                 Ok(editor) => editor,
@@ -4811,6 +5119,9 @@ impl SemanticInspector {
             .generation_recipe
             .clone()
             .unwrap_or_else(|| GenerationRecipe::new(schema.provider(), schema.model()));
+        if !schema.parameters().is_empty() {
+            self.generation_params_expanded = true;
+        }
         let mut inputs = BTreeMap::new();
         let mut incompatible = BTreeSet::new();
         for field in schema.parameters() {
@@ -4873,26 +5184,6 @@ impl SemanticInspector {
         let Some(recipe) = self.generation_recipe.clone() else {
             return;
         };
-        let provider_focused = self
-            .provider_input
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window);
-        if !provider_focused && self.provider_input.read(cx).value() != recipe.provider {
-            self.provider_input.update(cx, |input, cx| {
-                input.set_value(recipe.provider.clone(), window, cx);
-            });
-        }
-        let model_focused = self
-            .model_input
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window);
-        if !model_focused && self.model_input.read(cx).value() != recipe.model {
-            self.model_input.update(cx, |input, cx| {
-                input.set_value(recipe.model.clone(), window, cx);
-            });
-        }
         let params_focused = self
             .params_input
             .read(cx)
@@ -4903,6 +5194,395 @@ impl SemanticInspector {
                 input.set_value(recipe.params_text(), window, cx);
             });
         }
+        self.sync_generation_selects(&recipe.provider, &recipe.model, window, cx);
+    }
+
+    fn sync_generation_selects(
+        &mut self,
+        provider: &str,
+        model: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let kind = self.generation_kind.unwrap_or(GenerationKind::Image);
+        let provider_options =
+            generation_provider_options(&self.generation_choices, kind, provider);
+        let provider_index = provider_options
+            .iter()
+            .position(|(id, _)| id.as_str() == provider);
+        let provider_choices = provider_options
+            .into_iter()
+            .map(|(id, label)| SettingsChoice::new(label, id))
+            .collect::<Vec<_>>();
+        self.provider_select.update(cx, |select, cx| {
+            select.set_items(provider_choices, window, cx);
+            select.set_selected_index(
+                provider_index.map(|index| IndexPath::default().row(index)),
+                window,
+                cx,
+            );
+        });
+        let model_options = generation_model_options(&self.generation_choices, kind, provider, model);
+        let model_index = model_options
+            .iter()
+            .position(|(id, _)| id.as_str() == model);
+        let model_choices = model_options
+            .into_iter()
+            .map(|(id, label)| SettingsChoice::new(label, id))
+            .collect::<Vec<_>>();
+        self.model_select.update(cx, |select, cx| {
+            select.set_items(model_choices, window, cx);
+            select.set_selected_index(
+                model_index.map(|index| IndexPath::default().row(index)),
+                window,
+                cx,
+            );
+        });
+    }
+
+    fn refresh_generation_choices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.generation_choices_loading {
+            return;
+        }
+        self.generation_choices_loading = true;
+        cx.notify();
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let media = handle.media_provider_settings().await;
+            let text = handle.text_model_choices().await;
+            let text_providers = handle.text_provider_settings().await;
+            if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                inspector.apply_generation_choices(media, text, text_providers, window, cx);
+            }) {
+                logging::warn!(reason = ?error, "generation model choices update failed");
+            }
+        })
+        .detach();
+    }
+
+    fn apply_generation_choices(
+        &mut self,
+        media: Result<app::MediaProviderSettings, app::AppError>,
+        text: Result<Vec<app::TextModelChoice>, app::AppError>,
+        text_providers: Result<app::TextProviderSettings, app::AppError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut choices = Vec::new();
+        match media {
+            Ok(media) => {
+                for provider in media.providers().iter().filter(|entry| entry.is_ready()) {
+                    let descriptor = provider.descriptor();
+                    for model in &descriptor.models {
+                        let kind = match model.model_type {
+                            app::ProviderModelType::Image => GenerationKind::Image,
+                            app::ProviderModelType::Video => GenerationKind::Video,
+                            app::ProviderModelType::Audio => GenerationKind::Audio,
+                            app::ProviderModelType::Text => continue,
+                            _ => continue,
+                        };
+                        choices.push(GenerationModelChoice {
+                            provider: descriptor.id.clone(),
+                            provider_label: descriptor.label.clone(),
+                            model: model.id.clone(),
+                            model_label: model.label.clone(),
+                            kind,
+                        });
+                    }
+                }
+            }
+            Err(error) => {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "media model choices unavailable"
+                );
+            }
+        }
+        let text_provider_labels = match text_providers {
+            Ok(settings) => settings
+                .providers()
+                .iter()
+                .map(|entry| (entry.config().id.clone(), entry.config().label.clone()))
+                .collect::<BTreeMap<_, _>>(),
+            Err(error) => {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "text provider choices unavailable"
+                );
+                BTreeMap::new()
+            }
+        };
+        match text {
+            Ok(text) => {
+                for choice in text {
+                    let provider = choice.selection().provider().to_owned();
+                    let label = text_provider_labels.get(&provider).cloned().unwrap_or_else(|| {
+                        choice
+                            .label()
+                            .split(" · ")
+                            .next()
+                            .unwrap_or(provider.as_str())
+                            .to_owned()
+                    });
+                    let model = choice.selection().model().to_owned();
+                    let model_label = choice
+                        .label()
+                        .split(" · ")
+                        .nth(1)
+                        .unwrap_or(model.as_str())
+                        .to_owned();
+                    choices.push(GenerationModelChoice {
+                        provider: provider.clone(),
+                        provider_label: label,
+                        model,
+                        model_label,
+                        kind: GenerationKind::Text,
+                    });
+                }
+            }
+            Err(error) => {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "text model choices unavailable"
+                );
+            }
+        }
+        self.generation_choices = choices;
+        self.generation_choices_loading = false;
+        if let Some(recipe) = self.generation_recipe.clone() {
+            self.sync_generation_selects(&recipe.provider, &recipe.model, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn select_generation_provider(
+        &mut self,
+        provider: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(recipe) = self.generation_recipe.clone() else {
+            return;
+        };
+        if provider == recipe.provider {
+            return;
+        }
+        let kind = self.generation_kind.unwrap_or(GenerationKind::Image);
+        let model = generation_model_options(&self.generation_choices, kind, &provider, "")
+            .into_iter()
+            .next()
+            .map(|(model, _)| model)
+            .unwrap_or_default();
+        self.apply_generation_model_choice(provider, model, window, cx);
+    }
+
+    fn select_generation_model(
+        &mut self,
+        model: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(recipe) = self.generation_recipe.clone() else {
+            return;
+        };
+        if model == recipe.model {
+            return;
+        }
+        self.apply_generation_model_choice(recipe.provider, model, window, cx);
+    }
+
+    fn apply_generation_model_choice(
+        &mut self,
+        provider: String,
+        model: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(recipe) = self.generation_recipe.clone() else {
+            return;
+        };
+        let next = recipe.with_model(&provider, &model);
+        if next == recipe {
+            self.sync_generation_selects(&provider, &model, window, cx);
+            return;
+        }
+        self.generation_schema = None;
+        self.generation_schema_error = None;
+        self.generation_param_inputs.clear();
+        self.incompatible_params.clear();
+        self.sync_generation_selects(&provider, &model, window, cx);
+        self.commit_generation_recipe(next, window, cx);
+    }
+
+    fn generation_task_active(&self, cx: &App) -> bool {
+        let Some(task) = self.generation_task.as_ref() else {
+            return false;
+        };
+        self.app_state
+            .read(cx)
+            .tasks()
+            .iter()
+            .find(|snapshot| snapshot.id() == task)
+            .is_some_and(|snapshot| {
+                matches!(
+                    snapshot.state(),
+                    app::TaskState::Queued | app::TaskState::Running
+                )
+            })
+    }
+
+    fn cancel_generation_run(&mut self, cx: &mut Context<Self>) {
+        let Some(task) = self.generation_task.clone() else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        if let Err(error) = handle.cancel(&task) {
+            self.generation_error = Some(crate::i18n::localize_error(&error).message.into());
+        }
+        cx.notify();
+    }
+
+    fn generate_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || self.generation_busy || self.generation_task_active(cx) {
+            return;
+        }
+        let Some(node) = self.generation_node_id() else {
+            return;
+        };
+        let Some(current) = self.generation_recipe.clone() else {
+            return;
+        };
+        if current.provider.trim().is_empty() || current.model.trim().is_empty() {
+            self.generation_error = Some(
+                t!("workspace.inspector.missing_default_model_title")
+                    .into_owned()
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            return;
+        };
+        let Some(row) = snapshot.row(node.as_str()) else {
+            return;
+        };
+        let Some(source) = snapshot.text(row.file()) else {
+            return;
+        };
+        let params = self.schema_params(cx);
+        let mut next = current.with_params(params);
+        if let Some(editor) = self.prompt_editor.as_ref() {
+            next = next.with_prompt(editor.read(cx).source_text());
+        }
+        let edit = generation_recipe_edit(&current, &next);
+        let expected = app::FileRevision::from_bytes(source.as_bytes());
+        let handle = self.app_state.read(cx).handle().clone();
+        self.generation_busy = true;
+        self.saving = true;
+        self.generation_error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            if let Some(edit) = edit
+                && let Err(error) = handle
+                    .update_semantic_generation_recipe(node.clone(), edit, expected)
+                    .await
+            {
+                if let Err(report) = this.update_in(cx, |inspector, window, cx| {
+                    inspector.generation_busy = false;
+                    inspector.saving = false;
+                    let message = generation_error_text(&error);
+                    inspector.generation_error = Some(message.clone());
+                    Toast::error(message).push(window, cx);
+                    window.refresh();
+                    cx.notify();
+                }) {
+                    logging::warn!(reason = ?report, "generation save error update failed");
+                }
+                return;
+            }
+            let quote = crate::state::runtime::run_task(handle.plan_semantic_run(vec![node.clone()]))
+                .await
+                .unwrap_or_else(|_| Err(crate::state::runtime::runtime_unavailable()));
+            let quote = match quote {
+                Ok(quote) => quote,
+                Err(error) => {
+                    if let Err(report) = this.update_in(cx, |inspector, window, cx| {
+                        inspector.generation_busy = false;
+                        inspector.saving = false;
+                        let message = generation_error_text(&error);
+                        inspector.generation_error = Some(message.clone());
+                        Toast::error(message).push(window, cx);
+                        window.refresh();
+                        cx.notify();
+                    }) {
+                        logging::warn!(reason = ?report, "generation plan error update failed");
+                    }
+                    return;
+                }
+            };
+            if !generation_plan_can_run_directly(&quote) {
+                if let Err(report) = this.update_in(cx, |inspector, window, cx| {
+                    inspector.generation_busy = false;
+                    inspector.saving = false;
+                    inspector.sync_from_snapshot(window, cx);
+                    cx.emit(SemanticInspectorEvent::RunGeneration {
+                        node: node.as_str().to_owned(),
+                    });
+                    cx.notify();
+                }) {
+                    logging::warn!(reason = ?report, "generation handoff update failed");
+                }
+                return;
+            }
+            let task = match handle.run_semantic_plan(quote, app::CascadeMode::Automatic) {
+                Ok(task) => task,
+                Err(error) => {
+                    if let Err(report) = this.update_in(cx, |inspector, window, cx| {
+                        inspector.generation_busy = false;
+                        inspector.saving = false;
+                        let message = generation_error_text(&error);
+                        inspector.generation_error = Some(message.clone());
+                        Toast::error(message).push(window, cx);
+                        window.refresh();
+                        cx.notify();
+                    }) {
+                        logging::warn!(reason = ?report, "generation start error update failed");
+                    }
+                    return;
+                }
+            };
+            let task_id = task.id().clone();
+            if let Err(report) = this.update_in(cx, |inspector, window, cx| {
+                inspector.generation_busy = false;
+                inspector.saving = false;
+                inspector.generation_task = Some(task_id);
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?report, "generation running update failed");
+            }
+            let result = crate::state::runtime::run_task(Ok(task))
+                .await
+                .unwrap_or_else(|_| Err(crate::state::runtime::runtime_unavailable()));
+            if let Err(report) = this.update_in(cx, |inspector, window, cx| {
+                inspector.generation_task = None;
+                inspector.generation_busy = false;
+                inspector.saving = false;
+                match result {
+                    Ok(_) => inspector.sync_from_snapshot(window, cx),
+                    Err(error) => {
+                        let message = generation_error_text(&error);
+                        inspector.generation_error = Some(message.clone());
+                        Toast::error(message).push(window, cx);
+                    }
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?report, "generation result update failed");
+            }
+        })
+        .detach();
     }
 
     fn refresh_generation_references(&mut self, cx: &mut Context<Self>) {
@@ -4932,21 +5612,6 @@ impl SemanticInspector {
             .and_then(|node| app::SymbolId::parse(node).ok())
     }
 
-    fn commit_generation_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(recipe) = self.generation_recipe.clone() else {
-            return;
-        };
-        let provider = self.provider_input.read(cx).value().to_string();
-        let model = self.model_input.read(cx).value().to_string();
-        if provider.trim() == recipe.provider && model.trim() == recipe.model {
-            return;
-        }
-        self.generation_schema = None;
-        self.generation_param_inputs.clear();
-        self.incompatible_params.clear();
-        self.commit_generation_recipe(recipe.with_model(&provider, &model), window, cx);
-    }
-
     fn apply_generation_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving || self.generation_busy {
             return;
@@ -4954,20 +5619,13 @@ impl SemanticInspector {
         let Some(recipe) = self.generation_recipe.clone() else {
             return;
         };
-        let provider = self.provider_input.read(cx).value().to_string();
-        let model = self.model_input.read(cx).value().to_string();
         let params = self.schema_params(cx);
-        let mut next = recipe.with_model(&provider, &model).with_params(params);
+        let mut next = recipe.with_params(params);
         if let Some(editor) = self.prompt_editor.as_ref() {
             next = next.with_prompt(editor.read(cx).source_text());
         }
         if next == recipe {
             return;
-        }
-        if next.provider != recipe.provider || next.model != recipe.model {
-            self.generation_schema = None;
-            self.generation_param_inputs.clear();
-            self.incompatible_params.clear();
         }
         self.prompt_mention.clear();
         self.commit_generation_recipe(next, window, cx);
@@ -5038,42 +5696,9 @@ impl SemanticInspector {
         let Some(source) = snapshot.text(row.file()) else {
             return;
         };
-        let mut edit = app::SemanticGenerationRecipeEdit::new();
-        let mut changed = false;
-        if recipe.provider() != current.provider() || recipe.model() != current.model() {
-            changed = true;
-            edit = if recipe.provider().is_empty() && recipe.model().is_empty() {
-                edit.with_model(app::SemanticGenerationModel::Inherit)
-            } else {
-                edit.with_model(app::SemanticGenerationModel::explicit(
-                    recipe.provider(),
-                    recipe.model(),
-                ))
-            };
-        }
-        for (name, value) in recipe.params() {
-            let unchanged = current
-                .params()
-                .iter()
-                .any(|(existing, existing_value)| existing == name && existing_value == value);
-            if !unchanged {
-                changed = true;
-                edit = edit.with_parameter(name.clone(), value.clone());
-            }
-        }
-        for (name, _) in current.params() {
-            if !recipe.params().iter().any(|(existing, _)| existing == name) {
-                changed = true;
-                edit = edit.without_parameter(name.clone());
-            }
-        }
-        if recipe.prompt() != current.prompt() {
-            changed = true;
-            edit = edit.with_prompt(recipe.prompt());
-        }
-        if !changed {
+        let Some(edit) = generation_recipe_edit(&current, &recipe) else {
             return;
-        }
+        };
         let expected = app::FileRevision::from_bytes(source.as_bytes());
         let handle = self.app_state.read(cx).handle().clone();
         self.generation_busy = true;
@@ -5094,6 +5719,7 @@ impl SemanticInspector {
                     }
                     Err(error) => {
                         inspector.generation_error = Some(generation_error_text(&error));
+                        inspector.sync_generation_fields(window, cx);
                     }
                 }
                 window.refresh();
@@ -5440,14 +6066,8 @@ impl SemanticInspector {
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
-        let freshness = snapshot.freshness(row.root());
-        let status = SemanticCardStatus::from_freshness(freshness);
+        let status = SemanticCardStatus::from_freshness(snapshot.freshness(row.root()));
         let state_stale = matches!(status, SemanticCardStatus::Stale);
-        let (state_tone, state_label) = if row.generation_locked() {
-            (StatusTone::Warning, "canvas.semantic.status.locked")
-        } else {
-            (status.tone(), status.label_key())
-        };
         let picker = self.prompt_mention.is_active().then(|| {
             let panel = cx.weak_entity();
             MentionPicker::new("generation-prompt-mention", &self.prompt_mention).on_pick(
@@ -5476,9 +6096,10 @@ impl SemanticInspector {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .h(theme.style.size_metrics(ComponentSize::Medium).input_height * 5.)
+                .h(theme.style.size_metrics(ComponentSize::Medium).input_height * 8.)
                 .rounded(theme.style.radius.md)
                 .bg(theme.colors.surface.sunken)
+                .p_2()
                 .border(theme.style.border.control_width)
                 .border_color(if prompt_focused {
                     theme.colors.border.focus
@@ -5495,13 +6116,6 @@ impl SemanticInspector {
                 .into_any_element()
         });
         let incompatible = self.incompatible_params.iter().cloned().collect::<Vec<_>>();
-        let model_hint_visible = {
-            let model = self.model_input.read(cx).value();
-            self.generation_recipe
-                .as_ref()
-                .is_some_and(|recipe| model.trim() != recipe.model)
-                || !self.incompatible_params.is_empty()
-        };
         let preview = self.generation_preview.as_ref().map(|preview| {
             let diagnostics = preview.diagnostics().to_vec();
             let jump_sources = diagnostics
@@ -5692,6 +6306,135 @@ impl SemanticInspector {
                 })
                 .collect::<Vec<_>>()
         });
+        let warning = self
+            .generation_recipe
+            .as_ref()
+            .map(|recipe| {
+                generation_warning_kind(
+                    &recipe.provider,
+                    &recipe.model,
+                    self.generation_schema_error.is_some(),
+                )
+            })
+            .flatten();
+        let missing_warning = warning == Some(GenerationWarningKind::MissingModel);
+        let unavailable_warning = if warning == Some(GenerationWarningKind::UnavailableModel) {
+            self.generation_schema_error.clone()
+        } else {
+            None
+        };
+        let provider_placeholder = if self.generation_choices_loading {
+            t!("workspace.inspector.generation.models_loading").into_owned()
+        } else {
+            t!("workspace.inspector.generation.provider_placeholder").into_owned()
+        };
+        let model_placeholder = if self.generation_choices_loading {
+            t!("workspace.inspector.generation.models_loading").into_owned()
+        } else {
+            t!("workspace.inspector.generation.model_placeholder").into_owned()
+        };
+        let select_enabled =
+            !self.saving && !self.generation_busy && !self.generation_choices_loading;
+        let recipe_params = self
+            .generation_recipe
+            .as_ref()
+            .map(|recipe| recipe.params().to_vec())
+            .unwrap_or_default();
+        let schema_count = self
+            .generation_schema
+            .as_ref()
+            .map(|schema| schema.parameters().len())
+            .filter(|count| *count > 0);
+        let prompt_hint = t!("workspace.inspector.generation.prompt_hint_short").into_owned();
+        let params_body = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_1()
+            .when(self.generation_schema_loading, |panel| {
+                panel.child(
+                    typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(t!("workspace.inspector.generation.schema_loading")),
+                )
+            })
+            .when_some(schema_rows, |panel, rows| panel.children(rows))
+            .when(self.generation_schema.is_none(), |panel| {
+                panel.when(!recipe_params.is_empty(), |panel| {
+                    panel.child(v_flex().w_full().min_w_0().gap_1().children(
+                        recipe_params.clone().into_iter().map(|(name, value)| {
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    typography(
+                                        div().truncate(),
+                                        TypographyRole::Caption,
+                                        ComponentSize::Small,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.secondary)
+                                    .child(SharedString::from(name)),
+                                )
+                                .child(
+                                    typography(
+                                        div().truncate(),
+                                        TypographyRole::Code,
+                                        ComponentSize::Small,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.muted)
+                                    .child(SharedString::from(value)),
+                                )
+                                .into_any_element()
+                        }),
+                    ))
+                })
+                .when(recipe_params.is_empty(), |panel| {
+                    panel.child(textarea_style(
+                        Textarea::new(&self.params_input).w_full(),
+                        !self.saving,
+                        self.params_input
+                            .read(cx)
+                            .focus_handle(cx)
+                            .is_focused(window),
+                        false,
+                        cx,
+                    ))
+                })
+            })
+            .when(!incompatible.is_empty(), |panel| {
+                panel.child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .child(
+                            typography(
+                                div().flex_1().min_w_0(),
+                                TypographyRole::Caption,
+                                ComponentSize::Small,
+                                cx,
+                            )
+                            .text_color(theme.colors.status.warning)
+                            .child(t!(
+                                "workspace.inspector.generation.incompatible",
+                                fields = incompatible.join(", ")
+                            )),
+                        )
+                        .child(
+                            action_button("generation-fix-params", !self.saving, cx)
+                                .xsmall()
+                                .label(t!("workspace.inspector.generation.fix"))
+                                .on_click(cx.listener(|inspector, _, window, cx| {
+                                    inspector.fix_incompatible_params(window, cx);
+                                })),
+                        ),
+                )
+            });
         v_flex()
             .id("semantic-generation-form")
             .test_support()
@@ -5699,266 +6442,174 @@ impl SemanticInspector {
             .min_w_0()
             .gap(theme.style.space.section_gap)
             .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(theme.style.space.control_gap)
-                    .child(
-                        typography(
-                            div(),
-                            TypographyRole::SectionTitle,
-                            ComponentSize::Small,
-                            cx,
-                        )
-                        .child(t!("workspace.inspector.generation.title")),
-                    )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(theme.style.space.control_gap)
-                            .child(StatusBadge::new(state_tone, t!(state_label)))
-                            .child(
-                                action_button("semantic-inspector-locate", !self.saving, cx)
-                                    .xsmall()
-                                    .ghost()
-                                    .icon(Icon::new(concept(Concept::Focus)))
-                                    .label(t!("workspace.inspector.locate"))
-                                    .on_click(cx.listener(|inspector, _, window, cx| {
-                                        inspector.locate_selected(window, cx);
-                                    })),
-                            ),
-                    ),
-            )
-            .child(
-                Field::new(t!("workspace.inspector.generation.model")).child(
-                    v_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap(theme.style.space.control_gap)
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_start()
-                                .gap(theme.style.space.control_gap)
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_1()
-                                        .child(input_style(
-                                            Input::new(&self.provider_input).w_full().aria_label(
-                                                t!("workspace.inspector.generation.provider")
-                                                    .into_owned(),
-                                            ),
-                                            size,
-                                            !self.saving,
-                                            self.provider_input
-                                                .read(cx)
-                                                .focus_handle(cx)
-                                                .is_focused(window),
-                                            false,
-                                            cx,
-                                        ))
-                                        .child(
-                                            typography(
-                                                div(),
-                                                TypographyRole::Caption,
-                                                ComponentSize::Small,
-                                                cx,
-                                            )
-                                            .text_color(theme.colors.text.muted)
-                                            .child(t!("workspace.inspector.generation.provider")),
-                                        ),
-                                )
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_1()
-                                        .child(input_style(
-                                            Input::new(&self.model_input).w_full().aria_label(
-                                                t!("workspace.inspector.generation.model")
-                                                    .into_owned(),
-                                            ),
-                                            size,
-                                            !self.saving,
-                                            self.model_input
-                                                .read(cx)
-                                                .focus_handle(cx)
-                                                .is_focused(window),
-                                            false,
-                                            cx,
-                                        ))
-                                        .child(
-                                            typography(
-                                                div(),
-                                                TypographyRole::Caption,
-                                                ComponentSize::Small,
-                                                cx,
-                                            )
-                                            .text_color(theme.colors.text.muted)
-                                            .child(t!("workspace.inspector.generation.model")),
-                                        ),
-                                ),
-                        )
-                        .when(model_hint_visible, |column| {
-                            column.child(
-                                typography(
-                                    div(),
-                                    TypographyRole::Caption,
-                                    ComponentSize::Small,
-                                    cx,
-                                )
-                                .text_color(theme.colors.text.secondary)
-                                .child(t!("workspace.inspector.generation.model_hint")),
-                            )
-                        }),
-                ),
-            )
-            .child(
-                Field::new(t!("workspace.inspector.generation.params")).child(
+                Field::new(t!("workspace.inspector.generation.prompt")).child(
                     v_flex()
                         .w_full()
                         .min_w_0()
                         .gap_1()
-                        .when(self.generation_schema_loading, |panel| {
-                            panel.child(
-                                typography(
-                                    div(),
-                                    TypographyRole::Caption,
-                                    ComponentSize::Small,
-                                    cx,
-                                )
-                                .text_color(theme.colors.text.muted)
-                                .child(t!("workspace.inspector.generation.schema_loading")),
-                            )
-                        })
-                        .when_some(self.generation_schema_error.clone(), |panel, error| {
-                            panel.child(
-                                InlineAlert::new("generation-schema-error", error)
-                                    .tone(StatusTone::Warning),
-                            )
-                        })
-                        .when(self.generation_schema.is_none(), |panel| {
-                            panel.child(textarea_style(
-                                Textarea::new(&self.params_input).w_full(),
-                                !self.saving,
-                                self.params_input
-                                    .read(cx)
-                                    .focus_handle(cx)
-                                    .is_focused(window),
-                                false,
-                                cx,
-                            ))
-                        })
-                        .when_some(schema_rows, |panel, rows| panel.children(rows))
-                        .when(!incompatible.is_empty(), |panel| {
-                            panel.child(
-                                h_flex()
-                                    .w_full()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_1()
-                                    .child(
-                                        typography(
-                                            div().flex_1().min_w_0(),
-                                            TypographyRole::Caption,
-                                            ComponentSize::Small,
-                                            cx,
-                                        )
-                                        .text_color(theme.colors.status.warning)
-                                        .child(t!(
-                                            "workspace.inspector.generation.incompatible",
-                                            fields = incompatible.join(", ")
-                                        )),
+                        .capture_key_down(cx.listener(
+                            |inspector, event: &KeyDownEvent, window, cx| {
+                                if inspector.handle_prompt_key(event, window, cx) {
+                                    cx.stop_propagation();
+                                }
+                            },
+                        ))
+                        .when_some(editor, |panel, editor| panel.child(editor))
+                        .when_some(picker, |panel, picker| panel.child(picker))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    typography(
+                                        div().flex_1().min_w_0(),
+                                        TypographyRole::Caption,
+                                        ComponentSize::Small,
+                                        cx,
                                     )
-                                    .child(
-                                        action_button("generation-fix-params", !self.saving, cx)
+                                    .text_color(theme.colors.text.muted)
+                                    .child(prompt_hint),
+                                )
+                                .child(
+                                    h_flex()
+                                        .flex_shrink_0()
+                                        .items_center()
+                                        .gap(theme.style.space.control_gap)
+                                        .child(
+                                            action_button(
+                                                "generation-apply-recipe",
+                                                !self.saving && !self.generation_busy,
+                                                cx,
+                                            )
                                             .xsmall()
-                                            .label(t!("workspace.inspector.generation.fix"))
-                                            .on_click(cx.listener(|inspector, _, window, cx| {
-                                                inspector.fix_incompatible_params(window, cx);
-                                            })),
-                                    ),
-                            )
-                        }),
+                                            .ghost()
+                                            .label(t!("workspace.inspector.generation.apply"))
+                                            .on_click(cx.listener(
+                                                |inspector, _, window, cx| {
+                                                    inspector.apply_generation_edits(window, cx);
+                                                },
+                                            )),
+                                        )
+                                        .child(
+                                            action_button(
+                                                "generation-preview",
+                                                !self.saving && !self.generation_busy,
+                                                cx,
+                                            )
+                                            .xsmall()
+                                            .ghost()
+                                            .label(t!("workspace.inspector.generation.preview"))
+                                            .on_click(cx.listener(
+                                                |inspector, _, window, cx| {
+                                                    inspector.preview_generation(window, cx);
+                                                },
+                                            )),
+                                        ),
+                                ),
+                        )
+                        .when_some(preview, |panel, preview| panel.child(preview)),
                 ),
             )
             .child(
-                Field::new(t!("workspace.inspector.generation.prompt"))
-                    .description(t!("workspace.inspector.generation.prompt_hint"))
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(theme.style.space.control_gap)
                     .child(
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap_1()
-                            .capture_key_down(cx.listener(
-                                |inspector, event: &KeyDownEvent, window, cx| {
-                                    if inspector.handle_prompt_key(event, window, cx) {
-                                        cx.stop_propagation();
-                                    }
-                                },
-                            ))
-                            .when_some(editor, |panel, editor| panel.child(editor))
-                            .when_some(picker, |panel, picker| panel.child(picker))
+                        FieldRow::new()
                             .child(
-                                v_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .gap(theme.style.space.control_gap)
-                                    .child(
-                                        typography(
-                                            div().w_full(),
-                                            TypographyRole::Caption,
-                                            ComponentSize::Small,
-                                            cx,
-                                        )
-                                        .text_color(theme.colors.text.muted)
-                                        .child(
-                                            t!("workspace.inspector.generation.apply_hint")
-                                                .into_owned(),
-                                        ),
-                                    )
-                                    .child(
-                                        h_flex()
+                                Field::new(t!("workspace.inspector.generation.provider")).child(
+                                    select_style(
+                                        Select::new(&self.provider_select)
                                             .w_full()
-                                            .justify_end()
-                                            .gap(theme.style.space.control_gap)
-                                            .child(
-                                                action_button(
-                                                    "generation-apply-recipe",
-                                                    !self.saving && !self.generation_busy,
-                                                    cx,
-                                                )
-                                                .xsmall()
-                                                .outline()
-                                                .label(t!("workspace.inspector.generation.apply"))
-                                                .on_click(cx.listener(
-                                                    |inspector, _, window, cx| {
-                                                        inspector
-                                                            .apply_generation_edits(window, cx);
-                                                    },
-                                                )),
-                                            )
-                                            .child(
-                                                action_button(
-                                                    "generation-preview",
-                                                    !self.saving && !self.generation_busy,
-                                                    cx,
-                                                )
-                                                .xsmall()
-                                                .label(t!("workspace.inspector.generation.preview"))
-                                                .on_click(cx.listener(
-                                                    |inspector, _, window, cx| {
-                                                        inspector.preview_generation(window, cx);
-                                                    },
-                                                )),
+                                            .placeholder(provider_placeholder)
+                                            .accessibility_label(
+                                                t!("workspace.inspector.generation.provider")
+                                                    .into_owned(),
                                             ),
+                                        size,
+                                        select_enabled,
+                                        cx,
                                     ),
+                                ),
                             )
-                            .when_some(preview, |panel, preview| panel.child(preview)),
-                    ),
+                            .child(
+                                Field::new(t!("workspace.inspector.generation.model")).child(
+                                    select_style(
+                                        Select::new(&self.model_select)
+                                            .w_full()
+                                            .placeholder(model_placeholder)
+                                            .accessibility_label(
+                                                t!("workspace.inspector.generation.model")
+                                                    .into_owned(),
+                                            ),
+                                        size,
+                                        select_enabled
+                                            && self
+                                                .generation_recipe
+                                                .as_ref()
+                                                .is_some_and(|recipe| {
+                                                    !recipe.provider.trim().is_empty()
+                                                }),
+                                        cx,
+                                    ),
+                                ),
+                            ),
+                    )
+                    .when(missing_warning, |panel| {
+                        panel.child(
+                            InlineAlert::new(
+                                "generation-missing-default-model",
+                                t!("workspace.inspector.missing_default_model_title"),
+                            )
+                            .tone(StatusTone::Warning)
+                            .detail(t!("workspace.inspector.missing_default_model_body")),
+                        )
+                    })
+                    .when_some(unavailable_warning, |panel, error| {
+                        panel.child(
+                            InlineAlert::new("generation-schema-error", error)
+                                .tone(StatusTone::Warning),
+                        )
+                    }),
+            )
+            .child(
+                Disclosure::new("semantic-generation-params")
+                    .with_size(size)
+                    .expanded(self.generation_params_expanded)
+                    .summary(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                typography(div(), TypographyRole::Caption, size, cx)
+                                    .text_color(theme.colors.text.secondary)
+                                    .child(t!("workspace.inspector.generation.params")),
+                            )
+                            .when_some(schema_count, |row, count| {
+                                row.child(
+                                    typography(
+                                        div(),
+                                        TypographyRole::Caption,
+                                        ComponentSize::Small,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.muted)
+                                    .child(crate::format::integer(count as i64)),
+                                )
+                            }),
+                    )
+                    .on_change(cx.listener(|inspector, expanded, window, cx| {
+                        inspector.generation_params_expanded = *expanded;
+                        window.refresh();
+                        cx.notify();
+                    }))
+                    .child(params_body),
             )
             .when(state_stale, |panel| {
                 panel.child(
@@ -5974,104 +6625,6 @@ impl SemanticInspector {
                         .child(t!("workspace.inspector.generation.saving")),
                 )
             })
-            .when(
-                self.generation_recipe.as_ref().is_some_and(|recipe| {
-                    recipe.provider.trim().is_empty() || recipe.model.trim().is_empty()
-                }),
-                |panel| {
-                    let kind_label = self
-                        .selected
-                        .as_deref()
-                        .and_then(|address| {
-                            self.app_state
-                                .read(cx)
-                                .handle()
-                                .semantic_snapshot()
-                                .ok()
-                                .and_then(|snapshot| {
-                                    snapshot.row(address).and_then(|row| row.generation_kind())
-                                })
-                        })
-                        .map(|kind| match kind {
-                            GenerationKind::Image => t!("canvas.semantic.generation.image"),
-                            GenerationKind::Video => t!("canvas.semantic.generation.video"),
-                            GenerationKind::Text => t!("canvas.semantic.generation.text"),
-                            GenerationKind::Audio => t!("canvas.semantic.generation.audio"),
-                            _ => t!("canvas.semantic.generation.image"),
-                        })
-                        .unwrap_or_else(|| t!("canvas.semantic.generation.image"));
-                    panel.child(
-                        InlineAlert::new(
-                            "generation-missing-default-model",
-                            t!("workspace.inspector.missing_default_model_title"),
-                        )
-                        .tone(StatusTone::Warning)
-                        .detail(t!(
-                            "workspace.inspector.missing_default_model_body",
-                            kind = kind_label
-                        )),
-                    )
-                },
-            )
-            .when(
-                self.selected.as_deref().is_some_and(|address| {
-                    self.app_state
-                        .read(cx)
-                        .handle()
-                        .semantic_snapshot()
-                        .ok()
-                        .and_then(|snapshot| {
-                            let row = snapshot.row(address)?;
-                            let has_output = snapshot.core().output_media(row.root()).is_some();
-                            Some(row.generation_kind() == Some(GenerationKind::Image) && has_output)
-                        })
-                        .unwrap_or(false)
-                }),
-                |panel| {
-                    let inspector_weak = cx.weak_entity();
-                    let targets_state = self.app_state.clone();
-                    panel.child(
-                        h_flex().w_full().justify_end().child(
-                            action_button(
-                                "generation-save-adopted-to-entity",
-                                !self.saving && !self.generation_busy,
-                                cx,
-                            )
-                            .xsmall()
-                            .outline()
-                            .dropdown_caret(true)
-                            .label(t!("workspace.inspector.save_adopted_to_entity"))
-                            .dropdown_menu(move |menu, _, cx| {
-                                crate::canvas::candidate_strip::entity_save_targets(
-                                    &targets_state,
-                                    cx,
-                                )
-                                .into_iter()
-                                .fold(menu, |menu, target| {
-                                    let inspector = inspector_weak.clone();
-                                    menu.item(
-                                        check_menu_item(target.display_label.clone(), false, None, cx)
-                                            .on_click(move |_, window, cx| {
-                                                if let Some(inspector) = inspector.upgrade() {
-                                                    inspector.update(cx, |inspector, cx| {
-                                                        inspector.save_adopted_output_to_entity(
-                                                            target.entity.clone(),
-                                                            target.variant.clone(),
-                                                            app::EntityMediaPlacement::Append,
-                                                            false,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    });
-                                                }
-                                            }),
-                                    )
-                                })
-                            }),
-                        ),
-                    )
-                },
-            )
             .when_some(self.generation_error.clone(), |panel, error| {
                 panel.child(
                     InlineAlert::new("generation-recipe-error", error).tone(StatusTone::Danger),
@@ -7514,6 +8067,46 @@ impl GenerationRecipe {
     }
 }
 
+fn generation_recipe_edit(
+    current: &GenerationRecipe,
+    recipe: &GenerationRecipe,
+) -> Option<app::SemanticGenerationRecipeEdit> {
+    let mut edit = app::SemanticGenerationRecipeEdit::new();
+    let mut changed = false;
+    if recipe.provider() != current.provider() || recipe.model() != current.model() {
+        changed = true;
+        edit = if recipe.provider().is_empty() && recipe.model().is_empty() {
+            edit.with_model(app::SemanticGenerationModel::Inherit)
+        } else {
+            edit.with_model(app::SemanticGenerationModel::explicit(
+                recipe.provider(),
+                recipe.model(),
+            ))
+        };
+    }
+    for (name, value) in recipe.params() {
+        let unchanged = current
+            .params()
+            .iter()
+            .any(|(existing, existing_value)| existing == name && existing_value == value);
+        if !unchanged {
+            changed = true;
+            edit = edit.with_parameter(name.clone(), value.clone());
+        }
+    }
+    for (name, _) in current.params() {
+        if !recipe.params().iter().any(|(existing, _)| existing == name) {
+            changed = true;
+            edit = edit.without_parameter(name.clone());
+        }
+    }
+    if recipe.prompt() != current.prompt() {
+        changed = true;
+        edit = edit.with_prompt(recipe.prompt());
+    }
+    changed.then_some(edit)
+}
+
 pub fn parse_parameter_lines(text: &str) -> Vec<(String, String)> {
     let mut params: Vec<(String, String)> = Vec::new();
     for line in text.lines() {
@@ -7760,6 +8353,7 @@ impl SemanticInspector {
                 cx,
             )),
         );
+        let mut prompt_item = None;
         if let Some(generation) = card.generation.as_ref() {
             if let Some(provider) = generation.provider.as_deref() {
                 rows.push(
@@ -7778,7 +8372,7 @@ impl SemanticInspector {
                 );
             }
             if let Some(prompt) = generation.prompt.as_deref() {
-                rows.push(Self::media_prompt_row(
+                prompt_item = Some(Self::media_prompt_row(
                     SharedString::from(prompt),
                     card.prompt_expanded,
                     size,
@@ -7847,6 +8441,59 @@ impl SemanticInspector {
         let cache = self.thumbnails.clone();
         let cache_id = cache.entity_id();
         let inspector = cx.weak_entity();
+        let header = h_flex()
+            .id("semantic-inspector-header")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .items_center()
+            .gap_2()
+            .px(theme.style.layout.inspector_padding)
+            .py(theme.style.space.control_gap)
+            .border_b(theme.style.border.divider_width)
+            .border_color(theme.border_hairline())
+            .child(
+                Icon::new(concept(match card.asset_type {
+                    app::AssetType::Image => Concept::Image,
+                    app::AssetType::Video => Concept::Video,
+                    app::AssetType::Audio => Concept::Audio,
+                    _ => Concept::Document,
+                }))
+                .with_size(Size::Small)
+                .text_color(theme.colors.text.secondary)
+                .flex_shrink_0(),
+            )
+            .child(
+                typography(
+                    div().flex_1().min_w_0().truncate(),
+                    TypographyRole::SectionTitle,
+                    size,
+                    cx,
+                )
+                .text_color(theme.colors.text.primary)
+                .child(card.title.clone()),
+            )
+            .child(
+                Tag::new()
+                    .outline()
+                    .with_size(Size::Small)
+                    .flex_shrink_0()
+                    .child(t!("canvas.semantic.card.media")),
+            )
+            .child(
+                icon_button(
+                    "semantic-inspector-locate",
+                    Icon::new(concept(Concept::Focus)),
+                    t!("workspace.inspector.locate"),
+                    true,
+                    cx,
+                )
+                .xsmall()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.locate_canvas_card(cx);
+                })),
+            );
         let panel = v_flex()
             .on_children_prepainted(move |_, window, cx| {
                 if cache.read(cx).matches_interest(&interests, &[]) {
@@ -7873,35 +8520,17 @@ impl SemanticInspector {
             .w_full()
             .min_w_0()
             .gap(theme.style.space.section_gap)
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Icon::new(concept(match card.asset_type {
-                            app::AssetType::Image => Concept::Image,
-                            app::AssetType::Video => Concept::Video,
-                            app::AssetType::Audio => Concept::Audio,
-                            _ => Concept::Document,
-                        }))
-                        .with_size(Size::Small)
-                        .text_color(theme.colors.text.secondary)
-                        .flex_shrink_0(),
-                    )
-                    .child(
-                        typography(
-                            div().flex_1().min_w_0().truncate(),
-                            TypographyRole::PanelTitle,
-                            size,
-                            cx,
-                        )
-                        .text_color(theme.colors.text.primary)
-                        .child(card.title.clone()),
-                    ),
-            )
             .child(preview)
+            .when_some(prompt_item, |panel, item| {
+                panel.child(
+                    DescriptionList::horizontal()
+                        .columns(1)
+                        .bordered(false)
+                        .label_width(px(88.))
+                        .with_size(size)
+                        .child(item),
+                )
+            })
             .child(
                 DescriptionList::horizontal()
                     .columns(1)
@@ -7945,15 +8574,18 @@ impl SemanticInspector {
             .size_full()
             .min_h_0()
             .bg(theme.colors.surface.panel)
+            .child(header)
             .child(
-                ScrollRegion::new("semantic-inspector-scroll").child(
-                    v_flex()
-                        .w_full()
-                        .min_w_0()
-                        .px(theme.style.layout.inspector_padding)
-                        .pt(theme.style.layout.inspector_padding)
-                        .pb(theme.style.layout.section_gap)
-                        .child(panel),
+                div().flex_1().min_h_0().w_full().child(
+                    ScrollRegion::new("semantic-inspector-scroll").child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .px(theme.style.layout.inspector_padding)
+                            .pt(theme.style.layout.inspector_padding)
+                            .pb(theme.style.layout.section_gap)
+                            .child(panel),
+                    ),
                 ),
             )
             .into_any_element()
@@ -8050,59 +8682,87 @@ impl SemanticInspector {
                 cx,
             )),
         ];
+        let header = h_flex()
+            .id("semantic-inspector-header")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .items_center()
+            .gap_2()
+            .px(theme.style.layout.inspector_padding)
+            .py(theme.style.space.control_gap)
+            .border_b(theme.style.border.divider_width)
+            .border_color(theme.border_hairline())
+            .child(
+                Icon::new(concept(Concept::Scene))
+                    .with_size(Size::Small)
+                    .text_color(theme.colors.text.secondary)
+                    .flex_shrink_0(),
+            )
+            .child(
+                typography(
+                    div().flex_1().min_w_0().truncate(),
+                    TypographyRole::SectionTitle,
+                    size,
+                    cx,
+                )
+                .text_color(theme.colors.text.primary)
+                .child(card.title.clone()),
+            )
+            .child(
+                Tag::new()
+                    .outline()
+                    .with_size(Size::Small)
+                    .flex_shrink_0()
+                    .child(t!("canvas.semantic.card.previz")),
+            )
+            .child(
+                icon_button(
+                    "semantic-inspector-locate",
+                    Icon::new(concept(Concept::Focus)),
+                    t!("workspace.inspector.locate"),
+                    true,
+                    cx,
+                )
+                .xsmall()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.locate_canvas_card(cx);
+                })),
+            );
         v_flex()
             .size_full()
             .min_h_0()
             .bg(theme.colors.surface.panel)
+            .child(header)
             .child(
-                ScrollRegion::new("semantic-inspector-scroll").child(
-                    v_flex()
-                        .id("semantic-inspector")
-                        .test_support()
-                        .w_full()
-                        .min_w_0()
-                        .px(theme.style.layout.inspector_padding)
-                        .pt(theme.style.layout.inspector_padding)
-                        .pb(theme.style.layout.section_gap)
-                        .gap(theme.style.space.section_gap)
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .min_w_0()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    Icon::new(concept(Concept::Scene))
-                                        .with_size(Size::Small)
-                                        .text_color(theme.colors.text.secondary)
-                                        .flex_shrink_0(),
-                                )
-                                .child(
-                                    typography(
-                                        div().flex_1().min_w_0().truncate(),
-                                        TypographyRole::PanelTitle,
-                                        size,
-                                        cx,
-                                    )
-                                    .text_color(theme.colors.text.primary)
-                                    .child(card.title.clone()),
-                                ),
-                        )
-                        .child(
-                            DescriptionList::horizontal()
-                                .columns(1)
-                                .bordered(false)
-                                .label_width(px(88.))
-                                .with_size(size)
-                                .children(rows),
-                        )
-                        .child(
-                            InlineAlert::new(
-                                "semantic-inspector-scene-unavailable",
-                                t!("canvas.semantic.scene_unavailable"),
+                div().flex_1().min_h_0().w_full().child(
+                    ScrollRegion::new("semantic-inspector-scroll").child(
+                        v_flex()
+                            .id("semantic-inspector")
+                            .test_support()
+                            .w_full()
+                            .min_w_0()
+                            .px(theme.style.layout.inspector_padding)
+                            .pt(theme.style.layout.inspector_padding)
+                            .pb(theme.style.layout.section_gap)
+                            .gap(theme.style.space.section_gap)
+                            .child(
+                                DescriptionList::horizontal()
+                                    .columns(1)
+                                    .bordered(false)
+                                    .label_width(px(88.))
+                                    .with_size(size)
+                                    .children(rows),
                             )
-                            .tone(StatusTone::Warning),
-                        ),
+                            .child(
+                                InlineAlert::new(
+                                    "semantic-inspector-scene-unavailable",
+                                    t!("canvas.semantic.scene_unavailable"),
+                                )
+                                .tone(StatusTone::Warning),
+                            ),
+                    ),
                 ),
             )
             .into_any_element()
@@ -8119,10 +8779,12 @@ mod tests {
     use project_model::SymbolId;
 
     use super::{
-        AppState, CanvasCardSelection, DiffLine, MediaCardSelection, ParameterControl, PendingEdit,
-        SemanticInspector, SemanticInspectorEvent, ThumbnailRequest, alias_replacement,
-        description_replacement, empty_state_variant, entity_name_value_range, image_extension,
-        line_diff, media_display_name, media_element, media_info_rows, media_insertion, media_path,
+        AppState, CanvasCardSelection, DiffLine, GenerationModelChoice, GenerationWarningKind,
+        MediaCardSelection, ParameterControl, PendingEdit, SemanticInspector,
+        SemanticInspectorEvent, ThumbnailRequest, alias_replacement, description_replacement,
+        empty_state_variant, entity_name_value_range, generation_model_options,
+        generation_provider_options, generation_warning_kind, image_extension, line_diff,
+        media_display_name, media_element, media_info_rows, media_insertion, media_path,
         media_reorder_replacement, media_rows, media_warning, parameter_control,
         parse_parameter_lines, pending_replacement, slugify, unique_id, variant_element_range,
         variant_insertion, variant_name_attribute, variant_name_error,
@@ -8663,6 +9325,83 @@ mod tests {
             .expect("test shutdown");
     }
 
+    fn model_choice(
+        provider: &str,
+        model: &str,
+        kind: project_model::GenerationKind,
+    ) -> GenerationModelChoice {
+        GenerationModelChoice {
+            provider: provider.to_owned(),
+            provider_label: provider.to_owned(),
+            model: model.to_owned(),
+            model_label: model.to_owned(),
+            kind,
+        }
+    }
+
+    #[test]
+    fn generation_model_options_filter_by_kind_and_keep_unknown_ids() {
+        let choices = vec![
+            model_choice("image-a", "paint", project_model::GenerationKind::Image),
+            model_choice("image-a", "sketch", project_model::GenerationKind::Image),
+            model_choice("image-b", "render", project_model::GenerationKind::Image),
+            model_choice("video-a", "motion", project_model::GenerationKind::Video),
+            model_choice("text-a", "writer", project_model::GenerationKind::Text),
+        ];
+        let providers = generation_provider_options(
+            &choices,
+            project_model::GenerationKind::Image,
+            "custom-image",
+        );
+        assert_eq!(
+            providers
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["image-a", "image-b", "custom-image"]
+        );
+        let models = generation_model_options(
+            &choices,
+            project_model::GenerationKind::Image,
+            "image-a",
+            "custom-model",
+        );
+        assert_eq!(
+            models
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["paint", "sketch", "custom-model"]
+        );
+        assert!(
+            generation_model_options(
+                &choices,
+                project_model::GenerationKind::Image,
+                "image-b",
+                "",
+            )
+            .iter()
+            .all(|(id, _)| id.as_str() == "render")
+        );
+    }
+
+    #[test]
+    fn generation_warnings_never_show_missing_and_unavailable_together() {
+        assert_eq!(
+            generation_warning_kind("", "model", true),
+            Some(GenerationWarningKind::MissingModel)
+        );
+        assert_eq!(
+            generation_warning_kind("provider", "", true),
+            Some(GenerationWarningKind::MissingModel)
+        );
+        assert_eq!(
+            generation_warning_kind("provider", "model", true),
+            Some(GenerationWarningKind::UnavailableModel)
+        );
+        assert_eq!(generation_warning_kind("provider", "model", false), None);
+    }
+
     #[test]
     fn parameter_controls_follow_the_value_type_and_allowed_values() {
         let allowed = |values: &[&str]| {
@@ -8797,7 +9536,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn locate_only_emits_for_generation_nodes_after_applying_the_recipe(
+    fn locate_emits_the_selected_address_for_entities_and_generation_nodes(
         cx: &mut gpui_kit::TestAppContext,
     ) {
         let project = start_inspector_project(cx);
@@ -8817,37 +9556,28 @@ mod tests {
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| inspector.locate_selected(window, cx));
         });
-        assert!(events.borrow().is_empty());
+        assert_eq!(
+            events.borrow().as_slice(),
+            &[SemanticInspectorEvent::LocateOnCanvas {
+                address: Some("hero".to_owned()),
+                node: None,
+            }]
+        );
+        events.borrow_mut().clear();
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| inspector.select("shot", window, cx));
-        });
-        window.update(|window, cx| {
-            inspector.update(cx, |inspector, cx| {
-                inspector.model_input.update(cx, |input, cx| {
-                    input.set_value("next-model".to_owned(), window, cx);
-                });
-            });
         });
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| inspector.locate_selected(window, cx));
         });
         assert_eq!(
             events.borrow().as_slice(),
-            &[SemanticInspectorEvent::JumpToReference {
-                source: "@{shot}".to_owned()
+            &[SemanticInspectorEvent::LocateOnCanvas {
+                address: Some("shot".to_owned()),
+                node: None,
             }]
         );
-        window.update(|_, cx| assert!(inspector.read(cx).is_saving()));
-        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
-            !inspector.is_saving()
-        });
-        let shot_path = app::WorkspacePath::parse("nodes/shot.xml").expect("shot path");
-        let bytes = project
-            .runtime
-            .block_on(project.harness.handle().read_project_file(&shot_path))
-            .expect("shot read");
-        let text = String::from_utf8(bytes).expect("utf8");
-        assert!(text.contains("model=\"next-model\""));
+        window.update(|_, cx| assert!(!inspector.read(cx).is_saving()));
         drop(subscription);
         project
             .runtime

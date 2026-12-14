@@ -575,6 +575,60 @@ impl WorkspaceShell {
                         });
                     }
                 }
+                SemanticInspectorEvent::LocateOnCanvas { address, node } => {
+                    let located = if let Some(canvas) = this.semantic_canvas.clone() {
+                        let can_locate = match (address, node) {
+                            (Some(address), _) => canvas.read(cx).can_locate_address(address),
+                            (None, Some(node)) => app::NodeId::parse(node)
+                                .ok()
+                                .is_some_and(|node| canvas.read(cx).can_locate_node(&node)),
+                            (None, None) => false,
+                        };
+                        if !can_locate {
+                            false
+                        } else {
+                            if this.mode == CenterMode::Document {
+                                this.set_mode(CenterMode::Canvas, cx);
+                            }
+                            match (address, node) {
+                                (Some(address), _) => canvas.update(cx, |panel, cx| {
+                                    panel.reveal_address(address, window, cx)
+                                }),
+                                (None, Some(node)) => app::NodeId::parse(node).is_ok_and(|node| {
+                                    canvas.update(cx, |panel, cx| {
+                                        panel.focus_node_in_window(&node, window, cx);
+                                    });
+                                    true
+                                }),
+                                (None, None) => false,
+                            }
+                        }
+                    } else {
+                        false
+                    };
+                    if !located {
+                        Toast::info(t!("workspace.inspector.not_on_canvas").into_owned())
+                            .push(window, cx);
+                    }
+                }
+                SemanticInspectorEvent::RunGeneration { node } => {
+                    let Ok(symbol) = app::SymbolId::parse(node) else {
+                        return;
+                    };
+                    let Some(canvas) = this.semantic_canvas.clone() else {
+                        Toast::info(t!("workspace.inspector.no_canvas").into_owned())
+                            .push(window, cx);
+                        return;
+                    };
+                    if this.mode == CenterMode::Document {
+                        this.set_mode(CenterMode::Canvas, cx);
+                    }
+                    let run_bar = canvas.read(cx).run_bar().clone();
+                    run_bar.update(cx, |bar, cx| {
+                        bar.set_targets(vec![symbol], cx);
+                        bar.plan(cx);
+                    });
+                }
             },
         );
         shell._subscriptions.push(inspector_subscription);

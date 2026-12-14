@@ -264,17 +264,50 @@ workspace.inspector.generation.prompt:
   en: 'Prompt'
   zh-CN: '提示词'
 workspace.inspector.generation.prompt_hint:
-  en: 'Type @ to reference a symbol. Ctrl/Cmd+Enter applies the recipe.'
-  zh-CN: '输入 @ 引用对象。Ctrl/Cmd+Enter 应用配方。'
+  en: 'Type @ to reference a symbol. Ctrl/Cmd+Enter saves the recipe.'
+  zh-CN: '输入 @ 引用对象。Ctrl/Cmd+Enter 保存配方。'
+workspace.inspector.generation.prompt_hint_short:
+  en: '@ reference · ⌘↵ save'
+  zh-CN: '@ 引用 · ⌘↵ 保存'
 workspace.inspector.generation.apply_hint:
-  en: 'Applying writes the recipe file atomically.'
-  zh-CN: '应用后会以事务方式写入配方文件。'
+  en: 'Saving writes the recipe file atomically.'
+  zh-CN: '保存后会以事务方式写入配方文件。'
 workspace.inspector.generation.apply:
-  en: 'Apply recipe'
-  zh-CN: '应用配方'
+  en: 'Save recipe'
+  zh-CN: '保存配方'
 workspace.inspector.generation.preview:
-  en: 'Preview compiled result'
-  zh-CN: '预览编译结果'
+  en: 'Preview compile'
+  zh-CN: '预览编译'
+workspace.inspector.generation.generate_image:
+  en: 'Generate Image'
+  zh-CN: '生成图片'
+workspace.inspector.generation.generate_video:
+  en: 'Generate Video'
+  zh-CN: '生成视频'
+workspace.inspector.generation.generate_audio:
+  en: 'Generate Audio'
+  zh-CN: '生成音频'
+workspace.inspector.generation.generate_text:
+  en: 'Generate Text'
+  zh-CN: '生成文本'
+workspace.inspector.generation.running:
+  en: 'Generating this node…'
+  zh-CN: '正在生成此节点…'
+workspace.inspector.generation.cancel:
+  en: 'Cancel'
+  zh-CN: '取消'
+workspace.inspector.generation.provider_placeholder:
+  en: 'Select provider'
+  zh-CN: '选择供应商'
+workspace.inspector.generation.model_placeholder:
+  en: 'Select model'
+  zh-CN: '选择模型'
+workspace.inspector.generation.models_loading:
+  en: 'Loading models…'
+  zh-CN: '正在读取模型…'
+workspace.inspector.generation.unavailable_choice:
+  en: '%{id} (unavailable)'
+  zh-CN: '%{id}（不可用）'
 workspace.inspector.generation.preview_pending:
   en: 'Waiting for media facts · %{count} requests'
   zh-CN: '正在等待媒体信息 · %{count} 个请求'
