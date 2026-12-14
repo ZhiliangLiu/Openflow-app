@@ -29,6 +29,7 @@ use node_graph::{
     GraphEvent, GraphNode, GraphPort, GraphTarget, MiniMap, NodeGraph, PortDirection, PortId,
     PortRef, PortSide, Selection, Viewport,
 };
+use project_model::EntityKind;
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 use theme::{AppTheme, Category, TypographyRole};
@@ -290,6 +291,7 @@ pub struct SemanticCard {
     status: SemanticCardStatus,
     locked: bool,
     generation: Option<SemanticGenerationCategory>,
+    entity_kind: Option<EntityKind>,
     output: Option<String>,
     position: Point,
     size: Option<node_graph::Size>,
@@ -326,6 +328,10 @@ impl SemanticCard {
 
     pub fn generation(&self) -> Option<SemanticGenerationCategory> {
         self.generation
+    }
+
+    pub fn entity_kind(&self) -> Option<EntityKind> {
+        self.entity_kind
     }
 
     pub fn output(&self) -> Option<&str> {
@@ -467,6 +473,7 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
                 status,
                 locked: row.is_some_and(SymbolRow::generation_locked),
                 generation,
+                entity_kind: row.and_then(SymbolRow::entity_kind),
                 output,
                 position,
                 size: card_size(node),
@@ -486,6 +493,7 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
             status: SemanticCardStatus::Neutral,
             locked: false,
             generation: None,
+            entity_kind: None,
             output: None,
             position,
             size: card_size(node),
@@ -499,6 +507,7 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
             status: SemanticCardStatus::Neutral,
             locked: false,
             generation: None,
+            entity_kind: None,
             output: None,
             position,
             size: card_size(node),
@@ -512,6 +521,7 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
             status: SemanticCardStatus::Neutral,
             locked: false,
             generation: None,
+            entity_kind: None,
             output: None,
             position,
             size: card_size(node),
@@ -530,6 +540,7 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
             status: SemanticCardStatus::Neutral,
             locked: false,
             generation: None,
+            entity_kind: None,
             output: None,
             position,
             size: card_size(node),
@@ -543,6 +554,7 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
             status: SemanticCardStatus::Neutral,
             locked: false,
             generation: None,
+            entity_kind: None,
             output: None,
             position,
             size: card_size(node),
@@ -5430,7 +5442,14 @@ fn card_concept(card: &SemanticCard) -> Concept {
             Some(SemanticGenerationCategory::Image) => Concept::Image,
             Some(SemanticGenerationCategory::Video) => Concept::Video,
             Some(SemanticGenerationCategory::Audio) => Concept::Audio,
-            None => Concept::AssetLibrary,
+            None => match card.entity_kind() {
+                Some(EntityKind::Character) => Concept::Character,
+                Some(EntityKind::Location) => Concept::Location,
+                Some(EntityKind::Prop) => Concept::Prop,
+                Some(EntityKind::Style) => Concept::Style,
+                Some(EntityKind::Voice) => Concept::Voice,
+                None | Some(_) => Concept::AssetLibrary,
+            },
         },
         SemanticCardType::Media => Concept::Image,
         SemanticCardType::Note => Concept::Document,
@@ -5631,11 +5650,13 @@ fn role_menu(panel: WeakEntity<SemanticCanvasPanel>, options: &[RoleOption]) -> 
 mod tests {
     use super::{
         GROUP_PADDING, GenerationPreview, LoadSequence, Selection, SemanticCanvasEvent,
-        SemanticCanvasPanel, SemanticCardType, SemanticGenerationCategory, SemanticInspectorTarget,
-        card_category, card_metrics, card_size, card_title_lines, generation_preview, group_bounds,
+        SemanticCanvasPanel, SemanticCard, SemanticCardStatus, SemanticCardType,
+        SemanticGenerationCategory, SemanticInspectorTarget, card_category, card_concept,
+        card_metrics, card_size, card_title_lines, generation_preview, group_bounds,
         local_position, media_preview_path, menu_anchor, selection_roots, stepped_zoom,
         world_positions,
     };
+    use crate::design::icons::Concept;
     use crate::state::AppState;
     use app::{
         CanvasDocumentV2, CanvasNode, CanvasNodeData, CreativeDefaults, GroupContent, MediaContent,
@@ -5644,9 +5665,30 @@ mod tests {
     };
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{AppContext as _, Entity, TestAppContext};
+    use project_model::EntityKind;
     use std::cell::RefCell;
     use std::rc::Rc;
     use theme::Category;
+
+    fn reference_card(
+        generation: Option<SemanticGenerationCategory>,
+        entity_kind: Option<EntityKind>,
+    ) -> SemanticCard {
+        SemanticCard {
+            id: NodeId::parse("reference-card").expect("node id"),
+            card_type: SemanticCardType::Reference,
+            title: "Li Laohan".into(),
+            address: Some("li-laohan".to_owned()),
+            variant: None,
+            status: SemanticCardStatus::Neutral,
+            locked: false,
+            generation,
+            entity_kind,
+            output: None,
+            position: Point::new(0.0, 0.0).expect("point"),
+            size: None,
+        }
+    }
 
     #[test]
     fn stepped_zoom_moves_in_steps_and_clamps_to_the_viewport_range() {
@@ -5688,6 +5730,45 @@ mod tests {
         assert_eq!(
             card_category(SemanticCardType::Previz, None),
             Category::Video
+        );
+    }
+
+    #[test]
+    fn reference_cards_use_their_entity_kind_icon_without_a_generation_category() {
+        assert_eq!(
+            card_concept(&reference_card(None, Some(EntityKind::Character))),
+            Concept::Character
+        );
+        assert_eq!(
+            card_concept(&reference_card(None, Some(EntityKind::Location))),
+            Concept::Location
+        );
+        assert_eq!(
+            card_concept(&reference_card(None, Some(EntityKind::Prop))),
+            Concept::Prop
+        );
+        assert_eq!(
+            card_concept(&reference_card(None, Some(EntityKind::Style))),
+            Concept::Style
+        );
+        assert_eq!(
+            card_concept(&reference_card(None, Some(EntityKind::Voice))),
+            Concept::Voice
+        );
+        assert_eq!(
+            card_concept(&reference_card(None, Some(EntityKind::Other))),
+            Concept::AssetLibrary
+        );
+        assert_eq!(
+            card_concept(&reference_card(None, None)),
+            Concept::AssetLibrary
+        );
+        assert_eq!(
+            card_concept(&reference_card(
+                Some(SemanticGenerationCategory::Image),
+                Some(EntityKind::Character)
+            )),
+            Concept::Image
         );
     }
 
