@@ -372,7 +372,7 @@ impl HistoryView {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(prefill.clone()));
         let range = 0..prefill.len();
         input.update(cx, |input, cx| input.set_selected_range(range, cx));
-        let focus_input = input.clone();
+        let focus = input.read(cx).focus_handle(cx);
         let subscription = cx.subscribe_in(
             &input,
             window,
@@ -398,10 +398,7 @@ impl HistoryView {
             saving: false,
             _subscription: subscription,
         });
-        window.on_next_frame(move |window, cx| {
-            let focus = focus_input.read(cx).focus_handle(cx);
-            window.focus(&focus, cx);
-        });
+        window.focus(&focus, cx);
         cx.notify();
     }
 
@@ -1072,9 +1069,10 @@ impl Render for HistoryView {
             .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key.as_str() == "escape" {
                     if view.renaming.is_some() {
-                        return;
+                        view.cancel_rename(window, cx);
+                    } else {
+                        view.close(window, cx);
                     }
-                    view.close(window, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -1261,7 +1259,8 @@ mod tests {
     use gpui_kit::base::v_flex;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Context, Pixels, Render, TestAppContext, WeakEntity, Window, px,
+        Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+        Styled as _, TestAppContext, TestSupportExt as _, WeakEntity, Window, px,
     };
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
 

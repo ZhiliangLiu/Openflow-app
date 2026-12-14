@@ -1,7 +1,10 @@
+use std::cell::RefCell;
+use std::ops::Range;
 use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
 
 use gpui_kit::base::h_flex;
-use gpui_kit::base::text::TextViewState;
+use gpui_kit::base::text::{CodeBlock, TextViewState};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::text::{TextView, TextViewStyle};
@@ -353,36 +356,81 @@ impl RenderOnce for IconButton {
     }
 }
 
-fn markdown_text_view_style(cx: &App) -> TextViewStyle {
-    let theme = cx.global::<AppTheme>();
-    let mut style = TextViewStyle::default().inline_code(HighlightStyle {
-        color: Some(theme.colors.text.primary),
-        background_color: Some(theme.colors.surface.sunken),
-        ..Default::default()
-    });
-    style.is_dark = matches!(theme.mode, ResolvedMode::Dark);
-    style.highlight_theme = match theme.mode {
-        ResolvedMode::Light => HighlightTheme::default_light(),
-        ResolvedMode::Dark => HighlightTheme::default_dark(),
-    };
-    style
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MarkdownStyleKey {
+    dark: bool,
+    primary_bits: [u32; 4],
+    sunken_bits: [u32; 4],
+    top_padding_bits: u32,
 }
 
-fn markdown_with_code_copy_style(state: &Entity<TextViewState>, cx: &App, muted: bool) -> TextView {
+fn hsla_bits(color: gpui_kit::Hsla) -> [u32; 4] {
+    [
+        color.h.to_bits(),
+        color.s.to_bits(),
+        color.l.to_bits(),
+        color.a.to_bits(),
+    ]
+}
+
+thread_local! {
+    static CACHED_MARKDOWN_STYLE: RefCell<Option<(MarkdownStyleKey, TextViewStyle)>> =
+        const { RefCell::new(None) };
+}
+
+pub(crate) fn empty_code_block_highlighter()
+-> Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync> {
+    static HIGHLIGHTER: OnceLock<
+        Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync>,
+    > = OnceLock::new();
+    HIGHLIGHTER.get_or_init(|| Arc::new(|_| Vec::new())).clone()
+}
+
+fn cached_markdown_text_view_style(cx: &App) -> TextViewStyle {
     let theme = cx.global::<AppTheme>();
-    let style = &theme.style;
-    let height = style.size_metrics(Size::XSmall).button_height;
+    let style_tokens = &theme.style;
+    let height = style_tokens.size_metrics(Size::XSmall).button_height;
     let top_padding = scaled(
-        height + style.space.control_gap + style.space.control_padding_x,
+        height + style_tokens.space.control_gap + style_tokens.space.control_padding_x,
         cx,
     );
-    let mut code_block = StyleRefinement::default()
-        .bg(theme.colors.surface.sunken)
-        .text_color(theme.colors.text.primary);
-    code_block.padding.top = Some(top_padding.into());
+    let dark = matches!(theme.mode, ResolvedMode::Dark);
+    let key = MarkdownStyleKey {
+        dark,
+        primary_bits: hsla_bits(theme.colors.text.primary),
+        sunken_bits: hsla_bits(theme.colors.surface.sunken),
+        top_padding_bits: f32::from(top_padding).to_bits(),
+    };
+    CACHED_MARKDOWN_STYLE.with(|cache| {
+        if let Some((cached_key, cached_style)) = cache.borrow().as_ref()
+            && *cached_key == key
+        {
+            return cached_style.clone();
+        }
+        let mut code_block = StyleRefinement::default()
+            .bg(theme.colors.surface.sunken)
+            .text_color(theme.colors.text.primary);
+        code_block.padding.top = Some(top_padding.into());
+        let mut style = TextViewStyle::default()
+            .inline_code(HighlightStyle {
+                color: Some(theme.colors.text.primary),
+                background_color: Some(theme.colors.surface.sunken),
+                ..Default::default()
+            })
+            .code_block(code_block);
+        style.is_dark = dark;
+        style.highlight_theme = match theme.mode {
+            ResolvedMode::Light => HighlightTheme::default_light(),
+            ResolvedMode::Dark => HighlightTheme::default_dark(),
+        };
+        *cache.borrow_mut() = Some((key, style.clone()));
+        style
+    })
+}
 
-    let view = TextView::new(state)
-        .style(markdown_text_view_style(cx).code_block(code_block))
+pub(crate) fn markdown_with_code_copy(state: &Entity<TextViewState>, cx: &App) -> TextView {
+    TextView::new(state)
+        .style(cached_markdown_text_view_style(cx))
         .code_block_actions(|block, _, cx| {
             let code = block.code();
             h_flex()
@@ -402,20 +450,7 @@ fn markdown_with_code_copy_style(state: &Entity<TextViewState>, cx: &App, muted:
                             cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
                         }),
                 )
-        });
-    if muted {
-        view.text_color(theme.colors.text.secondary)
-    } else {
-        view
-    }
-}
-
-pub(crate) fn markdown_with_code_copy(state: &Entity<TextViewState>, cx: &App) -> TextView {
-    markdown_with_code_copy_style(state, cx, false)
-}
-
-pub(crate) fn muted_markdown_with_code_copy(state: &Entity<TextViewState>, cx: &App) -> TextView {
-    markdown_with_code_copy_style(state, cx, true)
+        })
 }
 
 fn confirmation_frame(phase: f32) -> (bool, f32) {
@@ -438,7 +473,7 @@ mod tests {
     };
     use theme::{AppTheme, ResolvedMode, StyleTheme, ThemePreference, ThemeRegistry};
 
-    use super::{IconButton, IconConfirmation, confirmation_frame, markdown_text_view_style};
+    use super::{IconButton, IconConfirmation, confirmation_frame, cached_markdown_text_view_style};
     use crate::agent::cards::copy_action;
     use crate::design::icons::{Concept, concept};
 
@@ -460,7 +495,7 @@ mod tests {
                 let app_theme = AppTheme::resolve(StyleTheme::Precision, palette, mode, None);
                 cx.update(|cx| theme::install(app_theme.clone(), cx));
                 cx.update(|cx| {
-                    let style = markdown_text_view_style(cx);
+                    let style = cached_markdown_text_view_style(cx);
                     assert_eq!(style.is_dark, matches!(mode, ResolvedMode::Dark));
                     assert_eq!(
                         style.highlight_theme.appearance,
@@ -501,7 +536,7 @@ mod tests {
             let clicked = self.clicked.clone();
             div().size_full().when(self.mounted, |root| {
                 let button = if self.copy_message {
-                    copy_action("confirming-button", "Example message".into())
+                    copy_action("confirming-button", |_| "Example message".to_owned())
                 } else {
                     IconButton::new("confirming-button", concept(Concept::Copy), "Copy")
                         .on_click_with_confirmation(
