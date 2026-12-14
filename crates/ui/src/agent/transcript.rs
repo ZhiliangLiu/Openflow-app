@@ -472,11 +472,27 @@ pub(crate) fn readable_references_markdown(
     readable_references(source, snapshot, true)
 }
 
+fn trim_blank_lines(source: &str) -> &str {
+    let leading = source
+        .split_inclusive('\n')
+        .take_while(|line| line.trim().is_empty())
+        .map(str::len)
+        .sum::<usize>();
+    let rest = &source[leading..];
+    let trailing = rest
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| !matches!(ch, '\n' | '\r' | ' ' | '\t'))
+        .map(|(index, ch)| index + ch.len_utf8())
+        .unwrap_or(0);
+    &rest[..trailing]
+}
+
 pub(crate) fn readable_references_text(
     source: &str,
     snapshot: Option<&SemanticSnapshot>,
 ) -> String {
-    readable_references(source, snapshot, false)
+    readable_references(trim_blank_lines(source), snapshot, false)
 }
 
 fn prepare_rows(messages: Vec<SessionMessage>) -> Vec<PreparedRow> {
@@ -1937,6 +1953,20 @@ mod tests {
         assert!(display.contains("林霄 · 老年"));
         assert!(display.contains("missing"));
         assert_eq!(display.matches("@{linxiao}").count(), 3);
+    }
+
+    #[test]
+    fn readable_text_drops_blank_edge_lines_and_keeps_indentation() {
+        let snapshot = reference_snapshot();
+        assert_eq!(
+            readable_references_text("\n\n  见 @{linxiao}\n\n", Some(&snapshot)),
+            "  见 林霄"
+        );
+        assert_eq!(readable_references_text("\n \n", None), "");
+        assert_eq!(
+            readable_references_text("first\n\nsecond\n", None),
+            "first\n\nsecond"
+        );
     }
 
     #[test]

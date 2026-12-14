@@ -60,11 +60,14 @@ fn merge_pending_drafts(drafts: impl IntoIterator<Item = LastMessage>) -> Pendin
     let mut text = String::new();
     let mut mentions = Vec::new();
     for draft in drafts {
+        mentions.extend(draft.mentions);
+        if draft.text.trim().is_empty() {
+            continue;
+        }
         if !text.is_empty() {
             text.push_str("\n\n");
         }
         text.push_str(&draft.text);
-        mentions.extend(draft.mentions);
     }
     PendingDraft { text, mentions }
 }
@@ -2984,6 +2987,37 @@ mod tests {
         ]);
         assert_eq!(draft.text, "first\n\nsecond");
         assert!(draft.mentions.is_empty());
+    }
+
+    #[test]
+    fn pending_drafts_separate_only_real_text() {
+        let mention = super::PendingMention {
+            key: "node-1".to_owned(),
+            label: "node".to_owned(),
+            reference: None,
+            template_kind: None,
+            default_source: None,
+            restored: None,
+        };
+        let draft = super::merge_pending_drafts([
+            super::LastMessage {
+                text: String::new(),
+                mentions: vec![mention.clone()],
+                selection: None,
+            },
+            super::LastMessage {
+                text: "second".to_owned(),
+                mentions: Vec::new(),
+                selection: None,
+            },
+            super::LastMessage {
+                text: "third".to_owned(),
+                mentions: Vec::new(),
+                selection: None,
+            },
+        ]);
+        assert_eq!(draft.text, "second\n\nthird");
+        assert_eq!(draft.mentions, vec![mention]);
     }
 
     #[test]
