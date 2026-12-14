@@ -164,7 +164,7 @@ pub(crate) fn plan(
                 .iter()
                 .position(|block| block.id == caret.block)
                 .ok_or(EditError::InvalidEdit)?;
-            let converted = match (&blocks[index].content, block_type) {
+            let converted = match (blocks[index].content(), block_type) {
                 (BlockContent::Paragraph(leaf), BlockType::Paragraph) => {
                     BlockContent::Paragraph(leaf.clone())
                 }
@@ -338,9 +338,7 @@ pub(crate) fn apply(
             return Err(EditError::InvalidEdit);
         }
     }
-    document
-        .blocks
-        .splice(at..at + expected.len(), replacement.iter().cloned());
+    document.splice_blocks(at, expected.len(), replacement.iter().cloned().collect())?;
     Ok(())
 }
 
@@ -528,10 +526,10 @@ pub(crate) fn selection_ranges(
     let mut ranges = Vec::new();
     for (offset, block) in document.blocks[first_block..=last_block].iter().enumerate() {
         let index = first_block + offset;
-        let leaves = block.content.leaves();
-        for (leaf_index, leaf) in leaves.iter().enumerate() {
-            let is_start = index == first_block && leaf_index == start.leaf as usize;
-            let is_end = index == last_block && leaf_index == end.leaf as usize;
+        let mut leaf_index = 0u32;
+        block.content.visit_leaves(&mut |leaf| {
+            let is_start = index == first_block && leaf_index == start.leaf;
+            let is_end = index == last_block && leaf_index == end.leaf;
             let range = match (is_start, is_end) {
                 (true, true) => start.offset..end.offset,
                 (true, false) => start.offset..leaf.len(),
@@ -539,9 +537,10 @@ pub(crate) fn selection_ranges(
                 (false, false) => 0..leaf.len(),
             };
             if range.start < range.end {
-                ranges.push((block.id, leaf_index as u32, range));
+                ranges.push((block.id, leaf_index, range));
             }
-        }
+            leaf_index += 1;
+        });
     }
     ranges
 }
@@ -550,7 +549,7 @@ pub(crate) fn selected_text(document: &SourceDocument, selection: &Selection) ->
     let mut output = String::new();
     let mut previous_block = None;
     for (block, leaf, range) in selection_ranges(document, selection) {
-        let Some(content) = document.block(block).map(|block| &block.content) else {
+        let Some(content) = document.block(block).map(|block| block.content()) else {
             continue;
         };
         let leaves = content.leaves();
@@ -588,14 +587,14 @@ fn leaf_at(blocks: &[Block], position: Position) -> Option<&Leaf> {
 
 fn leaf_mut_at(blocks: &mut [Block], position: Position) -> Option<&mut Leaf> {
     let block = blocks.iter_mut().find(|block| block.id == position.block)?;
-    block.content.leaf_mut(position.leaf)
+    block.content_mut().leaf_mut(position.leaf)
 }
 
 fn content_mut(blocks: &mut [Block], id: BlockId) -> Option<&mut BlockContent> {
     blocks
         .iter_mut()
         .find(|block| block.id == id)
-        .map(|block| &mut block.content)
+        .map(|block| block.content_mut())
 }
 
 fn delete_range(
@@ -613,13 +612,14 @@ fn delete_range(
         .position(|block| block.id == end.block)
         .ok_or(EditError::InvalidEdit)?;
     if start_index != end_index
-        && (matches!(blocks[start_index].content, BlockContent::Table(_))
-            || matches!(blocks[end_index].content, BlockContent::Table(_)))
+        && (matches!(blocks[start_index].content(), BlockContent::Table(_))
+            || matches!(blocks[end_index].content(), BlockContent::Table(_)))
     {
         return Err(EditError::InvalidEdit);
     }
     if start_index == end_index {
-        if matches!(blocks[start_index].content, BlockContent::Table(_)) && start.leaf != end.leaf {
+        if matches!(blocks[start_index].content(), BlockContent::Table(_)) && start.leaf != end.leaf
+        {
             let selection = Selection {
                 anchor: start,
                 head: end,
@@ -628,7 +628,7 @@ fn delete_range(
                 && block == start.block
             {
                 for leaf in leaves {
-                    if let Some(target) = blocks[start_index].content.leaf_mut(leaf) {
+                    if let Some(target) = blocks[start_index].content_mut().leaf_mut(leaf) {
                         target.text.clear();
                         target.marks.clear();
                         target.atoms.clear();
@@ -639,42 +639,42 @@ fn delete_range(
         }
         if start.leaf == end.leaf {
             let target = blocks[start_index]
-                .content
+                .content_mut()
                 .leaf_mut(start.leaf)
                 .ok_or(EditError::InvalidEdit)?;
             target.splice(start.offset..end.offset, Leaf::default())?;
             return Ok(start);
         }
         let prefix = blocks[start_index]
-            .content
+            .content()
             .leaves()
             .get(start.leaf as usize)
             .and_then(|leaf| leaf.slice(0..start.offset).ok())
             .ok_or(EditError::InvalidEdit)?;
         let suffix = blocks[start_index]
-            .content
+            .content()
             .leaves()
             .get(end.leaf as usize)
             .and_then(|leaf| leaf.slice(end.offset..leaf.len()).ok())
             .ok_or(EditError::InvalidEdit)?;
         let mut merged = prefix;
         merged.splice(merged.text.len()..merged.text.len(), suffix)?;
-        remove_leaf_range(&mut blocks[start_index].content, start.leaf + 1, end.leaf);
+        remove_leaf_range(blocks[start_index].content_mut(), start.leaf + 1, end.leaf);
         blocks[start_index]
-            .content
+            .content_mut()
             .leaf_mut(start.leaf)
             .ok_or(EditError::InvalidEdit)?
             .clone_from(&merged);
         return Ok(start);
     }
     let prefix = blocks[start_index]
-        .content
+        .content()
         .leaves()
         .get(start.leaf as usize)
         .and_then(|leaf| leaf.slice(0..start.offset).ok())
         .ok_or(EditError::InvalidEdit)?;
     let suffix = blocks[end_index]
-        .content
+        .content()
         .leaves()
         .get(end.leaf as usize)
         .and_then(|leaf| leaf.slice(end.offset..leaf.len()).ok())
@@ -683,10 +683,10 @@ fn delete_range(
     merged.splice(merged.text.len()..merged.text.len(), suffix)?;
     let last_leaf = blocks[start_index].content.leaves().len().saturating_sub(1) as u32;
     if last_leaf > start.leaf {
-        remove_leaf_range(&mut blocks[start_index].content, start.leaf + 1, last_leaf);
+        remove_leaf_range(blocks[start_index].content_mut(), start.leaf + 1, last_leaf);
     }
     blocks[start_index]
-        .content
+        .content_mut()
         .leaf_mut(start.leaf)
         .ok_or(EditError::InvalidEdit)?
         .clone_from(&merged);
@@ -792,7 +792,7 @@ fn delete_backward_at_start(
         .iter()
         .position(|block| block.id == caret.block)
         .ok_or(EditError::InvalidEdit)?;
-    if matches!(blocks[index].content, BlockContent::Table(_)) {
+    if matches!(blocks[index].content(), BlockContent::Table(_)) {
         return Ok(previous_block_leaf_end(blocks, index, caret).unwrap_or(caret));
     }
     if index == 0 && caret.leaf == 0 {
@@ -804,7 +804,7 @@ fn delete_backward_at_start(
     if caret.leaf > 0 {
         let previous = caret.leaf - 1;
         let previous_len = blocks[index]
-            .content
+            .content()
             .leaves()
             .get(previous as usize)
             .map(|leaf| leaf.len())
@@ -817,7 +817,7 @@ fn delete_backward_at_start(
         return delete_range(document, blocks, start, caret);
     }
     let previous = index - 1;
-    match &blocks[previous].content {
+    match blocks[previous].content() {
         BlockContent::Opaque(_) | BlockContent::ThematicBreak => {
             blocks.remove(previous);
             Ok(caret)
@@ -832,14 +832,14 @@ fn delete_backward_at_start(
             let previous_leaf = (previous_leaves.len() - 1) as u32;
             let previous_len = last.len();
             let moving = blocks[index]
-                .content
+                .content()
                 .leaves()
                 .get(caret.leaf as usize)
                 .copied()
                 .cloned()
                 .ok_or(EditError::InvalidEdit)?;
             let target = blocks[previous]
-                .content
+                .content_mut()
                 .leaf_mut(previous_leaf)
                 .ok_or(EditError::InvalidEdit)?;
             target.splice(previous_len..previous_len, moving)?;
@@ -847,7 +847,7 @@ fn delete_backward_at_start(
             if current_leaf_count <= 1 {
                 blocks.remove(index);
             } else {
-                remove_leaf_range(&mut blocks[index].content, caret.leaf, caret.leaf);
+                remove_leaf_range(blocks[index].content_mut(), caret.leaf, caret.leaf);
             }
             Ok(Position {
                 block: blocks[previous].id,
@@ -864,7 +864,7 @@ fn lift_list_item(
     caret: Position,
     double: &str,
 ) -> Result<Option<Position>, EditError> {
-    let BlockContent::List(list) = &mut blocks[index].content else {
+    let BlockContent::List(list) = blocks[index].content_mut() else {
         return Ok(None);
     };
     let mut base = 0u32;
@@ -928,7 +928,7 @@ fn delete_forward_at_end(
         .iter()
         .position(|block| block.id == caret.block)
         .ok_or(EditError::InvalidEdit)?;
-    if matches!(blocks[index].content, BlockContent::Table(_)) {
+    if matches!(blocks[index].content(), BlockContent::Table(_)) {
         return Ok(next_block_leaf_start(blocks, index, caret).unwrap_or(caret));
     }
     if caret.leaf as usize + 1 < blocks[index].content.leaves().len() {
@@ -943,7 +943,7 @@ fn delete_forward_at_end(
         return Ok(caret);
     }
     let next = index + 1;
-    match &blocks[next].content {
+    match blocks[next].content() {
         BlockContent::Opaque(_) | BlockContent::ThematicBreak => {
             blocks.remove(next);
             Ok(caret)
@@ -951,14 +951,14 @@ fn delete_forward_at_end(
         BlockContent::Table(_) => Err(EditError::InvalidEdit),
         _ => {
             let moving = blocks[next]
-                .content
+                .content()
                 .leaves()
                 .first()
                 .copied()
                 .cloned()
                 .ok_or(EditError::InvalidEdit)?;
             let target = blocks[index]
-                .content
+                .content_mut()
                 .leaf_mut(caret.leaf)
                 .ok_or(EditError::InvalidEdit)?;
             let offset = target.len();
@@ -967,7 +967,7 @@ fn delete_forward_at_end(
             if next_leaf_count <= 1 {
                 blocks.remove(next);
             } else {
-                remove_leaf_range(&mut blocks[next].content, 0, 0);
+                remove_leaf_range(blocks[next].content_mut(), 0, 0);
             }
             Ok(caret)
         }
@@ -991,7 +991,7 @@ fn insert_text(
     let in_code = blocks
         .iter()
         .find(|block| block.id == caret.block)
-        .is_some_and(|block| matches!(block.content, BlockContent::CodeBlock { .. }));
+        .is_some_and(|block| matches!(block.content(), BlockContent::CodeBlock { .. }));
     if in_code {
         let leaf = leaf_mut_at(blocks, caret).ok_or(EditError::InvalidEdit)?;
         let length = text.len();
@@ -1070,7 +1070,7 @@ fn split_block_at(
     if let Some(position) = lift_empty_item(blocks, index, caret, double)? {
         return Ok(position);
     }
-    match &mut blocks[index].content {
+    match blocks[index].content_mut() {
         BlockContent::Paragraph(leaf) => {
             let suffix = leaf.slice(caret.offset..leaf.len())?;
             leaf.splice(caret.offset..leaf.len(), Leaf::default())?;
@@ -1110,7 +1110,7 @@ fn split_block_at(
         }
         BlockContent::Quote(_) | BlockContent::List(_) | BlockContent::Table(_) => {
             let (_, caret_leaf, caret_offset) =
-                split_content(&mut blocks[index].content, caret.leaf, caret.offset)?;
+                split_content(blocks[index].content_mut(), caret.leaf, caret.offset)?;
             Ok(Position {
                 block: caret.block,
                 leaf: caret_leaf,
@@ -1127,7 +1127,7 @@ fn lift_empty_item(
     caret: Position,
     double: &str,
 ) -> Result<Option<Position>, EditError> {
-    let BlockContent::List(list) = &mut blocks[index].content else {
+    let BlockContent::List(list) = blocks[index].content_mut() else {
         return Ok(None);
     };
     let mut base = 0u32;
@@ -1158,7 +1158,7 @@ fn lift_empty_item(
         return Ok(None);
     }
     if list.items.len() == 1 {
-        blocks[index].content = BlockContent::Paragraph(Leaf::default());
+        *blocks[index].content_mut() = BlockContent::Paragraph(Leaf::default());
         return Ok(Some(Position {
             block: caret.block,
             leaf: 0,
@@ -1313,11 +1313,11 @@ fn toggle_quote(
     }
     let all_quotes = blocks[first..=last]
         .iter()
-        .all(|block| matches!(block.content, BlockContent::Quote(_)));
+        .all(|block| matches!(block.content(), BlockContent::Quote(_)));
     if all_quotes {
         let mut replacements = Vec::new();
         for block in blocks[first..=last].iter() {
-            let BlockContent::Quote(children) = &block.content else {
+            let BlockContent::Quote(children) = block.content() else {
                 continue;
             };
             if children.is_empty() {
@@ -1345,7 +1345,7 @@ fn toggle_quote(
     } else {
         let contents: Vec<BlockContent> = blocks[first..=last]
             .iter()
-            .map(|block| block.content.clone())
+            .map(|block| block.content().clone())
             .collect();
         let block = blocks[first].with_content(BlockContent::Quote(contents));
         let id = block.id;
@@ -1378,14 +1378,14 @@ fn toggle_list(
     }
     let all_match = blocks[first..=last]
         .iter()
-        .all(|block| match &block.content {
+        .all(|block| match block.content() {
             BlockContent::List(list) => list_matches(list, list_type),
             _ => false,
         });
     if all_match {
         let mut replacements = Vec::new();
         for block in blocks[first..=last].iter() {
-            let BlockContent::List(list) = &block.content else {
+            let BlockContent::List(list) = block.content() else {
                 continue;
             };
             let mut pending: Vec<BlockContent> = Vec::new();
@@ -1421,7 +1421,7 @@ fn toggle_list(
                     ListType::Task => Some(false),
                     ListType::Bullet | ListType::Ordered => None,
                 },
-                children: vec![block.content.clone()],
+                children: vec![block.content().clone()],
             })
             .collect();
         let list = List {
@@ -1458,7 +1458,7 @@ fn insert_fragment(
     let in_code = blocks
         .iter()
         .find(|block| block.id == caret.block)
-        .is_some_and(|block| matches!(block.content, BlockContent::CodeBlock { .. }));
+        .is_some_and(|block| matches!(block.content(), BlockContent::CodeBlock { .. }));
     if in_code {
         let text = fragments
             .iter()
@@ -1496,7 +1496,7 @@ fn insert_fragment(
         .iter()
         .position(|block| block.id == caret.block)
         .ok_or(EditError::InvalidEdit)?;
-    let suffix = match &mut blocks[index].content {
+    let suffix = match blocks[index].content_mut() {
         BlockContent::Paragraph(leaf) => {
             let suffix = leaf.slice(caret.offset..leaf.len())?;
             leaf.splice(caret.offset..leaf.len(), Leaf::default())?;
@@ -1545,7 +1545,7 @@ fn mark_covers(
 ) -> bool {
     document
         .block(block)
-        .and_then(|block| block.content.leaves().get(leaf as usize).copied())
+        .and_then(|block| block.content.leaf(leaf))
         .is_some_and(|leaf| {
             leaf.marks.iter().any(|span| {
                 &span.mark == mark && span.range.start <= range.start && span.range.end >= range.end
@@ -1599,7 +1599,7 @@ fn build_transaction(
 fn same_block(left: &Block, right: &Block) -> bool {
     left.id == right.id
         && left.gap_before == right.gap_before
-        && left.content == right.content
+        && (std::sync::Arc::ptr_eq(&left.content, &right.content) || left.content == right.content)
         && left.source == right.source
         && left.baseline.as_deref() == right.baseline.as_deref()
 }
@@ -1654,7 +1654,7 @@ mod tests {
 
     fn first_leaf(document: &SourceDocument) -> &Leaf {
         document.blocks[0]
-            .content
+            .content()
             .leaves()
             .first()
             .copied()
@@ -1685,7 +1685,7 @@ mod tests {
             )
             .expect("insert plans");
             let leaf = transaction.inserted[0]
-                .content
+                .content()
                 .leaves()
                 .first()
                 .copied()
@@ -1769,7 +1769,7 @@ mod tests {
         let selection = Selection::caret(position(&document, 0, 0, 4));
         run(&mut document, selection, None, EditOperation::SplitBlock);
         assert!(matches!(
-            document.blocks[0].content,
+            document.blocks[0].content(),
             BlockContent::Heading { level: 1, .. }
         ));
         assert_eq!(document.blocks[1].content.leaves()[0].text, "ing");
@@ -1777,7 +1777,7 @@ mod tests {
         let mut document = open("- one\n");
         let selection = Selection::caret(position(&document, 0, 0, 1));
         run(&mut document, selection, None, EditOperation::SplitBlock);
-        let BlockContent::List(list) = &document.blocks[0].content else {
+        let BlockContent::List(list) = document.blocks[0].content() else {
             panic!("expected list");
         };
         assert_eq!(list.items.len(), 2);
@@ -1788,18 +1788,18 @@ mod tests {
     #[test]
     fn enter_in_empty_list_item_lifts_to_paragraph() {
         let mut document = open("- a\n- \n");
-        let BlockContent::List(list) = &document.blocks[0].content else {
+        let BlockContent::List(list) = document.blocks[0].content() else {
             panic!("expected list");
         };
         assert_eq!(list.items.len(), 2);
         assert!(list.items[1].children[0].leaves()[0].text.is_empty());
         let selection = Selection::caret(position(&document, 0, 1, 0));
         run(&mut document, selection, None, EditOperation::SplitBlock);
-        let BlockContent::List(list) = &document.blocks[0].content else {
+        let BlockContent::List(list) = document.blocks[0].content() else {
             panic!("expected list");
         };
         assert_eq!(list.items.len(), 1);
-        let BlockContent::Paragraph(leaf) = &document.blocks[1].content else {
+        let BlockContent::Paragraph(leaf) = document.blocks[1].content() else {
             panic!("expected paragraph");
         };
         assert!(leaf.text.is_empty());
@@ -1810,7 +1810,7 @@ mod tests {
         let mut document = open("```\nab\n```\n");
         let selection = Selection::caret(position(&document, 0, 0, 1));
         run(&mut document, selection, None, EditOperation::SplitBlock);
-        let BlockContent::CodeBlock { text, .. } = &document.blocks[0].content else {
+        let BlockContent::CodeBlock { text, .. } = document.blocks[0].content() else {
             panic!("expected code block");
         };
         assert_eq!(text.text, "a\nb");
@@ -1946,7 +1946,7 @@ mod tests {
             EditOperation::SetBlockType(BlockType::Heading(2)),
         );
         assert!(matches!(
-            document.blocks[0].content,
+            document.blocks[0].content(),
             BlockContent::Heading { level: 2, .. }
         ));
         run(
@@ -1955,7 +1955,10 @@ mod tests {
             None,
             EditOperation::ToggleList(ListType::Bullet),
         );
-        assert!(matches!(document.blocks[0].content, BlockContent::List(_)));
+        assert!(matches!(
+            document.blocks[0].content(),
+            BlockContent::List(_)
+        ));
         run(
             &mut document,
             selection,
@@ -1963,14 +1966,17 @@ mod tests {
             EditOperation::ToggleList(ListType::Bullet),
         );
         assert!(matches!(
-            document.blocks[0].content,
+            document.blocks[0].content(),
             BlockContent::Heading { level: 2, .. }
         ));
         run(&mut document, selection, None, EditOperation::ToggleQuote);
-        assert!(matches!(document.blocks[0].content, BlockContent::Quote(_)));
+        assert!(matches!(
+            document.blocks[0].content(),
+            BlockContent::Quote(_)
+        ));
         run(&mut document, selection, None, EditOperation::ToggleQuote);
         assert!(matches!(
-            document.blocks[0].content,
+            document.blocks[0].content(),
             BlockContent::Heading { level: 2, .. }
         ));
     }
@@ -1986,7 +1992,7 @@ mod tests {
             None,
             EditOperation::ToggleTask { block, leaf: 0 },
         );
-        let BlockContent::List(list) = &document.blocks[0].content else {
+        let BlockContent::List(list) = document.blocks[0].content() else {
             panic!("expected list");
         };
         assert_eq!(list.items[0].checked, Some(true));
@@ -1996,7 +2002,7 @@ mod tests {
             None,
             EditOperation::ToggleTask { block, leaf: 0 },
         );
-        let BlockContent::List(list) = &document.blocks[0].content else {
+        let BlockContent::List(list) = document.blocks[0].content() else {
             panic!("expected list");
         };
         assert_eq!(list.items[0].checked, Some(false));
@@ -2095,7 +2101,7 @@ mod tests {
         let original = &document.blocks[1];
         let edited = &transaction.inserted[0];
         assert_eq!(edited.id, original.id);
-        assert_eq!(edited.gap_before, original.gap_before);
+        assert_eq!(edited.gap_before.as_ref(), original.gap_before.as_ref());
         assert_eq!(edited.source, original.source);
         assert_eq!(edited.baseline, original.baseline);
     }
@@ -2173,7 +2179,7 @@ mod tests {
         );
         assert_eq!(document.blocks.len(), 1);
         let texts: Vec<&str> = document.blocks[0]
-            .content
+            .content()
             .leaves()
             .iter()
             .map(|leaf| leaf.text.as_str())
@@ -2212,7 +2218,7 @@ mod tests {
             None,
             EditOperation::Delete(Direction::Backward, Granularity::Grapheme),
         );
-        let BlockContent::List(list) = &document.blocks[0].content else {
+        let BlockContent::List(list) = document.blocks[0].content() else {
             panic!("expected list");
         };
         assert_eq!(list.items.len(), 1);
@@ -2252,7 +2258,7 @@ mod tests {
             position(&document, 1, 0, 0)
         );
         let texts: Vec<&str> = document.blocks[0]
-            .content
+            .content()
             .leaves()
             .iter()
             .map(|leaf| leaf.text.as_str())
@@ -2267,11 +2273,11 @@ mod tests {
         let table_index = document
             .blocks
             .iter()
-            .position(|block| matches!(block.content, BlockContent::Table(_)))
+            .position(|block| matches!(block.content(), BlockContent::Table(_)))
             .expect("fixture has a table");
         let block = document.blocks[table_index].id;
         let original: Vec<Leaf> = document.blocks[table_index]
-            .content
+            .content()
             .leaves()
             .iter()
             .map(|leaf| (*leaf).clone())
@@ -2321,7 +2327,7 @@ mod tests {
             }
         }
         assert!(matches!(
-            document.blocks[table_index].content,
+            document.blocks[table_index].content(),
             BlockContent::Table(_)
         ));
     }

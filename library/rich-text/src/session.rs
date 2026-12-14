@@ -7,7 +7,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::contracts::{EditError, ReferenceCatalog, SearchMode};
 use crate::document::{
-    BlockContent, BlockId, Leaf, LeafProjection, Mark, MarkSpan, Position, Selection,
+    Block, BlockContent, BlockId, Leaf, LeafProjection, Mark, MarkSpan, Position, Selection,
     SourceDocument, heading_anchor, project_leaf,
 };
 use crate::editing::{self, Direction, EditOperation, Granularity, Transaction, move_position};
@@ -52,6 +52,7 @@ pub(crate) struct EditSession {
     source_mode: bool,
     project_id: Option<String>,
     revision: u64,
+    composition_revision: u64,
     revealed: HashSet<(BlockId, u32, u32)>,
 }
 
@@ -62,7 +63,12 @@ impl EditSession {
             .first_position()
             .map(Selection::caret)
             .ok_or(EditError::InvalidEdit)?;
-        let serialized = serialize(&document)?;
+        let pristine = document.blocks.iter().all(Block::is_pristine);
+        let serialized = if pristine {
+            document.original.clone()
+        } else {
+            serialize(&document)?
+        };
         let edited = serialized != document.original;
         Ok(EditSession {
             document,
@@ -78,6 +84,7 @@ impl EditSession {
             source_mode: false,
             project_id: None,
             revision: 0,
+            composition_revision: 0,
             revealed: HashSet::new(),
         })
     }
@@ -92,6 +99,10 @@ impl EditSession {
 
     pub(crate) fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub(crate) fn composition_revision(&self) -> u64 {
+        self.composition_revision
     }
 
     pub(crate) fn source_mode(&self) -> bool {
@@ -135,19 +146,35 @@ impl EditSession {
     }
 
     pub(crate) fn projection(&self, block: BlockId, leaf: u32) -> Option<LeafProjection> {
-        let display = self.display_leaf(block, leaf)?;
-        let content = &self.document.block(block)?.content;
-        let heading = matches!(content, BlockContent::Heading { .. });
-        let code = matches!(content, BlockContent::CodeBlock { .. });
+        let source = self.document.block(block)?;
+        let target = source.content.leaf(leaf)?;
+        Some(self.projection_for(
+            block,
+            leaf,
+            target,
+            matches!(source.content(), BlockContent::Heading { .. }),
+            matches!(source.content(), BlockContent::CodeBlock { .. }),
+        ))
+    }
+
+    pub(crate) fn projection_for(
+        &self,
+        block: BlockId,
+        leaf: u32,
+        source: &Leaf,
+        heading: bool,
+        code: bool,
+    ) -> LeafProjection {
+        let display = self.display_leaf_for(block, leaf, source);
         let revealed = &self.revealed;
-        Some(project_leaf(
+        project_leaf(
             &display,
             heading,
             code,
             &self.references,
             self.source_mode,
             move |ordinal| revealed.contains(&(block, leaf, ordinal as u32)),
-        ))
+        )
     }
 
     pub(crate) fn coordinate_text(&self, block: BlockId, leaf: u32) -> Option<String> {
@@ -254,14 +281,13 @@ impl EditSession {
     }
 
     fn full_projection(&self, block: BlockId, leaf: u32) -> Option<LeafProjection> {
-        let display = self.display_leaf(block, leaf)?;
-        let content = &self.document.block(block)?.content;
-        let heading = matches!(content, BlockContent::Heading { .. });
-        let code = matches!(content, BlockContent::CodeBlock { .. });
+        let source = self.document.block(block)?;
+        let target = source.content.leaf(leaf)?;
+        let display = self.display_leaf_for(block, leaf, target);
         Some(project_leaf(
             &display,
-            heading,
-            code,
+            matches!(source.content(), BlockContent::Heading { .. }),
+            matches!(source.content(), BlockContent::CodeBlock { .. }),
             &self.references,
             false,
             |_| false,
@@ -400,22 +426,24 @@ impl EditSession {
             SearchMode::Displayed => {
                 let mut matches = Vec::new();
                 for block in &self.document.blocks {
-                    let leaves = block.content.leaves();
-                    for (leaf_index, _) in leaves.iter().enumerate() {
-                        let Some(projection) = self.projection(block.id, leaf_index as u32) else {
-                            continue;
-                        };
+                    let heading = matches!(block.content(), BlockContent::Heading { .. });
+                    let code = matches!(block.content(), BlockContent::CodeBlock { .. });
+                    let mut leaf_index = 0u32;
+                    block.content.visit_leaves(&mut |leaf| {
+                        let projection =
+                            self.projection_for(block.id, leaf_index, leaf, heading, code);
                         for visual in search::find_in_text(&projection.visual, query) {
                             let candidate = SearchMatch {
                                 block: block.id,
-                                leaf: leaf_index as u32,
+                                leaf: leaf_index,
                                 range: projection.source_range_for_visual(&visual),
                             };
                             if matches.last() != Some(&candidate) {
                                 matches.push(candidate);
                             }
                         }
-                    }
+                        leaf_index += 1;
+                    });
                 }
                 matches
             }
@@ -717,6 +745,9 @@ impl EditSession {
             .composition
             .take()
             .map(|composition| composition.position.block);
+        if discarded.is_some() {
+            self.composition_revision = self.composition_revision.wrapping_add(1);
+        }
         let change = self.commit(transaction.clone(), false)?;
         self.typing_end = None;
         tracing::trace!(
@@ -740,6 +771,9 @@ impl EditSession {
             .composition
             .take()
             .map(|composition| composition.position.block);
+        if discarded.is_some() {
+            self.composition_revision = self.composition_revision.wrapping_add(1);
+        }
         let Some(transactions) = self.history.undo() else {
             return Ok(match discarded {
                 Some(block) => SessionChange::Display(block),
@@ -777,6 +811,9 @@ impl EditSession {
             .composition
             .take()
             .map(|composition| composition.position.block);
+        if discarded.is_some() {
+            self.composition_revision = self.composition_revision.wrapping_add(1);
+        }
         let Some(transactions) = self.history.redo() else {
             return Ok(match discarded {
                 Some(block) => SessionChange::Display(block),
@@ -820,6 +857,7 @@ impl EditSession {
         if let Some(composition) = &mut self.composition {
             composition.text = text.to_string();
             composition.selected = selected;
+            self.composition_revision = self.composition_revision.wrapping_add(1);
             tracing::trace!(
                 phase = "update",
                 utf8_len = text.len(),
@@ -855,6 +893,7 @@ impl EditSession {
             text: text.to_string(),
             selected,
         });
+        self.composition_revision = self.composition_revision.wrapping_add(1);
         tracing::trace!(
             phase = "start",
             utf8_len = text.len(),
@@ -870,6 +909,7 @@ impl EditSession {
         let Some(composition) = self.composition.take() else {
             return Ok(SessionChange::Unchanged);
         };
+        self.composition_revision = self.composition_revision.wrapping_add(1);
         let effective = text.unwrap_or(&composition.text).to_string();
         if effective.is_empty() && composition.replaced.is_empty() {
             tracing::trace!(phase = "commit", utf8_len = 0, "rich text composition");
@@ -903,6 +943,7 @@ impl EditSession {
         let Some(composition) = self.composition.take() else {
             return SessionChange::Unchanged;
         };
+        self.composition_revision = self.composition_revision.wrapping_add(1);
         tracing::trace!(
             phase = "cancel",
             utf8_len = composition.text.len(),
@@ -916,16 +957,21 @@ impl EditSession {
     }
 
     pub(crate) fn display_leaf(&self, block: BlockId, leaf: u32) -> Option<Cow<'_, Leaf>> {
-        let target = self.document.leaf(Position {
-            block,
-            leaf,
-            offset: 0,
-        })?;
+        let target = self.document.block(block)?.content.leaf(leaf)?;
+        Some(self.display_leaf_for(block, leaf, target))
+    }
+
+    pub(crate) fn display_leaf_for<'a>(
+        &'a self,
+        block: BlockId,
+        leaf: u32,
+        target: &'a Leaf,
+    ) -> Cow<'a, Leaf> {
         let Some(composition) = &self.composition else {
-            return Some(Cow::Borrowed(target));
+            return Cow::Borrowed(target);
         };
         if composition.position.block != block || composition.position.leaf != leaf {
-            return Some(Cow::Borrowed(target));
+            return Cow::Borrowed(target);
         }
         let mut display = target.clone();
         let inserted = Leaf {
@@ -945,9 +991,9 @@ impl EditSession {
             .splice(composition.replaced.clone(), inserted)
             .is_err()
         {
-            return Some(Cow::Borrowed(target));
+            return Cow::Borrowed(target);
         }
-        Some(Cow::Owned(display))
+        Cow::Owned(display)
     }
 
     pub(crate) fn edited_source(&self) -> Option<&str> {
@@ -1040,7 +1086,7 @@ fn preserve_heading_anchors(document: &mut SourceDocument, transaction: &Transac
         };
         let BlockContent::Heading {
             text: removed_text, ..
-        } = &removed.content
+        } = removed.content()
         else {
             continue;
         };
@@ -1056,7 +1102,7 @@ fn preserve_heading_anchors(document: &mut SourceDocument, transaction: &Transac
         if block.id != inserted.id {
             continue;
         }
-        let BlockContent::Heading { text, .. } = &mut block.content else {
+        let BlockContent::Heading { text, .. } = block.content_mut() else {
             continue;
         };
         if heading_anchor(&text.text).is_some_and(|range| text.text.get(range) == Some(anchor)) {
@@ -1084,7 +1130,9 @@ fn is_noop(transaction: &Transaction) -> bool {
             .iter()
             .zip(&transaction.inserted)
             .all(|(removed, inserted)| {
-                removed.content == inserted.content && removed.gap_before == inserted.gap_before
+                (std::sync::Arc::ptr_eq(&removed.content, &inserted.content)
+                    || removed.content == inserted.content)
+                    && removed.gap_before == inserted.gap_before
             })
 }
 
@@ -1119,7 +1167,7 @@ fn table_before_caret(
     let index = document.index_of(selection.head.block)?;
     let previous = index.checked_sub(1)?;
     let block = document.blocks.get(previous)?;
-    if !matches!(block.content, BlockContent::Table(_)) {
+    if !matches!(block.content(), BlockContent::Table(_)) {
         return None;
     }
     let leaves = block.content.leaves();
@@ -1532,7 +1580,7 @@ mod tests {
             .document()
             .blocks
             .iter()
-            .position(|block| matches!(block.content, BlockContent::Table(_)))
+            .position(|block| matches!(block.content(), BlockContent::Table(_)))
             .expect("table exists");
         let text_index = table_index + 1;
         session.set_selection(Selection::caret(caret(&session, text_index, 0, 0)));
@@ -1543,7 +1591,7 @@ mod tests {
             ))
             .expect("backspace moves caret");
         assert!(matches!(change, SessionChange::Selection));
-        let table = &session.document().blocks[table_index].content;
+        let table = session.document().blocks[table_index].content();
         let leaves = table.leaves();
         let last = leaves.last().expect("table has leaves");
         assert_eq!(
