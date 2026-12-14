@@ -1295,11 +1295,17 @@ impl WorkspaceShell {
 
     pub fn toggle_right_panel(&mut self, cx: &mut Context<Self>) {
         if self.right_tab == WorkspaceRightTab::Inspector {
-            self.layout.right_collapsed = !self.layout.right_collapsed;
-            if self.layout.right_collapsed {
+            if self.is_compact() && self.compact_right_open {
+                self.compact_right_open = false;
+                self.layout.right_collapsed = true;
                 self.left_auto_collapsed = false;
-            } else if self.is_compact() {
-                self.left_auto_collapsed = true;
+            } else {
+                self.layout.right_collapsed = !self.layout.right_collapsed;
+                if self.layout.right_collapsed {
+                    self.left_auto_collapsed = false;
+                } else if self.is_compact() {
+                    self.left_auto_collapsed = true;
+                }
             }
             self.persist_layout(cx);
             self.persist_local_state(cx);
@@ -5691,8 +5697,9 @@ mod tests {
 
     use super::{
         ToggleLeftPanel, WORKSPACE_MODE_CONTROLS, WORKSPACE_MORE_ACTIONS, WorkspaceChromeSurface,
-        WorkspaceMoreAction, WorkspaceRegion, WorkspaceShell, column_widths, creative_drawer_inset,
-        workspace_left_open, workspace_panel_toggle, workspace_surface_selected,
+        WorkspaceMoreAction, WorkspaceRegion, WorkspaceRightTab, WorkspaceShell, column_widths,
+        creative_drawer_inset, workspace_left_open, workspace_panel_toggle,
+        workspace_surface_selected,
     };
     use crate::design::StatusTone;
     use crate::design::icons::{Concept, concept};
@@ -6214,6 +6221,30 @@ mod tests {
             window.draw(cx).clear(cx);
             window.draw(cx).clear(cx);
             assert!(window.try_find("workspace-left-overlay").is_some());
+            shell.update(cx, |shell, cx| {
+                shell.toggle_left_panel(cx);
+                shell.right_tab = WorkspaceRightTab::Inspector;
+                shell.layout.right_collapsed = false;
+                shell.compact_right_open = true;
+                shell.reset_columns(cx);
+            });
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("workspace-center").bounds().size.width,
+                px(640.)
+            );
+            shell.update(cx, |shell, cx| shell.toggle_right_panel(cx));
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("workspace-center").bounds().size.width,
+                px(728.)
+            );
+            assert_eq!(
+                shell.read(cx).columns_state.read(cx).sizes().as_slice(),
+                &[px(232.), px(728.), px(0.)]
+            );
         });
 
         runtime.block_on(harness.shutdown()).expect("test shutdown");

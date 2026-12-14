@@ -102,7 +102,7 @@ Opening a project loads the **Workspace**, organized into five coordinated regio
 
 The borderless badge in the center of the titlebar shows the save state. Use the segmented control beside the tabs to switch views.
 
-- **Sidebar toggles**: the panel buttons at the far left and far right of the titlebar collapse and expand the left and right sidebars. Collapsing and expanding animates smoothly, so the canvas or document reclaims the full width instead of jumping.
+- **Sidebar toggles**: the panel buttons at the far left and far right of the titlebar collapse and expand the left and right sidebars. Collapsing and expanding animate smoothly, so the canvas or document reclaims the full width instead of jumping.
 - Open `More` for `Version history`, `Trash` or `Creative Studio`.
 - **`Share`**: Triggers project export/sharing options.
 - **`Run` / `Stop`**: Starts or halts active generation runs.

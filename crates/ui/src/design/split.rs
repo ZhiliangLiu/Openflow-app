@@ -215,20 +215,26 @@ fn transition_slot(
     if motion.progress <= SETTLED_THRESHOLD {
         return None;
     }
+    let content_extent = (motion.full_width - panel_gap).max(px(0.));
     let mut inner = div()
         .flex_shrink_0()
         .opacity(motion.opacity)
         .id(panel.key.clone());
     inner = match axis {
-        Axis::Horizontal => inner.w(motion.full_width).h_full(),
-        Axis::Vertical => inner.h(motion.full_width).w_full(),
+        Axis::Horizontal => inner.w(content_extent).h_full(),
+        Axis::Vertical => inner.h(content_extent).w_full(),
     };
     if let Some(child) = panel.child.take() {
         inner = inner.child(child);
     }
     inner = inner.refine_style(&panel.style);
     let gap = slot_extent(panel_gap, motion.progress);
-    let mut outer = div().flex_shrink_0().overflow_hidden();
+    let mut outer = match axis {
+        Axis::Horizontal => h_flex(),
+        Axis::Vertical => v_flex(),
+    }
+    .flex_shrink_0()
+    .overflow_hidden();
     outer = match axis {
         Axis::Horizontal => outer
             .w(slot_extent(motion.full_width, motion.progress))
@@ -315,6 +321,10 @@ impl RenderOnce for AppSplit {
                 if *width_state.read(cx) != next {
                     width_state.update(cx, |width, _| *width = next);
                 }
+            } else if transition == PanelTransition::SettledHidden
+                && *width_state.read(cx) != target_width
+            {
+                width_state.update(cx, |width, _| *width = target_width);
             }
             settled &= matches!(
                 transition,
