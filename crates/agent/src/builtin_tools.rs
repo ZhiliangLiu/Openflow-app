@@ -15,7 +15,8 @@ use crate::contracts::{
 };
 use crate::modes;
 use crate::runtime::{
-    RunKind, RuntimeInner, SessionKey, SessionOpenRequest, SessionState, build_snapshot,
+    RunAdmissionMode, RunKind, RuntimeInner, SessionKey, SessionOpenRequest, SessionState,
+    build_snapshot,
 };
 use crate::session::{SubAgentRecord, new_session_document, now_iso};
 use crate::team;
@@ -891,6 +892,7 @@ async fn run_child(
         options,
         RunKind::Chat,
         None,
+        RunAdmissionMode::Internal,
     ) {
         Ok(handle) => handle,
         Err(error) => {
@@ -1501,6 +1503,7 @@ impl crate::contracts::Tool for AgentMessageTool {
                 options,
                 RunKind::Chat,
                 None,
+                RunAdmissionMode::Internal,
             ) {
                 Ok(handle) => handle,
                 Err(AgentError::RunActive) => {

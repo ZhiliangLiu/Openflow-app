@@ -433,6 +433,9 @@ impl RunAdmission for AppRunAdmission {
             if cancel.is_cancelled() {
                 return Err(AgentError::Cancelled);
             }
+            if self.runs.get(&run.run_id).is_some() {
+                return Ok(());
+            }
             let Some(handle) = self.handle.upgrade().map(AppHandle) else {
                 return Err(AgentError::Cancelled);
             };

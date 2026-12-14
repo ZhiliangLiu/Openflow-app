@@ -372,6 +372,29 @@ impl RunAdmission for AcceptingAdmission {
     }
 }
 
+#[derive(Clone, Default)]
+struct CountingAdmission {
+    binds: Arc<AtomicU64>,
+}
+
+impl CountingAdmission {
+    fn count(&self) -> u64 {
+        self.binds.load(Ordering::SeqCst)
+    }
+}
+
+impl RunAdmission for CountingAdmission {
+    fn bind(
+        &self,
+        _run: InternalRun,
+        _completion: RunCompletion,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<(), AgentError>> {
+        self.binds.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    }
+}
+
 struct MemoryAutomations;
 
 struct MemoryLease;
@@ -651,6 +674,24 @@ fn dependencies(
     sessions: Arc<MemorySessions>,
     tools: Vec<Arc<dyn Tool>>,
 ) -> AgentDependencies {
+    dependencies_with_admission(
+        model,
+        teams,
+        remote,
+        sessions,
+        tools,
+        Arc::new(AcceptingAdmission),
+    )
+}
+
+fn dependencies_with_admission(
+    model: Arc<dyn ModelStream>,
+    teams: Arc<dyn TeamCatalog>,
+    remote: Arc<dyn RemoteTeamPort>,
+    sessions: Arc<MemorySessions>,
+    tools: Vec<Arc<dyn Tool>>,
+    admission: Arc<dyn RunAdmission>,
+) -> AgentDependencies {
     AgentDependencies::new(
         model,
         Arc::new(UnusedModelResolver),
@@ -660,7 +701,7 @@ fn dependencies(
         Arc::new(EmptySkills),
         teams,
         remote,
-        Arc::new(AcceptingAdmission),
+        admission,
         Arc::new(MemoryAutomations),
         Arc::new(FakeClock),
         Arc::new(FixedTools { tools }),
@@ -1275,12 +1316,14 @@ async fn peer_messages_round_trip_between_siblings() {
             },
         ],
     ]));
-    let runtime = AgentRuntime::new(dependencies(
+    let admission = Arc::new(CountingAdmission::default());
+    let runtime = AgentRuntime::new(dependencies_with_admission(
         model,
         Arc::new(StoryboardTeams::default()),
         Arc::new(RemoteTeams::new(Vec::new())),
         sessions.clone(),
         Vec::new(),
+        admission.clone(),
     ))
     .unwrap();
     let child = runtime
@@ -1349,6 +1392,7 @@ async fn peer_messages_round_trip_between_siblings() {
     assert!(sibling_snapshot.messages.iter().any(|message| {
         message.role == SessionMessageRole::Assistant && message.content == "board is blue"
     }));
+    assert_eq!(admission.count(), 1);
 }
 
 fn tool_call(block: &str, call: &str, name: &str, arguments: Value) -> Vec<providers::TextEvent> {

@@ -546,6 +546,13 @@ struct PreparedRun {
     options: RunOptions,
     kind: RunKind,
     frozen: Option<FrozenProjectContext>,
+    admission: RunAdmissionMode,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RunAdmissionMode {
+    External,
+    Internal,
 }
 
 #[derive(Default)]
@@ -1105,6 +1112,7 @@ impl AgentRuntime {
                 options,
                 RunKind::Chat,
                 None,
+                RunAdmissionMode::External,
             )
             .map(SendOutcome::Prepared)
     }
@@ -1395,6 +1403,7 @@ impl AgentRuntime {
                             original_id: message_id,
                         },
                         frozen,
+                        RunAdmissionMode::External,
                     )
                     .map(CommandOutcome::Prepared)
             }
@@ -1447,6 +1456,7 @@ impl AgentRuntime {
                     options,
                     RunKind::Compact { instructions },
                     None,
+                    RunAdmissionMode::External,
                 )
                 .map(CommandOutcome::Prepared)
             }
@@ -1533,6 +1543,7 @@ impl AgentRuntime {
                     options,
                     RunKind::GoalStart { id, revision },
                     None,
+                    RunAdmissionMode::External,
                 )
                 .map(CommandOutcome::Prepared)
             }
@@ -1545,6 +1556,10 @@ impl AgentRuntime {
             .ok_or(AgentError::SessionNotFound)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "run preparation carries explicit message metadata"
+    )]
     fn prepare(
         &self,
         state: Arc<SessionState>,
@@ -1553,9 +1568,10 @@ impl AgentRuntime {
         options: RunOptions,
         kind: RunKind,
         frozen: Option<FrozenProjectContext>,
+        admission: RunAdmissionMode,
     ) -> Result<RunHandle, AgentError> {
         self.inner
-            .prepare(state, internal, message, options, kind, frozen)
+            .prepare(state, internal, message, options, kind, frozen, admission)
     }
 
     pub async fn start_automations(&self) -> Result<(), AgentError> {
@@ -1800,6 +1816,10 @@ impl RuntimeInner {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "run preparation carries explicit message metadata"
+    )]
     pub(crate) fn prepare(
         self: &Arc<Self>,
         state: Arc<SessionState>,
@@ -1808,6 +1828,7 @@ impl RuntimeInner {
         options: RunOptions,
         kind: RunKind,
         frozen: Option<FrozenProjectContext>,
+        admission: RunAdmissionMode,
     ) -> Result<RunHandle, AgentError> {
         self.prepare_with_text_attachments(
             state,
@@ -1817,6 +1838,7 @@ impl RuntimeInner {
             options,
             kind,
             frozen,
+            admission,
         )
     }
 
@@ -1833,6 +1855,7 @@ impl RuntimeInner {
         options: RunOptions,
         kind: RunKind,
         frozen: Option<FrozenProjectContext>,
+        admission: RunAdmissionMode,
     ) -> Result<RunHandle, AgentError> {
         if state.is_closed() {
             return Err(AgentError::SessionNotFound);
@@ -1890,6 +1913,7 @@ impl RuntimeInner {
             options,
             kind,
             frozen,
+            admission,
         };
         let prepared = Arc::new(Mutex::new(Some(prepared)));
         let start_inner = self.clone();
@@ -1969,6 +1993,12 @@ impl RuntimeInner {
             turn.finish(&self, &prepared.state, &prepared.internal.run_id)
                 .await;
             prepared.control.finish(RunOutcome::Cancelled);
+            return;
+        }
+        if matches!(prepared.admission, RunAdmissionMode::External) {
+            let control = prepared.control.clone();
+            let outcome = self.execute_run(prepared).await;
+            control.finish(outcome);
             return;
         }
         let completion = RunControl::completion(&prepared.control);

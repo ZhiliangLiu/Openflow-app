@@ -11,7 +11,7 @@ use crate::contracts::{
     AutomationRunStatus, AutomationSource, InternalRun, ModelResolveRequest, ModelSelection,
     RunOptions, RunOutcome, RunSource, SessionFile, UserMessage, WorkspaceId,
 };
-use crate::runtime::{RunKind, RuntimeInner, SessionKey, SessionOpenRequest};
+use crate::runtime::{RunAdmissionMode, RunKind, RuntimeInner, SessionKey, SessionOpenRequest};
 use crate::schedule::{AutomationDocument, StoredAutomation, next_schedule_at, validate_input};
 use crate::session::SessionDocument;
 
@@ -977,6 +977,7 @@ async fn start_claimed(
         RunOptions::new(selection),
         RunKind::Chat,
         None,
+        RunAdmissionMode::Internal,
     ) {
         Ok(handle) => handle,
         Err(error) => {

@@ -394,6 +394,29 @@ impl RunAdmission for EmptyAdmission {
     }
 }
 
+#[derive(Clone, Default)]
+struct CountingAdmission {
+    binds: Arc<AtomicU64>,
+}
+
+impl CountingAdmission {
+    fn count(&self) -> u64 {
+        self.binds.load(Ordering::SeqCst)
+    }
+}
+
+impl RunAdmission for CountingAdmission {
+    fn bind(
+        &self,
+        _run: InternalRun,
+        _completion: RunCompletion,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<(), AgentError>> {
+        self.binds.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    }
+}
+
 struct BlockingModel {
     started: AtomicUsize,
     started_notify: tokio::sync::Notify,
@@ -629,6 +652,24 @@ fn dependencies(
     automations: Arc<MemoryAutomations>,
     clock: Arc<ManualClock>,
 ) -> AgentDependencies {
+    dependencies_with_admission(
+        model,
+        resolver,
+        sessions,
+        automations,
+        clock,
+        Arc::new(EmptyAdmission),
+    )
+}
+
+fn dependencies_with_admission(
+    model: Arc<dyn ModelStream>,
+    resolver: Arc<dyn ModelResolver>,
+    sessions: Arc<MemorySessions>,
+    automations: Arc<MemoryAutomations>,
+    clock: Arc<ManualClock>,
+    admission: Arc<dyn RunAdmission>,
+) -> AgentDependencies {
     AgentDependencies::new(
         model,
         resolver,
@@ -638,7 +679,7 @@ fn dependencies(
         Arc::new(EmptySkills),
         Arc::new(EmptyTeams),
         Arc::new(EmptyRemoteTeams),
-        Arc::new(EmptyAdmission),
+        admission,
         automations,
         clock,
         Arc::new(EmptyTools),
@@ -760,12 +801,14 @@ async fn due_records_run_concurrently_with_resolved_selection() {
         failure: None,
         requests: Arc::new(Mutex::new(Vec::new())),
     });
-    let runtime = AgentRuntime::new(dependencies(
+    let admission = Arc::new(CountingAdmission::default());
+    let runtime = AgentRuntime::new(dependencies_with_admission(
         model.clone(),
         resolver.clone(),
         Arc::new(MemorySessions::new()),
         Arc::new(MemoryAutomations::new(workspace.clone())),
         clock.clone(),
+        admission.clone(),
     ))
     .unwrap();
     runtime.start_automations().await.unwrap();
@@ -801,6 +844,7 @@ async fn due_records_run_concurrently_with_resolved_selection() {
     queued_run(&runtime, &workspace, &second.id, second.revision).await;
 
     model.wait_started(2).await;
+    assert_eq!(admission.count(), 2);
     let selections = model.selections();
     assert_eq!(selections.len(), 2);
     for recorded in selections {

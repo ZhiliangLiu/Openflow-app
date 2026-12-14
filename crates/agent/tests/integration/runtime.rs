@@ -285,6 +285,29 @@ impl RunAdmission for AcceptingAdmission {
     }
 }
 
+#[derive(Clone, Default)]
+struct CountingAdmission {
+    binds: Arc<AtomicU64>,
+}
+
+impl CountingAdmission {
+    fn count(&self) -> u64 {
+        self.binds.load(Ordering::SeqCst)
+    }
+}
+
+impl RunAdmission for CountingAdmission {
+    fn bind(
+        &self,
+        _run: InternalRun,
+        _completion: RunCompletion,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<(), AgentError>> {
+        self.binds.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    }
+}
+
 struct MemoryAutomations;
 
 struct MemoryLease;
@@ -702,6 +725,15 @@ fn dependencies_with_sessions(
     tools: Vec<Arc<dyn Tool>>,
     sessions: Arc<MemorySessions>,
 ) -> AgentDependencies {
+    dependencies_with_admission(model, tools, sessions, Arc::new(AcceptingAdmission))
+}
+
+fn dependencies_with_admission(
+    model: Arc<dyn ModelStream>,
+    tools: Vec<Arc<dyn Tool>>,
+    sessions: Arc<MemorySessions>,
+    admission: Arc<dyn RunAdmission>,
+) -> AgentDependencies {
     AgentDependencies::new(
         model,
         Arc::new(UnusedModelResolver),
@@ -711,7 +743,7 @@ fn dependencies_with_sessions(
         Arc::new(EmptySkills),
         Arc::new(EmptyTeams),
         Arc::new(UnusedRemoteTeams),
-        Arc::new(AcceptingAdmission),
+        admission,
         Arc::new(MemoryAutomations),
         Arc::new(FakeClock),
         Arc::new(FixedTools { tools }),
@@ -1235,7 +1267,14 @@ async fn goal_commands_enforce_revision_and_clear() {
 #[tokio::test]
 async fn goal_run_completes_through_update_goal_tool() {
     let model = Arc::new(ScriptedModel::new(Vec::new()));
-    let runtime = AgentRuntime::new(dependencies(model.clone(), Vec::new())).unwrap();
+    let admission = Arc::new(CountingAdmission::default());
+    let runtime = AgentRuntime::new(dependencies_with_admission(
+        model.clone(),
+        Vec::new(),
+        Arc::new(MemorySessions::new()),
+        admission.clone(),
+    ))
+    .unwrap();
     let session = runtime.open_session(workspace(), None).await.unwrap();
     let changed = runtime
         .apply(
@@ -1297,6 +1336,7 @@ async fn goal_run_completes_through_update_goal_tool() {
     };
     handle.start().unwrap();
     assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    assert_eq!(admission.count(), 0);
     let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
     let goal = snapshot.goal.unwrap();
     assert_eq!(goal.status, GoalStatus::Completed);
@@ -1340,7 +1380,14 @@ async fn subagent_delegates_and_records_result() {
             },
         ],
     ]));
-    let runtime = AgentRuntime::new(dependencies(model, Vec::new())).unwrap();
+    let admission = Arc::new(CountingAdmission::default());
+    let runtime = AgentRuntime::new(dependencies_with_admission(
+        model,
+        Vec::new(),
+        Arc::new(MemorySessions::new()),
+        admission.clone(),
+    ))
+    .unwrap();
     let session = runtime.open_session(workspace(), None).await.unwrap();
     let handle = match runtime
         .send(
@@ -1366,6 +1413,7 @@ async fn subagent_delegates_and_records_result() {
             .unwrap_or_default()
             .contains("child result")
     );
+    assert_eq!(admission.count(), 1);
 }
 
 #[tokio::test]
@@ -1881,8 +1929,15 @@ async fn frozen_context_is_reused_after_compaction() {
         ],
     ]));
     let spy = Arc::new(ProjectContextSpy::with_frozen(frozen_context()));
+    let admission = Arc::new(CountingAdmission::default());
     let runtime = AgentRuntime::new(
-        dependencies(model.clone(), Vec::new()).with_project_context(spy.clone()),
+        dependencies_with_admission(
+            model.clone(),
+            Vec::new(),
+            Arc::new(MemorySessions::new()),
+            admission.clone(),
+        )
+        .with_project_context(spy.clone()),
     )
     .unwrap();
     let session = runtime.open_session(workspace(), None).await.unwrap();
@@ -1936,6 +1991,7 @@ async fn frozen_context_is_reused_after_compaction() {
     assert!(text.contains("<project_data"));
     assert!(text.contains("\"id\":\"hero\""));
     assert_eq!(spy.freeze_count(), 2);
+    assert_eq!(admission.count(), 0);
 }
 
 #[tokio::test]
@@ -2374,8 +2430,15 @@ async fn resend_reuses_the_stored_frozen_context() {
         ],
     ]));
     let spy = Arc::new(ProjectContextSpy::with_frozen(frozen_context()));
+    let admission = Arc::new(CountingAdmission::default());
     let runtime = AgentRuntime::new(
-        dependencies(model.clone(), Vec::new()).with_project_context(spy.clone()),
+        dependencies_with_admission(
+            model.clone(),
+            Vec::new(),
+            Arc::new(MemorySessions::new()),
+            admission.clone(),
+        )
+        .with_project_context(spy.clone()),
     )
     .unwrap();
     let session = runtime.open_session(workspace(), None).await.unwrap();
@@ -2424,4 +2487,5 @@ async fn resend_reuses_the_stored_frozen_context() {
         assert!(text_blocks(request).join("\n").contains("<project_data"));
     }
     assert_eq!(spy.finishes().len(), 2);
+    assert_eq!(admission.count(), 0);
 }
