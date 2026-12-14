@@ -23,9 +23,9 @@ use project_model::{
     Target, TimeMilliseconds, TypedParams, compile_with_mode, resolve,
 };
 use providers::{
-    CreativeField, CreativeValues, MediaInput, MediaSelection, ModelParameterSchema,
-    PriceReference, PriceRequest, ProviderDescriptor, ReferenceRole, SchemaDiagnostic,
-    SchemaDiagnosticCode, TextRequest,
+    CreativeField, CreativeValues, ExclusiveRolePair, InputRoleSpec, MediaInput, MediaSelection,
+    ModelParameterSchema, PriceReference, PriceRequest, PromptSlotSyntax, ProviderDescriptor,
+    ReferenceRole, SchemaDiagnostic, SchemaDiagnosticCode, TextRequest,
 };
 use serde_json::{Map, Value};
 use types::CancellationToken;
@@ -1148,6 +1148,9 @@ pub struct SemanticModelSchema {
     supports_negative_prompt: bool,
     allow_unknown_parameters: bool,
     parameters: Vec<SemanticModelParameter>,
+    input_roles: Vec<InputRoleSpec>,
+    exclusive_role_groups: Vec<ExclusiveRolePair>,
+    prompt_slot_syntax: PromptSlotSyntax,
 }
 
 impl SemanticModelSchema {
@@ -1168,6 +1171,9 @@ impl SemanticModelSchema {
                 .iter()
                 .map(SemanticModelParameter::from_spec)
                 .collect(),
+            input_roles: schema.input_roles.clone(),
+            exclusive_role_groups: schema.effective_exclusive_role_groups(),
+            prompt_slot_syntax: schema.effective_prompt_slot_syntax(),
         }
     }
 
@@ -1205,6 +1211,18 @@ impl SemanticModelSchema {
 
     pub fn parameters(&self) -> &[SemanticModelParameter] {
         &self.parameters
+    }
+
+    pub fn input_roles(&self) -> &[InputRoleSpec] {
+        &self.input_roles
+    }
+
+    pub fn exclusive_role_groups(&self) -> &[ExclusiveRolePair] {
+        &self.exclusive_role_groups
+    }
+
+    pub fn prompt_slot_syntax(&self) -> &PromptSlotSyntax {
+        &self.prompt_slot_syntax
     }
 }
 
@@ -1414,6 +1432,177 @@ fn provider_reference_role(role: InputRole) -> ReferenceRole {
         InputRole::Attachment => ReferenceRole::Attachment,
         _ => ReferenceRole::Attachment,
     }
+}
+
+fn preview_slot_media_type(
+    slot: &project_model::BoundSlot,
+    schema: &ModelParameterSchema,
+) -> Option<providers::MediaType> {
+    let role = provider_reference_role(slot.role());
+    if let Some(media_type) = role.expected_media_type() {
+        return Some(media_type);
+    }
+    match slot.source() {
+        SlotSource::Media { path, .. } => Some(providers_media_type(media_type_for_path(path))),
+        _ => schema.media_type,
+    }
+}
+
+fn render_preview_prompt(plan: &CompilePlan, schema: &ModelParameterSchema) -> String {
+    let syntax = schema.effective_prompt_slot_syntax();
+    let video_count = plan
+        .slots()
+        .iter()
+        .filter(|slot| {
+            preview_slot_media_type(slot, schema) == Some(providers::MediaType::Video)
+        })
+        .count();
+    let mut modality_counts: BTreeMap<Option<providers::MediaType>, usize> = BTreeMap::new();
+    let mut reference_count = 0usize;
+    let mut slot_info = Vec::with_capacity(plan.slots().len());
+    for slot in plan.slots() {
+        let role = provider_reference_role(slot.role());
+        let media_type = preview_slot_media_type(slot, schema);
+        let modality_index = modality_counts.get(&media_type).copied().unwrap_or(0);
+        modality_counts.insert(media_type, modality_index.saturating_add(1));
+        let reference_position = match schema.media_type {
+            Some(providers::MediaType::Video) => {
+                reference_count = reference_count.saturating_add(1);
+                Some(reference_count)
+            }
+            Some(providers::MediaType::Image)
+                if media_type == Some(providers::MediaType::Image)
+                    && matches!(
+                        role,
+                        ReferenceRole::ReferenceImage
+                            | ReferenceRole::StyleReference
+                            | ReferenceRole::ControlDepth
+                            | ReferenceRole::ControlPose
+                            | ReferenceRole::Attachment
+                    ) =>
+            {
+                reference_count = reference_count.saturating_add(1);
+                Some(reference_count)
+            }
+            _ => None,
+        };
+        let position = reference_position.unwrap_or_else(|| slot.index().saturating_add(1));
+        slot_info.push((media_type, position, modality_index));
+    }
+    let mut text = String::new();
+    let mut after_slot = false;
+    let mut omitted_slot = false;
+    for part in plan.prompt() {
+        match part {
+            PromptPart::Text(value) => {
+                if value.is_empty() {
+                    continue;
+                }
+                if after_slot
+                    && !text.chars().last().is_some_and(char::is_whitespace)
+                    && value.chars().next().is_some_and(is_word_character)
+                {
+                    text.push(' ');
+                }
+                text.push_str(value);
+                after_slot = false;
+            }
+            PromptPart::Language(value) => {
+                text.push_str(value);
+                after_slot = false;
+            }
+            PromptPart::Slot(index) => {
+                let Some((media_type, position, modality_index)) =
+                    slot_info.get(*index).copied()
+                else {
+                    continue;
+                };
+                let Some(marker) = syntax.render_slot(media_type, position, modality_index, video_count)
+                else {
+                    omitted_slot = true;
+                    after_slot = true;
+                    continue;
+                };
+                if text.chars().last().is_some_and(|character| {
+                    !character.is_whitespace() && !is_opening_delimiter(character)
+                }) {
+                    text.push(' ');
+                }
+                text.push_str(&marker);
+                after_slot = true;
+            }
+            _ => {}
+        }
+    }
+    if omitted_slot {
+        normalize_omitted_slot_spacing(&text)
+    } else {
+        text
+    }
+}
+
+fn is_word_character(character: char) -> bool {
+    character.is_alphanumeric() || character == '_'
+}
+
+fn is_opening_delimiter(character: char) -> bool {
+    matches!(
+        character,
+        '(' | '（' | '[' | '【' | '{' | '“' | '"' | '\'' | '‘' | '《' | '<'
+    )
+}
+
+fn normalize_omitted_slot_spacing(prompt: &str) -> String {
+    let mut output = String::with_capacity(prompt.len());
+    let mut previous_space = false;
+    for character in prompt.chars() {
+        if character == ' ' {
+            if previous_space {
+                continue;
+            }
+            previous_space = true;
+        } else {
+            previous_space = false;
+        }
+        output.push(character);
+    }
+    output.trim_matches(' ').to_owned()
+}
+
+fn exclusive_role_diagnostics(
+    plan: &CompilePlan,
+    provider_schema: &ModelParameterSchema,
+    resolved: &SemanticNodeSchema,
+) -> Vec<Diagnostic> {
+    let groups = provider_schema.effective_exclusive_role_groups();
+    if groups.is_empty() {
+        return Vec::new();
+    }
+    let mut counts: BTreeMap<ReferenceRole, u16> = BTreeMap::new();
+    for slot in plan.slots() {
+        let role = provider_reference_role(slot.role());
+        let count = counts.entry(role).or_insert(0);
+        *count = count.saturating_add(1);
+    }
+    let mut diagnostics = Vec::new();
+    for pair in groups {
+        let left = pair
+            .left
+            .iter()
+            .find(|role| counts.get(role).copied().unwrap_or(0) > 0);
+        let right = pair
+            .right
+            .iter()
+            .find(|role| counts.get(role).copied().unwrap_or(0) > 0);
+        if let (Some(left), Some(right)) = (left, right) {
+            diagnostics.push(resolved.diagnostic(
+                DiagnosticCode::MUTUALLY_EXCLUSIVE_ROLES,
+                Some(left.as_str()),
+                right.as_str().to_owned(),
+            ));
+        }
+    }
+    diagnostics
 }
 
 fn provider_value_text(value: &Value) -> Option<String> {
@@ -1666,6 +1855,12 @@ fn explicit_parameter_names(scope: &SemanticRunScope, node: &SymbolId) -> BTreeS
 }
 
 fn schema_failure(diagnostic: &SchemaDiagnostic) -> AppError {
+    if diagnostic.code == SchemaDiagnosticCode::MutuallyExclusiveRoles {
+        return AppError::builder(ErrorCode::from_static(diagnostic.code.as_str()))
+            .param("field", diagnostic.parameter.as_str())
+            .param("expected", diagnostic.location.as_str())
+            .build();
+    }
     AppError::builder(ErrorCode::from_static(diagnostic.code.as_str()))
         .param("parameter", diagnostic.parameter.as_str())
         .build()
@@ -2014,6 +2209,13 @@ impl AppHandle {
                     );
                 }
                 CompileResult::Ready(plan) => {
+                    if let Some(provider_schema) = &resolved.provider_schema {
+                        let exclusive =
+                            exclusive_role_diagnostics(&plan, provider_schema, &resolved);
+                        if !exclusive.is_empty() {
+                            return Ok(PreparedSemanticGeneration::Invalid(exclusive));
+                        }
+                    }
                     let mut wanted = BTreeMap::new();
                     for slot in plan.slots() {
                         let Some(path) = slot_source_path(core, slot.source()) else {
@@ -2036,6 +2238,14 @@ impl AppHandle {
                         continue;
                     }
                     if mode == CompileMode::Preview {
+                        let rendered_prompt = resolved
+                            .provider_schema
+                            .as_ref()
+                            .map(|provider_schema| render_preview_prompt(&plan, provider_schema));
+                        let plan = match rendered_prompt {
+                            Some(rendered_prompt) => plan.with_rendered_prompt(rendered_prompt),
+                            None => plan,
+                        };
                         let fingerprint = plan.fingerprint().to_owned();
                         return Ok(PreparedSemanticGeneration::Ready(
                             PreparedSemanticRequest::new(

@@ -4681,6 +4681,7 @@ pub struct CompilePlan {
     pub(crate) fingerprint: String,
     pub(crate) content_bound: bool,
     pub(crate) prompt: Vec<PromptPart>,
+    pub(crate) rendered_prompt: Option<String>,
     pub(crate) slots: Vec<BoundSlot>,
     pub(crate) params: TypedParams,
     pub(crate) diagnostics: Vec<Diagnostic>,
@@ -4702,6 +4703,15 @@ impl CompilePlan {
 
     pub fn prompt(&self) -> &[PromptPart] {
         &self.prompt
+    }
+
+    pub fn rendered_prompt(&self) -> Option<&str> {
+        self.rendered_prompt.as_deref()
+    }
+
+    pub fn with_rendered_prompt(mut self, rendered_prompt: impl Into<String>) -> Self {
+        self.rendered_prompt = Some(rendered_prompt.into());
+        self
     }
 
     pub fn slots(&self) -> &[BoundSlot] {
@@ -6071,6 +6081,7 @@ pub fn compile_with_mode(
         fingerprint,
         content_bound,
         prompt: parts,
+        rendered_prompt: None,
         slots,
         params,
         diagnostics,

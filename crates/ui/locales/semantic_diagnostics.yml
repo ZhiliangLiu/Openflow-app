@@ -92,6 +92,12 @@ semantic_diagnostics.project_model.upstream_output_pending:
 semantic_diagnostics.project_model.upstream_output_pending_generic:
   en: 'An upstream generation node has no output yet; generate it first'
   zh-CN: '上游生成节点尚未生成输出，请先生成上游节点'
+semantic_diagnostics.project_model.mutually_exclusive_roles:
+  en: 'Input "%{field}" cannot be combined with "%{expected}" in one generation'
+  zh-CN: '输入“%{field}”不能与“%{expected}”在同一次生成中同时使用'
+semantic_diagnostics.project_model.mutually_exclusive_roles_generic:
+  en: 'These inputs cannot be combined in one generation'
+  zh-CN: '这些输入不能在同一次生成中同时使用'
 semantic_diagnostics.project_model.limit_exceeded:
   en: 'The source exceeds a size limit'
   zh-CN: '源文件超出大小限制'

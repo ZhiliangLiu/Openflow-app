@@ -689,6 +689,14 @@ async fn semantic_model_schema_exposes_parameters_defaults_ranges_and_enums() {
         .find(|parameter| parameter.key() == "quality")
         .expect("quality");
     assert_eq!(quality.default_value(), Some("high"));
+    assert_eq!(schema.input_roles().len(), 1);
+    assert_eq!(schema.input_roles()[0].role, ReferenceRole::ReferenceImage);
+    assert_eq!(schema.input_roles()[0].maximum, 4);
+    assert!(schema.exclusive_role_groups().is_empty());
+    assert_eq!(
+        schema.prompt_slot_syntax(),
+        &providers::PromptSlotSyntax::image_index()
+    );
     let missing = SymbolId::parse("missing").expect("missing symbol");
     let error = handle
         .semantic_model_schema(missing)
@@ -796,9 +804,7 @@ async fn compiled_preview_exposes_text_slot_markers_and_resolved_sources() {
         _ => panic!("preview should be ready"),
     };
     let compiled = app::compiled_prompt(&plan);
-    assert!(compiled.text().starts_with("Draw "));
-    assert!(compiled.text().contains(" and "));
-    assert!(compiled.text().contains("{{slot:"));
+    assert_eq!(compiled.text(), "Draw Image 1 and Image 1");
     let slots = compiled
         .parts()
         .iter()
@@ -809,6 +815,49 @@ async fn compiled_preview_exposes_text_slot_markers_and_resolved_sources() {
         .collect::<Vec<_>>();
     assert!(!slots.is_empty());
     assert!(slots.iter().all(|source| source.contains("pic")));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn compiled_preview_renders_the_target_model_prompt_slot_syntax() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(FakeFacts::new());
+    facts.insert("pic.png", image_facts(16));
+    let provider = Arc::new(FakeProvider::image(
+        "fake",
+        "qwen-image-edit",
+        image_schema("fake", "qwen-image-edit"),
+    ));
+    let ports = PlatformPorts::default()
+        .with_semantic_media_facts(Arc::clone(&facts) as Arc<dyn MediaFactsBackend>)
+        .with_semantic_media_provider(provider);
+    let (mut app, handle) = start_with_ports(&temp, ports).await;
+    let (node, _) = create_project(&handle, &temp, "fake", "qwen-image-edit").await;
+    let preview = handle
+        .preview_compilation(node.clone())
+        .expect("preview handle")
+        .result()
+        .await
+        .expect("preview");
+    let plan = match preview {
+        app::CompileResult::Ready(plan) => plan,
+        app::CompileResult::Pending(_) | app::CompileResult::Invalid(_) => {
+            panic!("preview should be ready")
+        }
+        _ => panic!("preview should be ready"),
+    };
+    assert_eq!(
+        app::compiled_prompt(&plan).text(),
+        "Draw <image1> and <image1>"
+    );
+    let schema = handle
+        .semantic_model_schema(node)
+        .await
+        .expect("model schema");
+    assert_eq!(
+        schema.prompt_slot_syntax(),
+        &providers::PromptSlotSyntax::qwen_image_tag()
+    );
     app.shutdown().await.expect("shutdown");
 }
 

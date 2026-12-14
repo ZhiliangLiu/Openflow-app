@@ -139,16 +139,21 @@ impl CompiledPrompt {
 }
 
 pub fn compiled_prompt(plan: &CompilePlan) -> CompiledPrompt {
+    let rendered = plan.rendered_prompt();
     let mut text = String::new();
     let mut parts = Vec::new();
     for part in plan.prompt() {
         match part {
             PromptPart::Text(value) => {
-                text.push_str(value);
+                if rendered.is_none() {
+                    text.push_str(value);
+                }
                 parts.push(CompiledPromptPart::Text(value.clone()));
             }
             PromptPart::Language(value) => {
-                text.push_str(value);
+                if rendered.is_none() {
+                    text.push_str(value);
+                }
                 parts.push(CompiledPromptPart::Language(value.clone()));
             }
             PromptPart::Slot(index) => {
@@ -157,7 +162,9 @@ pub fn compiled_prompt(plan: &CompilePlan) -> CompiledPrompt {
                     .map(|slot| slot.source().identity())
                     .unwrap_or_default();
                 let required = slot.is_some_and(|slot| slot.required());
-                text.push_str(&format!("{{{{slot:{index}:{source}}}}}"));
+                if rendered.is_none() {
+                    text.push_str(&format!("{{{{slot:{index}:{source}}}}}"));
+                }
                 parts.push(CompiledPromptPart::Slot {
                     index: *index,
                     source,
@@ -166,6 +173,9 @@ pub fn compiled_prompt(plan: &CompilePlan) -> CompiledPrompt {
             }
             _ => {}
         }
+    }
+    if let Some(rendered) = rendered {
+        text = rendered.to_owned();
     }
     CompiledPrompt { text, parts }
 }
@@ -771,6 +781,7 @@ fn plan_diagnostic_code(code: &'static str) -> &'static str {
         "unsupported_input_role" => "project_model.unsupported_input_role",
         "incompatible_input_media" => "project_model.incompatible_input_media",
         "upstream_output_pending" => "project_model.upstream_output_pending",
+        "mutually_exclusive_roles" => "project_model.mutually_exclusive_roles",
         "limit_exceeded" => "project_model.limit_exceeded",
         "implicit_slot_dropped" => "project_model.implicit_slot_dropped",
         "no_variant_media" => "project_model.no_variant_media",
@@ -792,6 +803,9 @@ fn diagnostic_from_error(error: &AppError) -> Diagnostic {
         "stale_plan" => DiagnosticCode::STALE_PLAN,
         "output_unverified" => DiagnosticCode::OUTPUT_UNVERIFIED,
         "model_unavailable" => DiagnosticCode::MODEL_UNAVAILABLE,
+        "providers.mutually_exclusive_roles" | "mutually_exclusive_roles" => {
+            DiagnosticCode::MUTUALLY_EXCLUSIVE_ROLES
+        }
         "revision_conflict" => DiagnosticCode::new("revision_conflict"),
         "media_purged" => DiagnosticCode::new("media_purged"),
         _ => DiagnosticCode::INVALID_PARAMETER,

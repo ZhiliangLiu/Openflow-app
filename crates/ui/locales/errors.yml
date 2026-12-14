@@ -233,6 +233,27 @@ error.providers.cancelled:
 error.providers.unsupported:
   en: 'This provider does not support the operation.'
   zh-CN: '此供应商不支持该操作。'
+error.providers.mutually_exclusive_roles:
+  en: 'Input "%{field}" cannot be combined with "%{expected}" in one generation.'
+  zh-CN: '输入“%{field}”不能与“%{expected}”在同一次生成中同时使用。'
+error.providers.colab.service_unavailable:
+  en: 'The Colab media service is unavailable. Start the service and try again.'
+  zh-CN: 'Colab 媒体服务不可用，请启动服务后重试。'
+error.providers.colab.first_frame_conflict:
+  en: 'First-frame mode cannot be combined with reference media. Remove one of them and try again.'
+  zh-CN: '首帧模式不能与参考媒体同时使用，请移除其中一项后重试。'
+error.providers.colab.media_too_large:
+  en: 'The reference media exceeds the size limit. Use a smaller image, video or audio file.'
+  zh-CN: '参考媒体超出大小限制，请使用更小的图片、视频或音频文件。'
+error.providers.colab.reference_too_large:
+  en: 'The reference media exceeds the size limit. Use a smaller image, video or audio file.'
+  zh-CN: '参考媒体超出大小限制，请使用更小的图片、视频或音频文件。'
+error.providers.colab.out_of_memory:
+  en: 'The Colab service ran out of memory. Retry with smaller inputs or a lower resolution.'
+  zh-CN: 'Colab 服务内存不足，请使用更小的输入或更低的分辨率重试。'
+error.providers.colab.workflow_error:
+  en: 'The Colab workflow failed. Check the service logs and try again.'
+  zh-CN: 'Colab 工作流执行失败，请检查服务日志后重试。'
 error.connectors.connection_failed:
   en: 'Could not reach the connector. Check your connection and try again.'
   zh-CN: '无法连接到连接器，请检查网络后重试。'

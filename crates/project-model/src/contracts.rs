@@ -44,6 +44,7 @@ impl DiagnosticCode {
     pub const UNSUPPORTED_INPUT_ROLE: Self = Self::new("unsupported_input_role");
     pub const INCOMPATIBLE_INPUT_MEDIA: Self = Self::new("incompatible_input_media");
     pub const UPSTREAM_OUTPUT_PENDING: Self = Self::new("upstream_output_pending");
+    pub const MUTUALLY_EXCLUSIVE_ROLES: Self = Self::new("mutually_exclusive_roles");
     pub const LIMIT_EXCEEDED: Self = Self::new("limit_exceeded");
     pub const IMPLICIT_SLOT_DROPPED: Self = Self::new("implicit_slot_dropped");
     pub const NO_VARIANT_MEDIA: Self = Self::new("no_variant_media");

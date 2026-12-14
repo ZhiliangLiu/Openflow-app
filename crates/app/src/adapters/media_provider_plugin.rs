@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Cursor;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,9 +16,9 @@ use plugins::{
 use providers::{
     GeneratedMedia, MediaCancel, MediaInput, MediaInputSource, MediaPoll, MediaProviderConfig,
     MediaRequest, MediaSource, MediaSubmission, MediaTimeouts, MediaType, ModelParameterSchema,
-    ParameterSpec, ParameterValueType, PriceReference, PriceRequest, ProviderBalance,
-    ProviderDescriptor, ProviderError, ProviderModel, ProviderModelType, ProviderPrice,
-    ProviderRegistry, ProviderTaskData, RequestBudget, VideoMode,
+    ParameterSpec, ParameterValueType, PriceReference, PriceRequest, PromptSlotSyntax,
+    ProviderBalance, ProviderDescriptor, ProviderError, ProviderModel, ProviderModelType,
+    ProviderPrice, ProviderRegistry, ProviderTaskData, RequestBudget, SlotNumbering, VideoMode,
 };
 use semver::Version;
 use serde::Deserialize;
@@ -1060,6 +1061,46 @@ struct ModelSchemaDocument {
     supports_negative_prompt: bool,
     #[serde(default)]
     requires_prompt: bool,
+    #[serde(default)]
+    prompt_slot_syntax: Option<PromptSlotSyntaxDocument>,
+    #[serde(default)]
+    exclusive_role_groups: Option<Vec<ExclusiveRolePairDocument>>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PromptSlotSyntaxDocument {
+    Preset(String),
+    SingleTemplate(SingleSlotTemplateDocument),
+    Structured(StructuredSlotSyntaxDocument),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SingleSlotTemplateDocument {
+    template: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StructuredSlotSyntaxDocument {
+    #[serde(default)]
+    numbering: Option<String>,
+    #[serde(default)]
+    audio_offset_by_video_count: bool,
+    #[serde(default)]
+    image: Option<String>,
+    #[serde(default)]
+    video: Option<String>,
+    #[serde(default)]
+    audio: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExclusiveRolePairDocument {
+    left: Vec<String>,
+    right: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1091,6 +1132,8 @@ struct InputRoleDocument {
     #[serde(default)]
     minimum: u16,
     maximum: u16,
+    #[serde(default)]
+    max_bytes: Option<u64>,
 }
 
 fn parse_current_catalog(
@@ -1230,12 +1273,103 @@ fn build_model_schema(
         {
             return Err(provider_error("providers.invalid_config"));
         }
-        let spec = providers::InputRoleSpec::new(role, input.maximum)
+        let mut spec = providers::InputRoleSpec::new(role, input.maximum)
             .with_media_type(expected)
             .with_minimum(input.minimum);
+        if let Some(max_bytes) = input.max_bytes {
+            if max_bytes == 0 {
+                return Err(provider_error("providers.invalid_config"));
+            }
+            spec = spec.with_max_bytes(max_bytes);
+        }
         schema = schema.with_input_role(spec);
     }
+    if let Some(document) = &document.prompt_slot_syntax {
+        schema = schema.with_prompt_slot_syntax(build_prompt_slot_syntax(document)?);
+    }
+    if let Some(groups) = &document.exclusive_role_groups {
+        let mut parsed = Vec::with_capacity(groups.len());
+        for group in groups {
+            if group.left.is_empty() || group.right.is_empty() {
+                return Err(provider_error("providers.invalid_config"));
+            }
+            let left = group
+                .left
+                .iter()
+                .map(|role| parse_reference_role(role))
+                .collect::<Result<Vec<_>, _>>()?;
+            let right = group
+                .right
+                .iter()
+                .map(|role| parse_reference_role(role))
+                .collect::<Result<Vec<_>, _>>()?;
+            parsed.push(providers::ExclusiveRolePair::new(left, right));
+        }
+        schema = schema.with_exclusive_role_groups(parsed);
+    }
     Ok(schema)
+}
+
+fn build_prompt_slot_syntax(
+    document: &PromptSlotSyntaxDocument,
+) -> Result<PromptSlotSyntax, AppError> {
+    let syntax = match document {
+        PromptSlotSyntaxDocument::Preset(preset) => {
+            match preset
+                .chars()
+                .filter(|character| *character != '-' && *character != '_')
+                .collect::<String>()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "refbrace" => PromptSlotSyntax::ref_brace(),
+                "picturetag" => PromptSlotSyntax::picture_tag(),
+                "klingtag" => PromptSlotSyntax::kling_tag(),
+                "imageindex" => PromptSlotSyntax::image_index(),
+                "qwenimagetag" => PromptSlotSyntax::qwen_image_tag(),
+                "semanticomit" => PromptSlotSyntax::semantic_omit(),
+                _ => return Err(provider_error("providers.invalid_config")),
+            }
+        }
+        PromptSlotSyntaxDocument::SingleTemplate(document) => {
+            if !document.template.contains("{n}") {
+                return Err(provider_error("providers.invalid_config"));
+            }
+            PromptSlotSyntax::single_template(document.template.clone())
+        }
+        PromptSlotSyntaxDocument::Structured(document) => {
+            let numbering = match document.numbering.as_deref() {
+                None => SlotNumbering::PerMediaType,
+                Some(numbering) => match numbering
+                    .chars()
+                    .filter(|character| *character != '-' && *character != '_')
+                    .collect::<String>()
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "permediatype" => SlotNumbering::PerMediaType,
+                    "global" => SlotNumbering::Global,
+                    _ => return Err(provider_error("providers.invalid_config")),
+                },
+            };
+            for template in [&document.image, &document.video, &document.audio]
+                .into_iter()
+                .flatten()
+            {
+                if !template.contains("{n}") {
+                    return Err(provider_error("providers.invalid_config"));
+                }
+            }
+            PromptSlotSyntax::new(
+                numbering,
+                document.audio_offset_by_video_count,
+                document.image.clone(),
+                document.video.clone(),
+                document.audio.clone(),
+            )
+        }
+    };
+    Ok(syntax)
 }
 
 fn parameter_value_type(parameter: &ParameterDocument) -> Result<ParameterValueType, AppError> {
@@ -2139,7 +2273,8 @@ impl WasmMediaProvider {
     ) -> Result<PreparedGenerate, ProviderError> {
         let (parameters_json, mode) = generate_parameters(request)?;
         let references = collect_references(request);
-        let mut unique: Vec<(&MediaInput, String, MediaType, Vec<u8>)> = Vec::new();
+        let schema = self.schemas.get(&request.selection().model);
+        let mut unique: Vec<(&MediaInput, String, MediaType, Vec<u8>, String)> = Vec::new();
         let mut order: Vec<u32> = Vec::with_capacity(references.len());
         let mut total = 0u64;
         for (input, role, media_type) in &references {
@@ -2159,11 +2294,30 @@ impl WasmMediaProvider {
             }
             let existing = unique
                 .iter()
-                .position(|(candidate, _, _, _)| *candidate == *input);
+                .position(|(candidate, _, _, _, _)| *candidate == *input);
             let index = match existing {
                 Some(index) => index,
                 None => {
-                    let bytes = load_reference_bytes(input, *media_type, cancel).await?;
+                    let mut bytes = load_reference_bytes(input, *media_type, cancel).await?;
+                    let mut mime_type = input.mime_type.clone();
+                    if *media_type == MediaType::Image
+                        && let Some(max_bytes) =
+                            schema.and_then(|schema| role_max_bytes(schema, role))
+                        && bytes.len() as u64 > max_bytes
+                    {
+                        let compressed = compress_image_to_fit(&bytes, max_bytes).ok_or_else(
+                            || {
+                                ProviderError::request_too_large(
+                                    RequestBudget::Images,
+                                    max_bytes,
+                                    Some(bytes.len() as u64),
+                                    None,
+                                )
+                            },
+                        )?;
+                        bytes = compressed;
+                        mime_type = "image/jpeg".to_owned();
+                    }
                     total = total.saturating_add(bytes.len() as u64);
                     if total > self.limits.total_reference_bytes {
                         return Err(ProviderError::request_too_large(
@@ -2173,7 +2327,7 @@ impl WasmMediaProvider {
                             None,
                         ));
                     }
-                    unique.push((*input, role.clone(), *media_type, bytes));
+                    unique.push((*input, role.clone(), *media_type, bytes, mime_type));
                     unique.len() - 1
                 }
             };
@@ -2184,7 +2338,7 @@ impl WasmMediaProvider {
         }
         let mut leases = Vec::with_capacity(unique.len());
         let mut lease_meta = Vec::with_capacity(unique.len());
-        for (input, role, media_type, bytes) in unique {
+        for (_, role, media_type, bytes, mime_type) in unique {
             let limit = match media_type {
                 MediaType::Image => self.limits.image_reference_bytes,
                 MediaType::Video | MediaType::Audio => self.limits.reference_bytes,
@@ -2203,7 +2357,7 @@ impl WasmMediaProvider {
                     format!("reference-{}", leases.len()),
                     plugin_media_type(media_type),
                 ),
-                input.mime_type.clone(),
+                mime_type,
                 bytes,
             ));
             lease_meta.push((role, media_type));
@@ -2510,6 +2664,37 @@ impl providers::MediaProviderPlugin for WasmMediaProvider {
         }
         None
     }
+}
+
+fn role_max_bytes(schema: &ModelParameterSchema, role: &str) -> Option<u64> {
+    parse_reference_role(role)
+        .ok()
+        .and_then(|role| schema.input_role(role))
+        .and_then(|input| input.max_bytes)
+}
+
+fn compress_image_to_fit(bytes: &[u8], max_bytes: u64) -> Option<Vec<u8>> {
+    let mut decoded = image::load_from_memory(bytes).ok()?;
+    for edge in [None, Some(2048u32), Some(1536u32)] {
+        if let Some(edge) = edge {
+            if decoded.width().max(decoded.height()) <= edge {
+                continue;
+            }
+            decoded = decoded.resize(edge, edge, image::imageops::FilterType::Lanczos3);
+        }
+        for quality in [92u8, 85, 75] {
+            let mut cursor = Cursor::new(Vec::new());
+            let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut cursor, quality);
+            if decoded.write_with_encoder(encoder).is_err() {
+                continue;
+            }
+            let encoded = cursor.into_inner();
+            if encoded.len() as u64 <= max_bytes {
+                return Some(encoded);
+            }
+        }
+    }
+    None
 }
 
 fn collect_references(request: &MediaRequest) -> Vec<(&MediaInput, String, MediaType)> {
@@ -3279,34 +3464,44 @@ fn ambiguous_after_accept(error: &PluginError) -> bool {
     ) && error.domain_code().is_none()
 }
 
+fn attach_detail_key(error: ProviderError, detail_key: Option<String>) -> ProviderError {
+    match detail_key {
+        Some(detail_key) if !detail_key.trim().is_empty() => error.with_detail_key(detail_key),
+        _ => error,
+    }
+}
+
 fn classify_call_error(
     error: PluginError,
     dispatched: bool,
     outer_cancelled: bool,
 ) -> ProviderError {
+    let detail_key = error.detail_key().map(ToOwned::to_owned);
     if let Some(domain) = error.domain_code().and_then(domain_error) {
-        return domain;
+        return attach_detail_key(domain, detail_key);
     }
     if outer_cancelled {
         return ProviderError::Cancelled;
     }
     match error.code() {
         PluginErrorCode::Timeout | PluginErrorCode::Trap | PluginErrorCode::Cancelled => {
-            if dispatched {
+            let classified = if dispatched {
                 ProviderError::ResultUnknown { remote_id: None }
             } else {
                 ProviderError::NotSubmitted
-            }
+            };
+            attach_detail_key(classified, detail_key)
         }
         _ => classify_plugin_error(error),
     }
 }
 
 fn classify_plugin_error(error: PluginError) -> ProviderError {
+    let detail_key = error.detail_key().map(ToOwned::to_owned);
     if let Some(domain) = error.domain_code().and_then(domain_error) {
-        return domain;
+        return attach_detail_key(domain, detail_key);
     }
-    match error.code() {
+    let classified = match error.code() {
         PluginErrorCode::PermissionDenied => {
             ProviderError::invalid_config("media plugin permission denied")
         }
@@ -3331,7 +3526,8 @@ fn classify_plugin_error(error: PluginError) -> ProviderError {
         | PluginErrorCode::InvalidUi => {
             ProviderError::invalid_config("media plugin returned an invalid catalog")
         }
-    }
+    };
+    attach_detail_key(classified, detail_key)
 }
 
 fn domain_error(code: &str) -> Option<ProviderError> {
@@ -3375,14 +3571,14 @@ fn domain_error(code: &str) -> Option<ProviderError> {
 mod tests {
     use super::{
         CONNECTION_KEY_PATH, LEGACY_CONNECTION_KEY_PATH, LoopbackGrant, WasmLimits,
-        canonical_auth_origin, canonical_loopback_origin, classify_call_error, decode_base64,
-        extract_provider_configs, extract_secret, hmac_sha256_hex, load_or_create_connection_key,
-        load_template_bytes, parse_balance, parse_price, parse_provider_catalog,
-        parse_provider_rules, validate_provider_settings, validate_staging_file,
-        valid_auth_header,
+        canonical_auth_origin, canonical_loopback_origin, classify_call_error,
+        compress_image_to_fit, decode_base64, extract_provider_configs, extract_secret,
+        hmac_sha256_hex, load_or_create_connection_key, load_template_bytes, parse_balance,
+        parse_price, parse_provider_catalog, parse_provider_rules, validate_provider_settings,
+        validate_staging_file, valid_auth_header,
     };
     use plugins::{PluginError, PluginErrorCode, PluginMediaType, ProviderCatalog, StagingFile};
-    use providers::{ProviderError, RequestBudget};
+    use providers::{PromptSlotSyntax, ProviderError, RequestBudget, SlotNumbering};
     use semver::Version;
     use serde_json::{Map, Value, json};
     use std::collections::BTreeSet;
@@ -4150,6 +4346,149 @@ mod tests {
         let first = first.await.expect("first task").expect("first key");
         let second = second.await.expect("second task").expect("second key");
         assert_eq!(first, second);
+    }
+
+    fn parse_single_schema(schema: Value) -> providers::ModelParameterSchema {
+        let mut schemas = current_schemas();
+        schemas["gemini-nano-banana-3"] = schema;
+        parse_provider_catalog(
+            "google",
+            &Version::new(1, 1, 0),
+            &catalog(current_descriptor(), schemas),
+            &grants("https://generativelanguage.googleapis.com"),
+            no_loopback(),
+            &Map::new(),
+        )
+        .expect("catalog")
+        .schemas
+        .remove("gemini-nano-banana-3")
+        .expect("schema")
+    }
+
+    fn schema_with_syntax(syntax: Value) -> Value {
+        json!({
+            "family": "gemini-image",
+            "mediaType": "image",
+            "inputRoles": [
+                { "role": "reference-image", "mediaType": "image", "maximum": 4, "maxBytes": 6291456 }
+            ],
+            "supportsNegativePrompt": false,
+            "requiresPrompt": true,
+            "promptSlotSyntax": syntax,
+            "exclusiveRoleGroups": [
+                { "left": ["first-frame", "last-frame"], "right": ["reference-image", "audio-reference"] }
+            ]
+        })
+    }
+
+    #[test]
+    fn model_schema_parses_prompt_slot_syntax_presets_templates_and_structured_forms() {
+        let preset = parse_single_schema(schema_with_syntax(json!("picture-tag")));
+        assert_eq!(
+            preset.prompt_slot_syntax,
+            Some(PromptSlotSyntax::picture_tag())
+        );
+        assert_eq!(preset.input_roles[0].max_bytes, Some(6_291_456));
+        let groups = preset.exclusive_role_groups.expect("groups");
+        assert_eq!(groups.len(), 1);
+        assert_eq!(
+            groups[0].left,
+            vec![
+                providers::ReferenceRole::FirstFrame,
+                providers::ReferenceRole::LastFrame,
+            ]
+        );
+        assert_eq!(
+            groups[0].right,
+            vec![
+                providers::ReferenceRole::ReferenceImage,
+                providers::ReferenceRole::AudioReference,
+            ]
+        );
+
+        let snake = parse_single_schema(schema_with_syntax(json!("semantic_omit")));
+        assert_eq!(
+            snake.prompt_slot_syntax,
+            Some(PromptSlotSyntax::semantic_omit())
+        );
+
+        let template =
+            parse_single_schema(schema_with_syntax(json!({ "template": "<image{n}>" })));
+        assert_eq!(
+            template.prompt_slot_syntax,
+            Some(PromptSlotSyntax::single_template("<image{n}>".to_owned()))
+        );
+
+        let structured = parse_single_schema(schema_with_syntax(json!({
+            "numbering": "global",
+            "audioOffsetByVideoCount": true,
+            "image": "<Img {n}>",
+            "video": "<Vid {n}>",
+            "audio": "<Aud {n}>"
+        })));
+        assert_eq!(
+            structured.prompt_slot_syntax,
+            Some(PromptSlotSyntax::new(
+                SlotNumbering::Global,
+                true,
+                Some("<Img {n}>".to_owned()),
+                Some("<Vid {n}>".to_owned()),
+                Some("<Aud {n}>".to_owned()),
+            ))
+        );
+
+        let mut empty_groups = schema_with_syntax(json!("ref-brace"));
+        empty_groups["exclusiveRoleGroups"] = json!([]);
+        let opt_out = parse_single_schema(empty_groups);
+        assert_eq!(opt_out.exclusive_role_groups, Some(Vec::new()));
+        assert!(opt_out.effective_exclusive_role_groups().is_empty());
+    }
+
+    #[test]
+    fn oversized_images_are_reencoded_to_fit_max_bytes() {
+        let mut state = 0x1234_5678u32;
+        let mut pixels = Vec::with_capacity(256 * 256 * 3);
+        for _ in 0..256 * 256 {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            pixels.push((state >> 24) as u8);
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            pixels.push((state >> 24) as u8);
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            pixels.push((state >> 24) as u8);
+        }
+        let source = image::RgbImage::from_raw(256, 256, pixels).expect("image");
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(source)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("png");
+        let bytes = png.into_inner();
+        let max_bytes = (bytes.len() as u64).saturating_sub(1).max(1);
+        let compressed = compress_image_to_fit(&bytes, max_bytes).expect("compressed");
+        assert!(compressed.len() as u64 <= max_bytes);
+        assert_eq!(
+            image::guess_format(&compressed).expect("format"),
+            image::ImageFormat::Jpeg
+        );
+    }
+
+    #[test]
+    fn plugin_detail_keys_are_preserved_on_provider_errors() {
+        let detailed = PluginError::new(PluginErrorCode::Trap)
+            .with_domain_code("providers.task_failed")
+            .with_detail_key("providers.colab.service_unavailable");
+        let classified = classify_call_error(detailed, true, false);
+        assert_eq!(classified.code(), "providers.task_failed");
+        assert_eq!(
+            classified.detail_key(),
+            Some("providers.colab.service_unavailable")
+        );
+        let error: types::AppError = classified.into();
+        assert_eq!(
+            error.params().get("detail_key"),
+            Some(&types::ParamValue::Text(
+                "providers.colab.service_unavailable".to_owned()
+            ))
+        );
     }
 }
 

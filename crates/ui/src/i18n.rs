@@ -163,8 +163,15 @@ pub fn localize_error(error: &AppError) -> LocalizedError {
         .iter()
         .map(|(key, value)| (key.clone(), param_to_value(value)))
         .collect::<serde_json::Map<String, Value>>();
+    let detail_message = error
+        .params()
+        .get("detail_key")
+        .and_then(|value| match value {
+            ParamValue::Text(key) => localize_detail_key(key, &params),
+            _ => None,
+        });
     LocalizedError {
-        message: localize_code(error.code().as_str(), &params),
+        message: detail_message.unwrap_or_else(|| localize_code(error.code().as_str(), &params)),
         error_id: error.id().as_str().to_owned(),
         code: error.code().as_str().to_owned(),
         external_quote: error
@@ -172,6 +179,19 @@ pub fn localize_error(error: &AppError) -> LocalizedError {
             .map(|message| message.as_str().to_owned()),
         retryable: error.retryable(),
     }
+}
+
+fn localize_detail_key(key: &str, params: &serde_json::Map<String, Value>) -> Option<String> {
+    let lookup = if key.starts_with("error.") {
+        key.to_owned()
+    } else {
+        format!("error.{key}")
+    };
+    let template = rust_i18n::t!(&lookup).into_owned();
+    if template == lookup || template.contains("translation missing") {
+        return None;
+    }
+    Some(fill_params(&template, params))
 }
 
 pub fn localize_stage(stage: &StageCode) -> String {

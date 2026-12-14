@@ -609,7 +609,7 @@ fn frames_and_reference_media_cannot_be_combined() {
     .unwrap_err();
     assert_eq!(
         diagnostic_codes(&failure),
-        vec!["providers.parameter_combination"]
+        vec!["providers.mutually_exclusive_roles"]
     );
 }
 
@@ -1377,7 +1377,7 @@ fn lowering_preserves_role_capacities_mime_and_combination_checks() {
     .unwrap_err();
     assert_eq!(
         diagnostic_codes(&combination),
-        vec!["providers.parameter_combination"]
+        vec!["providers.mutually_exclusive_roles"]
     );
 
     let mime = lower_generation(
@@ -1710,4 +1710,206 @@ async fn inline_assets_are_staged_before_an_unsaved_result_is_reported_unknown()
         *events.lock().unwrap(),
         vec!["checkpoint".to_owned(), "delivered:1".to_owned()]
     );
+}
+
+#[test]
+fn per_modality_slot_syntax_renders_target_model_markers() {
+    let qwen = ModelParameterSchema::new("colab", "qwen-image-2512", "qwen", MediaType::Image)
+        .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 2));
+    let rendered = render_generation(
+        &qwen,
+        MediaSelection::new("colab", "qwen-image-2512"),
+        NeutralRequest::new()
+            .with_attachment(PromptAttachment::new(
+                ReferenceRole::ReferenceImage,
+                image("one"),
+            ))
+            .with_attachment(PromptAttachment::new(
+                ReferenceRole::ReferenceImage,
+                image("two"),
+            ))
+            .with_part(PromptPart::text("Edit "))
+            .with_part(PromptPart::slot(0))
+            .with_part(PromptPart::text(" with "))
+            .with_part(PromptPart::slot(1))
+            .with_part(PromptPart::text(" please")),
+    )
+    .unwrap();
+    assert_eq!(
+        rendered.request.prompt(),
+        "Edit <image1> with <image2> please"
+    );
+
+    let h3 = ModelParameterSchema::new("colab", "MiniMax-Hailuo-H3", "minimax", MediaType::Video)
+        .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 2))
+        .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceVideo, 1))
+        .with_input_role(InputRoleSpec::new(ReferenceRole::AudioReference, 2));
+    let rendered = render_generation(
+        &h3,
+        MediaSelection::new("colab", "MiniMax-Hailuo-H3"),
+        NeutralRequest::new()
+            .with_attachment(PromptAttachment::new(
+                ReferenceRole::ReferenceImage,
+                image("first"),
+            ))
+            .with_attachment(PromptAttachment::new(
+                ReferenceRole::ReferenceVideo,
+                video("motion"),
+            ))
+            .with_attachment(PromptAttachment::new(
+                ReferenceRole::AudioReference,
+                audio("voice"),
+            ))
+            .with_part(PromptPart::text("A "))
+            .with_part(PromptPart::slot(0))
+            .with_part(PromptPart::text(" meets "))
+            .with_part(PromptPart::slot(1))
+            .with_part(PromptPart::text(" with "))
+            .with_part(PromptPart::slot(2)),
+    )
+    .unwrap();
+    assert_eq!(
+        rendered.request.prompt(),
+        "A <Picture 1> meets <Video 1> with <Audio 2>"
+    );
+
+    let seedance =
+        ModelParameterSchema::new("volcengine", "doubao-seedance-2-5", "seedance", MediaType::Video)
+            .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 2));
+    let rendered = render_generation(
+        &seedance,
+        MediaSelection::new("volcengine", "doubao-seedance-2-5"),
+        NeutralRequest::new()
+            .with_attachment(PromptAttachment::new(
+                ReferenceRole::ReferenceImage,
+                image("face"),
+            ))
+            .with_part(PromptPart::text("Use "))
+            .with_part(PromptPart::slot(0)),
+    )
+    .unwrap();
+    assert_eq!(rendered.request.prompt(), "Use {{ref 1}}");
+
+    let kling = ModelParameterSchema::new("kling", "kling-v2-1", "kling", MediaType::Video)
+        .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 2));
+    let rendered = render_generation(
+        &kling,
+        MediaSelection::new("kling", "kling-v2-1"),
+        NeutralRequest::new()
+            .with_attachment(PromptAttachment::new(
+                ReferenceRole::ReferenceImage,
+                image("face"),
+            ))
+            .with_part(PromptPart::text("Use "))
+            .with_part(PromptPart::slot(0)),
+    )
+    .unwrap();
+    assert_eq!(rendered.request.prompt(), "Use <<<image_1>>>");
+
+    let nano =
+        ModelParameterSchema::new("google", "gemini-nano-banana-3", "gemini-image", MediaType::Image)
+            .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 2));
+    let rendered = render_generation(
+        &nano,
+        MediaSelection::new("google", "gemini-nano-banana-3"),
+        NeutralRequest::new()
+            .with_attachment(PromptAttachment::new(
+                ReferenceRole::ReferenceImage,
+                image("face"),
+            ))
+            .with_part(PromptPart::text("Use "))
+            .with_part(PromptPart::slot(0)),
+    )
+    .unwrap();
+    assert_eq!(rendered.request.prompt(), "Use Image 1");
+
+    for model in ["veo-3.1", "gemini-omni-1"] {
+        let omitted = ModelParameterSchema::new("google", model, "gemini-video", MediaType::Video)
+            .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 2));
+        let rendered = render_generation(
+            &omitted,
+            MediaSelection::new("google", model),
+            NeutralRequest::new()
+                .with_attachment(PromptAttachment::new(
+                    ReferenceRole::ReferenceImage,
+                    image("face"),
+                ))
+                .with_part(PromptPart::text("Describe "))
+                .with_part(PromptPart::slot(0))
+                .with_part(PromptPart::text(" in motion")),
+        )
+        .unwrap();
+        assert_eq!(rendered.request.prompt(), "Describe in motion");
+    }
+}
+
+#[test]
+fn exclusive_role_pairs_group_frames_and_reject_mixed_reference_media() {
+    let schema = ModelParameterSchema::new("test", "model", "family", MediaType::Video)
+        .with_input_role(InputRoleSpec::single(ReferenceRole::FirstFrame))
+        .with_input_role(InputRoleSpec::single(ReferenceRole::LastFrame))
+        .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 2));
+    let frames = NeutralRequest::new()
+        .with_part(PromptPart::text("morph"))
+        .with_part(PromptPart::media(ReferenceRole::FirstFrame, image("first")))
+        .with_part(PromptPart::media(ReferenceRole::LastFrame, image("last")));
+    render_generation(
+        &schema,
+        MediaSelection::new("test", "model"),
+        frames,
+    )
+    .unwrap();
+
+    let mixed = NeutralRequest::new()
+        .with_part(PromptPart::text("morph"))
+        .with_part(PromptPart::media(ReferenceRole::FirstFrame, image("first")))
+        .with_part(PromptPart::media(
+            ReferenceRole::ReferenceImage,
+            image("style"),
+        ));
+    let failure = render_generation(&schema, MediaSelection::new("test", "model"), mixed)
+        .unwrap_err();
+    let diagnostic = &failure.diagnostics()[0];
+    assert_eq!(diagnostic.code, SchemaDiagnosticCode::MutuallyExclusiveRoles);
+    assert_eq!(diagnostic.parameter, "first-frame");
+    assert_eq!(diagnostic.location, "reference-image");
+
+    let allowed = schema.allow_mixed_frame_and_reference();
+    let mixed = NeutralRequest::new()
+        .with_part(PromptPart::text("morph"))
+        .with_part(PromptPart::media(ReferenceRole::FirstFrame, image("first")))
+        .with_part(PromptPart::media(
+            ReferenceRole::ReferenceImage,
+            image("style"),
+        ));
+    render_generation(&allowed, MediaSelection::new("test", "model"), mixed).unwrap();
+
+    let h3 = ModelParameterSchema::new("colab", "MiniMax-Hailuo-H3", "minimax", MediaType::Video)
+        .with_input_role(InputRoleSpec::single(ReferenceRole::FirstFrame))
+        .with_input_role(InputRoleSpec::single(ReferenceRole::LastFrame))
+        .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 2))
+        .with_input_role(InputRoleSpec::new(ReferenceRole::AudioReference, 2))
+        .with_exclusive_role_groups(vec![ExclusiveRolePair::new(
+            vec![ReferenceRole::FirstFrame, ReferenceRole::LastFrame],
+            vec![
+                ReferenceRole::ReferenceImage,
+                ReferenceRole::AudioReference,
+            ],
+        )]);
+    let audio_mixed = NeutralRequest::new()
+        .with_part(PromptPart::text("morph"))
+        .with_part(PromptPart::media(ReferenceRole::FirstFrame, image("first")))
+        .with_part(PromptPart::media(ReferenceRole::AudioReference, audio("voice")));
+    let failure = render_generation(
+        &h3,
+        MediaSelection::new("colab", "MiniMax-Hailuo-H3"),
+        audio_mixed,
+    )
+    .unwrap_err();
+    assert_eq!(
+        diagnostic_codes(&failure),
+        vec!["providers.mutually_exclusive_roles"]
+    );
+    assert_eq!(failure.diagnostics()[0].parameter, "first-frame");
+    assert_eq!(failure.diagnostics()[0].location, "audio-reference");
 }

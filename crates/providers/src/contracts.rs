@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use url::Url;
 
-use types::{AppError, ErrorCode, TaskId};
+use types::{AppError, AppErrorBuilder, ErrorCode, TaskId};
 
 pub use types::CancellationToken;
 
@@ -673,6 +673,11 @@ pub enum ProviderError {
     ConversionUnavailable {
         tool: String,
     },
+    #[non_exhaustive]
+    Detailed {
+        error: Box<ProviderError>,
+        detail_key: String,
+    },
 }
 
 impl ProviderError {
@@ -714,6 +719,53 @@ impl ProviderError {
         }
     }
 
+    pub fn with_detail_key(self, detail_key: impl Into<String>) -> Self {
+        Self::Detailed {
+            error: Box::new(self),
+            detail_key: detail_key.into(),
+        }
+    }
+
+    pub fn detail_key(&self) -> Option<&str> {
+        match self {
+            Self::Detailed { detail_key, .. } => Some(detail_key.as_str()),
+            Self::InvalidConfig { .. }
+            | Self::Unauthorized { .. }
+            | Self::RateLimited { .. }
+            | Self::InsufficientBalance { .. }
+            | Self::Network { .. }
+            | Self::Server { .. }
+            | Self::BadResponse { .. }
+            | Self::Unsupported { .. }
+            | Self::RequestTooLarge { .. }
+            | Self::NotSubmitted
+            | Self::ResultUnknown { .. }
+            | Self::TaskFailed { .. }
+            | Self::Cancelled
+            | Self::ConversionUnavailable { .. } => None,
+        }
+    }
+
+    pub fn is_task_failed(&self) -> bool {
+        match self {
+            Self::TaskFailed { .. } => true,
+            Self::Detailed { error, .. } => error.is_task_failed(),
+            Self::InvalidConfig { .. }
+            | Self::Unauthorized { .. }
+            | Self::RateLimited { .. }
+            | Self::InsufficientBalance { .. }
+            | Self::Network { .. }
+            | Self::Server { .. }
+            | Self::BadResponse { .. }
+            | Self::Unsupported { .. }
+            | Self::RequestTooLarge { .. }
+            | Self::NotSubmitted
+            | Self::ResultUnknown { .. }
+            | Self::Cancelled
+            | Self::ConversionUnavailable { .. } => false,
+        }
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             Self::InvalidConfig { .. } => "providers.invalid_config",
@@ -730,6 +782,7 @@ impl ProviderError {
             Self::TaskFailed { .. } => "providers.task_failed",
             Self::Cancelled => "providers.cancelled",
             Self::ConversionUnavailable { .. } => "providers.audio_conversion_unavailable",
+            Self::Detailed { error, .. } => error.code(),
         }
     }
 
@@ -749,20 +802,28 @@ impl ProviderError {
             | Self::TaskFailed { .. }
             | Self::Cancelled
             | Self::ConversionUnavailable { .. } => false,
+            Self::Detailed { error, .. } => error.retryable(),
         }
     }
 
     pub fn is_local(&self) -> bool {
-        matches!(
-            self,
+        match self {
             Self::InvalidConfig { .. }
-                | Self::Unauthorized { .. }
-                | Self::InsufficientBalance { .. }
-                | Self::Unsupported { .. }
-                | Self::RequestTooLarge { .. }
-                | Self::NotSubmitted
-                | Self::ConversionUnavailable { .. }
-        )
+            | Self::Unauthorized { .. }
+            | Self::InsufficientBalance { .. }
+            | Self::Unsupported { .. }
+            | Self::RequestTooLarge { .. }
+            | Self::NotSubmitted
+            | Self::ConversionUnavailable { .. } => true,
+            Self::RateLimited { .. }
+            | Self::Network { .. }
+            | Self::Server { .. }
+            | Self::BadResponse { .. }
+            | Self::ResultUnknown { .. }
+            | Self::TaskFailed { .. }
+            | Self::Cancelled => false,
+            Self::Detailed { error, .. } => error.is_local(),
+        }
     }
 
     pub fn message(&self) -> Option<&str> {
@@ -781,6 +842,7 @@ impl ProviderError {
             | Self::ResultUnknown { .. }
             | Self::Cancelled
             | Self::ConversionUnavailable { .. } => None,
+            Self::Detailed { error, .. } => error.message(),
         }
     }
 }
@@ -801,57 +863,67 @@ impl From<ProviderError> for AppError {
     fn from(error: ProviderError) -> Self {
         let code = ErrorCode::from_static(error.code());
         let retryable = error.retryable();
-        let mut builder = AppError::builder(code).retryable(retryable);
-        match &error {
-            ProviderError::Unauthorized { status }
-            | ProviderError::InsufficientBalance { status }
-            | ProviderError::Server { status } => {
-                builder = builder.param("status", i64::from(*status));
-            }
-            ProviderError::RateLimited {
-                retry_after_seconds,
-            } => {
-                if let Some(seconds) = retry_after_seconds {
-                    builder = builder.param("retry_after_seconds", *seconds as i64);
-                }
-            }
-            ProviderError::RequestTooLarge {
-                budget,
-                limit,
-                size,
-                image_index,
-            } => {
-                builder = builder
-                    .param("budget", budget.as_str())
-                    .param("limit", *limit as i64);
-                if let Some(size) = size {
-                    builder = builder.param("size", *size as i64);
-                }
-                if let Some(image_index) = image_index {
-                    builder = builder.param("image_index", *image_index as i64);
-                }
-            }
-            ProviderError::ResultUnknown { remote_id } => {
-                if let Some(remote_id) = remote_id {
-                    builder = builder.param("remote_id", remote_id.as_str());
-                }
-            }
-            ProviderError::InvalidConfig { message }
-            | ProviderError::Network { message }
-            | ProviderError::BadResponse { message }
-            | ProviderError::Unsupported { message }
-            | ProviderError::TaskFailed { message } => {
-                builder = builder.param("message", message.as_str());
-                if !message.trim().is_empty() {
-                    builder = builder.external_message(message);
-                }
-            }
-            ProviderError::ConversionUnavailable { tool } => {
-                builder = builder.param("tool", tool.as_str());
-            }
-            ProviderError::NotSubmitted | ProviderError::Cancelled => {}
-        }
+        let builder = AppError::builder(code).retryable(retryable);
+        let builder = apply_provider_error_params(builder, &error);
+        let builder = match error.detail_key() {
+            Some(detail_key) => builder.param("detail_key", detail_key),
+            None => builder,
+        };
         builder.source(error).build()
+    }
+}
+
+fn apply_provider_error_params(
+    builder: AppErrorBuilder,
+    error: &ProviderError,
+) -> AppErrorBuilder {
+    match error {
+        ProviderError::Detailed { error, .. } => apply_provider_error_params(builder, error),
+        ProviderError::Unauthorized { status }
+        | ProviderError::InsufficientBalance { status }
+        | ProviderError::Server { status } => builder.param("status", i64::from(*status)),
+        ProviderError::RateLimited {
+            retry_after_seconds,
+        } => match retry_after_seconds {
+            Some(seconds) => builder.param("retry_after_seconds", *seconds as i64),
+            None => builder,
+        },
+        ProviderError::RequestTooLarge {
+            budget,
+            limit,
+            size,
+            image_index,
+        } => {
+            let builder = builder
+                .param("budget", budget.as_str())
+                .param("limit", *limit as i64);
+            let builder = match size {
+                Some(size) => builder.param("size", *size as i64),
+                None => builder,
+            };
+            match image_index {
+                Some(image_index) => builder.param("image_index", *image_index as i64),
+                None => builder,
+            }
+        }
+        ProviderError::ResultUnknown { remote_id } => match remote_id {
+            Some(remote_id) => builder.param("remote_id", remote_id.as_str()),
+            None => builder,
+        },
+        ProviderError::InvalidConfig { message }
+        | ProviderError::Network { message }
+        | ProviderError::BadResponse { message }
+        | ProviderError::Unsupported { message }
+        | ProviderError::TaskFailed { message } => {
+            let builder = builder.param("message", message.as_str());
+            if message.trim().is_empty() {
+                builder
+            } else {
+                builder.external_message(message)
+            }
+        }
+        ProviderError::ConversionUnavailable { tool } => builder.param("tool", tool.as_str()),
+        ProviderError::NotSubmitted | ProviderError::Cancelled => builder,
     }
 }
 
@@ -879,6 +951,144 @@ impl MediaType {
             Self::Video => "video/",
             Self::Audio => "audio/",
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SlotNumbering {
+    Global,
+    PerMediaType,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct PromptSlotSyntax {
+    pub numbering: SlotNumbering,
+    pub audio_offset_by_video_count: bool,
+    pub image: Option<String>,
+    pub video: Option<String>,
+    pub audio: Option<String>,
+}
+
+impl PromptSlotSyntax {
+    pub fn new(
+        numbering: SlotNumbering,
+        audio_offset_by_video_count: bool,
+        image: Option<String>,
+        video: Option<String>,
+        audio: Option<String>,
+    ) -> Self {
+        Self {
+            numbering,
+            audio_offset_by_video_count,
+            image,
+            video,
+            audio,
+        }
+    }
+
+    pub fn ref_brace() -> Self {
+        Self {
+            numbering: SlotNumbering::Global,
+            audio_offset_by_video_count: false,
+            image: Some("{{ref {n}}}".to_owned()),
+            video: Some("{{ref {n}}}".to_owned()),
+            audio: Some("{{ref {n}}}".to_owned()),
+        }
+    }
+
+    pub fn picture_tag() -> Self {
+        Self {
+            numbering: SlotNumbering::PerMediaType,
+            audio_offset_by_video_count: true,
+            image: Some("<Picture {n}>".to_owned()),
+            video: Some("<Video {n}>".to_owned()),
+            audio: Some("<Audio {n}>".to_owned()),
+        }
+    }
+
+    pub fn kling_tag() -> Self {
+        Self {
+            numbering: SlotNumbering::PerMediaType,
+            audio_offset_by_video_count: false,
+            image: Some("<<<image_{n}>>>".to_owned()),
+            video: None,
+            audio: None,
+        }
+    }
+
+    pub fn image_index() -> Self {
+        Self {
+            numbering: SlotNumbering::PerMediaType,
+            audio_offset_by_video_count: false,
+            image: Some("Image {n}".to_owned()),
+            video: None,
+            audio: None,
+        }
+    }
+
+    pub fn qwen_image_tag() -> Self {
+        Self {
+            numbering: SlotNumbering::PerMediaType,
+            audio_offset_by_video_count: false,
+            image: Some("<image{n}>".to_owned()),
+            video: None,
+            audio: None,
+        }
+    }
+
+    pub fn semantic_omit() -> Self {
+        Self {
+            numbering: SlotNumbering::Global,
+            audio_offset_by_video_count: false,
+            image: None,
+            video: None,
+            audio: None,
+        }
+    }
+
+    pub fn single_template(template: String) -> Self {
+        Self {
+            numbering: SlotNumbering::PerMediaType,
+            audio_offset_by_video_count: false,
+            image: Some(template),
+            video: None,
+            audio: None,
+        }
+    }
+
+    pub fn render_slot(
+        &self,
+        media_type: Option<MediaType>,
+        global_position: usize,
+        modality_index_0_based: usize,
+        video_count: usize,
+    ) -> Option<String> {
+        let template = match media_type {
+            Some(MediaType::Image) => self.image.as_deref()?,
+            Some(MediaType::Video) => self.video.as_deref()?,
+            Some(MediaType::Audio) => self.audio.as_deref()?,
+            None => return None,
+        };
+        let number = match self.numbering {
+            SlotNumbering::Global => global_position,
+            SlotNumbering::PerMediaType => {
+                if media_type == Some(MediaType::Audio) && self.audio_offset_by_video_count {
+                    video_count.saturating_add(modality_index_0_based).saturating_add(1)
+                } else {
+                    modality_index_0_based.saturating_add(1)
+                }
+            }
+        };
+        Some(template.replace("{n}", &number.to_string()))
+    }
+}
+
+impl Default for PromptSlotSyntax {
+    fn default() -> Self {
+        Self::semantic_omit()
     }
 }
 
@@ -1404,6 +1614,25 @@ impl ParameterSpec {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ExclusiveRolePair {
+    pub left: Vec<ReferenceRole>,
+    pub right: Vec<ReferenceRole>,
+}
+
+impl ExclusiveRolePair {
+    pub fn new(
+        left: impl Into<Vec<ReferenceRole>>,
+        right: impl Into<Vec<ReferenceRole>>,
+    ) -> Self {
+        Self {
+            left: left.into(),
+            right: right.into(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct InputRoleSpec {
@@ -1411,6 +1640,7 @@ pub struct InputRoleSpec {
     pub media_type: Option<MediaType>,
     pub minimum: u16,
     pub maximum: u16,
+    pub max_bytes: Option<u64>,
 }
 
 impl InputRoleSpec {
@@ -1420,6 +1650,7 @@ impl InputRoleSpec {
             media_type: role.expected_media_type(),
             minimum: 0,
             maximum,
+            max_bytes: None,
         }
     }
 
@@ -1434,6 +1665,11 @@ impl InputRoleSpec {
 
     pub fn with_minimum(mut self, minimum: u16) -> Self {
         self.minimum = minimum;
+        self
+    }
+
+    pub fn with_max_bytes(mut self, max_bytes: u64) -> Self {
+        self.max_bytes = Some(max_bytes);
         self
     }
 }
@@ -1451,6 +1687,8 @@ pub struct ModelParameterSchema {
     pub supports_negative_prompt: bool,
     pub requires_prompt: bool,
     pub allow_unknown_parameters: bool,
+    pub prompt_slot_syntax: Option<PromptSlotSyntax>,
+    pub exclusive_role_groups: Option<Vec<ExclusiveRolePair>>,
 }
 
 impl Default for ModelParameterSchema {
@@ -1466,6 +1704,8 @@ impl Default for ModelParameterSchema {
             supports_negative_prompt: false,
             requires_prompt: true,
             allow_unknown_parameters: false,
+            prompt_slot_syntax: None,
+            exclusive_role_groups: None,
         }
     }
 }
@@ -1527,6 +1767,86 @@ impl ModelParameterSchema {
     pub fn allow_unknown_parameters(mut self, allow: bool) -> Self {
         self.allow_unknown_parameters = allow;
         self
+    }
+
+    pub fn with_prompt_slot_syntax(mut self, syntax: PromptSlotSyntax) -> Self {
+        self.prompt_slot_syntax = Some(syntax);
+        self
+    }
+
+    pub fn with_exclusive_role_groups(mut self, groups: Vec<ExclusiveRolePair>) -> Self {
+        self.exclusive_role_groups = Some(groups);
+        self
+    }
+
+    pub fn allow_mixed_frame_and_reference(mut self) -> Self {
+        self.exclusive_role_groups = Some(Vec::new());
+        self
+    }
+
+    pub fn effective_prompt_slot_syntax(&self) -> PromptSlotSyntax {
+        if let Some(syntax) = &self.prompt_slot_syntax {
+            return syntax.clone();
+        }
+        let haystack = format!(
+            "{} {} {} {}",
+            self.provider_id,
+            self.model,
+            self.family,
+            self.media_type.map(MediaType::as_str).unwrap_or("")
+        )
+        .to_lowercase();
+        match self.media_type {
+            Some(MediaType::Image) => {
+                if haystack.contains("qwen-image") || haystack.contains("qwen_image") {
+                    PromptSlotSyntax::qwen_image_tag()
+                } else {
+                    PromptSlotSyntax::image_index()
+                }
+            }
+            Some(MediaType::Video) => {
+                if haystack.contains("veo")
+                    || haystack.contains("gemini-omni")
+                    || haystack.contains("gemini_omni")
+                {
+                    PromptSlotSyntax::semantic_omit()
+                } else if haystack.contains("minimax")
+                    || haystack.contains("hailuo")
+                    || haystack.contains("h3")
+                {
+                    PromptSlotSyntax::picture_tag()
+                } else if haystack.contains("kling") {
+                    PromptSlotSyntax::kling_tag()
+                } else {
+                    PromptSlotSyntax::ref_brace()
+                }
+            }
+            Some(MediaType::Audio) | None => PromptSlotSyntax::semantic_omit(),
+        }
+    }
+
+    pub fn effective_exclusive_role_groups(&self) -> Vec<ExclusiveRolePair> {
+        if let Some(groups) = &self.exclusive_role_groups {
+            return groups.clone();
+        }
+        if self.media_type == Some(MediaType::Video)
+            && self.input_roles.iter().any(|role| {
+                matches!(
+                    role.role,
+                    ReferenceRole::FirstFrame | ReferenceRole::LastFrame
+                )
+            })
+            && self
+                .input_roles
+                .iter()
+                .any(|role| role.role == ReferenceRole::ReferenceImage)
+        {
+            return vec![ExclusiveRolePair::new(
+                vec![ReferenceRole::FirstFrame, ReferenceRole::LastFrame],
+                vec![ReferenceRole::ReferenceImage],
+            )];
+        }
+        Vec::new()
     }
 
     pub fn parameter(&self, key: &str) -> Option<&ParameterSpec> {
@@ -1727,7 +2047,32 @@ impl ModelParameterSchema {
                 ));
             }
         }
+        push_exclusive_role_diagnostics(self, &counts, &mut diagnostics);
         diagnostics
+    }
+}
+
+fn push_exclusive_role_diagnostics(
+    schema: &ModelParameterSchema,
+    counts: &BTreeMap<ReferenceRole, u16>,
+    diagnostics: &mut Vec<SchemaDiagnostic>,
+) {
+    for pair in schema.effective_exclusive_role_groups() {
+        let left = pair
+            .left
+            .iter()
+            .find(|role| counts.get(role).copied().unwrap_or(0) > 0);
+        let right = pair
+            .right
+            .iter()
+            .find(|role| counts.get(role).copied().unwrap_or(0) > 0);
+        if let (Some(left), Some(right)) = (left, right) {
+            diagnostics.push(SchemaDiagnostic::new(
+                SchemaDiagnosticCode::MutuallyExclusiveRoles,
+                left.as_str(),
+                right.as_str(),
+            ));
+        }
     }
 }
 
@@ -1798,6 +2143,7 @@ pub enum SchemaDiagnosticCode {
     MediaTypeMismatch,
     NegativePromptUnsupported,
     UnsupportedRequest,
+    MutuallyExclusiveRoles,
 }
 
 impl SchemaDiagnosticCode {
@@ -1814,6 +2160,7 @@ impl SchemaDiagnosticCode {
             Self::MediaTypeMismatch => "providers.slot_media_type",
             Self::NegativePromptUnsupported => "providers.negative_prompt_unsupported",
             Self::UnsupportedRequest => "providers.unsupported_request",
+            Self::MutuallyExclusiveRoles => "providers.mutually_exclusive_roles",
         }
     }
 }
@@ -2175,8 +2522,10 @@ fn prepare_generation(
         }
     }
     let plan = plan_attachments(schema, &effective, &occurrences);
+    let syntax = schema.effective_prompt_slot_syntax();
     let mut prompt = String::new();
     let mut after_slot = false;
+    let mut omitted_slot = false;
     for part in &neutral.parts {
         match part {
             PromptPart::Text(text) => {
@@ -2197,7 +2546,17 @@ fn prepare_generation(
                 let Some(slot) = plan.slots.iter().find(|slot| slot.attachment == *index) else {
                     continue;
                 };
-                let Some(marker) = slot_prompt_marker(schema.media_type, &plan, slot) else {
+                let position = slot
+                    .reference_position
+                    .unwrap_or_else(|| slot.index.saturating_add(1));
+                let Some(marker) = syntax.render_slot(
+                    slot.media_type,
+                    position,
+                    slot.index,
+                    plan.videos.len(),
+                ) else {
+                    omitted_slot = true;
+                    after_slot = true;
                     continue;
                 };
                 if prompt.chars().last().is_some_and(|character| {
@@ -2209,6 +2568,9 @@ fn prepare_generation(
                 after_slot = true;
             }
         }
+    }
+    if omitted_slot {
+        prompt = normalize_omitted_slot_spacing(&prompt);
     }
     let prompt_missing = match schema.media_type {
         Some(MediaType::Audio) => prompt.trim().is_empty(),
@@ -2284,27 +2646,21 @@ fn is_opening_delimiter(character: char) -> bool {
     )
 }
 
-fn slot_prompt_marker(
-    media_type: Option<MediaType>,
-    plan: &AttachmentPlan,
-    slot: &PlannedSlot,
-) -> Option<String> {
-    match media_type {
-        Some(MediaType::Video) => {
-            let position = slot.reference_position?;
-            Some(format!("{{{{ref {position}}}}}"))
+fn normalize_omitted_slot_spacing(prompt: &str) -> String {
+    let mut output = String::with_capacity(prompt.len());
+    let mut previous_space = false;
+    for character in prompt.chars() {
+        if character == ' ' {
+            if previous_space {
+                continue;
+            }
+            previous_space = true;
+        } else {
+            previous_space = false;
         }
-        Some(MediaType::Image) => {
-            let position = slot.reference_position.or_else(|| {
-                plan.images
-                    .iter()
-                    .position(|attachment| *attachment == slot.attachment)
-                    .map(|index| index + 1)
-            })?;
-            Some(format!("Image {position}"))
-        }
-        Some(MediaType::Audio) | None => None,
+        output.push(character);
     }
+    output.trim_matches(' ').to_owned()
 }
 
 fn plan_attachments(
@@ -2367,18 +2723,7 @@ fn plan_attachments(
             ));
         }
     }
-    if schema.media_type == Some(MediaType::Video) {
-        let has_frames = plan.first_frame.is_some() || plan.last_frame.is_some();
-        let has_references =
-            !plan.images.is_empty() || !plan.videos.is_empty() || !plan.audios.is_empty();
-        if has_frames && has_references {
-            plan.diagnostics.push(SchemaDiagnostic::new(
-                SchemaDiagnosticCode::InvalidCombination,
-                "mode",
-                "prompt.slots",
-            ));
-        }
-    }
+    push_exclusive_role_diagnostics(schema, &counts, &mut plan.diagnostics);
     plan
 }
 
@@ -2396,26 +2741,28 @@ fn plan_image_attachment(
         | ReferenceRole::ControlPose => {
             let index = plan.images.len();
             plan.images.push(attachment);
+            let position = plan.next_reference_position();
             plan.push_slot(
                 attachment,
                 role,
                 Some(MediaType::Image),
                 index,
                 occurrences,
-                SlotPlacement::Plain,
+                SlotPlacement::Reference(position),
             );
         }
         ReferenceRole::Attachment => match input.kind() {
             Some(MediaType::Image) => {
                 let index = plan.images.len();
                 plan.images.push(attachment);
+                let position = plan.next_reference_position();
                 plan.push_slot(
                     attachment,
                     role,
                     Some(MediaType::Image),
                     index,
                     occurrences,
-                    SlotPlacement::Plain,
+                    SlotPlacement::Reference(position),
                 );
             }
             Some(MediaType::Video) | Some(MediaType::Audio) | None => {

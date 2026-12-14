@@ -51,11 +51,12 @@ pub use project_model::{
     code_actions, complete, definition, escape_xml_attribute, escape_xml_text, hover,
 };
 pub use providers::{
-    AudioReference, AudioRequest, DiscoveredModel, GeneratedMedia, ImageRequest, KeyBalance,
-    MediaInput, MediaInputSource, MediaProviderConfig, MediaProviderPlugin, MediaRequest,
-    MediaSelection, MediaSource, MediaTimeouts, MediaType, ModelConfig, Protocol, ProviderBalance,
-    ProviderConfig, ProviderDescriptor, ProviderModel, ProviderModelType, ProviderPrice,
-    ReasoningEfforts, ReferenceMode, ReferenceSlot, ThinkingLevel, VideoMode, VideoRequest,
+    AudioReference, AudioRequest, DiscoveredModel, ExclusiveRolePair, GeneratedMedia, ImageRequest,
+    InputRoleSpec, KeyBalance, MediaInput, MediaInputSource, MediaProviderConfig,
+    MediaProviderPlugin, MediaRequest, MediaSelection, MediaSource, MediaTimeouts, MediaType,
+    ModelConfig, PromptSlotSyntax, Protocol, ProviderBalance, ProviderConfig, ProviderDescriptor,
+    ProviderModel, ProviderModelType, ProviderPrice, ReasoningEfforts, ReferenceMode, ReferenceRole,
+    ReferenceSlot, SlotNumbering, ThinkingLevel, VideoMode, VideoRequest,
 };
 pub use scene::{
     BodyProportions, CompiledPosePrompt, ContactPin, ContactPinTarget, DepthPlacement,

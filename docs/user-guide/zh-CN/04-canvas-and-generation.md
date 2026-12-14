@@ -125,9 +125,10 @@ Openflow 的`画布`是可视化编排镜头、组织资产参考与驱动多模
 
 生成节点的 `<prompt>` 中，`@{...}` 引用会被解析并编译为模型原生的参考标记：
 
-- 图像模型使用 `Image N` 标记；视频模型使用 `{{ref N}}` 标记。`N` 从 1 开始，与附件中参考媒体的顺序一致。不要在提示词中手写 `{{ref 1}}`、`Image 1` 或 `图1`。
+- 提示词中始终书写中性的 `@{...}` 引用，Openflow 会将其转换为所选模型的原生标记。根据模型不同，图像会渲染为 `<imageN>`、`Image N`、`<<<image_N>>>` 或 `<Picture N>`，视频与音频引用使用 `<Video N>`、`<Audio N>` 或 `{{ref N}}`；不使用参考标记的模型会得到干净的语义文本。`N` 从 1 开始，与附件中参考媒体的顺序一致。不要在提示词中手写 `{{ref 1}}`、`Image 1`、`<Picture 1>` 等模型专用标记。
 - 实体或上游图像、视频、音频生成节点的叙事引用直接写在 `<prompt>` 中（例如 `Same face as @{su-bai-village}`），不要在 `<inputs>` 中重复同一条叙事引用，也不要为其追加 `#output`。实体引用会保留名称与描述，并紧跟参考标记，例如 `Lin Xiao: ... Image 1`。
 - `<inputs>` 只用于结构性槽位，例如 `first-frame`、`last-frame`、`control-pose`、`inpaint-mask`、`control-depth`、`style-reference`、`background-audio` 与 `lip-sync-audio`。
+- 部分模型不允许在一次生成中混用不同输入角色组，例如首帧或尾帧不能与参考图像、参考音频同时使用。Openflow 会在发送请求前拒绝这些组合，并说明冲突的两个角色。超出模型单角色字节上限的参考图像会被自动重新编码以符合大小限制。
 
 当内联引用或 `<inputs>` 引用指向尚未生成或采纳输出的上游生成节点时，`预览编译`仍会成功：它会显示编译后的提示词文本，在槽位列表中用`待上游生成`标出待生成槽位，并显示 `upstream_output_pending` 警告以及可定位到上游节点的`跳转到定义`操作。单节点生成运行时不会静默丢弃待生成的上游引用，而会以 `upstream_output_pending` 错误停止并提示先生成上游节点；级联运行会自动建立依赖边并先执行上游层级。
 
@@ -138,6 +139,7 @@ Openflow 的`画布`是可视化编排镜头、组织资产参考与驱动多模
 | `unsupported_input_role` | 所选模型不接受该输入角色（`field` 为角色）。 |
 | `incompatible_input_media` | 引用的媒体类型或帧/区间选择器与输入角色不匹配（`field` 为角色，`expected` 为所需媒体类型）。 |
 | `upstream_output_pending` | 引用的上游生成节点尚未采纳输出（`field` 为节点显示名，`expected` 为角色）。 |
+| `mutually_exclusive_roles` | 所选模型不允许同时使用这两个输入角色（`field` 与 `expected` 为冲突的角色）。 |
 | `no_variant_media` | 引用的实体或变体没有该角色所需的媒体。 |
 | `missing_output` | 其他被引用对象没有该输入所需的已采纳输出。 |
 

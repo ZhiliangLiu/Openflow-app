@@ -280,7 +280,7 @@ pub(crate) fn generate(
                             }
                         }
                         Err(error) => {
-                            if matches!(error, ProviderError::TaskFailed { .. }) {
+                            if error.is_task_failed() {
                                 yield failed(&task_id, started, error);
                             } else {
                                 yield accepted_result_unknown(&task_id, started, error, remote.clone());
@@ -519,7 +519,7 @@ pub(crate) fn resume(
                     }
                 }
                 Err(error) => {
-                    if matches!(error, ProviderError::TaskFailed { .. }) {
+                    if error.is_task_failed() {
                         yield failed(&task_id, started, error);
                     } else {
                         yield accepted_result_unknown(&task_id, started, error, remote.clone());
@@ -1006,7 +1006,7 @@ async fn refresh_assets(
                 remote_id: Some(remote),
             });
         }
-        MediaPoll::Failed(error @ ProviderError::TaskFailed { .. }) => return Err(error),
+        MediaPoll::Failed(error) if error.is_task_failed() => return Err(error),
         MediaPoll::Failed(_) => {
             return Err(ProviderError::ResultUnknown {
                 remote_id: Some(remote),
@@ -1737,7 +1737,7 @@ fn generate_error(
                 cancelled(task_id, started)
             }
         }
-        ProviderError::TaskFailed { .. } => failed(task_id, started, error),
+        error if error.is_task_failed() => failed(task_id, started, error),
         error if error.is_local() => failed(task_id, started, error),
         error => result_unknown(task_id, started, error),
     }
@@ -1778,7 +1778,7 @@ fn poll_failed(
     remote_id: Option<String>,
 ) -> TaskEvent<Vec<GeneratedMedia>> {
     match error {
-        ProviderError::TaskFailed { .. } => failed(task_id, started, error),
+        error if error.is_task_failed() => failed(task_id, started, error),
         error => accepted_result_unknown(task_id, started, error, remote_id),
     }
 }

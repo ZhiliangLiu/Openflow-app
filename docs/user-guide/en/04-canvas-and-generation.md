@@ -112,9 +112,10 @@ Openflow does not maintain fragile manual-only wiring that drifts out of sync wi
 
 Inside a generation node's `<prompt>`, `@{...}` references are resolved and compiled into model-native reference markers:
 
-- Image models receive `Image N` markers; video models receive `{{ref N}}` markers. `N` is 1-based and matches the order of attached reference media. Do not hand-write `{{ref 1}}`, `Image 1`, or `图1` in the prompt.
+- Always write neutral `@{...}` references in the prompt; Openflow translates them to the selected model's native markers. Depending on the model, images render as `<imageN>`, `Image N`, `<<<image_N>>>`, or `<Picture N>`, and video or audio references use `<Video N>`, `<Audio N>`, or `{{ref N}}`; models that do not use reference markers receive clean semantic text. `N` is 1-based and follows the attached reference order. Do not hand-write model-specific markers such as `{{ref 1}}`, `Image 1`, or `<Picture 1>`.
 - Narrative references to entities or upstream image, video, or audio generation nodes belong inline in `<prompt>` (for example `Same face as @{su-bai-village}`). Do not duplicate the same narrative reference in `<inputs>`, and do not append `#output` to it. Entity references keep their name and description followed by the marker, such as `Lin Xiao: ... Image 1`.
 - Reserve `<inputs>` for structural slots such as `first-frame`, `last-frame`, `control-pose`, `inpaint-mask`, `control-depth`, `style-reference`, `background-audio`, and `lip-sync-audio`.
+- Some models cannot combine different input role groups in one generation, for example first-frame or last-frame with reference images or audio. Openflow rejects those combinations before sending a request and explains which two roles conflict. Oversized reference images are automatically re-encoded to stay under the model's per-role byte limit.
 
 When an inline or `<inputs>` reference points to an upstream generation node that has not generated or adopted an output yet, `Preview compile` still succeeds: it shows the compiled prompt text, lists pending slots with `Pending upstream`, and displays an `upstream_output_pending` warning whose `Jump to definition` action locates the upstream node. A single-node generation run does not silently drop the pending reference; it stops with the `upstream_output_pending` error and asks you to generate the upstream node first. Cascade runs build the dependency edge automatically and execute the upstream layer first.
 
@@ -125,6 +126,7 @@ Explicit `<inputs>` diagnostics distinguish the cause instead of reporting a gen
 | `unsupported_input_role` | The selected model does not accept the input role (`field` is the role). |
 | `incompatible_input_media` | The referenced media type or frame/range selector does not match the input role (`field` is the role, `expected` is the required media type). |
 | `upstream_output_pending` | The referenced upstream generation node has no adopted output yet (`field` is the node display name, `expected` is the role). |
+| `mutually_exclusive_roles` | Two input roles cannot be combined for the selected model (`field` and `expected` are the conflicting roles). |
 | `no_variant_media` | The referenced entity or variant has no media for the role. |
 | `missing_output` | Another referenced object has no adopted output for the input. |
 
