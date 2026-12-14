@@ -2117,6 +2117,10 @@ impl AgentPanel {
             })
             .detach();
         } else {
+            self.finish_stopping(cx);
+            self.recover_queued_prompts(cx);
+            self.dispatch_pending_prompt(cx);
+            cx.notify();
             return;
         }
         self.stopping = true;
