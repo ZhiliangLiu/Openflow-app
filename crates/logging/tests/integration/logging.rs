@@ -501,6 +501,14 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
             assert!(previous.panic_observed());
             let report = previous.crash_report().ok_or("panic report missing")?;
             assert!(!fs::read_to_string(report)?.contains(PRIVACY_MARKER));
+            let panic_record = logging.query(LogQuery::new())?.records().iter().any(|record| {
+                record.message() == "logging.panic_observed"
+                    && record
+                        .fields()
+                        .iter()
+                        .any(|(key, value)| key == "error.message" && value == PRIVACY_MARKER)
+            });
+            assert!(panic_record, "panic message was not stored");
             let since = SystemTime::UNIX_EPOCH;
             logging.export_diagnostics(ExportRange::new().with_from(since), &|| false)?;
             #[cfg(unix)]

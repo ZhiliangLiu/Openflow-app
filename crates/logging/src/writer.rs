@@ -594,18 +594,20 @@ impl<'a> Worker<'a> {
     }
 
     fn observe_panic(&mut self, ended_at: Option<i64>) {
-        let observation = if crash::take_observation() && !self.recorded_panic {
-            self.recorded_panic = true;
-            let observed = now_micros();
-            self.pending_panic = Some(observed);
-            Some(observed)
-        } else {
-            None
+        let observation = match crash::take_observation() {
+            Some(observation) if !self.recorded_panic => {
+                self.recorded_panic = true;
+                let observed = now_micros();
+                self.pending_panic = Some(observed);
+                Some((observed, observation))
+            }
+            _ => None,
         };
         if self.pending_panic.is_some() || ended_at.is_some() {
             self.update_run(ended_at);
         }
-        if let Some(observed) = observation {
+        if let Some((observed, observation)) = observation {
+            self.record_panic(&observation);
             let directory = self
                 .settings
                 .database_path
@@ -616,6 +618,36 @@ impl<'a> Worker<'a> {
             {
                 self.settings.stderr = false;
             }
+        }
+    }
+
+    fn record_panic(&mut self, observation: &crash::Observation) {
+        let mut fields = vec![(
+            "error.message".to_owned(),
+            observation.message.clone(),
+        )];
+        if let Some(location) = &observation.location {
+            fields.push(("error.location".to_owned(), location.clone()));
+        }
+        let record = Arc::new(LogRecord {
+            id: None,
+            time: SystemTime::now(),
+            level: Level::ERROR,
+            target: "logging".to_owned(),
+            message: "logging.panic_observed".to_owned(),
+            fields,
+            spans: Vec::new(),
+            run_id: self.settings.run.run_id.clone(),
+            task_id: None,
+            session_id: None,
+            project_id: None,
+        });
+        let failure = match &mut self.database {
+            Some(database) => database.write_batch(std::slice::from_ref(&record)).err(),
+            None => None,
+        };
+        if let Some(failure) = failure {
+            self.mark_storage_failure(failure);
         }
     }
 
@@ -961,6 +993,54 @@ mod tests {
     }
 
     #[test]
+    fn panic_observation_is_written_to_the_database() -> Result<(), Box<dyn Error>> {
+        let started_at = now_micros();
+        let directory = env::temp_dir().canonicalize()?.join(format!(
+            "openflow-logging-panic-record-{}-{started_at}",
+            process::id()
+        ));
+        fs::create_dir(&directory)?;
+        let shared = Shared::new(7, 1, 1);
+        let mut worker = Worker::new(
+            &shared,
+            WriterSettings {
+                database_path: directory.join("logs.db"),
+                fallback_path: directory.join("fallback.log"),
+                max_bytes: 500_000_000,
+                fallback_bytes: 8192,
+                stderr: false,
+                run: run(started_at),
+            },
+        )?;
+        worker.record_panic(&crash::Observation {
+            message: "assertion failed".to_owned(),
+            location: Some("crates/ui/src/main.rs:12:9".to_owned()),
+        });
+        let database = worker.database.as_ref().ok_or("database missing")?;
+        let page = database.query(&LogQuery::new()).map_err(LogError::from)?;
+        let record = page.records().first().ok_or("panic record missing")?;
+        assert_eq!(record.level(), Level::ERROR);
+        assert_eq!(record.target(), "logging");
+        assert_eq!(record.message(), "logging.panic_observed");
+        assert!(
+            record
+                .fields()
+                .iter()
+                .any(|(key, value)| key == "error.message" && value == "assertion failed")
+        );
+        assert!(
+            record
+                .fields()
+                .iter()
+                .any(|(key, value)| key == "error.location"
+                    && value == "crates/ui/src/main.rs:12:9")
+        );
+        drop(worker);
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[test]
     fn process_hook_observes_panics_while_log_locks_are_held() -> Result<(), Box<dyn Error>> {
         const CHILD: &str = "OPENFLOW_WRITER_PANIC_CHILD";
         const PAYLOAD: &str = "OPENFLOW_PRIVATE_PANIC_PAYLOAD";
@@ -971,13 +1051,21 @@ mod tests {
             {
                 let _queue = lock(&writer.queues);
                 assert!(panic::catch_unwind(|| panic!("{PAYLOAD}")).is_err());
-                assert!(crash::take_observation());
+                let observation = crash::take_observation().ok_or("panic was not observed")?;
+                assert_eq!(observation.message, PAYLOAD);
+                assert!(
+                    observation
+                        .location
+                        .as_deref()
+                        .is_some_and(|location| location.contains("writer.rs:")),
+                    "panic location was not recorded"
+                );
             }
 
             let live = LiveBuffer::new(1);
             live.with_locked_ring(|| {
                 assert!(panic::catch_unwind(|| panic!("{PAYLOAD}")).is_err());
-                assert!(crash::take_observation());
+                assert!(crash::take_observation().is_some());
             });
 
             let (ready, held) = mpsc::sync_channel(0);
@@ -993,7 +1081,7 @@ mod tests {
             release.send(())?;
             assert!(lock_owner.join().is_ok());
             assert!(panicked);
-            assert!(crash::take_observation());
+            assert!(crash::take_observation().is_some());
         } else {
             let mut child = Command::new(std::env::current_exe()?)
                 .args([
