@@ -8883,7 +8883,9 @@ mod tests {
     use crate::canvas::nodes::semantic::SemanticInspectorTarget;
     use crate::design::EmptyStateVariant;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Focusable as _, ScrollDelta, point, px, size};
+    use gpui_kit::{
+        AppContext as _, Focusable as _, Modifiers, ScrollDelta, ScrollEvent, point, px, size,
+    };
     use std::collections::BTreeSet;
     use std::path::Path;
     use std::time::Duration;
@@ -9821,8 +9823,9 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn inspector_details_scroll_under_a_pinned_delete_footer(cx: &mut gpui_kit::TestAppContext) {
+    fn inspector_details_scroll_reveals_the_delete_action(cx: &mut gpui_kit::TestAppContext) {
         let project = start_inspector_project(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
         let description = "Rain soaked the inn.\n".repeat(80);
         let source = format!(
             "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Young\"><desc>{description}</desc></variant></entity>"
@@ -9844,7 +9847,7 @@ mod tests {
         let (inspector, window) = cx.add_window_view(|window, cx| {
             SemanticInspector::new(project.state.clone(), window, cx)
         });
-        window.simulate_resize(size(px(960.), px(700.)));
+        window.simulate_resize(size(px(960.), px(300.)));
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| inspector.select("hero", window, cx));
         });
@@ -9856,37 +9859,39 @@ mod tests {
         }
         let scroll = window.update(|window, _| window.find("semantic-inspector-scroll").bounds());
         let content = window.update(|window, _| window.find("semantic-inspector").bounds());
-        let footer = window.update(|window, _| window.find("semantic-inspector-delete").bounds());
         assert!(
             content.size.height > scroll.size.height,
             "the long inspector details should overflow the scroll area"
         );
-        assert!(
-            footer.top() >= scroll.bottom(),
-            "the delete action should sit outside and below the scroll area"
-        );
+        window.update(|_, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.identity_expanded = true;
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
         window.update(|window, cx| {
-            window.scroll(
-                "semantic-inspector-scroll",
-                ScrollDelta::Pixels(point(px(0.), px(-300.))),
-                cx,
-            );
+            window.draw(cx).clear(cx);
+        });
+        window.simulate_event(ScrollEvent {
+            position: point(scroll.origin.x + px(5.), scroll.origin.y + px(5.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-10000.))),
+            modifiers: Modifiers::default(),
+            ..Default::default()
         });
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
         });
         let scrolled_content =
             window.update(|window, _| window.find("semantic-inspector").bounds());
-        let pinned_footer =
-            window.update(|window, _| window.find("semantic-inspector-delete").bounds());
+        let delete = window.update(|window, _| window.find("semantic-inspector-delete").bounds());
         assert!(
             scrolled_content.top() < content.top(),
             "the wheel should scroll the inspector details"
         );
-        assert_eq!(
-            pinned_footer.top(),
-            footer.top(),
-            "the delete footer should stay pinned while the details scroll"
+        assert!(
+            delete.top() >= scroll.top() && delete.bottom() <= scroll.bottom(),
+            "scrolling to the bottom should reveal the delete action inside the scroll area: delete {delete:?} scroll {scroll:?}"
         );
 
         project
