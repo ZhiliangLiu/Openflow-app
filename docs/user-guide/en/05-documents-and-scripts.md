@@ -60,12 +60,14 @@ Type `@` to open `Insert reference` at the caret.
 
 ### Picker Navigation
 
-Use the keyboard hint bar (`↑↓ preview · / members · # selector · Enter insert · Esc close`):
+The keyboard hint bar changes with the highlighted row; at the root it reads `↑↓ preview · / or → expand · # selector · Enter insert · Esc close`.
 
-- Type a name, ID, alias, or Pinyin query to filter across `Entity`, `Variant`, `Document`, `Section`, `Generation`, `Media`, `Selector`, and `Time marker` entries.
-- Type `/` after an object to browse its variants, media entries, or document sections.
-- Type `#` to attach a selector (`Name`, `Summary`, `Description`, `Image`, `Output`, `First frame`, `Last frame`, `Frame at <time>`, `Frame <index>`, or `Frame at <ratio>`).
-- Press `Enter` to insert the formatted `@{...}` reference as an interactive inline pill.
+- Type a name, ID, alias, or Pinyin query to filter across `Entity`, `Variant`, `Document`, `Section`, `Generation`, `Media`, `Selector`, and `Time marker` entries. A bare `@` or `@{` lists root symbols; starting a query also searches nested variants, media, and sections, ranking root matches first and showing the parent path on nested results.
+- Press `/` or `→`, or click the trailing chevron button on a row with children, to browse its variants, media entries, or document sections.
+- Press `#` to open the selector list (`Name`, `Summary`, `Description`, `Image`, `Output`, `First frame`, `Last frame`, and the selector syntax accepted by the target). Selector rows show a localized description of what they extract.
+- Press `Enter` or `Tab` to insert the formatted `@{...}` reference as an interactive inline pill.
+- Press `←` when the filter after the last `/` or `#` is empty, or click `Back` / the breadcrumb, to step back one level.
+- Immediately after a closed chip such as `@{linxiao}`, type `/` or `#` to reopen the picker at that reference. Press `Esc` to restore the original closed `@{...}` chip instead of leaving incomplete text behind.
 
 ### Working with Inline Reference Pills
 

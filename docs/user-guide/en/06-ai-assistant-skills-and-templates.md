@@ -51,7 +51,7 @@ In addition to thinking and tool rows, multi-step turns render inline **Plan che
 
 The composer (`Continue… @ to mention nodes or files, / for skills`) supports rich structured context and grows with your message up to eight lines; longer text scrolls inside the input and a vertical scrollbar appears.
 
-- **`@` mentions (`Insert mention`)**: Reference `Project references` (entities, variants, documents, generation nodes) or `Browse context` across `Templates`, `Canvases` (`Current canvas`, `Other canvases`), and `Assets` (`Global assets`). Selected mentions appear as removable chips (`Remove <label>`). Pressing `↑`/`↓` moves the highlight immediately, and built-in template names and descriptions follow the app language.
+- **`@` mentions (`Insert mention`)**: Reference `Project references` (entities, variants, documents, generation nodes) or `Browse context` across `Templates`, `Canvases` (`Current canvas`, `Other canvases`), and `Assets` (`Global assets`). Selected mentions appear as removable chips (`Remove <label>`). Pressing `↑`/`↓` moves the highlight immediately, and built-in template names and descriptions follow the app language. The picker shares the same `/` or `→` drill-down, `#` selector list, `←` step-back, and post-chip `/` or `#` reopening with `Esc` restore described in `Semantic Library and Entities`.
 - **`/` skills**: Type `/` to invoke any built-in or project skill directly in the turn.
 - **Attachments**: Attach up to **20** files per message.
 - **Context gauge**: Displays current token usage (`Context N% of used/limit tokens`). Click `Jump to latest` to scroll back to the bottom of a long stream, or `Stop` to interrupt an active run.

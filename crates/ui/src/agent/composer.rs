@@ -21,8 +21,9 @@ use crate::design::icons::{Concept, concept};
 use crate::design::{
     ActionState, MENTION_WINDOW, MentionAcceptance, MentionCandidate, MentionCandidateKind,
     MentionPicker, MentionState, MultiStateButton, action_button, apply_mention, check_menu_item,
-    completion, contain_vertical_scroll, icon_button, insert_reference, reference_addresses,
-    reference_catalog_for, text_scale, typography,
+    completion, contain_vertical_scroll, icon_button, insert_reference, mention_refinement_marker,
+    reference_addresses, reference_catalog_for, reopen_closed_chip_for_refinement, text_scale,
+    typography,
 };
 use crate::format;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
@@ -315,22 +316,12 @@ fn unified_candidates(
     candidates
 }
 
-fn refinement_marker(key: &str, shift: bool) -> Option<char> {
-    if key == "/" || key == "slash" {
-        Some('/')
-    } else if key == "#" || (key == "3" && shift) {
-        Some('#')
-    } else {
-        None
-    }
-}
-
 fn refinement_acceptance(
     state: &MentionState,
     key: &str,
     shift: bool,
 ) -> Option<MentionAcceptance> {
-    state.refinement(refinement_marker(key, shift)?)
+    state.refinement(mention_refinement_marker(key, shift)?)
 }
 
 fn scope_breadcrumb(scope: &app::MentionScope) -> SharedString {
@@ -749,14 +740,12 @@ impl Composer {
                 AtTriggerKind::Unified => {
                     self.mention_request_id = self.mention_request_id.wrapping_add(1);
                     self.active_scope = None;
-                    let symbols = self
-                        .snapshot
+                    let result = self.snapshot.as_ref().map(|snapshot| {
+                        completion(snapshot.core(), caret.text(), caret.offset())
+                    });
+                    let symbols = result
                         .as_ref()
-                        .map(|snapshot| {
-                            completion(snapshot.core(), caret.text(), caret.offset())
-                                .candidates()
-                                .to_vec()
-                        })
+                        .map(|result| result.candidates().to_vec())
                         .unwrap_or_default();
                     let template_matches: Vec<MentionCandidate> = self
                         .templates
@@ -770,7 +759,15 @@ impl Composer {
                         self.mention.clear();
                         self.mention_context = None;
                     } else {
-                        self.mention.refresh(candidates, trigger.range.clone());
+                        self.mention.refresh_with_navigation(
+                            candidates,
+                            trigger.range.clone(),
+                            result.as_ref().and_then(|result| result.breadcrumb().cloned()),
+                            result.as_ref().and_then(|result| result.step_back()),
+                            result
+                                .as_ref()
+                                .is_some_and(|result| result.can_step_back_on_left()),
+                        );
                         self.mention_context = Some(MentionContext::Trigger(trigger));
                     }
                     cx.notify();
@@ -791,8 +788,13 @@ impl Composer {
             self.mention.clear();
             self.mention_context = None;
         } else {
-            self.mention
-                .refresh(result.candidates().to_vec(), result.range().clone());
+            self.mention.refresh_with_navigation(
+                result.candidates().to_vec(),
+                result.range().clone(),
+                result.breadcrumb().cloned(),
+                result.step_back(),
+                result.can_step_back_on_left(),
+            );
             self.mention_context = Some(MentionContext::Completion(result.range().clone()));
         }
         cx.notify();
@@ -920,6 +922,36 @@ impl Composer {
         }
     }
 
+    fn drill_mention(
+        &mut self,
+        index: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = index {
+            self.mention.select(index);
+        }
+        let kind = self
+            .mention
+            .selected()
+            .map(|candidate| candidate.kind().clone());
+        match kind {
+            Some(MentionCandidateKind::Symbol(_)) => {
+                if let Some(acceptance) = self.mention.refinement('/') {
+                    self.apply_mention(acceptance, window, cx);
+                }
+            }
+            Some(_) => self.accept_selected_mention(index, window, cx),
+            None => {}
+        }
+    }
+
+    fn step_back_mention(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(acceptance) = self.mention.step_back() {
+            self.apply_mention(acceptance, window, cx);
+        }
+    }
+
     fn drop_reference(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(input) = self.input.clone() else {
             return;
@@ -938,6 +970,13 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self
+            .input
+            .as_ref()
+            .is_some_and(|input| input.read(cx).is_composing())
+        {
+            return false;
+        }
         let key = event.keystroke.key.as_str();
         let shift = event.keystroke.modifiers.shift;
         if self.mention.is_active() {
@@ -952,6 +991,16 @@ impl Composer {
                 return true;
             }
             if key == "escape" {
+                let restore = self.mention.escape_restore();
+                if let Some(restore) = restore {
+                    if self.mention_is_current(cx)
+                        && let Some(input) = self.input.clone()
+                        && let Err(error) = apply_mention(&input, &restore, window, cx)
+                    {
+                        logging::warn!(reason = ?error, "composer mention restore refused");
+                    }
+                    self.refresh_references(cx);
+                }
                 self.dismiss_mention();
                 cx.notify();
                 return true;
@@ -960,10 +1009,82 @@ impl Composer {
                 self.accept_selected_mention(None, window, cx);
                 return true;
             }
-            if let Some(acceptance) = refinement_acceptance(&self.mention, key, shift) {
-                self.apply_mention(acceptance, window, cx);
-                return true;
+            if key == "right" {
+                let kind = self
+                    .mention
+                    .selected()
+                    .map(|candidate| candidate.kind().clone());
+                return match kind {
+                    Some(MentionCandidateKind::Symbol(_)) => {
+                        let has_children = self
+                            .mention
+                            .selected()
+                            .is_some_and(|candidate| candidate.child_count() > 0);
+                        if has_children
+                            && let Some(acceptance) = self.mention.refinement('/')
+                        {
+                            self.apply_mention(acceptance, window, cx);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Some(
+                        MentionCandidateKind::Category { .. }
+                        | MentionCandidateKind::CanvasFile { .. }
+                        | MentionCandidateKind::AssetDirectory { .. },
+                    ) => {
+                        self.accept_selected_mention(None, window, cx);
+                        true
+                    }
+                    _ => false,
+                };
             }
+            if key == "left" {
+                if self.mention.can_step_back_on_left()
+                    && let Some(acceptance) = self.mention.step_back()
+                {
+                    self.apply_mention(acceptance, window, cx);
+                    return true;
+                }
+                return false;
+            }
+            if mention_refinement_marker(key, shift).is_some() {
+                if let Some(acceptance) = refinement_acceptance(&self.mention, key, shift) {
+                    self.apply_mention(acceptance, window, cx);
+                    return true;
+                }
+                if self.mention.selected().is_some_and(|candidate| {
+                    matches!(candidate.kind(), MentionCandidateKind::Symbol(_))
+                }) {
+                    return true;
+                }
+            }
+        }
+        if !self.mention.is_active()
+            && !self
+                .input
+                .as_ref()
+                .is_some_and(|input| input.read(cx).is_composing())
+            && let Some(marker) = mention_refinement_marker(key, shift)
+            && let Some(input) = self.input.clone()
+            && let Some(caret) = input.read(cx).caret_source()
+            && !caret.in_code()
+            && let Some(snapshot) = self.snapshot.clone()
+            && let Some(reopened) = reopen_closed_chip_for_refinement(
+                snapshot.core(),
+                caret.text(),
+                caret.offset(),
+                marker,
+            )
+        {
+            self.mention.set_reopen_restore(
+                reopened.restore_start(),
+                reopened.restore_text().to_owned(),
+            );
+            let acceptance = reopened.acceptance().clone();
+            self.apply_mention(acceptance, window, cx);
+            return true;
         }
         if key != "enter" {
             return false;
@@ -975,11 +1096,7 @@ impl Composer {
             return true;
         }
         let empty = !self.has_text(cx);
-        let composing = self
-            .input
-            .as_ref()
-            .is_some_and(|input| input.read(cx).is_composing());
-        match enter_action(shift, composing, empty) {
+        match enter_action(shift, false, empty) {
             EnterAction::Send => {
                 self.submit(window, cx);
                 true
@@ -1697,16 +1814,29 @@ impl Render for Composer {
             colors.border.default
         };
         let composer = cx.weak_entity();
+        let drill_composer = cx.weak_entity();
+        let back_composer = cx.weak_entity();
         let picker = self.mention.is_active().then(|| {
-            MentionPicker::new("agent-composer-mention", &self.mention).on_pick(
-                move |index, window, cx| {
+            MentionPicker::new("agent-composer-mention", &self.mention)
+                .on_pick(move |index, window, cx| {
                     if let Some(composer) = composer.upgrade() {
                         composer.update(cx, |composer, cx| {
                             composer.accept_selected_mention(Some(index), window, cx);
                         });
                     }
-                },
-            )
+                })
+                .on_drill(move |index, window, cx| {
+                    if let Some(composer) = drill_composer.upgrade() {
+                        composer.update(cx, |composer, cx| {
+                            composer.drill_mention(Some(index), window, cx);
+                        });
+                    }
+                })
+                .on_back(move |window, cx| {
+                    if let Some(composer) = back_composer.upgrade() {
+                        composer.update(cx, |composer, cx| composer.step_back_mention(window, cx));
+                    }
+                })
         });
         let pending_mentions = self.render_pending_mentions(cx);
         let measured = self.input_height;
@@ -1901,15 +2031,17 @@ mod tests {
 
     use theme::{AppTheme, ThemePreference, ThemeRegistry, TypographyRole};
 
-    use crate::design::{MENTION_WINDOW, MentionCandidate, MentionCandidateKind, MentionState};
+    use crate::design::{
+        MENTION_WINDOW, MentionCandidate, MentionCandidateKind, MentionState,
+        mention_refinement_marker,
+    };
     use crate::state::preferences::{AGENT_DEFAULT_MODEL_KEY, agent_model_key};
 
     use super::{
         AtTrigger, AtTriggerKind, COMPOSER_MAX_ROWS, Composer, ComposerEvent, ComposerModel,
         EnterAction, MentionContext, PendingMention, RemoteMentionRequest, SendButtonStyle,
         context_warning, enter_action, has_real_input, outgoing_text, parse_at_trigger,
-        push_pending_mention, refinement_acceptance, refinement_marker, send_button_style,
-        unified_candidates,
+        push_pending_mention, refinement_acceptance, send_button_style, unified_candidates,
     };
 
     #[test]
@@ -2333,9 +2465,9 @@ mod tests {
 
     #[test]
     fn template_candidates_do_not_consume_slash_or_hash_refinement() {
-        assert_eq!(refinement_marker("/", false), Some('/'));
-        assert_eq!(refinement_marker("#", false), Some('#'));
-        assert_eq!(refinement_marker("a", false), None);
+        assert_eq!(mention_refinement_marker("/", false), Some('/'));
+        assert_eq!(mention_refinement_marker("#", false), Some('#'));
+        assert_eq!(mention_refinement_marker("a", false), None);
 
         let mut state = MentionState::default();
         state.refresh(

@@ -256,7 +256,7 @@ pub const CATALOG: &[StoryEntry] = &[
         category: StoryCategory::Inputs,
         origin: ComponentOrigin::Custom,
         module_path: "design::mention_picker::{MentionPicker, MentionState}",
-        summary: "Keyboard-navigable @-mention completion list with a selected candidate preview.",
+        summary: "Keyboard-navigable @-mention completion list with child drill buttons, breadcrumb navigation, step-back and a selected candidate preview.",
         icon: Concept::Assistant,
     },
     StoryEntry {
@@ -698,6 +698,7 @@ struct PlaygroundProps {
     segmented_value: &'static str,
     media_copy: bool,
     mention_compact: bool,
+    mention_drill: bool,
     segment_full: bool,
     table_mono: bool,
     disclosure_border: bool,
@@ -810,6 +811,7 @@ impl Default for PlaygroundProps {
             segmented_value: "canvas",
             media_copy: false,
             mention_compact: true,
+            mention_drill: true,
             segment_full: false,
             table_mono: true,
             disclosure_border: false,
@@ -1543,6 +1545,52 @@ impl ComponentGalleryView {
                 .into_any_element(),
             StoryId::MentionPicker => {
                 let view = cx.entity().downgrade();
+                let drill_view = cx.entity().downgrade();
+                let back_view = cx.entity().downgrade();
+                let picker = MentionPicker::new("demo-mention-picker", &self.mention_state)
+                    .on_pick(move |index, _, cx| {
+                        if let Some(view) = view.upgrade() {
+                            view.update(cx, |this, cx| {
+                                this.mention_state.select(index);
+                                let address = this
+                                    .mention_state
+                                    .selected()
+                                    .map(|candidate| candidate.address().to_owned())
+                                    .unwrap_or_default();
+                                this.props.last_event =
+                                    SharedString::from(format!("mention = {address}"));
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .on_back(move |_, cx| {
+                        if let Some(view) = back_view.upgrade() {
+                            view.update(cx, |this, cx| {
+                                this.props.last_event =
+                                    SharedString::from("back".to_owned());
+                                cx.notify();
+                            });
+                        }
+                    });
+                let picker = if p.mention_drill {
+                    picker.on_drill(move |index, _, cx| {
+                        if let Some(view) = drill_view.upgrade() {
+                            view.update(cx, |this, cx| {
+                                this.mention_state.select(index);
+                                let address = this
+                                    .mention_state
+                                    .selected()
+                                    .map(|candidate| candidate.address().to_owned())
+                                    .unwrap_or_default();
+                                this.props.last_event =
+                                    SharedString::from(format!("drill = {address}"));
+                                cx.notify();
+                            });
+                        }
+                    })
+                } else {
+                    picker
+                };
                 div()
                     .w_full()
                     .max_w(if p.mention_compact {
@@ -1550,25 +1598,7 @@ impl ComponentGalleryView {
                     } else {
                         px(520.)
                     })
-                    .child(
-                        MentionPicker::new("demo-mention-picker", &self.mention_state).on_pick(
-                            move |index, _, cx| {
-                                if let Some(view) = view.upgrade() {
-                                    view.update(cx, |this, cx| {
-                                        this.mention_state.select(index);
-                                        let address = this
-                                            .mention_state
-                                            .selected()
-                                            .map(|candidate| candidate.address().to_owned())
-                                            .unwrap_or_default();
-                                        this.props.last_event =
-                                            SharedString::from(format!("mention = {address}"));
-                                        cx.notify();
-                                    });
-                                }
-                            },
-                        ),
-                    )
+                    .child(picker)
                     .into_any_element()
             }
             StoryId::ReferenceDetails => {
@@ -3222,6 +3252,13 @@ impl ComponentGalleryView {
                     p.mention_compact,
                     cx,
                     |p, v| p.mention_compact = v,
+                ),
+                self.bool_control_row(
+                    "drill",
+                    "prop-mention_drill",
+                    p.mention_drill,
+                    cx,
+                    |p, v| p.mention_drill = v,
                 ),
                 self.prop_row(
                     "Candidates",

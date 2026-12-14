@@ -2085,7 +2085,7 @@ impl SemanticSnapshot {
         })
     }
 
-    pub(crate) fn children_of(&self, address: &str) -> Option<&[String]> {
+    pub fn children_of(&self, address: &str) -> Option<&[String]> {
         self.children.get(address).map(Vec::as_slice)
     }
 

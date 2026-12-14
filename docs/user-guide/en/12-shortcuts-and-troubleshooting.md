@@ -66,8 +66,11 @@ In the tables below, `Cmd/Ctrl` means `Cmd` on macOS and `Ctrl` on Windows and L
 | --- | --- |
 | `Cmd/Ctrl+Enter` | Apply generation prompt and parameter edits |
 | `↑` / `↓` | Navigate active `@` / `#` mention suggestions |
-| `Enter` | Accept selected mention suggestion |
-| `Esc` | Dismiss mention picker |
+| `Enter` / `Tab` | Accept selected mention suggestion |
+| `/` or `→` | Drill into child members of the selected mention candidate |
+| `#` | Open the selector list for the selected mention candidate |
+| `←` | Step back one mention level when the current filter is empty |
+| `Esc` | Restore a reopened closed chip or dismiss mention picker |
 
 ### Candidate Strip
 
@@ -116,9 +119,12 @@ In the tables below, `Cmd/Ctrl` means `Cmd` on macOS and `Ctrl` on Windows and L
 | Shortcut | Action |
 | --- | --- |
 | `↑` / `↓` | Move through active mention suggestions |
-| `Enter` / `Tab` | Accept selected mention suggestion (Composer: `Enter` or `Tab`; Document: `Enter`) |
-| `/` or `#` | Refine an active mention suggestion to a sub-item or variant |
-| `Esc` | Dismiss mention picker |
+| `Enter` / `Tab` | Accept selected mention suggestion (Composer: `Enter` or `Tab`; Document: `Enter` or `Tab`) |
+| `/` or `→` | Drill into child members of an active mention suggestion |
+| `#` | Open the selector list for an active mention suggestion |
+| `/` or `#` after a closed chip | Reopen a closed `@{...}` reference at that refinement |
+| `←` | Step back one mention level when the current filter is empty |
+| `Esc` | Restore a reopened closed chip or dismiss mention picker |
 | `Cmd/Ctrl+B` | Toggle bold formatting (Document Rich Text Editor) |
 
 ---

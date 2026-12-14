@@ -24,8 +24,8 @@ use crate::design::{
     AppDialog, DialogActions, DialogSize, DialogVariant, InlineAlert, MentionAcceptance,
     MentionPicker, MentionState, ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent,
     SegmentedControl, SegmentedItem, StatusTone, action_button, apply_reference_edit,
-    check_menu_item, completion, icon_button, insert_reference, reference_addresses,
-    reference_catalog_for, typography,
+    check_menu_item, completion, icon_button, insert_reference, mention_refinement_marker,
+    reference_addresses, reference_catalog_for, reopen_closed_chip_for_refinement, typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 use crate::workspace::semantic_library::SemanticLibraryDrag;
@@ -653,8 +653,13 @@ impl DocumentPanel {
         self.mention_target = Some(editor.update(cx, |editor, _cx| {
             editor.capture_source_range_at_caret(range)
         }));
-        self.mention
-            .refresh(result.candidates().to_vec(), result.range().clone());
+        self.mention.refresh_with_navigation(
+            result.candidates().to_vec(),
+            result.range().clone(),
+            result.breadcrumb().cloned(),
+            result.step_back(),
+            result.can_step_back_on_left(),
+        );
         cx.notify();
     }
 
@@ -711,53 +716,89 @@ impl DocumentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.mention.is_active() {
+        let Some(editor) = self.editor.clone() else {
             return false;
-        }
-        if self
-            .editor
-            .as_ref()
-            .is_some_and(|editor| editor.read(cx).is_composing())
-        {
+        };
+        if editor.read(cx).is_composing() {
             return false;
         }
         let key = event.keystroke.key.as_str();
         let shift = event.keystroke.modifiers.shift;
-        if key == "up" {
-            self.mention.move_up();
-            cx.notify();
-            return true;
-        }
-        if key == "down" {
-            self.mention.move_down();
-            cx.notify();
-            return true;
-        }
-        if key == "escape" {
-            self.mention.clear();
-            cx.notify();
-            return true;
-        }
-        if key == "enter" {
-            if let Some(acceptance) = self.mention.acceptance() {
-                self.apply_mention(acceptance, window, cx);
+        if self.mention.is_active() {
+            if key == "up" {
+                self.mention.move_up();
+                cx.notify();
+                return true;
             }
-            return true;
+            if key == "down" {
+                self.mention.move_down();
+                cx.notify();
+                return true;
+            }
+            if key == "escape" {
+                if let Some(acceptance) = self.mention.escape_restore() {
+                    self.apply_mention(acceptance, window, cx);
+                }
+                self.clear_mention(cx);
+                return true;
+            }
+            if key == "enter" || key == "tab" {
+                if let Some(acceptance) = self.mention.acceptance() {
+                    self.apply_mention(acceptance, window, cx);
+                }
+                return true;
+            }
+            if key == "right" {
+                if let Some(acceptance) = self.mention.refinement('/') {
+                    self.apply_mention(acceptance, window, cx);
+                    return true;
+                }
+                return false;
+            }
+            if key == "left" {
+                if self.mention.can_step_back_on_left()
+                    && let Some(acceptance) = self.mention.step_back()
+                {
+                    self.apply_mention(acceptance, window, cx);
+                    return true;
+                }
+                return false;
+            }
+            if let Some(marker) = mention_refinement_marker(key, shift) {
+                if let Some(acceptance) = self.mention.refinement(marker) {
+                    self.apply_mention(acceptance, window, cx);
+                }
+                return true;
+            }
+            return false;
         }
-        let marker = if key == "/" || key == "slash" {
-            Some('/')
-        } else if key == "#" || (key == "3" && shift) {
-            Some('#')
-        } else {
-            None
+        let Some(marker) = mention_refinement_marker(key, shift) else {
+            return false;
         };
-        if let Some(marker) = marker {
-            if let Some(acceptance) = self.mention.refinement(marker) {
-                self.apply_mention(acceptance, window, cx);
-            }
-            return true;
+        let Some(caret) = editor.read(cx).caret_source() else {
+            return false;
+        };
+        if caret.in_code() {
+            return false;
         }
-        false
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            return false;
+        };
+        let Some(reopened) = reopen_closed_chip_for_refinement(
+            snapshot.core(),
+            caret.text(),
+            caret.offset(),
+            marker,
+        ) else {
+            return false;
+        };
+        self.mention.set_reopen_restore(
+            reopened.restore_start(),
+            reopened.restore_text().to_owned(),
+        );
+        let acceptance = reopened.acceptance().clone();
+        self.apply_mention(acceptance, window, cx);
+        true
     }
 
     fn on_external_change(
@@ -1362,8 +1403,10 @@ impl Render for DocumentPanel {
         };
         let picker = self.mention.is_active().then(|| {
             let panel = cx.weak_entity();
-            let picker = MentionPicker::new("doc-mention-picker", &self.mention).on_pick(
-                move |index, window, cx| {
+            let drill_panel = cx.weak_entity();
+            let back_panel = cx.weak_entity();
+            let picker = MentionPicker::new("doc-mention-picker", &self.mention)
+                .on_pick(move |index, window, cx| {
                     if let Some(panel) = panel.upgrade() {
                         let acceptance = panel.update(cx, |panel, _cx| {
                             panel.mention.select(index);
@@ -1375,8 +1418,27 @@ impl Render for DocumentPanel {
                             });
                         }
                     }
-                },
-            );
+                })
+                .on_drill(move |index, window, cx| {
+                    if let Some(panel) = drill_panel.upgrade() {
+                        panel.update(cx, |panel, cx| {
+                            if let Some(acceptance) =
+                                panel.mention.refinement_at(index, '/')
+                            {
+                                panel.apply_mention(acceptance, window, cx);
+                            }
+                        });
+                    }
+                })
+                .on_back(move |window, cx| {
+                    if let Some(panel) = back_panel.upgrade() {
+                        panel.update(cx, |panel, cx| {
+                            if let Some(acceptance) = panel.mention.step_back() {
+                                panel.apply_mention(acceptance, window, cx);
+                            }
+                        });
+                    }
+                });
             let fallback = point(
                 style.layout.page_padding_x_compact,
                 toolbar_height(style) + style.layout.editor_padding_y,
