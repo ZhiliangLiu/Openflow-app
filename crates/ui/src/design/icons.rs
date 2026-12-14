@@ -64,6 +64,11 @@ pub enum Concept {
     History,
     Fork,
     Back,
+    Character,
+    Location,
+    Prop,
+    Style,
+    Voice,
 }
 
 pub fn concept(concept: Concept) -> IconName {
@@ -126,6 +131,11 @@ pub fn concept(concept: Concept) -> IconName {
         Concept::History => IconName::Clock,
         Concept::Fork => IconName::GitFork,
         Concept::Back => IconName::ChevronLeft,
+        Concept::Character => IconName::User,
+        Concept::Location => IconName::MapPin,
+        Concept::Prop => IconName::Package,
+        Concept::Style => IconName::Palette,
+        Concept::Voice => IconName::Mic,
     }
 }
 
@@ -218,6 +228,11 @@ mod tests {
         assert_eq!(concept(Concept::History), IconName::Clock);
         assert_eq!(concept(Concept::Fork), IconName::GitFork);
         assert_eq!(concept(Concept::Back), IconName::ChevronLeft);
+        assert_eq!(concept(Concept::Character), IconName::User);
+        assert_eq!(concept(Concept::Location), IconName::MapPin);
+        assert_eq!(concept(Concept::Prop), IconName::Package);
+        assert_eq!(concept(Concept::Style), IconName::Palette);
+        assert_eq!(concept(Concept::Voice), IconName::Mic);
     }
 
     #[test]
