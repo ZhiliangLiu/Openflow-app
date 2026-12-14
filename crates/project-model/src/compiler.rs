@@ -3749,25 +3749,7 @@ fn pending_severity(mode: CompileMode) -> Severity {
 }
 
 fn role_capacity(model: &ModelSchema, role: InputRole) -> bool {
-    if !model.accepts(role) {
-        return false;
-    }
-    match role {
-        InputRole::StyleReference => model.style_slots() > 0,
-        InputRole::VoiceReference
-        | InputRole::AudioReference
-        | InputRole::BackgroundAudio
-        | InputRole::LipSyncAudio => model.audio_slots() > 0,
-        InputRole::ReferenceVideo => model.video_slots() > 0,
-        InputRole::FirstFrame
-        | InputRole::LastFrame
-        | InputRole::ReferenceImage
-        | InputRole::InpaintMask
-        | InputRole::ControlDepth
-        | InputRole::ControlPose
-        | InputRole::Attachment
-        | InputRole::SystemContext => model.image_slots() > 0,
-    }
+    role_fits(&SlotCounts::default(), model, role)
 }
 
 fn pending_transform(
@@ -3877,7 +3859,7 @@ fn pending_media_effect(
     let candidates = pending_generation_candidates(target, consumer, model, kind);
     let Some(expected) = candidates
         .iter()
-        .find(|candidate| model.accepts(candidate.role))
+        .find(|candidate| role_capacity(model, candidate.role))
     else {
         effect.push_diagnostic(
             DiagnosticCode::IMPLICIT_SLOT_DROPPED,
@@ -4139,20 +4121,37 @@ fn input_effect(
     let Some(media) = target.media() else {
         match target.category() {
             SymbolCategory::GenerationNode => {
-                effect.push_diagnostic_detail(
-                    DiagnosticCode::UPSTREAM_OUTPUT_PENDING,
-                    pending_severity(mode),
-                    Some(target.display_name()),
-                    Some(role.as_str()),
-                );
-                if mode == CompileMode::Preview {
-                    let media_type = target.generation_kind().and_then(generation_media_type);
-                    let transform = pending_transform(role, selector, media_type);
-                    if let Some(candidate) =
-                        pending_candidate(role, target, transform, true, false, 0)
-                    {
-                        effect.push_slot(candidate);
+                let media_type = target.generation_kind().and_then(generation_media_type);
+                let compatible = match required_type {
+                    None => true,
+                    Some(MediaType::Image) => media_type
+                        .is_some_and(|value| value.is_image() || value.is_video()),
+                    Some(MediaType::Video) => media_type.is_some_and(MediaType::is_video),
+                    Some(MediaType::Audio) => media_type.is_some_and(MediaType::is_audio),
+                    Some(MediaType::Other) => false,
+                };
+                if compatible {
+                    effect.push_diagnostic_detail(
+                        DiagnosticCode::UPSTREAM_OUTPUT_PENDING,
+                        pending_severity(mode),
+                        Some(target.display_name()),
+                        Some(role.as_str()),
+                    );
+                    if mode == CompileMode::Preview {
+                        let transform = pending_transform(role, selector, media_type);
+                        if let Some(candidate) =
+                            pending_candidate(role, target, transform, true, false, 0)
+                        {
+                            effect.push_slot(candidate);
+                        }
                     }
+                } else {
+                    effect.push_diagnostic_detail(
+                        DiagnosticCode::INCOMPATIBLE_INPUT_MEDIA,
+                        Severity::Error,
+                        Some(role.as_str()),
+                        required_type.map(media_type_name),
+                    );
                 }
             }
             SymbolCategory::Entity | SymbolCategory::Variant => effect.push_diagnostic_detail(
@@ -5570,7 +5569,7 @@ pub fn compile_with_mode(
     node: &SymbolId,
     schema: &ModelSchema,
     facts: &MediaFacts,
-    mode: CompileMode,
+    compile_mode: CompileMode,
 ) -> CompileResult {
     let Some(row) = snapshot.row(node.as_str()) else {
         return CompileResult::Invalid(vec![
@@ -5843,7 +5842,7 @@ pub fn compile_with_mode(
             &usage.target,
             Consumer::Input(role),
             schema,
-            mode,
+            compile_mode,
         );
         for diagnostic in &effect.diagnostics {
             diagnostics.push(diagnostic.clone().with_range(usage.range.clone()));
@@ -5942,7 +5941,7 @@ pub fn compile_with_mode(
             &usage.target,
             consumer.clone(),
             schema,
-            mode,
+            compile_mode,
         );
         for diagnostic in &effect.diagnostics {
             diagnostics.push(diagnostic.clone().with_range(usage.range.clone()));

@@ -6365,12 +6365,14 @@ impl SemanticInspector {
                         panel.child(v_flex().w_full().min_w_0().gap_1().children(
                             slots.into_iter().map(|slot| {
                                 let label = if slot.pending {
-                                    format!(
-                                        "{} · {} ({})",
-                                        slot.role,
-                                        slot.source,
-                                        t!("workspace.inspector.generation.slot_pending")
+                                    t!(
+                                        "workspace.inspector.generation.slot_pending_label",
+                                        role = slot.role.clone(),
+                                        source = slot.source.clone(),
+                                        status = t!("workspace.inspector.generation.slot_pending")
+                                            .into_owned()
                                     )
+                                    .into_owned()
                                 } else {
                                     format!("{} · {}", slot.role, slot.source)
                                 };

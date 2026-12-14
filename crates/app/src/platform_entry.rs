@@ -1681,6 +1681,7 @@ fn slot_source_path(snapshot: &CoreSemanticSnapshot, source: &SlotSource) -> Opt
                 .and_then(|target| target.media().map(|media| media.path().to_owned()))
         }
         SlotSource::TextOutput { .. } | SlotSource::PendingUpstream { .. } => None,
+        _ => None,
     }
 }
 
@@ -2550,6 +2551,13 @@ impl AppHandle {
                     (path, selector, time_range, media_type)
                 }
                 SlotSource::TextOutput { .. } | SlotSource::PendingUpstream { .. } => {
+                    return Err(vec![resolved.diagnostic(
+                        DiagnosticCode::MODEL_UNAVAILABLE,
+                        Some("media"),
+                        "a media input for every provider slot",
+                    )]);
+                }
+                _ => {
                     return Err(vec![resolved.diagnostic(
                         DiagnosticCode::MODEL_UNAVAILABLE,
                         Some("media"),

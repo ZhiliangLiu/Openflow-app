@@ -347,6 +347,9 @@ workspace.inspector.media_insert_unavailable:
 workspace.inspector.generation.slot_pending:
   en: 'Pending upstream'
   zh-CN: '待上游生成'
+workspace.inspector.generation.slot_pending_label:
+  en: '%{role} · %{source} (%{status})'
+  zh-CN: '%{role} · %{source}（%{status}）'
 workspace.inspector.diagnostics:
   en: 'Problems'
   zh-CN: '问题'

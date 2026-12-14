@@ -1209,6 +1209,45 @@ fn explicit_inputs_report_distinct_role_media_and_output_diagnostics() {
 }
 
 #[test]
+fn pending_upstream_with_incompatible_generation_kind_reports_incompatible_media() {
+    let image_source = r#"<image-gen id="still" name="静帧">
+  <params provider="studio" model="image-preview" />
+  <prompt>still</prompt>
+</image-gen>
+"#;
+    let consumer = r#"<video-gen id="clip" name="视频">
+  <params provider="studio" model="video-preview" duration="5" />
+  <inputs>
+    <ref role="reference-video" target="still" />
+  </inputs>
+  <prompt>镜头</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/still.xml", image_source))
+        .with_file(file_delta("nodes/clip.xml", consumer));
+    let snapshot = update_snapshot(None, update);
+    let schema = video_schema();
+    let facts = MediaFacts::new();
+    for result in [
+        compile(&snapshot, &symbol("clip"), &schema, &facts),
+        compile_for_preview(&snapshot, &symbol("clip"), &schema, &facts),
+    ] {
+        let diagnostics = match result {
+            CompileResult::Invalid(diagnostics) => diagnostics,
+            other => panic!("expected invalid diagnostics: {}", plan_text(&other)),
+        };
+        let diagnostic = diagnostics
+            .into_iter()
+            .find(|diagnostic| diagnostic.has_error())
+            .expect("an error diagnostic");
+        assert_eq!(diagnostic.code(), DiagnosticCode::INCOMPATIBLE_INPUT_MEDIA);
+        assert_eq!(diagnostic.field(), Some("reference-video"));
+        assert_eq!(diagnostic.expected(), Some("video"));
+    }
+}
+
+#[test]
 fn freshness_tracks_outputs_and_upstream_nodes() {
     let first = r#"<video-gen id="a" name="甲">
   <params provider="studio" model="video-preview" duration="5" />
