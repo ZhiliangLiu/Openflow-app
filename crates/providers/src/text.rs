@@ -2885,9 +2885,10 @@ fn log_provider_failure(
     model_id: &str,
     status: Option<u16>,
     error_type: Option<&str>,
-    _message: Option<&str>,
+    message: Option<&str>,
     error: &ProviderError,
 ) {
+    let message = bounded_message(message.or_else(|| error.message()).unwrap_or(""));
     let status_code = status.map(u64::from);
     if error.retryable()
         || matches!(
@@ -2904,6 +2905,7 @@ fn log_provider_failure(
             error.code = error.code(),
             status_code = status_code,
             stream_type = error_type.unwrap_or(""),
+            error.message = %message,
             retryable = error.retryable(),
             "providers.request_failed"
         );
@@ -2914,10 +2916,19 @@ fn log_provider_failure(
             error.code = error.code(),
             status_code = status_code,
             stream_type = error_type.unwrap_or(""),
+            error.message = %message,
             retryable = error.retryable(),
             "providers.request_failed"
         );
     }
+}
+
+fn bounded_message(message: &str) -> &str {
+    let mut end = message.len().min(1000);
+    while !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    &message[..end]
 }
 
 async fn read_error_body(response: reqwest::Response) -> String {

@@ -2100,6 +2100,13 @@ pub(crate) struct UserMetadata {
     queue_id: Option<String>,
 }
 
+fn run_failure(error: AgentError) -> RunOutcome {
+    match error {
+        AgentError::Cancelled => RunOutcome::Cancelled,
+        error => RunOutcome::Failed(error),
+    }
+}
+
 impl RuntimeInner {
     async fn execute_run(self: Arc<Self>, prepared: PreparedRun) -> RunOutcome {
         let started = Instant::now();
@@ -2202,7 +2209,7 @@ impl RuntimeInner {
             {
                 Ok(true) => RunOutcome::Completed,
                 Ok(false) => RunOutcome::Failed(AgentError::CompactionFailed),
-                Err(error) => RunOutcome::Failed(error),
+                Err(error) => run_failure(error),
             };
         }
         state.publish(AgentEvent::Session {
@@ -2241,7 +2248,7 @@ impl RuntimeInner {
             };
             let parent = match parent {
                 Ok(parent) => parent,
-                Err(error) => return RunOutcome::Failed(error),
+                Err(error) => return run_failure(error),
             };
             let committed = self
                 .commit(&state, |document| {
@@ -2257,7 +2264,7 @@ impl RuntimeInner {
                 })
                 .await;
             if let Err(error) = committed {
-                return RunOutcome::Failed(error);
+                return run_failure(error);
             }
         } else {
             let committed = self
@@ -2273,7 +2280,7 @@ impl RuntimeInner {
                 })
                 .await;
             if let Err(error) = committed {
-                return RunOutcome::Failed(error);
+                return run_failure(error);
             }
         }
         let mut pending_context = None;
@@ -2305,7 +2312,7 @@ impl RuntimeInner {
                     }
                     Some(view)
                 }
-                Err(error) => return RunOutcome::Failed(error),
+                Err(error) => return run_failure(error),
             }
         };
         if let Some(view) = view {
@@ -2314,10 +2321,10 @@ impl RuntimeInner {
         if let Some(entry_id) = pending_context {
             let frozen = match self.freeze_project_context(&state, &message, &cancel).await {
                 Ok(frozen) => frozen,
-                Err(error) => return RunOutcome::Failed(error),
+                Err(error) => return run_failure(error),
             };
             if let Err(error) = self.append_user_context(&state, &entry_id, frozen).await {
-                return RunOutcome::Failed(error);
+                return run_failure(error);
             }
         }
         self.publish_stats(&state, &selection);
@@ -2326,7 +2333,7 @@ impl RuntimeInner {
             .await
         {
             Ok(tools) => tools,
-            Err(error) => return RunOutcome::Failed(error),
+            Err(error) => return run_failure(error),
         };
         let mut goal_round: Option<GoalRoundState> = None;
         if let RunKind::GoalStart { id, revision } = &kind {
@@ -2343,7 +2350,7 @@ impl RuntimeInner {
             {
                 Ok(Some(round)) => goal_round = Some(round),
                 Ok(None) => return RunOutcome::Failed(AgentError::GoalConflict),
-                Err(error) => return RunOutcome::Failed(error),
+                Err(error) => return run_failure(error),
             }
         }
         let result = self

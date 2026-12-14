@@ -50,7 +50,7 @@ use crate::design::{
     InlineAlert, OverlayHeader, OverlayPanel, PageScaffold, PageWidth, Row, ScrollRegion,
     SearchField, SegmentedControl, SegmentedItem, SelectionBar, SplitPanel, StatusTone, Surface,
     SurfaceVariant, ToolbarSeparator, action_button, contain_vertical_scroll,
-    persistent_scroll_handle,
+    shared_scroll_handle,
 };
 use crate::format;
 use crate::home::projects::RevealBatch;
@@ -2099,12 +2099,8 @@ impl AssetLibraryView {
                 let confirm_targets = targets.clone();
                 let confirm_directory = directory.clone();
                 let confirm_epoch = epoch.clone();
-                window.open_app_dialog(cx, move |window, cx| {
-                    let names_scroll = persistent_scroll_handle(
-                        "assets-bulk-delete-names-scroll",
-                        window,
-                        cx,
-                    );
+                window.open_app_dialog(cx, move |_window, cx| {
+                    let names_scroll = shared_scroll_handle("assets-bulk-delete-names-scroll");
                     let confirm_view = confirm_view.clone();
                     let confirm_targets = confirm_targets.clone();
                     let confirm_directory = confirm_directory.clone();
@@ -4096,9 +4092,8 @@ fn theme_control_gap(cx: &App) -> Pixels {
 
 fn open_failure_dialog(failures: Vec<(String, String)>, window: &mut Window, cx: &mut App) {
     let failures = Rc::new(failures);
-    window.open_app_dialog(cx, move |window, cx| {
-        let list_scroll =
-            persistent_scroll_handle("assets-delete-failures-scroll", window, cx);
+    window.open_app_dialog(cx, move |_window, cx| {
+        let list_scroll = shared_scroll_handle("assets-delete-failures-scroll");
         let theme = cx.global::<AppTheme>().clone();
         let rows: Vec<AnyElement> = failures
             .iter()

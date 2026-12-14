@@ -417,6 +417,7 @@ fn history_restores_a_single_selected_file(cx: &mut TestAppContext) {
     });
     window.update(|window, cx| {
         window.render_frame(cx);
+        window.hover("project-history-change-entities/inn.xml", cx);
         window.click("project-history-change-restore-entities/inn.xml", cx);
     });
     window.run_until_parked();

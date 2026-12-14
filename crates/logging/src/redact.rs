@@ -25,6 +25,8 @@ const MODULES: &[&str] = &[
     "types",
     "ui",
     "workspace",
+    // Integration test binaries are named after their `tests/integration` target.
+    "integration",
 ];
 
 pub struct Secret<T>(T);

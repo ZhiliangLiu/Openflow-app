@@ -47,7 +47,12 @@ const MAX_FRAME_BYTES: usize = (MAX_FRAME_WIDTH as usize) * (MAX_FRAME_HEIGHT as
 const EXTRACTION_WAITING: usize = 16;
 const MAX_AUDIO_CHANNELS: usize = 8;
 const AUDIO_SINK_ENV: &str = "GST_AUDIO_SINK";
-const DEFAULT_AUDIO_SINK: &str = "autoaudiosink";
+// Tests run on hosts without an audio device; fakesink still supplies the pipeline clock.
+const DEFAULT_AUDIO_SINK: &str = if cfg!(test) {
+    "fakesink"
+} else {
+    "autoaudiosink"
+};
 
 pub(super) fn backend(sink: PlaybackEventSink) -> Result<Arc<dyn PlaybackBackend>, PlaybackError> {
     gst::init().map_err(|_| PlaybackError::BackendUnavailable)?;

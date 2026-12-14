@@ -1715,7 +1715,7 @@ mod app_tests {
     }
 
     #[tokio::test]
-    async fn configure_restores_the_previous_key_when_the_settings_write_conflicts() {
+    async fn configure_restores_the_previous_key_when_the_settings_write_fails() {
         let harness = harness_with_media_provider().await;
         let handle = harness.handle();
         let media = handle.media_provider_settings().await.expect("settings");
@@ -1729,29 +1729,22 @@ mod app_tests {
             .await
             .expect("first configure");
         let current = handle.media_provider_settings().await.expect("settings");
-        let settings = handle.settings().await.expect("settings");
+        let settings_path = handle.storage_paths().data().join("settings.json");
+        let settings = std::fs::read(&settings_path).expect("settings file");
+        std::fs::write(&settings_path, b"{").expect("corrupt settings");
         handle
-            .update_settings(
-                settings.revision().clone(),
-                SettingsPatch::new(Map::new()).with_value("rollbackProbe", json!(true)),
-            )
-            .await
-            .expect("settings write");
-        let error = handle
             .apply_media_provider_settings(
                 current.revision().clone(),
                 configure_change(rule_values, Some("sk-second".to_owned())),
             )
             .await
-            .expect_err("stale revision");
-        assert_eq!(error.code().as_str(), "app.conflict");
+            .expect_err("settings write fails");
         assert_eq!(
             harness.credentials().value("media-provider:scripted-media"),
             Some("sk-first".to_owned())
         );
-        let stored = std::fs::read_to_string(handle.storage_paths().data().join("settings.json"))
-            .expect("settings file");
-        assert!(!stored.contains("sk-second"));
+        std::fs::write(&settings_path, &settings).expect("restore settings");
+        assert!(!String::from_utf8_lossy(&settings).contains("sk-second"));
     }
 
     #[tokio::test]

@@ -27,6 +27,10 @@ fn scroll_handle(key: &SharedString) -> ScrollHandle {
     })
 }
 
+pub fn shared_scroll_handle(key: impl Into<SharedString>) -> ScrollHandle {
+    scroll_handle(&key.into())
+}
+
 pub fn persistent_scroll_handle(
     id: impl Into<ElementId>,
     window: &mut Window,
@@ -46,7 +50,7 @@ pub fn contain_vertical_scroll(
 ) {
     let delta = event.delta.pixel_delta(window.line_height());
     let vertical = delta.y.abs() >= delta.x.abs() && delta.y != px(0.);
-    let overflows = handle.max_offset().y > px(0.) || handle.offset().y < px(0.);
+    let overflows = handle.max_offset().y > px(0.);
     if vertical && overflows {
         cx.stop_propagation();
     }
@@ -249,7 +253,7 @@ mod tests {
     use gpui_kit::{
         App, Context, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _, Pixels,
         Render, ScrollDelta, ScrollEvent, SharedString, Styled as _, TestAppContext,
-        VisualTestContext, Window, div, point, px,
+        TestSupportExt as _, VisualTestContext, Window, div, point, px,
     };
     use theme::{ThemePreference, ThemeRegistry};
 
@@ -296,7 +300,8 @@ mod tests {
                         div().w_full().h(px(120.)).child(
                             ScrollRegion::new("inner-region").child(
                                 div()
-                                    .debug_selector(|| "inner-content".into())
+                                    .id("inner-content")
+                                    .test_support()
                                     .w_full()
                                     .h(inner_height),
                             ),

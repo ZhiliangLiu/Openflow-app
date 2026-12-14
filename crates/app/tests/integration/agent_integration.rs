@@ -590,8 +590,17 @@ async fn user_message_event_arrives_while_the_provider_is_held() {
     create_semantic_project_at(&handle, &project_dir, "project-user-message").await;
 
     let (release_tx, release_rx) = mpsc::channel();
-    let server =
-        FakeProviderServer::start(vec![ScriptedResponse::held_sse(Vec::new(), release_rx)]);
+    let server = FakeProviderServer::start(vec![ScriptedResponse::held_sse(
+        vec![sse_data(json!({
+            "id": "chatcmpl-held",
+            "choices": [{
+                "index": 0,
+                "delta": { "content": "Held answer" },
+                "finish_reason": "stop"
+            }]
+        }))],
+        release_rx,
+    )]);
     let selection = configure_provider(&handle, &server.base_url).await;
     handle
         .open_semantic_project(ProjectLocation::new(project_dir))

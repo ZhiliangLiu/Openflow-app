@@ -556,9 +556,8 @@ fn visible_world(inputs: &FrameInputs) -> Option<Rect> {
 }
 
 fn mapping_for(bounds: Bounds<Pixels>, world: Rect) -> MiniMapMapping {
-    let inset = 4.0;
-    let width = (f32::from(bounds.size.width) - inset * 2.0).max(1.0);
-    let height = (f32::from(bounds.size.height) - inset * 2.0).max(1.0);
+    let width = f32::from(bounds.size.width);
+    let height = f32::from(bounds.size.height);
     let scale_x = if world.size.width > 0.0 {
         width / world.size.width
     } else {
@@ -577,8 +576,8 @@ fn mapping_for(bounds: Bounds<Pixels>, world: Rect) -> MiniMapMapping {
     };
     let drawn_width = world.size.width * scale;
     let drawn_height = world.size.height * scale;
-    let origin_x = f32::from(bounds.origin.x) + inset + (width - drawn_width) / 2.0;
-    let origin_y = f32::from(bounds.origin.y) + inset + (height - drawn_height) / 2.0;
+    let origin_x = f32::from(bounds.origin.x) + (width - drawn_width) / 2.0;
+    let origin_y = f32::from(bounds.origin.y) + (height - drawn_height) / 2.0;
     MiniMapMapping {
         scale,
         world_origin: world.origin,

@@ -51,6 +51,7 @@ const BUILTIN_TEXT_FIELDS: &[&str] = &[
     "error.code",
     "error.id",
     "error.causes",
+    "error.message",
     "provider_id",
     "model_id",
     "stream_type",
