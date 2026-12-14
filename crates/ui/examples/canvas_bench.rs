@@ -413,6 +413,7 @@ fn grouped_canvas(canvas: &CanvasDocumentV2) -> Result<CanvasDocumentV2, AppErro
             .map_err(AppError::from)?;
             nodes.push(
                 child
+                    .as_ref()
                     .clone()
                     .with_position(child_position)
                     .with_parent(group_id.clone()),
@@ -429,7 +430,7 @@ fn spread_canvas(canvas: &CanvasDocumentV2) -> Result<CanvasDocumentV2, AppError
         .map(|node| {
             let position = node.position();
             Point::new(position.x() * 2.0, position.y() * 2.0)
-                .map(|position| node.clone().with_position(position))
+                .map(|position| node.as_ref().clone().with_position(position))
                 .map_err(AppError::from)
         })
         .collect::<Result<Vec<_>, _>>()?;
