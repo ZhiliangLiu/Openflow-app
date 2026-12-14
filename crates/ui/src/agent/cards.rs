@@ -27,7 +27,7 @@ use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, 
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult};
 use crate::design::{
     Disclosure, IconButton, InlineAlert, StatusBadge, StatusBadgeVariant, StatusDot, StatusTone,
-    Surface, SurfaceVariant, action_button, contain_vertical_scroll, shared_scroll_handle,
+    Surface, SurfaceVariant, action_button, contain_vertical_scroll, persistent_scroll_handle,
     typography,
 };
 
@@ -898,7 +898,6 @@ pub fn render_approval(
                 .child(command_code_block(
                     format!("agent-approval-command-{approval_id}"),
                     &approval.command.join(" "),
-                    cx,
                 ))
                 .when_some(reason, |detail, reason| {
                     detail.child(
@@ -1152,38 +1151,62 @@ fn fenced_markdown(text: &str) -> String {
     format!("{fence}\n{text}\n{fence}")
 }
 
-fn command_code_block(id: impl Into<ElementId>, command: &str, cx: &App) -> AnyElement {
-    let theme = cx.global::<AppTheme>();
-    let id = id.into();
-    let scroll = shared_scroll_handle(format!("{id}-scroll-handle"));
-    Surface::new()
-        .variant(SurfaceVariant::Inset)
-        .padding(theme.style.space.control_gap)
-        .w_full()
-        .min_w_0()
-        .child(
-            div()
-                .id(ElementId::NamedChild(Arc::new(id.clone()), "scroll".into()))
-                .w_full()
-                .min_w_0()
-                .max_h(theme.style.space.panel_padding * 8.)
-                .overflow_y_scroll()
-                .track_scroll(&scroll)
-                .on_scroll({
-                    let scroll = scroll.clone();
-                    move |event, window, cx| {
-                        contain_vertical_scroll(&scroll, event, window, cx)
-                    }
-                })
-                .child(
-                    TextView::markdown(id, fenced_markdown(command))
-                        .selectable(true)
-                        .style(command_text_view_style(cx))
-                        .w_full()
-                        .min_w_0(),
-                ),
-        )
-        .into_any_element()
+fn command_code_block(id: impl Into<ElementId>, command: &str) -> CommandCodeBlock {
+    CommandCodeBlock::new(id, command)
+}
+
+#[derive(IntoElement)]
+struct CommandCodeBlock {
+    id: ElementId,
+    command: SharedString,
+}
+
+impl CommandCodeBlock {
+    fn new(id: impl Into<ElementId>, command: &str) -> Self {
+        Self {
+            id: id.into(),
+            command: SharedString::from(command),
+        }
+    }
+}
+
+impl RenderOnce for CommandCodeBlock {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scroll = persistent_scroll_handle(
+            ElementId::NamedChild(Arc::new(self.id.clone()), "scroll-handle".into()),
+            window,
+            cx,
+        );
+        let theme = cx.global::<AppTheme>();
+        Surface::new()
+            .variant(SurfaceVariant::Inset)
+            .padding(theme.style.space.control_gap)
+            .w_full()
+            .min_w_0()
+            .child(
+                div()
+                    .id(ElementId::NamedChild(
+                        Arc::new(self.id.clone()),
+                        "scroll".into(),
+                    ))
+                    .w_full()
+                    .min_w_0()
+                    .max_h(theme.style.space.panel_padding * 8.)
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    .on_scroll({
+                        let scroll = scroll.clone();
+                        move |event, window, cx| contain_vertical_scroll(&scroll, event, window, cx)
+                    })
+                    .child(
+                        TextView::markdown(self.id, fenced_markdown(&self.command))
+                            .selectable(true)
+                            .style(command_text_view_style(cx))
+                            .w_full()
+                            .min_w_0(),
+                    ),
+            )
+    }
 }
 
 const APPROVAL_PATH_MAX_CHARS: usize = 64;

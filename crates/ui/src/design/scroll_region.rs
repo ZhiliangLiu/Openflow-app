@@ -27,10 +27,6 @@ fn scroll_handle(key: &SharedString) -> ScrollHandle {
     })
 }
 
-pub fn shared_scroll_handle(id: impl Into<SharedString>) -> ScrollHandle {
-    scroll_handle(&id.into())
-}
-
 pub fn persistent_scroll_handle(
     id: impl Into<ElementId>,
     window: &mut Window,
@@ -342,9 +338,7 @@ mod tests {
     #[gpui_kit::test]
     fn overflowing_inner_region_contains_vertical_scroll(cx: &mut TestAppContext) {
         cx.update(install_theme);
-        let (_, window) = cx.add_window_view(|_, _| NestedRegionsHost {
-            short_inner: false,
-        });
+        let (_, window) = cx.add_window_view(|_, _| NestedRegionsHost { short_inner: false });
         settle(window);
         let outer = scroll_handle(&SharedString::from("nested-outer-region"));
         let before = window.update(|window, _| window.find("inner-content").bounds().top());
@@ -352,6 +346,12 @@ mod tests {
         scroll_region(window, "inner-region", px(-120.));
         let after = window.update(|window, _| window.find("inner-content").bounds().top());
         assert!(after < before, "the inner region scrolled inside itself");
+        settle(window);
+        let redrawn = window.update(|window, _| window.find("inner-content").bounds().top());
+        assert_eq!(
+            redrawn, after,
+            "a region without a restore key keeps its scroll offset across renders"
+        );
         assert_eq!(
             outer.offset(),
             point(px(0.), px(0.)),
@@ -370,9 +370,7 @@ mod tests {
     #[gpui_kit::test]
     fn short_inner_region_passes_vertical_scroll_to_the_outer_region(cx: &mut TestAppContext) {
         cx.update(install_theme);
-        let (_, window) = cx.add_window_view(|_, _| NestedRegionsHost {
-            short_inner: true,
-        });
+        let (_, window) = cx.add_window_view(|_, _| NestedRegionsHost { short_inner: true });
         settle(window);
         let outer = scroll_handle(&SharedString::from("nested-outer-region"));
 
