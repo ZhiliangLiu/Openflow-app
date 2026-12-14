@@ -1863,20 +1863,26 @@ impl AppHandle {
             }
             let canvas = match canvas_mount {
                 Some((path, revision, _)) => {
-                    patches.push(ProjectPatch::canvas(path.clone(), revision, canvas_patches));
-                    Some((path, canvas_nodes))
+                    patches.push(ProjectPatch::canvas(
+                        path.clone(),
+                        revision.clone(),
+                        canvas_patches,
+                    ));
+                    Some((path, canvas_nodes, revision))
                 }
                 None => None,
             };
             let transaction = ProjectTransaction::new(epoch).with_patches(patches);
             let receipt = handle.commit_locked(transaction, cancel).await?;
             drop(lane);
-            let canvas = canvas.map(|(path, nodes)| {
+            let canvas = canvas.map(|(path, nodes, expected)| {
+                let revision = semantic.source_revision(&path).unwrap_or(expected);
                 crate::semantic_canvas::SemanticCanvasReceipt::new(
                     path,
                     receipt.snapshot_version(),
                     nodes,
                     receipt.transaction().clone(),
+                    revision,
                 )
             });
             Ok((receipts, canvas))

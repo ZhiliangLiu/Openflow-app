@@ -1216,6 +1216,54 @@ fn moving_nodes_commits_one_undo_step() {
 }
 
 #[test]
+fn moves_after_an_edit_use_the_returned_revision_without_a_reload() {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    seed(&handle, &runtime);
+    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    replace_canvas(&handle, &runtime, &path, &canvas_with_mounts());
+    let actions = SemanticCanvasActions::new(handle.clone(), path.clone());
+    let revision = handle
+        .semantic_source_revision(&path)
+        .expect("revision")
+        .expect("source revision");
+    let first = runtime
+        .block_on(actions.move_nodes(
+            vec![ViewPatch::MoveNode {
+                node: NodeId::parse("c1").expect("node id"),
+                position: Point::new(12.0, 24.0).expect("point"),
+            }],
+            revision,
+        ))
+        .expect("first move");
+    runtime
+        .block_on(actions.move_nodes(
+            vec![ViewPatch::MoveNode {
+                node: NodeId::parse("c1").expect("node id"),
+                position: Point::new(48.0, 96.0).expect("point"),
+            }],
+            first.revision().clone(),
+        ))
+        .expect("second move without a reload");
+
+    let bytes = runtime
+        .block_on(handle.read_project_file(&path))
+        .expect("canvas read");
+    let document = CanvasDocumentV2::parse(&bytes).expect("canvas parsed");
+    let moved = document
+        .nodes()
+        .iter()
+        .find(|node| node.id().as_str() == "c1")
+        .expect("first node");
+    assert_eq!(moved.position().x(), 48.0);
+    assert_eq!(moved.position().y(), 96.0);
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[test]
 fn moving_nodes_with_a_stale_revision_reports_a_conflict_instead_of_overwriting() {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
