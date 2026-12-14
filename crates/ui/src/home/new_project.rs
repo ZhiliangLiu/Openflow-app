@@ -967,6 +967,7 @@ impl NewProjectDialog {
             window,
             |this, _, event: &AppStateEvent, window, cx| match event {
                 AppStateEvent::PluginsChanged
+                | AppStateEvent::PluginSettingsChanged { .. }
                 | AppStateEvent::SettingsChanged
                 | AppStateEvent::CapabilitiesChanged => this.load_models(window, cx),
                 AppStateEvent::SnapshotReplaced
@@ -981,7 +982,6 @@ impl NewProjectDialog {
                 | AppStateEvent::UpdateChanged
                 | AppStateEvent::RepositoryChanged
                 | AppStateEvent::TrashChanged
-                | AppStateEvent::PluginSettingsChanged { .. }
                 | AppStateEvent::PluginNodeStatusChanged { .. } => {}
             },
         ));

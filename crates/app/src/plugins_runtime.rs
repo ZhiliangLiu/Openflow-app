@@ -2208,9 +2208,7 @@ impl PluginCoordinator {
             .values()
             .cloned()
             .collect::<HashSet<plugins::PackageDigest>>();
-        if let Some(host) = self.host.get() {
-            host.sweep_disk_cache(&active_digests);
-        }
+        self.sweep_compiled_cache_digests(active_digests).await;
         self.state_mut().plugins = records;
         if published {
             let generation = self.bump_inventory();
@@ -2574,7 +2572,7 @@ impl PluginCoordinator {
                     &cancel,
                 )
                 .await?;
-                self.sweep_compiled_cache();
+                self.sweep_compiled_cache().await;
                 return Err(error);
             }
         };
@@ -2612,7 +2610,7 @@ impl PluginCoordinator {
                 &cancel,
             )
             .await?;
-            self.sweep_compiled_cache();
+            self.sweep_compiled_cache().await;
             return Err(if error.code() == plugins::PluginErrorCode::StaleHandle {
                 app_error("app.conflict")
             } else {
@@ -3003,7 +3001,7 @@ impl PluginCoordinator {
                 .delete_config(&approval.plugin, digest, &cancel)
                 .await?;
         }
-        self.sweep_compiled_cache();
+        self.sweep_compiled_cache().await;
         let generation = self.bump_inventory();
         emit_plugins_changed(handle, generation);
         Ok(())
@@ -3707,10 +3705,19 @@ impl PluginCoordinator {
             .ok_or_else(unavailable_error)
     }
 
-    fn sweep_compiled_cache(&self) {
-        let Some(host) = self.host.get() else {
+    async fn sweep_compiled_cache_digests(&self, active_digests: HashSet<plugins::PackageDigest>) {
+        let Some(host) = self.host.get().cloned() else {
             return;
         };
+        if tokio::task::spawn_blocking(move || host.sweep_disk_cache(&active_digests))
+            .await
+            .is_err()
+        {
+            logging::warn!("app.plugin_package_sweep_failed");
+        }
+    }
+
+    async fn sweep_compiled_cache(&self) {
         let active_digests = {
             let state = self.state();
             state
@@ -3719,7 +3726,7 @@ impl PluginCoordinator {
                 .map(|record| record.digest.clone())
                 .collect::<HashSet<plugins::PackageDigest>>()
         };
-        host.sweep_disk_cache(&active_digests);
+        self.sweep_compiled_cache_digests(active_digests).await;
     }
 
     fn host(&self) -> Result<Arc<plugins::PluginHost>, AppError> {

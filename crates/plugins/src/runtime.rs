@@ -1337,7 +1337,10 @@ fn prepare_component_cache_directory(directory: &Path) -> Option<()> {
             return None;
         }
     };
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+    if metadata.file_type().is_symlink()
+        || !metadata.is_dir()
+        || !component_cache_directory_is_owned(&metadata)
+    {
         logging::warn!("plugins.component_cache_directory_rejected");
         return None;
     }
@@ -1359,6 +1362,16 @@ fn restrict_component_cache_permissions(directory: &Path) -> std::io::Result<()>
 #[cfg(not(unix))]
 fn restrict_component_cache_permissions(_directory: &Path) -> std::io::Result<()> {
     Ok(())
+}
+
+#[cfg(unix)]
+fn component_cache_directory_is_owned(metadata: &std::fs::Metadata) -> bool {
+    metadata.uid() == rustix::process::geteuid().as_raw()
+}
+
+#[cfg(not(unix))]
+fn component_cache_directory_is_owned(_metadata: &std::fs::Metadata) -> bool {
+    true
 }
 
 #[cfg(unix)]
