@@ -207,6 +207,35 @@ pub(crate) fn identifier_field(name: &str) -> bool {
     matches!(name, "task_id" | "session_id" | "project_id")
 }
 
+fn safe_id_token(value: &str, max_len: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max_len
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
+        && !value.contains("..")
+}
+
+fn safe_enum_token(value: &str, max_len: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max_len
+        && value
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_lowercase())
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-' | b'.')
+        })
+        && !value.contains("..")
+}
+
+pub(crate) fn bool_field_name(name: &str) -> bool {
+    matches!(
+        name,
+        "from_cache" | "truncated" | "cancelled" | "has_workspace_arg" | "retryable" | "exists"
+    )
+}
+
 pub(crate) fn text_field_name(name: &str) -> bool {
     matches!(
         name,
@@ -214,8 +243,32 @@ pub(crate) fn text_field_name(name: &str) -> bool {
             | "session_id"
             | "project_id"
             | "agent_run_id"
+            | "source_session_id"
+            | "parent_run_id"
+            | "child_run_id"
+            | "temporary_id"
+            | "memory_id"
+            | "plugin_id"
+            | "server_id"
+            | "bundle_id"
+            | "document_id"
+            | "palette_id"
+            | "approval"
             | "state"
             | "status"
+            | "decision"
+            | "scope"
+            | "operation"
+            | "stage"
+            | "phase"
+            | "action"
+            | "backend"
+            | "media_type"
+            | "kind"
+            | "fallback"
+            | "encoding"
+            | "target"
+            | "binding"
             | "error.code"
             | "error.id"
             | "error.causes"
@@ -229,9 +282,11 @@ pub(crate) fn text_field_name(name: &str) -> bool {
 pub(crate) fn safe_text_field(name: &str, value: &str) -> bool {
     match name {
         "task_id" => safe_identifier(value, "task-"),
-        "session_id" => safe_identifier(value, "session-"),
+        "session_id" | "source_session_id" => safe_identifier(value, "session-"),
         "project_id" => safe_identifier(value, "project-"),
-        "agent_run_id" => uuid(value),
+        "agent_run_id" | "parent_run_id" | "child_run_id" => uuid(value),
+        "temporary_id" | "memory_id" | "plugin_id" | "server_id" | "bundle_id" | "document_id"
+        | "palette_id" | "approval" => safe_id_token(value, 128),
         "error.code" => error_code(value),
         "error.id" => uuid(value),
         "error.causes" => error_causes(value),
@@ -247,6 +302,9 @@ pub(crate) fn safe_text_field(name: &str, value: &str) -> bool {
                 && value.bytes().all(|byte| byte.is_ascii_graphic())
         }
         "stream_type" => !value.is_empty() && value.len() <= 64 && error_code_segment(value),
+        "operation" | "stage" | "phase" | "action" | "backend" | "media_type" | "kind"
+        | "scope" | "fallback" | "encoding" | "target" | "binding" => safe_enum_token(value, 64),
+        "decision" => matches!(value, "approve" | "deny" | "cancel"),
         "state" | "status" => matches!(
             value,
             "starting"
@@ -261,6 +319,7 @@ pub(crate) fn safe_text_field(name: &str, value: &str) -> bool {
                 | "stopped"
                 | "degraded"
                 | "retrying"
+                | "conflict"
         ),
         _ => false,
     }
@@ -268,7 +327,8 @@ pub(crate) fn safe_text_field(name: &str, value: &str) -> bool {
 
 pub(crate) fn safe_span_name(value: &str) -> &str {
     match value {
-        "task" | "session" | "run" | "query" | "request" | "export" => value,
+        "task" | "session" | "run" | "query" | "request" | "export" | "project" | "turn"
+        | "generate" | "plugin" | "connector" | "transaction" | "media" | "scene" | "perf" => value,
         _ => "span",
     }
 }
@@ -396,5 +456,36 @@ mod tests {
         assert_eq!(safe_module("agent::handler"), Some("agent"));
         assert_eq!(safe_module("/private/path"), None);
         assert_eq!(safe_span_name("PRIVATE_MARKER"), "span");
+    }
+
+    #[test]
+    fn extended_diagnostic_fields_validate_strictly() {
+        assert!(text_field_name("plugin_id"));
+        assert!(text_field_name("server_id"));
+        assert!(text_field_name("source_session_id"));
+        assert!(text_field_name("operation"));
+        assert!(text_field_name("target"));
+        assert!(text_field_name("binding"));
+        assert!(bool_field_name("retryable"));
+        assert!(bool_field_name("from_cache"));
+        assert!(bool_field_name("exists"));
+        assert!(!bool_field_name("is_secret"));
+
+        assert!(safe_text_field("plugin_id", "com.example.plugin-1"));
+        assert!(!safe_text_field("plugin_id", "../etc/passwd"));
+        assert!(!safe_text_field("plugin_id", "secret with spaces"));
+        assert!(safe_text_field("source_session_id", "session-42"));
+        assert!(!safe_text_field("source_session_id", "not-a-session"));
+        assert!(safe_text_field("operation", "logs.export"));
+        assert!(!safe_text_field("operation", "UpperCase"));
+        assert!(!safe_text_field("operation", "has spaces"));
+        assert!(safe_text_field("decision", "approve"));
+        assert!(!safe_text_field("decision", "arbitrary"));
+        assert!(safe_text_field("state", "conflict"));
+
+        assert_eq!(safe_span_name("project"), "project");
+        assert_eq!(safe_span_name("generate"), "generate");
+        assert_eq!(safe_span_name("perf"), "perf");
+        assert_eq!(safe_span_name("secret_span"), "span");
     }
 }

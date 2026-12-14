@@ -1078,11 +1078,16 @@ impl CreativeStudioPanel {
                             let panel = export_menu_panel.clone();
                             menu = menu.item(menu_item(t!(label).to_string(), true, cx).on_click(
                                 move |_, _, cx| {
-                                    if let Err(error) = panel.update(cx, |_, cx| {
-                                        cx.emit(CreativeStudioEvent::ExportRoughCut(export_format));
-                                    }) {
+                                    if panel
+                                        .update(cx, |_, cx| {
+                                            cx.emit(CreativeStudioEvent::ExportRoughCut(
+                                                export_format,
+                                            ));
+                                        })
+                                        .is_err()
+                                    {
                                         logging::warn!(
-                                            %error,
+                                            error.code = "ui.entity_update_failed",
                                             "creative studio export action is unavailable"
                                         );
                                     }
@@ -1507,15 +1512,16 @@ impl CreativeStudioPanel {
                                                     cx,
                                                 )
                                                 .on_click(move |_, _, cx| {
-                                                    if let Err(error) =
-                                                        panel.update(cx, |this, cx| {
+                                                    if panel
+                                                        .update(cx, |this, cx| {
                                                             this.state.pin_to_fix_category =
                                                                 Some(category);
                                                             cx.notify();
                                                         })
+                                                        .is_err()
                                                     {
                                                         logging::warn!(
-                                                            %error,
+                                                            error.code = "ui.entity_update_failed",
                                                             "pin category unavailable"
                                                         );
                                                     }

@@ -25,6 +25,28 @@ impl AppHandle {
         mode: crate::semantic::ProjectOpenMode,
         relocate_from: Option<PathBuf>,
     ) -> Result<ProjectSummary, AppError> {
+        let started = std::time::Instant::now();
+        let result = self
+            .switch_project_inner(location, mode, relocate_from, started)
+            .await;
+        if let Err(error) = &result {
+            logging::log_app_error!(
+                warn,
+                error,
+                duration_ms = started.elapsed().as_millis() as u64,
+                "app.project_open_failed"
+            );
+        }
+        result
+    }
+
+    async fn switch_project_inner(
+        &self,
+        location: ProjectLocation,
+        mode: crate::semantic::ProjectOpenMode,
+        relocate_from: Option<PathBuf>,
+        started: std::time::Instant,
+    ) -> Result<ProjectSummary, AppError> {
         let _lifecycle = self.0.lifecycle.lock().await;
         self.state().available()?;
         let root = WorkspaceRoot::open(&location.0).await?;
@@ -184,7 +206,11 @@ impl AppHandle {
                 }
             }
         }
-        logging::info!("app.project_opened");
+        logging::info!(
+            project_id = %runtime_id,
+            duration_ms = started.elapsed().as_millis() as u64,
+            "app.project_opened"
+        );
         Ok(summary)
     }
 

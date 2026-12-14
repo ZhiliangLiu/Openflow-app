@@ -182,14 +182,14 @@ impl ThemeRegistry {
 }
 
 fn reject_without_id(error: &PaletteError) {
-    tracing::warn!(reason = error.reason(), failures = 0, "palette rejected");
+    tracing::warn!(reason = error.reason(), count = 0_u64, "palette rejected");
 }
 
 fn reject_with_id(id: &str, error: &PaletteError, failures: usize) {
     tracing::warn!(
         palette_id = %id,
         reason = error.reason(),
-        failures,
+        count = failures as u64,
         "palette rejected"
     );
 }

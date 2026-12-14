@@ -21,8 +21,11 @@ pub struct ProjectEditLease {
 
 impl Drop for ProjectEditLease {
     fn drop(&mut self) {
-        if let Err(error) = self.file.unlock() {
-            logging::warn!(?error, "workspace.project_lock_release_failed");
+        if self.file.unlock().is_err() {
+            logging::warn!(
+                error.code = "workspace.project_lock_release_failed",
+                "workspace.project_lock_release_failed"
+            );
         }
     }
 }

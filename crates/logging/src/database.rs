@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::{self, DirBuilder, File, Metadata, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
 #[cfg(unix)]
@@ -14,9 +15,9 @@ use rusqlite::{
 };
 
 use crate::contracts::{
-    ExportRange, FileSizes, LogPage, LogQuery, LogRecord, MaintenanceOutcome, MaintenanceReport,
-    MaintenanceTrigger, RunInfo, StorageFailure, level_number, micros_to_time, now_micros,
-    number_level, time_to_micros,
+    ExportRange, FileSizes, IssueCount, LogPage, LogQuery, LogRecord, LogSummary,
+    MaintenanceOutcome, MaintenanceReport, MaintenanceTrigger, RunInfo, SlowOperationSummary,
+    StorageFailure, level_number, micros_to_time, now_micros, number_level, time_to_micros,
 };
 
 const SCHEMA_VERSION: i64 = 1;
@@ -26,6 +27,7 @@ const MAINTENANCE_TIME: Duration = Duration::from_millis(500);
 const MAINTENANCE_BATCHES: u8 = 8;
 const EXPIRATION_BATCH: usize = 5000;
 const CAPACITY_BATCH: usize = 128;
+const SUMMARY_SCAN_LIMIT: usize = 5000;
 const RECOVERY_FILES: [&str; 4] = ["-wal", "-shm", "-journal", ""];
 const LEASE_FILE: &str = "logs.recovery-lock";
 const PENDING_FILE: &str = "logs.recovery-pending";
@@ -466,6 +468,26 @@ fn json_column<T: serde::de::DeserializeOwned>(
     })
 }
 
+fn extract_duration_ms(fields: &[(String, String)]) -> Option<u64> {
+    let mut best: Option<u64> = None;
+    for (key, value) in fields {
+        if !matches!(
+            key.as_str(),
+            "duration_ms" | "elapsed_ms" | "ttft_ms" | "max_ms"
+        ) {
+            continue;
+        }
+        let parsed = value
+            .parse::<u64>()
+            .ok()
+            .or_else(|| value.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0).map(|v| v.round() as u64));
+        if let Some(ms) = parsed {
+            best = Some(best.map_or(ms, |current| current.max(ms)));
+        }
+    }
+    best
+}
+
 fn row_record(row: &Row<'_>) -> rusqlite::Result<LogRecord> {
     let level = row.get::<_, i64>(2)?;
     Ok(LogRecord {
@@ -643,6 +665,114 @@ impl Database {
             .query_row(&sql, params_from_iter(&values), |row| row.get::<_, i64>(0))
             .map(|count| count as u64)
             .map_err(sqlite_failure)
+    }
+
+    pub(crate) fn summarize(
+        &self,
+        query: &LogQuery,
+        slow_threshold_ms: u64,
+    ) -> Result<LogSummary, StorageFailure> {
+        let (conditions, mut values) = query_conditions(query);
+        let where_clause = conditions.join(" AND ");
+        let counts_sql = format!(
+            "SELECT level, COUNT(*) FROM logs WHERE {where_clause} GROUP BY level"
+        );
+        let mut counts_stmt = self.connection.prepare(&counts_sql).map_err(sqlite_failure)?;
+        let count_rows = counts_stmt
+            .query_map(params_from_iter(&values), |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(sqlite_failure)?;
+        let mut summary = LogSummary::default();
+        for row in count_rows {
+            let (level, count) = row.map_err(sqlite_failure)?;
+            let count = count.max(0) as u64;
+            summary.total_records = summary.total_records.saturating_add(count);
+            if level == 1 {
+                summary.error_count = summary.error_count.saturating_add(count);
+            } else if level == 2 {
+                summary.warn_count = summary.warn_count.saturating_add(count);
+            }
+        }
+        values.push(Value::Integer(SUMMARY_SCAN_LIMIT as i64));
+        let scan_sql = format!(
+            "SELECT level, target, message, fields FROM logs WHERE {where_clause} ORDER BY id DESC LIMIT ?"
+        );
+        let mut scan_stmt = self.connection.prepare(&scan_sql).map_err(sqlite_failure)?;
+        let scan_rows = scan_stmt
+            .query_map(params_from_iter(&values), |row| {
+                let fields: Vec<(String, String)> = json_column(row, 3)?;
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    fields,
+                ))
+            })
+            .map_err(sqlite_failure)?;
+        let mut issue_counts: HashMap<String, u64> = HashMap::new();
+        let mut slow_ops: HashMap<(String, String), (u64, u64)> = HashMap::new();
+        for row in scan_rows {
+            let (level, target, message, fields) = row.map_err(sqlite_failure)?;
+            if level == 1 || level == 2 {
+                let error_code = fields
+                    .iter()
+                    .find(|(key, _)| key == "error.code")
+                    .map(|(_, value)| value.as_str())
+                    .filter(|value| !value.is_empty());
+                if let Some(code) = error_code {
+                    *issue_counts.entry(code.to_owned()).or_insert(0) += 1;
+                } else if level == 1 && !message.is_empty() {
+                    *issue_counts.entry(message.clone()).or_insert(0) += 1;
+                }
+            }
+            if let Some(duration_ms) = extract_duration_ms(&fields) {
+                summary.max_duration_ms = Some(
+                    summary
+                        .max_duration_ms
+                        .map_or(duration_ms, |current| current.max(duration_ms)),
+                );
+                if duration_ms >= slow_threshold_ms {
+                    summary.slow_count = summary.slow_count.saturating_add(1);
+                    let entry = slow_ops.entry((target, message)).or_insert((0, 0));
+                    entry.0 = entry.0.saturating_add(1);
+                    entry.1 = entry.1.max(duration_ms);
+                }
+            }
+        }
+        summary.sampled = summary.total_records > SUMMARY_SCAN_LIMIT as u64;
+        let mut top_errors = issue_counts
+            .into_iter()
+            .map(|(key, count)| IssueCount { key, count })
+            .collect::<Vec<_>>();
+        top_errors.sort_by(|left, right| {
+            right
+                .count
+                .cmp(&left.count)
+                .then_with(|| left.key.cmp(&right.key))
+        });
+        top_errors.truncate(5);
+        summary.top_errors = top_errors;
+
+        let mut top_slow = slow_ops
+            .into_iter()
+            .map(|((target, message), (count, max_duration_ms))| SlowOperationSummary {
+                target,
+                message,
+                count,
+                max_duration_ms,
+            })
+            .collect::<Vec<_>>();
+        top_slow.sort_by(|left, right| {
+            right
+                .max_duration_ms
+                .cmp(&left.max_duration_ms)
+                .then_with(|| right.count.cmp(&left.count))
+                .then_with(|| left.message.cmp(&right.message))
+        });
+        top_slow.truncate(5);
+        summary.top_slow = top_slow;
+        Ok(summary)
     }
 
     pub(crate) fn id_at_offset(
@@ -1557,5 +1687,99 @@ mod tests {
             .expect("stored run query")
             .expect("stored run");
         assert_eq!(stored.gpu_backend.as_deref(), Some("metal"));
+    }
+
+    #[test]
+    fn summarize_aggregates_counts_errors_and_slow_operations() {
+        let directory = TestDirectory::new();
+        let path = directory.database_path();
+        let mut database = open_writer(&path).expect("database");
+        database
+            .insert_run(&run("run-summary", 100, None))
+            .expect("insert run");
+        let records = vec![
+            Arc::new(LogRecord {
+                id: None,
+                time: micros_to_time(1_000_000),
+                level: tracing::Level::ERROR,
+                target: "app".to_owned(),
+                message: "app.project_open_failed".to_owned(),
+                fields: vec![
+                    ("error.code".to_owned(), "app.lock_unavailable".to_owned()),
+                    ("duration_ms".to_owned(), "120".to_owned()),
+                ],
+                spans: Vec::new(),
+                run_id: "run-summary".to_owned(),
+                task_id: None,
+                session_id: None,
+                project_id: None,
+            }),
+            Arc::new(LogRecord {
+                id: None,
+                time: micros_to_time(2_000_000),
+                level: tracing::Level::WARN,
+                target: "plugins".to_owned(),
+                message: "plugins.call_slow".to_owned(),
+                fields: vec![
+                    ("error.code".to_owned(), "app.lock_unavailable".to_owned()),
+                    ("duration_ms".to_owned(), "1850".to_owned()),
+                ],
+                spans: Vec::new(),
+                run_id: "run-summary".to_owned(),
+                task_id: None,
+                session_id: None,
+                project_id: None,
+            }),
+            Arc::new(LogRecord {
+                id: None,
+                time: micros_to_time(3_000_000),
+                level: tracing::Level::INFO,
+                target: "providers".to_owned(),
+                message: "providers.text_stream_finished".to_owned(),
+                fields: vec![
+                    ("duration_ms".to_owned(), "3400".to_owned()),
+                    ("ttft_ms".to_owned(), "420".to_owned()),
+                ],
+                spans: Vec::new(),
+                run_id: "run-summary".to_owned(),
+                task_id: None,
+                session_id: None,
+                project_id: None,
+            }),
+            Arc::new(LogRecord {
+                id: None,
+                time: micros_to_time(4_000_000),
+                level: tracing::Level::WARN,
+                target: "ui".to_owned(),
+                message: "ui.perf_frame_budget_exceeded".to_owned(),
+                fields: vec![("max_ms".to_owned(), "52.4".to_owned())],
+                spans: Vec::new(),
+                run_id: "run-summary".to_owned(),
+                task_id: None,
+                session_id: None,
+                project_id: None,
+            }),
+        ];
+        database.write_batch(&records).expect("write batch");
+        drop(database);
+
+        let reader = open_reader(&path).expect("reader");
+        let summary = reader
+            .summarize(&LogQuery::new(), 1_000)
+            .expect("summarize");
+        assert_eq!(summary.total_records(), 4);
+        assert_eq!(summary.error_count(), 1);
+        assert_eq!(summary.warn_count(), 2);
+        assert_eq!(summary.slow_count(), 2);
+        assert_eq!(summary.max_duration_ms(), Some(3400));
+        assert!(!summary.sampled());
+        assert_eq!(summary.top_errors().len(), 1);
+        assert_eq!(summary.top_errors()[0].key(), "app.lock_unavailable");
+        assert_eq!(summary.top_errors()[0].count(), 2);
+        assert_eq!(summary.top_slow().len(), 2);
+        assert_eq!(summary.top_slow()[0].message(), "providers.text_stream_finished");
+        assert_eq!(summary.top_slow()[0].max_duration_ms(), 3400);
+        assert_eq!(summary.top_slow()[1].message(), "plugins.call_slow");
+        assert_eq!(summary.top_slow()[1].max_duration_ms(), 1850);
     }
 }
