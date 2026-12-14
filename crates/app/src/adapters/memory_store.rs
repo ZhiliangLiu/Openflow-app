@@ -5,9 +5,7 @@ use agent::{
 };
 use chrono::Utc;
 use types::CancellationToken;
-use workspace::{
-    EntryType, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode, WriteOptions,
-};
+use workspace::{EntryType, Workspace, WorkspaceError, WorkspacePath, WriteMode, WriteOptions};
 
 use crate::{AppHandle, PortFuture, Shared};
 
@@ -40,7 +38,7 @@ impl AppMemoryStore {
                 if !crate::adapters::skill_catalog::memory_enabled(&handle) {
                     return Ok(None);
                 }
-                let Ok(root) = WorkspaceRoot::open(&handle.0.data_directory).await else {
+                let Ok(root) = handle.data_root().await else {
                     return Ok(None);
                 };
                 Ok(Some((Workspace::new(root), GLOBAL_MEMORY_DIR)))

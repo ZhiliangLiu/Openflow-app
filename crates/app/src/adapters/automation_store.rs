@@ -20,12 +20,14 @@ const AUTOMATION_LOCK_NAMESPACE: &str = "automations";
 pub(crate) struct WorkspaceAutomationStore {
     handle: Weak<Shared>,
     data_directory: PathBuf,
+    data_root: Option<WorkspaceRoot>,
     lock_directory: PathBuf,
 }
 
 impl WorkspaceAutomationStore {
     pub(crate) fn new(handle: &AppHandle) -> Self {
         let data_directory = handle.0.data_directory.clone();
+        let data_root = handle.0.data_root.clone();
         let lock_directory = handle
             .0
             .lock_directory
@@ -35,11 +37,15 @@ impl WorkspaceAutomationStore {
         Self {
             handle: std::sync::Arc::downgrade(&handle.0),
             data_directory,
+            data_root,
             lock_directory,
         }
     }
 
     async fn open_data_root(&self) -> Result<WorkspaceRoot, AgentError> {
+        if let Some(root) = &self.data_root {
+            return Ok(root.clone());
+        }
         WorkspaceRoot::open(&self.data_directory)
             .await
             .map_err(automation_error)

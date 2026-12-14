@@ -9,7 +9,6 @@ use providers::{
 };
 use serde_json::Value;
 use types::CancellationToken;
-use workspace::WorkspaceRoot;
 
 use crate::adapters::file_cache::WorkspaceFileCache;
 use crate::adapters::model_resolver::{SettingsModelResolver, connection_digest};
@@ -107,7 +106,7 @@ impl ModelStream for AppModelStream {
             }
             config.protocol = selection.protocol;
             let mut client = TextClient::new(config, secret)?;
-            match WorkspaceRoot::open(&handle.0.data_directory).await {
+            match handle.data_root().await {
                 Ok(data_root) => {
                     let cache = Arc::new(WorkspaceFileCache::new(data_root, &revision));
                     client = client.with_file_cache(cache);

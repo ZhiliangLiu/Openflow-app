@@ -165,9 +165,7 @@ impl AppHandle {
                 .await?;
             }
         }
-        if let Some(user_dir) = self.0.user_directory.as_deref()
-            && let Ok(root) = WorkspaceRoot::open(user_dir).await
-        {
+        if let Some(root) = self.user_root().await {
             let user_ws = Workspace::new(root);
             collect_templates(
                 &user_ws,
@@ -223,9 +221,7 @@ impl AppHandle {
                 }
             }
         }
-        if let Some(user_dir) = self.0.user_directory.as_deref()
-            && let Ok(root) = WorkspaceRoot::open(user_dir).await
-        {
+        if let Some(root) = self.user_root().await {
             let user_ws = Workspace::new(root);
             if let Some(document) = read_template_from_workspace(
                 &user_ws,

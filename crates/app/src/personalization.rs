@@ -100,7 +100,7 @@ impl AppHandle {
 
     async fn delete_local_memory_in_runtime(&self) -> Result<(), AppError> {
         let _guard = self.0.personalization_lock.lock().await;
-        let root = WorkspaceRoot::open(&self.0.data_directory).await?;
+        let root = self.data_root().await?;
         let workspace = Workspace::new(root);
         let document_path = WorkspacePath::parse(MEMORY_DOCUMENT_PATH)?;
         let document_deleted = delete_file_if_present(&workspace, &document_path).await?;
@@ -249,7 +249,7 @@ async fn read_legacy_agents_text(
     if user_directory == handle.0.data_directory.as_path() {
         return Ok(None);
     }
-    let root = WorkspaceRoot::open(&handle.0.data_directory).await?;
+    let root = handle.data_root().await?;
     let workspace = Workspace::new(root);
     let path = WorkspacePath::parse(AGENTS_DOCUMENT_PATH)?;
     let content = match read_limited_retrying_busy(&workspace, &path, cancel).await {
@@ -330,11 +330,18 @@ async fn personalization_workspace(
     target: PersonalizationDocument,
 ) -> Result<(Workspace, WorkspacePath), AppError> {
     let root = match target {
-        PersonalizationDocument::Agents => match handle.0.user_directory.as_deref() {
-            Some(user_directory) => WorkspaceRoot::open_or_create(user_directory).await?,
-            None => WorkspaceRoot::open(&handle.0.data_directory).await?,
+        PersonalizationDocument::Agents => match handle.user_root().await {
+            Some(root) => root,
+            None => match handle.0.user_directory.as_deref() {
+                Some(user_directory) => {
+                    let root = WorkspaceRoot::open_or_create(user_directory).await?;
+                    handle.0.user_root.get_or_init(|| root.clone());
+                    root
+                }
+                None => handle.data_root().await?,
+            },
         },
-        PersonalizationDocument::Memory => WorkspaceRoot::open(&handle.0.data_directory).await?,
+        PersonalizationDocument::Memory => handle.data_root().await?,
     };
     let workspace = Workspace::new(root);
     let path = WorkspacePath::parse(personalization_path(target))?;

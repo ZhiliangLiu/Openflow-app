@@ -3104,10 +3104,10 @@ impl PluginCoordinator {
         handle: &AppHandle,
     ) -> Result<Vec<LegacyPluginEntry>, AppError> {
         handle.state().available()?;
-        let root = match WorkspaceRoot::open(&handle.0.data_directory).await {
+        let root = match handle.data_root().await {
             Ok(root) => root,
-            Err(WorkspaceError::NotFound) => return Ok(Vec::new()),
-            Err(error) => return Err(error.into()),
+            Err(error) if error.code().as_str() == "workspace.not_found" => return Ok(Vec::new()),
+            Err(error) => return Err(error),
         };
         let workspace = Workspace::new(root);
         let settings = handle.0.settings.as_ref().map(|store| store.snapshot());

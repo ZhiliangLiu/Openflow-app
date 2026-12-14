@@ -20,9 +20,7 @@ use std::pin::Pin;
 use std::sync::{Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use types::CancellationToken;
-use workspace::{
-    ArchiveLimits, SettingsStore, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot,
-};
+use workspace::{ArchiveLimits, SettingsStore, Workspace, WorkspaceError, WorkspacePath};
 
 pub(crate) const CONNECTORS_KEY: &str = "connectors";
 const SETTINGS_VERSION: u64 = 1;
@@ -796,7 +794,7 @@ impl AppHandle {
         for entry in install_plan.executable_entries() {
             executable_entries.push(WorkspacePath::parse(entry)?);
         }
-        let data_root = WorkspaceRoot::open(&self.0.data_directory).await?;
+        let data_root = self.0.data_root().await?;
         let data_workspace = Workspace::new(data_root);
         data_workspace
             .create_directory(&WorkspacePath::parse(MCPB_DIRECTORY)?)
@@ -939,7 +937,7 @@ impl AppHandle {
         let snapshot = self
             .apply_connector_settings_inner(revision, change)
             .await?;
-        if let Ok(data_root) = WorkspaceRoot::open(&self.0.data_directory).await {
+        if let Ok(data_root) = self.0.data_root().await {
             let data_workspace = Workspace::new(data_root);
             if let Ok(target_path) = WorkspacePath::parse(removed.directory()) {
                 match data_workspace.prepare_deletion(&target_path, true).await {

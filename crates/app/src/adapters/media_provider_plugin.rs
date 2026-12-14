@@ -25,7 +25,7 @@ use serde_json::{Map, Value, json};
 use types::{AppError, CancellationToken, ErrorCode};
 use url::Url;
 use uuid::Uuid;
-use workspace::{Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode, WriteOptions};
+use workspace::{Workspace, WorkspaceError, WorkspacePath, WriteMode, WriteOptions};
 
 use crate::adapters::attachment_store::{sha256, sha256_hex};
 use crate::plugins_runtime::MediaProviderInstance;
@@ -369,7 +369,7 @@ async fn build_media_snapshot(
     handle: &AppHandle,
     settings: &Map<String, Value>,
 ) -> Result<MediaSnapshot, AppError> {
-    let root = WorkspaceRoot::open(&handle.0.data_directory).await?;
+    let root = handle.data_root().await?;
     let data_workspace = Workspace::new(root.clone());
     let key = load_or_create_connection_key(&data_workspace).await?;
     let hydrated = crate::provider_settings::hydrate_media_settings(handle, settings)?;

@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::MutexGuard;
+use std::sync::OnceLock;
 
 use crate::*;
 
@@ -17,7 +18,9 @@ pub(crate) struct Shared {
     pub(crate) runtime: tokio::runtime::Handle,
     pub(crate) installation: WorkspaceRoot,
     pub(crate) data_directory: PathBuf,
+    pub(crate) data_root: Option<WorkspaceRoot>,
     pub(crate) user_directory: Option<PathBuf>,
+    pub(crate) user_root: OnceLock<WorkspaceRoot>,
     pub(crate) storage: StoragePaths,
     pub(crate) startup_directory: Option<PathBuf>,
     pub(crate) lock_directory: PathBuf,
@@ -82,6 +85,27 @@ impl Drop for Project {
     }
 }
 
+impl Shared {
+    pub(crate) async fn data_root(&self) -> Result<WorkspaceRoot, AppError> {
+        if let Some(root) = &self.data_root {
+            return Ok(root.clone());
+        }
+        Ok(WorkspaceRoot::open(&self.data_directory).await?)
+    }
+
+    pub(crate) async fn user_root(&self) -> Option<WorkspaceRoot> {
+        let directory = self.user_directory.as_deref()?;
+        if let Some(root) = self.user_root.get() {
+            return Some(root.clone());
+        }
+        if !directory.is_dir() {
+            return None;
+        }
+        let root = WorkspaceRoot::open(directory).await.ok()?;
+        Some(self.user_root.get_or_init(|| root).clone())
+    }
+}
+
 impl State {
     pub(crate) fn emit(&mut self, event: AppEvent) {
         self.sequence += 1;
@@ -136,6 +160,14 @@ impl AppHandle {
             .state
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub(crate) async fn data_root(&self) -> Result<WorkspaceRoot, AppError> {
+        self.0.data_root().await
+    }
+
+    pub(crate) async fn user_root(&self) -> Option<WorkspaceRoot> {
+        self.0.user_root().await
     }
 
     pub fn storage_paths(&self) -> StoragePaths {

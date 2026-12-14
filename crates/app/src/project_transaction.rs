@@ -2202,15 +2202,17 @@ impl AppHandle {
             })?;
         let files = working.step_files(&published);
         let paths = step_paths(&files);
-        let outcome = semantic.complete_snapshot_update(
-            transaction.as_str().to_owned(),
-            &files,
-            if record_history {
-                HistoryOutcome::Record
-            } else {
-                HistoryOutcome::Publish
-            },
-        )?;
+        let outcome = crate::perf::block_cpu_work(|| {
+            semantic.complete_snapshot_update(
+                transaction.as_str().to_owned(),
+                &files,
+                if record_history {
+                    HistoryOutcome::Record
+                } else {
+                    HistoryOutcome::Publish
+                },
+            )
+        })?;
         self.after_transaction(project_id, &semantic, &files, &outcome, paths)
             .await?;
         Ok(TransactionReceipt {
@@ -2324,13 +2326,14 @@ impl AppHandle {
             })?;
         let files = working.step_files(&published);
         let paths = step_paths(&files);
-        let outcome = semantic
-            .complete_snapshot_update(
+        let outcome = crate::perf::block_cpu_work(|| {
+            semantic.complete_snapshot_update(
                 transaction.as_str().to_owned(),
                 &files,
                 HistoryOutcome::Agent,
             )
-            .map_err(AgentEditError::Error)?;
+        })
+        .map_err(AgentEditError::Error)?;
         semantic.append_agent_step(&turn, &files);
         self.record_repair_evidence(&semantic, &files);
         self.after_agent_transaction(project_id, &semantic, &files, &outcome, paths.clone())
@@ -2373,12 +2376,15 @@ impl AppHandle {
         semantic.history.note_activity();
         if semantic.finish_agent_turn(turn) {
             let version = semantic.history_version();
+            let can_undo = semantic.can_undo();
+            let can_redo = semantic.can_redo();
+            let project = semantic.epoch().project().clone();
             let mut state = self.state();
             state.emit(AppEvent::ProjectHistoryChanged {
-                project: semantic.epoch().project().clone(),
+                project,
                 version,
-                can_undo: semantic.can_undo(),
-                can_redo: semantic.can_redo(),
+                can_undo,
+                can_redo,
             });
         }
         Ok(())
@@ -2849,32 +2855,38 @@ impl AppHandle {
     ) -> Result<(), AppError> {
         self.refresh_file_revisions(project_id, semantic, files)
             .await;
+        let snapshot = Arc::clone(&outcome.snapshot);
+        let symbols = outcome.symbols.clone();
+        let semantic_project = semantic.epoch().project().clone();
+        let history_version = outcome.history_version;
+        let can_undo = semantic.can_undo();
+        let can_redo = semantic.can_redo();
+        let (_, manifest_name) = semantic.manifest_summary();
         {
             let mut state = self.state();
             state.emit(AppEvent::SemanticSnapshotChanged {
-                project: semantic.epoch().project().clone(),
-                version: outcome.snapshot.version(),
-                snapshot: Arc::clone(&outcome.snapshot),
+                project: semantic_project.clone(),
+                version: snapshot.version(),
+                snapshot,
                 paths,
-                symbols: outcome.symbols.clone(),
+                symbols,
             });
             state.emit(AppEvent::ProjectHistoryChanged {
-                project: semantic.epoch().project().clone(),
-                version: outcome.history_version,
-                can_undo: semantic.can_undo(),
-                can_redo: semantic.can_redo(),
+                project: semantic_project.clone(),
+                version: history_version,
+                can_undo,
+                can_redo,
             });
             let changed_summary = if let Some(project) = state
                 .project
                 .as_mut()
                 .filter(|project| project.id == project_id)
             {
-                let (_, name) = semantic.manifest_summary();
-                if project.summary.name() != name {
+                if project.summary.name() != manifest_name {
                     project.summary = ProjectSummary::new(
                         project.summary.directory().to_path_buf(),
-                        name,
-                        Some(semantic.epoch().project().as_str().to_owned()),
+                        manifest_name,
+                        Some(semantic_project.as_str().to_owned()),
                     );
                     Some(project.summary.clone())
                 } else {
@@ -2901,26 +2913,29 @@ impl AppHandle {
     ) -> Result<(), AppError> {
         self.refresh_file_revisions(project_id, semantic, files)
             .await;
+        let snapshot = Arc::clone(&outcome.snapshot);
+        let symbols = outcome.symbols.clone();
+        let semantic_project = semantic.epoch().project().clone();
+        let (_, manifest_name) = semantic.manifest_summary();
         {
             let mut state = self.state();
             state.emit(AppEvent::SemanticSnapshotChanged {
-                project: semantic.epoch().project().clone(),
-                version: outcome.snapshot.version(),
-                snapshot: Arc::clone(&outcome.snapshot),
+                project: semantic_project.clone(),
+                version: snapshot.version(),
+                snapshot,
                 paths,
-                symbols: outcome.symbols.clone(),
+                symbols,
             });
             let changed_summary = if let Some(project) = state
                 .project
                 .as_mut()
                 .filter(|project| project.id == project_id)
             {
-                let (_, name) = semantic.manifest_summary();
-                if project.summary.name() != name {
+                if project.summary.name() != manifest_name {
                     project.summary = ProjectSummary::new(
                         project.summary.directory().to_path_buf(),
-                        name,
-                        Some(semantic.epoch().project().as_str().to_owned()),
+                        manifest_name,
+                        Some(semantic_project.as_str().to_owned()),
                     );
                     Some(project.summary.clone())
                 } else {
