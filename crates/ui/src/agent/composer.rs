@@ -1415,12 +1415,8 @@ impl Composer {
                 }
             }));
         match style {
-            SendButtonStyle::Outline => button
+            SendButtonStyle::Outline | SendButtonStyle::Stop => button
                 .variant(ButtonVariant::Secondary)
-                .outline()
-                .into_any_element(),
-            SendButtonStyle::Stop => button
-                .variant(ButtonVariant::Danger)
                 .outline()
                 .into_any_element(),
             SendButtonStyle::Primary => button.variant(ButtonVariant::Primary).into_any_element(),

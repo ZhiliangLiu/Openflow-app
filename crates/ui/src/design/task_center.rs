@@ -33,7 +33,7 @@ use super::count_badge::CountBadge;
 use super::icons::{Concept, concept};
 use super::rolling_number::RollingNumber;
 use super::toast::Toast;
-use super::{action_button, icon_button, typography};
+use super::{StatusDot, StatusTone, action_button, icon_button, typography};
 
 const SOURCE_SEPARATOR: &str = " · ";
 
@@ -195,23 +195,27 @@ impl Selectable for TaskCenterButton {
 impl RenderOnce for TaskCenterButton {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let label = t!("tasks.entry").into_owned();
+        let description = if self.attention {
+            format!("{label} · {}", t!("home.activity.needs_attention"))
+        } else {
+            label.clone()
+        };
         let button = action_button(self.id, true, cx)
             .ghost()
             .icon(Icon::new(concept(Concept::Tasks)))
-            .accessibility_label(label.clone())
-            .tooltip(label.clone())
+            .accessibility_label(description.clone())
+            .tooltip(description)
             .selected(self.open)
             .when(self.icon_only, |button| button.xsmall())
             .when(!self.icon_only, |button| button.label(label))
             .when_some(self.focus_handle.as_ref(), |button, focus| {
                 button.track_focus(focus)
             })
-            .when(self.count > 0 || self.attention, |button| {
-                button.child(
-                    CountBadge::new(self.count)
-                        .id("task-center-count")
-                        .attention(self.attention),
-                )
+            .when(self.count > 0, |button| {
+                button.child(CountBadge::new(self.count).id("task-center-count"))
+            })
+            .when(self.attention, |button| {
+                button.child(StatusDot::new(StatusTone::Warning))
             });
         if let Some(handler) = self.on_click {
             button.on_click(move |event, window, cx| handler(event, window, cx))
@@ -508,10 +512,6 @@ fn render_panel(
     let groups = group_tasks(&tasks);
     let active_count = groups.active.len();
     let recent_count = groups.recent.len();
-    let attention = groups
-        .recent
-        .iter()
-        .any(|row| needs_attention(row.task.state()));
     let can_clear = groups.has_clearable();
     let active_rows = groups
         .active
@@ -583,11 +583,7 @@ fn render_panel(
                         .child(t!("tasks.title").into_owned()),
                 )
                 .when(active_count > 0, |row| {
-                    row.child(
-                        CountBadge::new(active_count)
-                            .id("task-center-active-count")
-                            .attention(attention),
-                    )
+                    row.child(CountBadge::new(active_count).id("task-center-active-count"))
                 }),
         )
         .child(
@@ -1245,7 +1241,7 @@ mod tests {
         });
         let button = window.update(|window, _| window.find("task-button"));
         assert_eq!(button.role(), Some(Role::Button));
-        assert_eq!(button.label(), Some("Tasks"));
+        assert_eq!(button.label(), Some("Tasks · Needs attention"));
         assert!(button.visible());
     }
 
@@ -1325,6 +1321,7 @@ mod tests {
         assert_eq!(states.iter().filter(|state| is_active(state)).count(), 2);
         assert!(!needs_attention(&TaskState::Succeeded));
         assert!(needs_attention(&TaskState::Interrupted));
+        assert!(!is_active(&TaskState::Interrupted));
     }
 
     #[test]

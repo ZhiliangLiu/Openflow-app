@@ -1729,16 +1729,30 @@ impl AgentPanel {
             .filter(|approval| !self.approval_answers.answered(approval.id()))
     }
 
-    fn render_approvals(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn next_approval(&self) -> Option<&app::PendingApproval> {
+        self.visible_approvals()
+            .find(|approval| !self.approval_answers.expired(approval.id()))
+    }
+
+    pub(crate) fn has_pending_approval(&self) -> bool {
+        !self.history_open && self.next_approval().is_some()
+    }
+
+    fn render_approvals(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let next = self.next_approval().map(|approval| approval.id());
         v_flex()
-            .gap_2()
+            .id("agent-approval-list")
+            .max_h(window.viewport_size().height * 0.45)
+            .overflow_y_scroll()
+            .gap(cx.global::<AppTheme>().style.space.control_gap)
             .px(cx.global::<AppTheme>().style.space.panel_padding)
             .pb_2()
             .children(self.visible_approvals().map(|approval| {
                 let panel = cx.weak_entity();
                 let current = approval.clone();
                 let expired = self.approval_answers.expired(approval.id());
-                cards::render_approval(approval, expired, cx, move |action, _, cx| {
+                let primary = next == Some(approval.id());
+                cards::render_approval(approval, expired, primary, cx, move |action, _, cx| {
                     let choice = match action {
                         cards::ApprovalAction::Decide(decision) => ApprovalChoice::Decide(decision),
                         cards::ApprovalAction::AllowAllSandboxed => {
@@ -2557,7 +2571,7 @@ fn image_requests(transcript: &TranscriptModel, scale: f32) -> Vec<ThumbnailRequ
 }
 
 impl Render for AgentPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let transcript = self.transcript.clone();
         let composer = self.composer.clone();
         let thumbnails = self.thumbnails.clone();
@@ -2702,7 +2716,7 @@ impl Render for AgentPanel {
             .child(self.render_header(cx))
             .child(rows)
             .when(self.visible_approvals().next().is_some(), |view| {
-                view.child(self.render_approvals(cx))
+                view.child(self.render_approvals(window, cx))
             })
             .children(error)
             .children(self.render_sandboxed_auto_approve(cx))
@@ -3096,12 +3110,14 @@ mod tests {
         window.update(|_, cx| {
             panel.update(cx, |panel, cx| {
                 assert_eq!(panel.visible_approvals().count(), 1);
+                assert!(panel.has_pending_approval());
                 panel.answer(
                     approval.clone(),
                     ApprovalChoice::Decide(app::ApprovalDecision::Approve),
                     cx,
                 );
                 assert_eq!(panel.visible_approvals().count(), 0);
+                assert!(!panel.has_pending_approval());
                 assert!(panel.approval_answers.answered(approval.id()));
             });
         });

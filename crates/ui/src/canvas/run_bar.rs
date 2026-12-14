@@ -888,7 +888,7 @@ impl Render for RunBar {
                 bar.max_w(theme.style.layout.dialog_sm)
             })
             .when(self.phase != RunBarPhase::Idle, |bar| {
-                bar.w(theme.style.layout.dialog_sm)
+                bar.w(theme.style.layout.dialog_sm).max_w_full()
             })
             .min_w_0()
             .child(
@@ -936,7 +936,7 @@ impl Render for RunBar {
                                         .when(self.phase == RunBarPhase::Idle, |row| {
                                             row.child(
                                                 typography(
-                                                    div(),
+                                                    div().min_w_0().truncate(),
                                                     TypographyRole::Metadata,
                                                     ComponentSize::Small,
                                                     cx,

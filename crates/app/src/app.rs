@@ -40,6 +40,7 @@ pub mod test_support;
 
 pub use crate::adapters::plugin_http::PluginHttpCall;
 pub use contracts::*;
+pub use text_search::is_binary_extension;
 pub use creative_workflow::{
     AudioFirstPlan, BudgetedMatrixPlan, CascadeRerunDispatch, CreativeWorkflowService,
     MatrixShootDispatchResult, NleExportFormat, ScratchAudioTrack,

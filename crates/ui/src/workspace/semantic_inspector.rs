@@ -5145,7 +5145,7 @@ impl SemanticInspector {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .h(theme.style.size_metrics(ComponentSize::Medium).input_height * 3.)
+                .h(theme.style.size_metrics(ComponentSize::Medium).input_height * 5.)
                 .rounded(theme.style.radius.md)
                 .bg(theme.colors.surface.sunken)
                 .border(theme.style.border.control_width)

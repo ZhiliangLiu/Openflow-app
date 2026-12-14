@@ -27,9 +27,8 @@ use crate::shell::menu_and_window::{
 };
 use crate::shell::root::{Route, SettingsSection};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
-use crate::workspace::file_tree::{is_canvas_path, is_document_path, is_hidden_path};
+use crate::workspace::file_tree::{file_icon, is_canvas_path, is_hidden_path};
 use crate::workspace::semantic_library::BeginEntityCreation;
-use crate::workspace::tabs::WorkspaceTabTarget;
 use crate::workspace::workspace::{OpenInspector, OpenLibrary, ToggleLeftPanel, ToggleRightPanel};
 
 const RECENT_LIMIT: usize = 5;
@@ -62,7 +61,7 @@ pub enum PaletteAction {
     OpenProject(PathBuf),
     OpenFile {
         project: Arc<Path>,
-        target: WorkspaceTabTarget,
+        path: WorkspacePath,
     },
 }
 
@@ -271,29 +270,16 @@ impl PaletteEntry {
     fn file(project: &Arc<Path>, path: &WorkspacePath) -> Self {
         let path_text = path.as_str();
         let (directory, name) = path_text.rsplit_once('/').unwrap_or(("", path_text));
-        let (icon, target) = if is_canvas_path(path_text) {
-            (
-                concept(Concept::Canvas),
-                WorkspaceTabTarget::Canvas(path.clone()),
-            )
-        } else if is_document_path(path_text) {
-            (
-                concept(Concept::Document),
-                WorkspaceTabTarget::Document(path.clone()),
-            )
-        } else {
-            (IconName::File, WorkspaceTabTarget::Document(path.clone()))
-        };
         Self {
             section: PaletteSection::Files,
             label: name.to_owned().into(),
             detail: Some(directory.to_owned().into()),
             search_text: path_text.to_lowercase(),
             keywords: Vec::new(),
-            icon,
+            icon: file_icon(path_text, is_canvas_path(path_text)),
             command: PaletteCommand::Emit(PaletteAction::OpenFile {
                 project: project.clone(),
-                target,
+                path: path.clone(),
             }),
             disabled_reason: None,
         }
@@ -1373,7 +1359,6 @@ mod tests {
         scan_current_project, visible_sections,
     };
     use crate::shell::root::Route;
-    use crate::workspace::tabs::WorkspaceTabTarget;
 
     fn entry(section: PaletteSection, label: &str, command: PaletteCommand) -> PaletteEntry {
         PaletteEntry::new(section, label.to_owned(), IconName::Folder, command)
@@ -1750,7 +1735,7 @@ mod tests {
                     matches!(
                         &entry.command,
                         PaletteCommand::Emit(PaletteAction::OpenFile {
-                            target: WorkspaceTabTarget::Document(path),
+                            path,
                             ..
                         }) if path == &notes
                     )
@@ -1760,7 +1745,7 @@ mod tests {
                 notes_entry.command,
                 PaletteCommand::Emit(PaletteAction::OpenFile {
                     project: second_directory,
-                    target: WorkspaceTabTarget::Document(notes),
+                    path: notes,
                 })
             );
             harness.shutdown().await.expect("shut down test app");
@@ -1855,15 +1840,15 @@ mod tests {
             [
                 PaletteCommand::Emit(PaletteAction::OpenFile {
                     project: project.clone(),
-                    target: WorkspaceTabTarget::Canvas(canvas),
+                    path: canvas,
                 }),
                 PaletteCommand::Emit(PaletteAction::OpenFile {
                     project: project.clone(),
-                    target: WorkspaceTabTarget::Document(document),
+                    path: document,
                 }),
                 PaletteCommand::Emit(PaletteAction::OpenFile {
                     project,
-                    target: WorkspaceTabTarget::Document(image),
+                    path: image,
                 }),
             ]
         );

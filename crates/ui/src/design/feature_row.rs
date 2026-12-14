@@ -56,7 +56,7 @@ impl RenderOnce for FeatureRow {
             let theme = cx.global::<AppTheme>();
             let layout = theme.style.layout;
             (
-                layout.reading_width - layout.grid_gutter * 2.0,
+                layout.reading_width + layout.grid_gutter_compact * 3.0,
                 if window_class == WindowClass::Compact {
                     layout.grid_gutter_compact
                 } else {
@@ -184,7 +184,7 @@ fn resolve_grid(
         return GridLayout::Featured;
     }
     let total = item_count + usize::from(has_feature);
-    let columns = (total as u16).clamp(COMPACT_COLUMNS, REGULAR_COLUMNS);
+    let columns = total.clamp(COMPACT_COLUMNS as usize, REGULAR_COLUMNS as usize) as u16;
     GridLayout::Regular { columns }
 }
 

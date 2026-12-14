@@ -145,6 +145,8 @@ Commands that require an active project (such as **Search project files**, openi
 
 Press `Cmd+P` (macOS) or `Ctrl+P` (Windows/Linux) to launch the palette pre-scoped to **Files** (`@` mode) so you can jump directly to any canvas, script, or asset file in the current project.
 
+Quick Open and the file tree open supported images, videos and audio in the media viewer. Other recognized binary files are revealed in your system file manager.
+
 ![Quick Open file picker overlay in Openflow](../assets/screenshots/en/quick-open.png)
 
 ---

@@ -4309,6 +4309,9 @@ impl SemanticCanvasPanel {
             }
         });
         let margin = theme.style.layout.canvas_edge_margin;
+        let minimap_width = minimap_required_width(&theme);
+        let show_minimap = self.surface_size.get().is_some_and(|(width, _)| width >= minimap_width);
+        let panel = cx.weak_entity();
         div()
             .flex_1()
             .min_h_0()
@@ -4323,10 +4326,16 @@ impl SemanticCanvasPanel {
                         window,
                         cx,
                     );
-                    surface_size.set(Some((
-                        f32::from(bounds.size.width),
-                        f32::from(bounds.size.height),
-                    )));
+                    let width = f32::from(bounds.size.width);
+                    surface_size.set(Some((width, f32::from(bounds.size.height))));
+                    if !empty && show_minimap != (width >= minimap_width) {
+                        let panel = panel.clone();
+                        window.defer(cx, move |_, cx| {
+                            if let Some(panel) = panel.upgrade() {
+                                cx.notify(panel.entity_id());
+                            }
+                        });
+                    }
                     surface_origin.set(Some((
                         f32::from(bounds.origin.x),
                         f32::from(bounds.origin.y),
@@ -4506,37 +4515,35 @@ impl SemanticCanvasPanel {
                                     ),
                             ),
                     )
-                    .when(
-                        self.surface_size
-                            .get()
-                            .is_none_or(|(width, _)| width >= 640.0),
-                        |surface| {
-                            surface.child(
-                                div()
-                                    .absolute()
-                                    .bottom(margin)
-                                    .right(margin)
-                                    .w(px(MINIMAP_WIDTH))
-                                    .h(px(MINIMAP_HEIGHT))
-                                    .child(
-                                        MiniMap::new(
-                                            "semantic-minimap",
-                                            self.graph.clone(),
-                                            &controller,
-                                        )
+                    .when(show_minimap, |surface| {
+                        surface.child(
+                            div()
+                                .absolute()
+                                .bottom(margin)
+                                .right(margin)
+                                .w(px(MINIMAP_WIDTH))
+                                .h(px(MINIMAP_HEIGHT))
+                                .child(
+                                    MiniMap::new("semantic-minimap", self.graph.clone(), &controller)
                                         .hide_when_fitted()
                                         .perf_sink(perf.clone()),
-                                    ),
-                            )
-                        },
-                    )
+                                ),
+                        )
+                    })
                     .child(
-                        div()
+                        v_flex()
                             .absolute()
                             .bottom(bar_bottom)
                             .left(margin)
-                            .occlude()
-                            .child(self.run_bar.clone()),
+                            .right(margin)
+                            .items_start()
+                            .child(
+                                div()
+                                    .max_w_full()
+                                    .min_w_0()
+                                    .occlude()
+                                    .child(self.run_bar.clone()),
+                            ),
                     )
             })
             .into_any_element()
@@ -4549,12 +4556,18 @@ impl SemanticCanvasPanel {
             let (origin_x, origin_y) = self.surface_origin.get().unwrap_or((0.0, 0.0));
             let margin = f32::from(theme.style.layout.canvas_edge_margin);
             let anchor = self.surface_size.get().map_or(menu.position, |surface| {
-                menu_anchor(
-                    menu.position,
-                    surface,
-                    margin,
-                    !self.projection.cards().is_empty(),
-                )
+                let visible = surface.0 >= minimap_required_width(&theme)
+                    && self.graph.read(cx).content_bounds(None).is_some_and(|bounds| {
+                        let viewport = node_graph::Rect::from_corners(
+                            self.controller.screen_to_world(node_graph::Point::new(origin_x, origin_y)),
+                            self.controller.screen_to_world(node_graph::Point::new(
+                                origin_x + surface.0,
+                                origin_y + surface.1,
+                            )),
+                        );
+                        !viewport.contains_rect(&bounds)
+                    });
+                menu_anchor(menu.position, surface, margin, visible)
             });
             let position = point(px(origin_x + anchor.x), px(origin_y + anchor.y));
             overlays.push(
@@ -4673,6 +4686,11 @@ pub fn stepped_zoom(zoom: f32, steps: i32, min: f32, max: f32) -> f32 {
     let max = if max.is_finite() { max } else { 8.0 };
     let (min, max) = if min <= max { (min, max) } else { (max, min) };
     (zoom * ZOOM_STEP_FACTOR.powi(steps)).clamp(min, max)
+}
+
+fn minimap_required_width(theme: &AppTheme) -> f32 {
+    let layout = &theme.style.layout;
+    MINIMAP_WIDTH + f32::from(layout.dialog_sm + layout.canvas_edge_margin * 3.)
 }
 
 fn menu_anchor(
@@ -5367,6 +5385,7 @@ fn semantic_card_element(
             plugin_status.filter(|_| plan.tier == CardTier::Full),
             |card_element, status| card_element.child(status),
         )
+        .test_support()
         .into_any_element()
 }
 
@@ -5681,6 +5700,8 @@ mod tests {
         let cleared = menu_anchor(node_graph::Point::new(880.0, 560.0), surface, 16.0, true);
         assert_eq!(cleared.x, 540.0);
         assert_eq!(cleared.y, 560.0);
+        let position = node_graph::Point::new(350.0, 560.0);
+        assert_eq!(menu_anchor(position, (400.0, 600.0), 16.0, false), position);
     }
 
     #[test]

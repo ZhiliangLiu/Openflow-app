@@ -18,7 +18,7 @@ Because `canvases/*.json` stores only visual layout, card placement, notes, grou
 | Zoom (`0.2x`–`8.0x`) | Scroll or pinch to zoom continuously from **0.2x** (macro overview) to **8.0x** (close inspection). |
 | Level of Detail (LOD) | Cards choose their layout from the on-screen card size (canvas size × zoom), so zooming reveals or hides whole rows instead of squeezing text. A standard-width card shows its full layout at about `0.72x` and keeps fewer rows as it shrinks; below `0.45x` every card collapses to a category-colored block so large graphs stay fast and legible. |
 | Grid Snap | Optional grid snapping aligns dragged cards cleanly on spatial coordinates. |
-| Minimap | Displays a bird's-eye overview of all mounted cards and the active viewport rectangle for rapid panning. |
+| Minimap | When the graph extends beyond the viewport and there is room beside the run bar, drag the viewport on the minimap to pan. Widen the canvas to make room. |
 | Auto-Layout (`Arrange on canvas`) | Automatically arranges selected or mounted cards in **Horizontal**, **Vertical**, or **Grid** layouts. |
 
 ### Card Detail Tiers and Preview

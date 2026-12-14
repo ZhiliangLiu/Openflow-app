@@ -160,9 +160,9 @@ The **Entity Visual Bible** drawer aggregates every entity and variant defined i
 
 ![Entity Visual Bible contact sheet drawer in Creative Studio](../assets/screenshots/en/creative-studio-contact-sheet.png)
 
-- **Contact Sheet Grid**: Displays each entity with its shot count (`{name} · {count} shots`) and lock state (**Locked** when protected from cascade edits).
+- **Contact sheet**. Compare the adopted image or video poster for each shot that references the entity. If no preview is available, use the path and shot name to identify the source.
 - **Locate**: Click **Locate** on any entity or shot reference to jump straight to that node on the canvas.
-- **Continuity Audit**: Click **Check** on an entity row to run continuity verification across all shots referencing that entity.
+
 - **Entity Voice Binding**: Click **Bind Default Voice** to associate a default speech voice with a character entity. The binding carries directly into **Audio-First Timing & SRT** so every line spoken by that character uses a consistent voice.
 
 ---

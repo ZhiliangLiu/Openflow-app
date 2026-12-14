@@ -402,7 +402,7 @@ impl AppShell {
                     PaletteAction::OpenProject(directory) => {
                         this.open_project_directory(directory.clone(), cx);
                     }
-                    PaletteAction::OpenFile { target, .. } => {
+                    PaletteAction::OpenFile { path, .. } => {
                         let (snapshot, _) = this.app_state.read(cx).handle().subscribe();
                         if !action.applies_to_project(snapshot.project()) {
                             return;
@@ -411,7 +411,7 @@ impl AppShell {
                         this.ensure_route_view(window, cx);
                         if let Some(workspace) = &this.workspace {
                             workspace.update(cx, |workspace, cx| {
-                                workspace.open_target(target.clone(), false, window, cx);
+                                workspace.open_project_file(path.clone(), window, cx);
                             });
                         }
                     }

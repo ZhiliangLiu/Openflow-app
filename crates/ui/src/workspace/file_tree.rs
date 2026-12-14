@@ -36,8 +36,7 @@ use crate::workspace::semantic_library::SemanticLibrary;
 
 #[derive(Clone, Debug)]
 pub enum FileTreeEvent {
-    OpenCanvas(app::WorkspacePath),
-    OpenDocument(app::WorkspacePath),
+    OpenFile(app::WorkspacePath),
     InsertSkill(String),
     PreviewTemplate(String),
     InsertTemplate(String),
@@ -657,6 +656,7 @@ impl LeftSidebarPanel {
                                     }),
                             )
                             .when_some(scope_tag, |row, tag| row.trailing(tag))
+                            .reserve_trailing_actions()
                             .trailing_actions(
                                 h_flex()
                                     .items_center()
@@ -775,11 +775,7 @@ impl LeftSidebarPanel {
                 self.ensure_directory_loaded(&row.path, cx);
             }
         } else if let Ok(path) = app::WorkspacePath::parse(&row.path) {
-            if row.is_canvas {
-                cx.emit(FileTreeEvent::OpenCanvas(path));
-            } else {
-                cx.emit(FileTreeEvent::OpenDocument(path));
-            }
+            cx.emit(FileTreeEvent::OpenFile(path));
         }
         cx.notify();
     }
@@ -914,23 +910,48 @@ impl LeftSidebarPanel {
         let panel = cx.entity();
         let source = source.to_owned();
         let focus_input = input.clone();
-        window.open_app_dialog(cx, move |_, cx| {
+        let subscription = cx.subscribe_in(&input, window, |_, _, event, window, _| {
+            if let InputEvent::Change = event {
+                window.refresh();
+            }
+        });
+        window.open_app_dialog(cx, move |window, cx| {
+            let _subscription = &subscription;
+            let state = input.read(cx);
+            let focused = state.focus_handle(cx).is_focused(window);
+            let valid = valid_rename(&source, &state.value());
             let input = input.clone();
             let panel = panel.clone();
             let source = source.clone();
             let size = cx.global::<AppTheme>().style.default_size;
             AppDialog::new("file-tree-rename")
+                .variant(DialogVariant::Form)
                 .size(DialogSize::Small)
                 .title(title.clone())
                 .actions(
                     DialogActions::new()
                         .cancel(t!("shell.action.cancel"))
-                        .primary(t!("doc.action.save")),
+                        .primary(t!("doc.action.save"))
+                        .primary_disabled(!valid)
+                        .primary_disabled_reason(
+                            (!valid).then(|| t!("file_tree.rename.invalid").into_owned().into()),
+                        ),
                 )
-                .child(input_style(Input::new(&input), size, true, true, false, cx))
+                .child(
+                    crate::design::Field::new(t!("file_tree.rename.name"))
+                        .required()
+                        .child(input_style(
+                            Input::new(&input).aria_label(t!("file_tree.rename.name").into_owned()),
+                            size,
+                            true,
+                            focused,
+                            false,
+                            cx,
+                        )),
+                )
                 .on_confirm(move |_, _, cx| {
                     let name = input.read(cx).value().trim().to_owned();
-                    if name.is_empty() {
+                    if !valid_rename(&source, &name) {
                         return false;
                     }
                     panel.update(cx, |this, cx| this.rename_entry(&source, &name, cx));
@@ -1005,7 +1026,7 @@ impl LeftSidebarPanel {
         let name = leaf_name(path).to_owned();
         let panel = cx.entity();
         let target = path.to_owned();
-        window.open_app_dialog(cx, move |_, _cx| {
+        window.open_app_dialog(cx, move |_, cx| {
             let panel = panel.clone();
             let target = target.clone();
             let title = t!("file_tree.delete.title", name = name.clone()).into_owned();
@@ -1013,11 +1034,28 @@ impl LeftSidebarPanel {
                 .variant(DialogVariant::Destructive)
                 .size(DialogSize::Small)
                 .title(title)
-                .subtitle(t!("file_tree.delete.body"))
+                .subtitle(if is_directory {
+                    t!("file_tree.delete.folder_body")
+                } else {
+                    t!("file_tree.delete.body")
+                })
+                .child(
+                    typography(
+                        div().w_full().whitespace_normal(),
+                        TypographyRole::Code,
+                        Size::Small,
+                        cx,
+                    )
+                    .child(target.clone()),
+                )
                 .actions(
                     DialogActions::new()
                         .cancel(t!("shell.action.cancel"))
-                        .primary(t!("file_tree.delete.confirm")),
+                        .primary(if is_directory {
+                            t!("file_tree.delete.folder_confirm")
+                        } else {
+                            t!("file_tree.delete.confirm")
+                        }),
                 )
                 .on_confirm(move |_, _, cx| {
                     panel.update(cx, |this, cx| {
@@ -1063,7 +1101,7 @@ impl LeftSidebarPanel {
         .detach();
     }
 
-    fn reveal_entry(&mut self, path: &str, cx: &mut Context<Self>) {
+    pub(super) fn reveal_entry(&mut self, path: &str, cx: &mut Context<Self>) {
         let target = match app::WorkspacePath::parse(path) {
             Ok(target) => target,
             Err(error) => {
@@ -1529,7 +1567,11 @@ fn file_row(
         .flex_shrink_0()
         .w_full()
         .child(content)
-        .context_menu(move |menu, _, _| {
+        .context_menu(move |menu, _, cx| {
+            menu_panel.update(cx, |panel, cx| {
+                panel.selected = Some(menu_path.clone());
+                cx.notify();
+            });
             file_row_menu(
                 menu,
                 menu_panel.clone(),
@@ -1623,12 +1665,16 @@ fn entry_icon(row: &TreeRow) -> IconName {
         } else {
             Concept::Folder
         })
-    } else if row.is_canvas {
-        concept(Concept::Canvas)
-    } else if is_document_path(&row.path) {
-        concept(Concept::Document)
     } else {
-        IconName::File
+        file_icon(&row.path, row.is_canvas)
+    }
+}
+
+pub(crate) fn file_icon(path: &str, is_canvas: bool) -> IconName {
+    if is_canvas {
+        concept(Concept::Canvas)
+    } else {
+        crate::design::icons::asset_type(crate::workspace::creative_studio::media_asset_type(path)).0
     }
 }
 
@@ -1797,8 +1843,12 @@ pub(crate) fn is_canvas_path(path: &str) -> bool {
     lowercase.starts_with("canvases/") && lowercase.ends_with(".json")
 }
 
-pub(crate) fn is_document_path(path: &str) -> bool {
-    matches!(extension_of(path).as_str(), "md" | "markdown" | "txt")
+fn valid_rename(source: &str, name: &str) -> bool {
+    let name = name.trim();
+    name != leaf_name(source).trim()
+        && app::WorkspacePath::parse(&directory_of(source, false))
+            .and_then(|parent| parent.join(name))
+            .is_ok()
 }
 
 fn directory_of(path: &str, is_directory: bool) -> String {
@@ -1881,6 +1931,22 @@ mod tests {
             .collect::<Vec<_>>();
         sort_entries(&mut folder);
         HashMap::from([(String::new(), root), ("folder".to_owned(), folder)])
+    }
+
+    #[test]
+    fn media_and_binary_files_are_distinct_from_text_documents() -> Result<(), Box<dyn std::error::Error>> {
+        for (name, icon) in [
+            ("cover.PNG", Concept::Image),
+            ("clip.mp4", Concept::Video),
+            ("music.wav", Concept::Audio),
+            ("notes.md", Concept::Document),
+            ("canvases/main.json", Concept::Canvas),
+        ] {
+            assert_eq!(super::file_icon(name, is_canvas_path(name)), super::concept(icon));
+        }
+        assert!(app::is_binary_extension(&app::WorkspacePath::parse("book.PDF")?));
+        assert!(!app::is_binary_extension(&app::WorkspacePath::parse("notes.json")?));
+        Ok(())
     }
 
     #[test]
@@ -2065,6 +2131,14 @@ mod tests {
             unique_name(".gitignore", &[".gitignore".to_owned()]),
             ".gitignore 2"
         );
+    }
+
+    #[test]
+    fn rename_requires_a_changed_single_name() {
+        for name in ["", " ", " old.md ", ".", "..", "con.txt", "a?", "a/b", "a\\b", "a\nb"] {
+            assert!(!super::valid_rename("docs/old.md", name));
+        }
+        assert!(super::valid_rename("docs/old.md", "新名称.md"));
     }
 
     #[test]

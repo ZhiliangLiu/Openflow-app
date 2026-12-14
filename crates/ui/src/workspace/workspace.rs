@@ -274,6 +274,7 @@ pub struct WorkspaceShell {
     mode: CenterMode,
     layout: WorkspaceLayoutState,
     columns_state: Entity<ResizableState>,
+    split_state: Entity<ResizableState>,
     viewport_width: Pixels,
     semantic_canvas: Option<Entity<SemanticCanvasPanel>>,
     canvas_subscription: Option<Subscription>,
@@ -366,6 +367,7 @@ impl WorkspaceShell {
             mode: CenterMode::Canvas,
             layout: WorkspaceLayoutState::default(),
             columns_state: cx.new(|_| ResizableState::default()),
+            split_state: cx.new(|_| ResizableState::default()),
             viewport_width: window.viewport_size().width,
             semantic_canvas: None,
             canvas_subscription: None,
@@ -436,19 +438,19 @@ impl WorkspaceShell {
             }
         });
         shell._subscriptions.push(state_subscription);
+        let mut pending = shell.agent.read(cx).has_pending_approval();
+        shell._subscriptions.push(cx.observe(&shell.agent, move |_, agent, cx| {
+            let next = agent.read(cx).has_pending_approval();
+            if pending != next {
+                pending = next;
+                cx.notify();
+            }
+        }));
         let tree_subscription = cx.subscribe_in(
             &shell.left,
             window,
             |this, _, event: &FileTreeEvent, window, cx| match event {
-                FileTreeEvent::OpenCanvas(path) => {
-                    this.open_target(WorkspaceTabTarget::Canvas(path.clone()), false, window, cx)
-                }
-                FileTreeEvent::OpenDocument(path) => this.open_target(
-                    WorkspaceTabTarget::Document(path.clone()),
-                    false,
-                    window,
-                    cx,
-                ),
+                FileTreeEvent::OpenFile(path) => this.open_project_file(path.clone(), window, cx),
                 FileTreeEvent::InsertSkill(skill) => this.agent.update(cx, |agent, cx| {
                     agent.insert_skill_command(skill, window, cx);
                 }),
@@ -1371,14 +1373,19 @@ impl WorkspaceShell {
             panel.state_mut().active_drawer = CreativeStudioDrawer::Closed;
             cx.notify();
         });
-        if !matches!(
+        let assistant = matches!(
             fixture,
             SnapshotFixture::AssistantPanel
                 | SnapshotFixture::AssistantHistory
                 | SnapshotFixture::AssistantThinkingTools
                 | SnapshotFixture::AssistantApprovalQuestion
-                | SnapshotFixture::PoseStudioInspector
-        ) {
+        );
+        let compact_right_open = assistant && self.is_compact();
+        if self.compact_right_open != compact_right_open {
+            self.compact_right_open = compact_right_open;
+            self.reset_columns(cx);
+        }
+        if !assistant && fixture != SnapshotFixture::PoseStudioInspector {
             self.layout.right_collapsed = true;
         }
         if !matches!(
@@ -1844,7 +1851,7 @@ impl WorkspaceShell {
                 self.creative_studio.update(cx, |panel, cx| {
                     panel.state_mut().subgraph_recipes =
                         vec![dialogue_recipe.clone(), establish_recipe];
-                    panel.state_mut().select_recipe(&dialogue_recipe);
+                    panel.configure_recipe(&dialogue_recipe.id, window, cx);
                     panel.state_mut().active_drawer = CreativeStudioDrawer::RecipeLibrary;
                     cx.notify();
                 });
@@ -2258,6 +2265,38 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             Side::Right => self.compact_right_open = false,
         }
         self.reset_columns(cx);
+    }
+
+    pub(crate) fn open_project_file(
+        &mut self,
+        path: app::WorkspacePath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if is_canvas_path(path.as_str()) {
+            self.open_target(WorkspaceTabTarget::Canvas(path), false, window, cx);
+            return;
+        }
+        let kind = crate::workspace::creative_studio::media_asset_type(path.as_str());
+        match kind {
+            app::AssetType::Image | app::AssetType::Video | app::AssetType::Audio => {
+                let item = MediaItem::new(
+                    ElementId::Name(format!("project-file-{}", path.as_str()).into()),
+                    leaf_name(path.as_str()).unwrap_or(path.as_str()).to_owned(),
+                    kind,
+                    MediaSource::ProjectFile(path),
+                );
+                let handle = self.app_state.read(cx).handle().clone();
+                let result = open_image_viewer(handle, vec![item], 0, None, window, cx);
+                if result != ViewerOpenResult::Opened {
+                    Toast::error(t!("tasks.error.viewer_unavailable").into_owned()).push(window, cx);
+                }
+            }
+            _ if app::is_binary_extension(&path) => self.left.update(cx, |sidebar, cx| {
+                sidebar.reveal_entry(path.as_str(), cx);
+            }),
+            _ => self.open_target(WorkspaceTabTarget::Document(path), false, window, cx),
+        }
     }
 
     pub fn open_target(
@@ -2922,7 +2961,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
 
         let tabs = targets
             .iter()
-            .zip(labels)
+            .zip(labels.iter().cloned())
             .map(|(target, label)| {
                 let active = self
                     .tabs
@@ -2996,7 +3035,8 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             })
             .collect::<Vec<_>>();
 
-        let context_targets = targets.clone();
+        let context_targets = targets;
+        let active_index = self.tabs.active_index();
         let context_workspace = workspace;
         TabBar::new("workspace-tabs")
             .with_size(size)
@@ -3034,6 +3074,15 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 let Some(target) = context_targets.get(index).cloned() else {
                     return menu;
                 };
+                let Some(label) = labels.get(index) else {
+                    return menu;
+                };
+                let close_item = AppMenuItem::new(t!("workspace.tab.close_target", name = label));
+                let close_item = if active_index == Some(index) {
+                    close_item.action(Box::new(CloseWorkspaceTab))
+                } else {
+                    close_item
+                };
                 let close = context_workspace.clone();
                 let close_target = target.clone();
                 let close_others = context_workspace.clone();
@@ -3042,13 +3091,11 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 let reopen = context_workspace.clone();
                 AppMenu::new()
                     .item(
-                        AppMenuItem::new(t!("workspace.tab.close"))
-                            .action(Box::new(CloseWorkspaceTab))
-                            .on_select(move |_, _, cx| {
-                                run_workspace_action(&close, cx, |this, window, cx| {
-                                    this.close_tab(close_target.clone(), window, cx)
-                                });
-                            }),
+                        close_item.on_select(move |_, _, cx| {
+                            run_workspace_action(&close, cx, |this, window, cx| {
+                                this.close_tab(close_target.clone(), window, cx)
+                            });
+                        }),
                     )
                     .item(
                         AppMenuItem::new(t!("workspace.tab.close_others"))
@@ -3099,7 +3146,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         div().flex_shrink_0().child(control)
     }
 
-    fn center(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn center(&self, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
         if self.show_search {
             return self.search.clone().cached(full_size()).into_any_element();
         }
@@ -3140,34 +3187,30 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                         .child(Label::new(t!("doc.empty.no_document")))
                         .into_any_element()
                 }),
-            CenterMode::Split => h_flex()
-                .size_full()
-                .items_stretch()
-                .child(
-                    v_flex().flex_1().min_w_0().min_h_0().child(
-                        self.semantic_canvas
-                            .as_ref()
-                            .map(|canvas| canvas.clone().cached(full_size()).into_any_element())
-                            .unwrap_or_else(|| div().into_any_element()),
-                    ),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .border_l(cx.global::<AppTheme>().style.border.width)
-                        .border_color(cx.global::<AppTheme>().colors.border.subtle)
-                        .child(
-                            self.document
-                                .as_ref()
-                                .map(|document| {
-                                    document.clone().cached(full_size()).into_any_element()
-                                })
-                                .unwrap_or_else(|| div().into_any_element()),
-                        ),
-                )
-                .into_any_element(),
+            CenterMode::Split => {
+                let half = width / 2.;
+                let minimum = half.min(px(LEFT_WIDTH_MIN));
+                let canvas = self
+                    .semantic_canvas
+                    .as_ref()
+                    .map(|canvas| canvas.clone().cached(full_size()).into_any_element())
+                    .unwrap_or_else(|| div().into_any_element());
+                let document = self
+                    .document
+                    .as_ref()
+                    .map(|document| document.clone().cached(full_size()).into_any_element())
+                    .unwrap_or_else(|| div().into_any_element());
+                AppSplit::horizontal("workspace-split-view", &self.split_state)
+                    .available(width)
+                    .panel(
+                        SplitPanel::new("workspace-split-canvas")
+                            .default(half)
+                            .range(minimum..Pixels::MAX)
+                            .child(div().size_full().overflow_hidden().child(canvas)),
+                    )
+                    .main(minimum, div().size_full().overflow_hidden().child(document))
+                    .into_any_element()
+            }
         }
     }
 
@@ -3207,6 +3250,9 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             theme.style.layout.creative_studio_width,
             show_right.then_some(px(right_width)),
         );
+        let left = if show_left { self.left_width(cx) } else { 0. };
+        let right = if show_right { right_width } else { 0. };
+        let center_width = (available - px(left + right)).max(px(CENTER_WIDTH_MIN)) - drawer_inset;
         let main = v_flex()
             .size_full()
             .min_w_0()
@@ -3215,7 +3261,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             .bg(canvas_surface)
             .id("workspace-center")
             .track_focus(&self.main_focus)
-            .child(self.center(cx))
+            .child(self.center(center_width.max(Pixels::ZERO), cx))
             .test_support();
         let left_priority = if inspector { 0 } else { 1 };
         let right_priority = if inspector { 1 } else { 0 };
@@ -5178,7 +5224,14 @@ impl Render for WorkspaceShell {
         let has_document_type = document_type.is_some();
         let theme = cx.global::<AppTheme>().clone();
         let run_active = self.run_active(cx);
+        let assistant_visible = self.right_tab == WorkspaceRightTab::Assistant
+            && if self.is_compact() {
+                self.compact_right_open
+            } else {
+                !self.layout.right_collapsed
+            };
         let drawer_primary = self.show_search
+            || (assistant_visible && self.agent.read(cx).has_pending_approval())
             || self.history_open
             || self.trash_open
             || self.template_preview_open
@@ -5915,6 +5968,20 @@ mod tests {
                 assert_eq!(shell.layout.right_width, 530.);
             });
         }
+        window.update(|window, cx| {
+            let split = shell.update(cx, |shell, cx| {
+                shell.mode = CenterMode::Split;
+                cx.notify();
+                shell.split_state.clone()
+            });
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(split.read(cx).sizes().as_slice(), &[px(270.), px(270.)]);
+            split.update(cx, |state, cx| state.resize_panel(0, px(300.), window, cx));
+            window.draw(cx).clear(cx);
+            assert_eq!(split.read(cx).sizes().as_slice(), &[px(300.), px(240.)]);
+            assert_eq!(window.find("workspace-center").bounds().size.width, px(540.));
+        });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 

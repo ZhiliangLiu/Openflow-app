@@ -1382,7 +1382,7 @@ impl Render for ModelEditor {
                     field = field.required();
                 }
                 field.child(
-                    input_field(&self.model_id, !editing, false, window, cx)
+                    input_field(&self.model_id, true, false, window, cx)
                         .readonly(editing)
                         .aria_label(t!("models.text.model_id").into_owned()),
                 )
@@ -3793,7 +3793,20 @@ impl MediaModelsPage {
                 media_type,
             );
             let status = availability_badge(availability);
-            let status_cell = div().min_w_0().child(StatusBadge::new(status.0, status.1));
+            let status_cell = div()
+                .id(SharedString::from(format!("media-model-status-{provider}-{model_id}")))
+                .min_w_0()
+                .child(StatusBadge::new(status.0, status.1))
+                .when(!entry.missing_fields().is_empty(), |cell| {
+                    let details = t!(
+                        "models.media.missing_fields",
+                        fields = entry.missing_fields().join(", ")
+                    )
+                    .into_owned();
+                    cell.tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(details.clone()).build(window, cx)
+                    })
+                });
             let row = TableRow::new(format!("media-model-row-{provider}-{model_id}"))
                 .cell(model.label.clone())
                 .cell(entry.descriptor().label.clone())

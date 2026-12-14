@@ -854,6 +854,7 @@ pub fn render_command_output(
 pub fn render_approval(
     approval: &app::PendingApproval,
     expired: bool,
+    primary: bool,
     cx: &App,
     on_action: impl Fn(ApprovalAction, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
@@ -1004,6 +1005,7 @@ pub fn render_approval(
     let id = &approval_id;
     Surface::new()
         .variant(SurfaceVariant::Raised)
+        .flex_shrink_0()
         .padding(theme.style.space.panel_padding)
         .w_full()
         .min_w_0()
@@ -1082,7 +1084,8 @@ pub fn render_approval(
                                         !expired,
                                         cx,
                                     )
-                                    .primary()
+                                    .when(primary, |button| button.primary())
+                                    .when(!primary, |button| button.outline())
                                     .label(t!("agent.approval.approve").into_owned())
                                     .on_click(approve),
                                 ),
