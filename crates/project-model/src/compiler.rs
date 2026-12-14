@@ -1516,7 +1516,12 @@ fn resolve_file_usages(snapshot: &mut SemanticSnapshot, path: &str) {
     let mut unresolved_keys = BTreeSet::new();
     let mut diagnostics = Vec::new();
     for raw_usage in raw {
-        match resolve_internal(snapshot, &raw_usage.target) {
+        let resolution = if raw_usage.role.is_some() {
+            resolve_explicit_input(snapshot, &raw_usage.target)
+        } else {
+            resolve_internal(snapshot, &raw_usage.target)
+        };
+        match resolution {
             Ok(target) => {
                 let usage = Usage {
                     target: raw_usage.target.clone(),

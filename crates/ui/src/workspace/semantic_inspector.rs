@@ -1274,30 +1274,23 @@ impl SemanticInspector {
             matches!(binding.role(), "first-frame" | "last-frame")
                 && binding_target_is_video(&snapshot, binding.target())
         }) else {
-            self.pending_inputs_focus = None;
             return;
         };
         let base = target_base_address(binding.target());
-        let value = app::Target::parse(binding.target())
+        let (mode, value) = match app::Target::parse(binding.target())
             .ok()
             .and_then(|target| target.selector())
-            .and_then(|selector| match selector {
-                SelectorValue::Time(time) => Some(time_editor_value(time.get())),
-                SelectorValue::Frame(index) => Some(index.get().to_string()),
-                SelectorValue::Name
-                | SelectorValue::Summary
-                | SelectorValue::Desc
-                | SelectorValue::Image
-                | SelectorValue::Output
-                | SelectorValue::First
-                | SelectorValue::Last
-                | SelectorValue::Ratio(_)
-                | SelectorValue::Unknown => None,
-                _ => None,
-            })
-            .unwrap_or_else(|| "2.5s".to_owned());
+        {
+            Some(SelectorValue::Frame(index)) => {
+                (FrameInputMode::Frame, index.get().to_string())
+            }
+            Some(SelectorValue::Time(time)) => {
+                (FrameInputMode::Time, time_editor_value(time.get()))
+            }
+            _ => (FrameInputMode::Time, "2.5s".to_owned()),
+        };
         self.pending_inputs_focus = None;
-        self.open_frame_editor(binding.role(), &base, FrameInputMode::Time, Some(value), window, cx);
+        self.open_frame_editor(binding.role(), &base, mode, Some(value), window, cx);
     }
 
     fn try_consume_pending_prompt_focus(
@@ -6171,6 +6164,9 @@ impl SemanticInspector {
         };
         let node_changed = self.generation_node.as_deref() != Some(address);
         if node_changed {
+            if self.pending_inputs_focus.as_deref() != Some(address) {
+                self.pending_inputs_focus = None;
+            }
             self.prompt_mention.clear();
             self.close_reference_details(cx);
             self.generation_preview = None;
@@ -7053,7 +7049,7 @@ impl SemanticInspector {
                                             let (source, jump_source, thumbnail_path) =
                                                 preview_slot_source_details(
                                                     slot.source(),
-                                                    snapshot.as_ref(),
+                                                    snapshot.as_deref(),
                                                 );
                                             GenerationPreviewSlot {
                                                 role,
