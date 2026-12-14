@@ -515,10 +515,6 @@ impl AppHandle {
             output_name: None,
         };
         let (data_type, _, _) = semantic_node_candidate(&snapshot, node);
-        let data_type = match node.data() {
-            CanvasNodeData::Reference(_) => "REFERENCE",
-            _ => data_type,
-        };
         let value = semantic_node_value(&snapshot, node)?;
         Ok(AgentMention {
             id: uuid::Uuid::new_v4().to_string(),
@@ -628,7 +624,7 @@ fn semantic_node_candidate(
 ) -> (&'static str, bool, Option<MentionThumbnail>) {
     match node.data() {
         CanvasNodeData::Reference(reference) => (
-            reference_category(snapshot, reference.target()),
+            "REFERENCE",
             semantic_reference_address(snapshot, reference.target()).is_ok(),
             None,
         ),
@@ -688,16 +684,6 @@ fn semantic_reference_address(
     resolve(snapshot.core(), &target)
         .map(|resolved| resolved.address().to_owned())
         .map_err(|_| app_error("app.not_found"))
-}
-
-fn reference_category(snapshot: &SemanticSnapshot, target: &str) -> &'static str {
-    let Ok(target) = parse_target(target) else {
-        return "NODE";
-    };
-    match resolve(snapshot.core(), &target) {
-        Ok(resolved) => resolved.category().as_str(),
-        Err(_) => "NODE",
-    }
 }
 
 fn media_type(path: &str) -> (&'static str, &'static str) {

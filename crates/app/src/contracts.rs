@@ -22,7 +22,7 @@ pub use agent::{
     GoalState, GoalStatus, MentionSource, MessagePart, ModelSelection, PatchFileView, PatchPhase,
     PeerMessageView, PlanState, QuestionField, QueueCommand, QueuedMessage, ReportView,
     SessionMessage, SessionMessageRole, SessionRevision, SessionSummary, SkillEntry,
-    SubAgentStatus, SubAgentView, ToolCallView, ToolStatus, UserMessageView, validate_mentions,
+    SubAgentStatus, SubAgentView, ToolCallView, ToolStatus, UserMessageView,
 };
 pub use canvas::{
     CanvasChange, CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasNodeType, CanvasPatch,

@@ -1,5 +1,6 @@
 use crate::common;
 
+use agent::ProjectAgentContext;
 use app::{
     AutomationCommand, AutomationInput, AutomationSchedule, CanvasNode, CanvasNodeData, GroupContent,
     MediaContent, MentionCandidateRef, MentionQuery, MentionScope, NewSemanticProject, NoteContent,
@@ -161,7 +162,23 @@ async fn mention_queries_use_the_semantic_canvas_and_project_sessions() {
         .expect("resolve");
     assert_eq!(mention.data_type, "REFERENCE");
     assert_eq!(mention.value, serde_json::json!("linxiao"));
-    app::validate_mentions("", std::slice::from_ref(&mention)).expect("entity reference validates");
+    let session = handle.open_agent_session(None).await.expect("session");
+    let frozen = handle
+        .agent_project_context()
+        .freeze(
+            session,
+            app::UserMessage::new("show @c1").with_mentions(vec![mention.clone()]),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("freeze")
+        .expect("context");
+    let card = frozen
+        .cards()
+        .iter()
+        .find(|card| card["id"] == "canvas:canvases/main.json#c1")
+        .expect("mention card");
+    assert_eq!(card["category"], "entity");
     let error = handle
         .resolve_mention(MentionCandidateRef::CanvasFile {
             path: canvas.clone(),
@@ -178,7 +195,7 @@ async fn mention_queries_use_the_semantic_canvas_and_project_sessions() {
 }
 
 #[tokio::test]
-async fn every_canvas_node_kind_resolves_to_a_mention_the_agent_accepts() {
+async fn every_canvas_node_kind_resolves_to_a_typed_mention() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;
     let directory = common::empty_project_directory(&temp, "canvas-node-mentions");
@@ -207,6 +224,7 @@ async fn every_canvas_node_kind_resolves_to_a_mention_the_agent_accepts() {
         note_node("empty-note", "", 400.0, 0.0),
         group_node("group", 500.0, 0.0),
         previz_node("previz", "scenes/intro/scene.json", 600.0, 0.0),
+        canvas_node("missing-ref", "missing", 700.0, 0.0),
     ];
     let mut edit = SemanticCanvasEdit::new(canvas.clone()).expected_revision(view.revision().clone());
     for (index, node) in nodes.into_iter().enumerate() {
@@ -249,9 +267,30 @@ async fn every_canvas_node_kind_resolves_to_a_mention_the_agent_accepts() {
             .unwrap_or_else(|error| panic!("{id} did not resolve: {error:?}"));
         assert_eq!(mention.data_type, data_type, "{id}");
         assert_eq!(mention.value, value, "{id}");
-        app::validate_mentions("", std::slice::from_ref(&mention))
-            .unwrap_or_else(|error| panic!("{id} was rejected by the agent: {error:?}"));
     }
+
+    let missing_ref = MentionCandidateRef::CanvasOutput {
+        canvas: canvas.clone(),
+        node: app::NodeId::parse("missing-ref").expect("node id"),
+        output_id: None,
+    };
+    let missing = handle
+        .mention_candidates(MentionQuery::new(MentionScope::CanvasFile {
+            path: canvas.clone(),
+        }))
+        .await
+        .expect("candidates")
+        .items()
+        .iter()
+        .find(|item| item.reference() == &missing_ref)
+        .cloned()
+        .expect("unresolved reference candidate is listed");
+    assert!(!missing.available());
+    let error = handle
+        .resolve_mention(missing_ref)
+        .await
+        .expect_err("unresolved reference target");
+    assert_eq!(error.code().as_str(), "app.not_found");
 
     let error = handle
         .resolve_mention(MentionCandidateRef::CanvasOutput {

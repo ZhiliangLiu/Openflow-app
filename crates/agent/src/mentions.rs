@@ -20,7 +20,7 @@ const MAX_MENTIONS_TOTAL_BYTES: usize = 500_000;
 const MENTION_PREFIX: &str = "{{mention:";
 const MENTION_SUFFIX: &str = "}}";
 
-pub fn validate_mentions(
+pub(crate) fn validate_mentions(
     content: &str,
     mentions: &[AgentMention],
 ) -> Result<(), AgentError> {

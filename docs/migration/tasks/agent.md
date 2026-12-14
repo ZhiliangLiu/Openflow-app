@@ -239,7 +239,7 @@ AutomationStore → durable claim → RunAdmission → same run entry point
 - **Purpose**　Migrate plans, goals, memory, automation management, temporary sessions, attachments and mentions to the new loop with unchanged behavior.
 - **Prerequisites**　AGX-9, AGX-10. Read [plans, goals and teams](../../architecture/modules/agent.md#plans-goals-and-teams), [automation scheduling](../../architecture/modules/agent.md#automation-scheduling-claiming-and-recovery) and [temporary sessions](../../architecture/modules/agent.md#temporary-sessions).
 - **Files**　Modify `crates/agent/src/{builtin_tools,modes,automation,automation_tool,temporary,attachments,mentions}.rs`, `tests/{automation,temporary}.rs`.
-- **Interfaces**　`exit_plan_mode`, the goal tools, `memory`, `report` and `manageAutomation` are implemented as dynamic tools in the copied framework; plan mode lowers the command sandbox and rejects `apply_patch`. `validate_mentions(content, mentions)` is public and applies the mention rules without side effects.
+- **Interfaces**　`exit_plan_mode`, the goal tools, `memory`, `report` and `manageAutomation` are implemented as dynamic tools in the copied framework; plan mode lowers the command sandbox and rejects `apply_patch`.
 - **Steps**
   1. In `builtin_tools.rs` and `modes.rs`, convert the original tools to the new tool interface.
   2. In `automation.rs` and `temporary.rs`, start runs through the new run entry point, leaving lease and claim logic unchanged.

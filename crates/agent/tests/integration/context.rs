@@ -1098,6 +1098,81 @@ async fn mention_validation_rejects_invalid_uuid_unknown_marker_and_type_mismatc
 }
 
 #[tokio::test]
+async fn reference_mentions_validate_and_reach_the_model_context() {
+    let model = Arc::new(ScriptedModel::new(vec![]));
+    let selection = default_selection(providers::Protocol::OpenAiCompletions);
+    let sessions = Arc::new(MemorySessions::new());
+    let attachments = Arc::new(RecordingAttachments::default());
+    let files = Arc::new(MemoryWorkspaceFiles::default());
+
+    let runtime = build_runtime(
+        model.clone(),
+        Arc::new(FixedResolver {
+            selection: selection.clone(),
+        }),
+        sessions,
+        attachments,
+        files,
+        Vec::new(),
+        None,
+    );
+    let session = runtime.create_session(test_workspace()).await.unwrap();
+
+    let id = "88888888-8888-4888-8888-888888888888".to_owned();
+    let source = MentionSource::Canvas {
+        canvas_id: "canvases/main.json".to_owned(),
+        canvas_name: "main".to_owned(),
+        node_id: "n1".to_owned(),
+        node_name: "林霄".to_owned(),
+        output_id: None,
+        output_name: None,
+    };
+    let mut semantic_category = UserMessage::new(format!("看看 {{{{mention:{id}}}}}"));
+    semantic_category.mentions = vec![AgentMention {
+        id: id.clone(),
+        label: "林霄".to_owned(),
+        source: source.clone(),
+        data_type: "entity".to_owned(),
+        value: Value::String("linxiao".to_owned()),
+    }];
+    assert!(matches!(
+        runtime
+            .send(&session, semantic_category, RunOptions::new(selection.clone()))
+            .await,
+        Err(AgentError::MentionInvalid)
+    ));
+
+    let mut message = UserMessage::new(format!("看看 {{{{mention:{id}}}}}"));
+    message.mentions = vec![AgentMention {
+        id,
+        label: "林霄".to_owned(),
+        source,
+        data_type: "REFERENCE".to_owned(),
+        value: Value::String("linxiao".to_owned()),
+    }];
+    let SendOutcome::Prepared(run) = runtime
+        .send(&session, message, RunOptions::new(selection))
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run.start().unwrap();
+    assert_eq!(run.completion().await, RunOutcome::Completed);
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    let texts = collect_text_blocks(&requests[0]);
+    let reference_block = texts
+        .iter()
+        .find(|text| text.contains("<mentions note="))
+        .expect("mention reference block");
+    assert!(reference_block.contains("\"dataType\":\"REFERENCE\""));
+    assert!(reference_block.contains("\"value\":\"linxiao\""));
+    assert!(texts.join("\n").contains("@林霄"));
+}
+
+#[tokio::test]
 async fn template_mention_without_marker_reaches_model_context() {
     let model = Arc::new(ScriptedModel::new(vec![]));
     let selection = default_selection(providers::Protocol::OpenAiCompletions);

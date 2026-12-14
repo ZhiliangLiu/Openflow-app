@@ -308,8 +308,6 @@ impl AgentRuntime {
     pub async fn update_automation(&self, workspace: WorkspaceId, command: AutomationCommand) -> Result<Vec<Automation>, AgentError>;
 }
 
-pub fn validate_mentions(content: &str, mentions: &[AgentMention]) -> Result<(), AgentError>;
-
 #[non_exhaustive]
 pub enum SendOutcome {
     Prepared(RunHandle),
@@ -524,8 +522,6 @@ pub trait AutomationLease: Send + Sync {
         -> BoxFuture<'lease, Result<AutomationRevision, AgentError>>;
 }
 ```
-
-`validate_mentions` applies the rules in [Mentions, attachments and skill commands](#mentions-attachments-and-skill-commands) without side effects and returns `agent.mention_invalid` on the first violation; `AgentRuntime::send` calls it before persistence.
 
 ```rust
 pub struct WorkspaceId(String);
