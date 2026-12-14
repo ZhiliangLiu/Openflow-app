@@ -884,7 +884,12 @@ impl Render for RunBar {
             .id("semantic-run-bar")
             .test_support()
             .track_focus(&self.focus_handle)
-            .w(theme.style.layout.dialog_sm)
+            .when(self.phase == RunBarPhase::Idle, |bar| {
+                bar.max_w(theme.style.layout.dialog_sm)
+            })
+            .when(self.phase != RunBarPhase::Idle, |bar| {
+                bar.w(theme.style.layout.dialog_sm).max_w_full()
+            })
             .min_w_0()
             .child(
                 Surface::new()
@@ -931,16 +936,19 @@ impl Render for RunBar {
                                         .when(self.phase == RunBarPhase::Idle, |row| {
                                             row.child(
                                                 typography(
-                                                    div(),
-                                                    TypographyRole::Caption,
+                                                    div().min_w_0().truncate(),
+                                                    TypographyRole::Metadata,
                                                     ComponentSize::Small,
                                                     cx,
                                                 )
                                                 .text_color(theme.colors.text.muted)
-                                                .child(t!(
-                                                    "node.run_bar.targets",
-                                                    count = crate::format::integer(
-                                                        self.targets.len() as i64
+                                                .child(format!(
+                                                    "· {}",
+                                                    t!(
+                                                        "node.run_bar.targets",
+                                                        count = crate::format::integer(
+                                                            self.targets.len() as i64
+                                                        )
                                                     )
                                                 )),
                                             )

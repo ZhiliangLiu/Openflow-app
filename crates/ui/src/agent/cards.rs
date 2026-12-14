@@ -689,12 +689,17 @@ pub(crate) fn render_tool_call(
             )
         })
         .when(!skill_read, |summary| {
+            let display_name = tool_display_name(&tool.name);
+            let target = presentation
+                .target
+                .clone()
+                .filter(|target| target.trim() != display_name.trim());
             summary
                 .child(
                     typography(div().flex_shrink_0(), TypographyRole::Control, size, cx)
-                        .child(tool_display_name(&tool.name)),
+                        .child(display_name),
                 )
-                .when_some(presentation.target.clone(), |summary, target| {
+                .when_some(target, |summary, target| {
                     summary.child(
                         typography(div().flex_1().min_w_0(), TypographyRole::Metadata, size, cx)
                             .truncate()
@@ -871,6 +876,7 @@ pub fn render_command_output(
 pub fn render_approval(
     approval: &app::PendingApproval,
     expired: bool,
+    primary: bool,
     cx: &App,
     on_action: impl Fn(ApprovalAction, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
@@ -1021,6 +1027,7 @@ pub fn render_approval(
     let id = &approval_id;
     Surface::new()
         .variant(SurfaceVariant::Raised)
+        .flex_shrink_0()
         .padding(theme.style.space.panel_padding)
         .w_full()
         .min_w_0()
@@ -1061,7 +1068,6 @@ pub fn render_approval(
                         .child(
                             action_button(format!("agent-approval-abort-{id}"), !expired, cx)
                                 .ghost()
-                                .small()
                                 .label(t!("agent.approval.abort").into_owned())
                                 .tooltip(t!("agent.approval.abort_hint").into_owned())
                                 .on_click(abort),
@@ -1100,7 +1106,8 @@ pub fn render_approval(
                                         !expired,
                                         cx,
                                     )
-                                    .primary()
+                                    .when(primary, |button| button.primary())
+                                    .when(!primary, |button| button.outline())
                                     .label(t!("agent.approval.approve").into_owned())
                                     .on_click(approve),
                                 ),

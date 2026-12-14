@@ -467,10 +467,13 @@ impl Render for ProjectTrashPanel {
                 v_flex()
                     .w_full()
                     .gap(theme.style.space.control_gap)
+                    .pb(theme.style.space.control_gap)
+                    .border_b(theme.style.border.divider_width)
+                    .border_color(theme.border_hairline())
                     .child(
                         typography(
                             div().w_full().min_w_0().truncate(),
-                            TypographyRole::Caption,
+                            TypographyRole::Metadata,
                             size,
                             cx,
                         )
@@ -571,7 +574,10 @@ fn trash_entry_row(
     let theme = cx.global::<AppTheme>().clone();
     let size = Size::Small;
     let id = entry.id().clone();
-    let (icon, _) = asset_type(entry_asset_type(entry.original_path().as_str()));
+    let (icon, category) = asset_type(entry_asset_type(entry.original_path().as_str()));
+    let icon_color = category
+        .map(|category| theme.category(category))
+        .unwrap_or(theme.colors.text.muted);
     let restore_id = SharedString::from(format!("project-trash-restore-{}", id.as_str()));
     let restore_entry_id = id.clone();
     let restore = action_button(restore_id, !busy, cx)
@@ -593,19 +599,19 @@ fn trash_entry_row(
     )))
     .with_size(size)
     .multiline()
-    .leading(Icon::new(icon).small().text_color(theme.colors.text.muted))
+    .leading(Icon::new(icon).small().text_color(icon_color))
     .child(
         v_flex()
             .flex_1()
             .min_w_0()
-            .gap_0p5()
+            .gap(theme.style.space.control_gap)
             .child(
                 typography(div().truncate(), TypographyRole::Control, size, cx)
                     .text_color(theme.colors.text.primary)
                     .child(entry.original_path().as_str().to_owned()),
             )
             .child(
-                typography(div().truncate(), TypographyRole::Caption, size, cx)
+                typography(div().truncate(), TypographyRole::Metadata, size, cx)
                     .text_color(theme.colors.text.muted)
                     .child(meta),
             ),

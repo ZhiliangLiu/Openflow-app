@@ -7,7 +7,7 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{Icon, Selectable as _, Sizable, Size};
+use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -27,6 +27,7 @@ enum SearchRow {
         path: String,
         match_count: usize,
         selected: bool,
+        exceeded_cap: bool,
     },
     Match {
         file_index: usize,
@@ -52,6 +53,7 @@ struct SearchFileSummary {
     file_index: usize,
     path: String,
     matches: Vec<SearchMatchSummary>,
+    exceeded_cap: bool,
 }
 
 fn flatten_search_rows(files: &[SearchFileSummary], selected: &BTreeSet<String>) -> Vec<SearchRow> {
@@ -61,7 +63,8 @@ fn flatten_search_rows(files: &[SearchFileSummary], selected: &BTreeSet<String>)
             file_index: file.file_index,
             path: file.path.clone(),
             match_count: file.matches.len(),
-            selected: selected.contains(&file.path),
+            selected: !file.exceeded_cap && selected.contains(&file.path),
+            exceeded_cap: file.exceeded_cap,
         });
         rows.extend(file.matches.iter().map(|mat| SearchRow::Match {
             file_index: file.file_index,
@@ -83,6 +86,7 @@ fn search_rows(report: &app::TextSearchReport, selected: &BTreeSet<String>) -> V
         .map(|(file_index, file)| SearchFileSummary {
             file_index,
             path: file.path().as_str().to_owned(),
+            exceeded_cap: file.exceeded_cap(),
             matches: file
                 .matches()
                 .iter()
@@ -97,6 +101,23 @@ fn search_rows(report: &app::TextSearchReport, selected: &BTreeSet<String>) -> V
         })
         .collect::<Vec<_>>();
     flatten_search_rows(&files, selected)
+}
+
+fn selected_counts(rows: &[SearchRow]) -> (usize, usize) {
+    let mut files = 0;
+    let mut matches = 0;
+    for row in rows {
+        if let SearchRow::File {
+            selected: true,
+            match_count,
+            ..
+        } = row
+        {
+            files += 1;
+            matches += match_count;
+        }
+    }
+    (files, matches)
 }
 
 pub struct ProjectSearchPanel {
@@ -125,10 +146,11 @@ impl ProjectSearchPanel {
                 .placeholder(t!("doc.search.replace_placeholder").into_owned())
         });
         let subscriptions = [&query, &replacement].map(|input| {
-            cx.subscribe(input, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Focus | InputEvent::Blur) {
-                    cx.notify();
-                }
+            cx.subscribe(input, |this, input, event: &InputEvent, cx| match event {
+                InputEvent::Change if input == this.query => this.clear_search(cx),
+                InputEvent::PressEnter { .. } if input == this.query => this.search(cx),
+                InputEvent::Change | InputEvent::PressEnter { .. } => {}
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
             })
         });
         Self {
@@ -170,7 +192,19 @@ impl ProjectSearchPanel {
         !self.running && self.report.is_some()
     }
 
+    fn clear_search(&mut self, cx: &mut Context<Self>) {
+        self.stop(cx);
+        self.notice = None;
+        self.report = None;
+        self.selected.clear();
+        self.rows = Arc::new(Vec::new());
+    }
+
     fn search(&mut self, cx: &mut Context<Self>) {
+        if self.replacing {
+            return;
+        }
+        self.clear_search(cx);
         let query = self.query.read(cx).value().to_string();
         if query.is_empty() {
             return;
@@ -182,12 +216,7 @@ impl ProjectSearchPanel {
             request
         };
         let handle = self.app_state.read(cx).handle().clone();
-        self.cancel_app_task(cx);
         self.running = true;
-        self.notice = None;
-        self.report = None;
-        self.selected.clear();
-        self.rows = Arc::new(Vec::new());
         let task = match handle.search_project_text(request) {
             Ok(task) => task,
             Err(error) => {
@@ -197,11 +226,15 @@ impl ProjectSearchPanel {
                 return;
             }
         };
-        self.app_task = Some(task.id().clone());
+        let task_id = task.id().clone();
+        self.app_task = Some(task_id.clone());
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = task.result().await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {
+                    if panel.app_task.as_ref() != Some(&task_id) {
+                        return;
+                    }
                     panel.running = false;
                     panel.app_task = None;
                     match result {
@@ -209,6 +242,7 @@ impl ProjectSearchPanel {
                             panel.selected = report
                                 .files()
                                 .iter()
+                                .filter(|file| !file.exceeded_cap())
                                 .map(|file| file.path().as_str().to_owned())
                                 .collect();
                             let rows = search_rows(&report, &panel.selected);
@@ -258,6 +292,7 @@ impl ProjectSearchPanel {
             .report
             .as_ref()
             .and_then(|report| report.files().get(file_index))
+            .filter(|file| !file.exceeded_cap() && !self.replacing)
             .map(|file| file.path().as_str().to_owned());
         let Some(path) = path else {
             return;
@@ -284,6 +319,9 @@ impl ProjectSearchPanel {
     }
 
     fn replace(&mut self, cx: &mut Context<Self>) {
+        if self.replacing || self.selected.is_empty() {
+            return;
+        }
         let Some(report) = self.report.as_ref() else {
             return;
         };
@@ -319,6 +357,7 @@ impl ProjectSearchPanel {
         };
         let handle = self.app_state.read(cx).handle().clone();
         self.replacing = true;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let result = match handle.replace_project_text(request) {
                 Ok(task) => task.result().await,
@@ -329,9 +368,7 @@ impl ProjectSearchPanel {
                     panel.replacing = false;
                     match result {
                         Ok(report) => {
-                            if !report.stopped() {
-                                panel.search(cx);
-                            }
+                            panel.search(cx);
                             panel.notice = Some(
                                 t!(
                                     "doc.search.replaced",
@@ -357,7 +394,12 @@ impl ProjectSearchPanel {
     }
 }
 
-fn result_row(row: &SearchRow, panel: Entity<ProjectSearchPanel>, cx: &mut App) -> AnyElement {
+fn result_row(
+    row: &SearchRow,
+    panel: Entity<ProjectSearchPanel>,
+    replacing: bool,
+    cx: &mut App,
+) -> AnyElement {
     let theme = cx.global::<AppTheme>().clone();
     let muted = theme.colors.text.muted;
     match row {
@@ -366,6 +408,7 @@ fn result_row(row: &SearchRow, panel: Entity<ProjectSearchPanel>, cx: &mut App) 
             path,
             match_count,
             selected,
+            exceeded_cap,
         } => {
             let file_index = *file_index;
             let icon = if path.ends_with(".canvas.json") {
@@ -382,6 +425,10 @@ fn result_row(row: &SearchRow, panel: Entity<ProjectSearchPanel>, cx: &mut App) 
                         .child(
                             Checkbox::new(SharedString::from(format!("search-file-check-{path}")))
                                 .checked(*selected)
+                                .disabled(*exceeded_cap || replacing)
+                                .when(*exceeded_cap, |checkbox| {
+                                    checkbox.tooltip(t!("doc.search.over_cap_excluded"))
+                                })
                                 .accessibility_label(path.clone())
                                 .on_click({
                                     let panel = panel.clone();
@@ -398,13 +445,12 @@ fn result_row(row: &SearchRow, panel: Entity<ProjectSearchPanel>, cx: &mut App) 
                 .trailing(
                     typography(
                         Label::new(localize_count("doc.search.matches", *match_count)),
-                        TypographyRole::Caption,
+                        TypographyRole::Metadata,
                         theme.style.default_size,
                         cx,
                     )
                     .text_color(muted),
                 )
-                .selected(*selected)
                 .into_any_element()
         }
         SearchRow::Match {
@@ -419,6 +465,7 @@ fn result_row(row: &SearchRow, panel: Entity<ProjectSearchPanel>, cx: &mut App) 
             Row::new(SharedString::from(format!(
                 "search-match-row-{file_index}-{line}-{column}"
             )))
+            .depth(1)
             .on_click({
                 let panel = panel.clone();
                 move |_, _, cx| {
@@ -430,26 +477,63 @@ fn result_row(row: &SearchRow, panel: Entity<ProjectSearchPanel>, cx: &mut App) 
                     .w_full()
                     .min_w_0()
                     .items_center()
-                    .gap_2()
+                    .gap(theme.style.space.control_padding_x)
                     .child(
                         typography(
-                            Label::new(format!("{line}:{column}")),
+                            div()
+                                .min_w(theme.style.size_metrics(theme.style.default_size).text * 4.)
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
+                                .text_right(),
                             TypographyRole::Metadata,
                             theme.style.default_size,
                             cx,
                         )
-                        .text_color(muted),
+                        .text_color(muted)
+                        .child(format!("{line}:{column}")),
                     )
                     .child(
-                        typography(
-                            Label::new(format!("{before}{matched}{after}")),
-                            TypographyRole::Control,
-                            theme.style.default_size,
-                            cx,
-                        )
-                        .truncate()
-                        .flex_1()
-                        .highlights(matched.clone()),
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .items_center()
+                            .child(
+                                typography(
+                                    h_flex()
+                                        .max_w(relative(0.35))
+                                        .min_w_0()
+                                        .justify_end()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap(),
+                                    TypographyRole::Code,
+                                    theme.style.default_size,
+                                    cx,
+                                )
+                                .text_color(theme.colors.text.secondary)
+                                .child(div().flex_shrink_0().child(before.trim_start().to_owned())),
+                            )
+                            .child(
+                                typography(
+                                    div().min_w_0().truncate(),
+                                    TypographyRole::Code,
+                                    theme.style.default_size,
+                                    cx,
+                                )
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.colors.text.primary)
+                                .child(matched.clone()),
+                            )
+                            .child(
+                                typography(
+                                    div().flex_1().min_w_0().truncate(),
+                                    TypographyRole::Code,
+                                    theme.style.default_size,
+                                    cx,
+                                )
+                                .text_color(theme.colors.text.secondary)
+                                .child(after.clone()),
+                            ),
                     ),
             )
             .into_any_element()
@@ -465,7 +549,10 @@ impl gpui_kit::EventEmitter<OpenSearchDocument> for ProjectSearchPanel {}
 impl Render for ProjectSearchPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.rows.clone();
+        let (file_count, match_count) = selected_counts(&rows);
         let panel = cx.entity();
+        let replacing = self.replacing;
+        let can_search = !replacing && !self.query.read(cx).value().is_empty();
         let theme = cx.global::<AppTheme>().clone();
         let muted = theme.colors.text.muted;
         let empty_message = if self.running {
@@ -494,19 +581,24 @@ impl Render for ProjectSearchPanel {
                         div()
                             .flex_1()
                             .min_w_32()
-                            .child(SearchField::new(&self.query).with_size(size)),
+                            .child(
+                                SearchField::new(&self.query)
+                                    .with_size(size)
+                                    .disabled(replacing),
+                            ),
                     )
                     .child(
                         Checkbox::new("search-case-sensitive")
                             .label(t!("doc.search.case_sensitive").into_owned())
                             .checked(self.case_sensitive)
+                            .disabled(self.replacing)
                             .on_click(cx.listener(|this, checked, _, cx| {
                                 this.case_sensitive = *checked;
-                                cx.notify();
+                                this.clear_search(cx);
                             })),
                     )
                     .child(
-                        action_button("search-run", true, cx)
+                        action_button("search-run", can_search, cx)
                             .primary()
                             .with_size(control_size(cx))
                             .label(t!("doc.search.run"))
@@ -544,7 +636,7 @@ impl Render for ProjectSearchPanel {
                         input_style(
                             Input::new(&self.replacement),
                             size,
-                            true,
+                            !self.replacing,
                             self.replacement
                                 .read(cx)
                                 .focus_handle(cx)
@@ -561,12 +653,16 @@ impl Render for ProjectSearchPanel {
                             !self.replacing && !self.selected.is_empty(),
                             cx,
                         )
-                        .ghost()
+                        .outline()
                         .with_size(control_size(cx))
                         .label(if self.replacing {
                             t!("doc.search.replacing")
                         } else {
-                            t!("doc.search.confirm_replace")
+                            t!(
+                                "doc.search.confirm_replace",
+                                matches = localize_count("doc.search.match_count", match_count),
+                                files = localize_count("doc.search.file_count", file_count)
+                            )
                         })
                         .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
                     ),
@@ -629,7 +725,7 @@ impl Render for ProjectSearchPanel {
                                     range
                                         .filter_map(|index| {
                                             rows.get(index)
-                                                .map(|row| result_row(row, panel.clone(), cx))
+                                                .map(|row| result_row(row, panel.clone(), replacing, cx))
                                         })
                                         .collect::<Vec<AnyElement>>()
                                 },
@@ -652,6 +748,7 @@ mod tests {
         SearchFileSummary {
             file_index,
             path: path.to_owned(),
+            exceeded_cap: false,
             matches: lines
                 .iter()
                 .map(|(line, column)| SearchMatchSummary {
@@ -681,6 +778,7 @@ mod tests {
                 path: "notes.md".to_owned(),
                 match_count: 2,
                 selected: true,
+                exceeded_cap: false,
             },
             SearchRow::Match {
                 file_index: 0,
@@ -703,6 +801,7 @@ mod tests {
                 path: "scene.canvas.json".to_owned(),
                 match_count: 1,
                 selected: false,
+                exceeded_cap: false,
             },
             SearchRow::Match {
                 file_index: 1,
@@ -714,6 +813,20 @@ mod tests {
             },
         ];
         assert_eq!(rows, expected);
+    }
+
+    #[test]
+    fn replacement_counts_only_checked_files_with_complete_results() {
+        let mut capped = summary(1, "large.md", &[(1, 1)]);
+        capped.exceeded_cap = true;
+        let files = [
+            summary(0, "notes.md", &[(2, 5), (9, 1)]),
+            capped,
+            summary(2, "unchecked.md", &[(1, 1)]),
+        ];
+        let selected = BTreeSet::from(["notes.md".to_owned(), "large.md".to_owned()]);
+        let rows = flatten_search_rows(&files, &selected);
+        assert_eq!(super::selected_counts(&rows), (1, 2));
     }
 
     #[test]
@@ -729,6 +842,7 @@ mod tests {
                 path: "empty.md".to_owned(),
                 match_count: 0,
                 selected: false,
+                exceeded_cap: false,
             }]
         );
     }

@@ -21,9 +21,9 @@ use crate::design::reference_details::AttachedOverlay;
 use crate::design::{
     AppDialog, DialogActions, DialogSize, DialogVariant, InlineAlert, MentionAcceptance,
     MentionPicker, MentionState, ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent,
-    SegmentedControl, SegmentedItem, StatusTone, ToolbarSeparator, action_button,
-    apply_reference_edit, check_menu_item, completion, icon_button, insert_reference,
-    reference_addresses, reference_catalog_for, typography,
+    SegmentedControl, SegmentedItem, StatusTone, action_button, apply_reference_edit,
+    check_menu_item, completion, icon_button, insert_reference, reference_addresses,
+    reference_catalog_for, typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 use crate::workspace::semantic_library::SemanticLibraryDrag;
@@ -238,6 +238,7 @@ impl DocumentPanel {
                 }
                 AppStateEvent::SnapshotReplaced => {
                     this.refresh_references(cx);
+                    this.sync_preview(cx);
                 }
                 AppStateEvent::ProjectChanged
                 | AppStateEvent::ProjectsListChanged
@@ -750,8 +751,16 @@ impl DocumentPanel {
             return;
         }
         let text = self.editor_text(cx);
+        let rendered = {
+            let snapshot = self
+                .app_state
+                .read(cx)
+                .semantic_snapshot()
+                .map(|snapshot| snapshot.core());
+            crate::agent::transcript::readable_references_markdown(&text, snapshot)
+        };
         self.preview
-            .update(cx, |preview, cx| preview.set_text(&text, cx));
+            .update(cx, |preview, cx| preview.set_text(&rendered, cx));
     }
 
     fn schedule_autosave(&mut self, cx: &mut Context<Self>) {
@@ -1134,9 +1143,7 @@ impl DocumentPanel {
         let left = h_flex()
             .items_center()
             .gap(gap)
-            .when(!modes_overflow, |row| {
-                row.child(mode_control).child(ToolbarSeparator::new())
-            })
+            .when(!modes_overflow, |row| row.child(mode_control))
             .when(modes_overflow, |row| row.child(more))
             .when(!modes_overflow, |row| {
                 row.on_prepaint(width_recorder(measured.clone(), ToolbarWidth::InlineLeft))
@@ -1436,6 +1443,74 @@ mod tests {
                 ),
             ))
         }
+    }
+
+    #[gpui_kit::test]
+    fn preview_resolves_a_new_reference_without_reopening(cx: &mut TestAppContext) {
+        use gpui_kit::AppContext as _;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        crate::state::runtime::install(runtime.handle().clone());
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(handle.create_semantic_project(
+                app::NewSemanticProject::new(directory.path().to_path_buf(), "Preview")
+                    .with_creative_defaults(app::CreativeDefaults::default()),
+            ))
+            .expect("project");
+        let path = app::WorkspacePath::parse("docs/scene.md").expect("document path");
+        let source = "Meet @{hero} and `@{hero}`.";
+        runtime
+            .block_on(handle.write_project_file(&path, source, None))
+            .expect("document");
+        let state = cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+            cx.new(|cx| super::AppState::new(handle.clone(), cx))
+        });
+        let (panel, window) = cx.add_window_view(|window, cx| {
+            let prefs = cx.new(|cx| super::UiPreferences::new(handle.clone(), None, cx));
+            let mut panel = super::DocumentPanel::open(path, state.clone(), prefs, window, cx);
+            panel.set_mode(super::DocumentViewMode::Preview, window, cx);
+            panel
+        });
+        let wait_for_preview = |window: &mut gpui_kit::VisualTestContext, expected: &str| {
+            for _ in 0..200 {
+                window.run_until_parked();
+                if window.update(|_, cx| {
+                    let panel = panel.read(cx);
+                    panel.preview.read(cx).rendered_text().source().contains(expected)
+                }) {
+                    return true;
+                }
+                runtime.block_on(async {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                });
+            }
+            false
+        };
+        assert!(wait_for_preview(window, "Meet "));
+        let entity = app::WorkspacePath::parse("entities/hero.xml").expect("entity path");
+        let hero = r#"<entity id="hero" kind="character" name="Rae">
+  <variant id="default" name="Default"><desc>Hero</desc></variant>
+</entity>"#;
+        runtime.block_on(handle.write_project_file(&entity, hero, None)).expect("hero");
+        runtime.block_on(handle.refresh_semantic_snapshot()).expect("snapshot");
+        window.update(|_, cx| state.update(cx, |state, cx| state.resync(cx)));
+        assert!(wait_for_preview(window, "Meet Rae and `@{hero}`."));
+        window.update(|_, cx| assert_eq!(panel.read(cx).editor_text(cx), source));
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
     #[test]

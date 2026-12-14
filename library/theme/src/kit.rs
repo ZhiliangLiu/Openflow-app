@@ -124,7 +124,10 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut Theme) {
     kit.secondary_foreground = colors.text.primary;
     kit.ring = colors.border.focus;
     kit.drag_border = colors.border.focus;
-    kit.selection = colors.state.selected;
+    kit.selection = colors.accent.default.alpha(match theme.mode {
+        ResolvedMode::Light => 0.24,
+        ResolvedMode::Dark => 0.32,
+    });
     kit.drop_target = colors.state.selected;
     kit.list_active = colors.state.selected;
     kit.tab_active = colors.state.selected;
@@ -350,7 +353,13 @@ mod tests {
                         assert_eq!(kit.danger, app_theme.colors.status.danger);
                         assert_eq!(kit.primary_foreground, app_theme.colors.text.on_accent);
                         assert_eq!(kit.primary_hover, app_theme.colors.accent.hover);
-                        assert_eq!(kit.selection, app_theme.colors.state.selected);
+                        assert_eq!(
+                            kit.selection,
+                            app_theme.colors.accent.default.alpha(match mode {
+                                ResolvedMode::Light => 0.24,
+                                ResolvedMode::Dark => 0.32,
+                            })
+                        );
                         assert_eq!(kit.ring, app_theme.colors.border.focus);
                         assert_eq!(kit.overlay, app_theme.colors.surface.scrim);
                         assert_eq!(kit.link, app_theme.colors.accent.text);

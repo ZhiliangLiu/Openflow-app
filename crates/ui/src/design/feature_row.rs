@@ -183,9 +183,9 @@ fn resolve_grid(
     {
         return GridLayout::Featured;
     }
-    GridLayout::Regular {
-        columns: REGULAR_COLUMNS,
-    }
+    let total = item_count + usize::from(has_feature);
+    let columns = total.clamp(COMPACT_COLUMNS as usize, REGULAR_COLUMNS as usize) as u16;
+    GridLayout::Regular { columns }
 }
 
 #[cfg(test)]
@@ -455,7 +455,7 @@ mod tests {
     #[test]
     fn incomplete_row_keeps_feature_and_available_cards() {
         let grid = resolve_grid(WindowClass::Regular, Some(px(400.)), true, 2, px(800.));
-        assert_eq!(grid, GridLayout::Regular { columns: 4 });
+        assert_eq!(grid, GridLayout::Regular { columns: 3 });
         let spans = cell_spans(&grid, true, 2);
         assert_eq!(spans.len(), 3);
         assert!(spans[0].feature);

@@ -100,7 +100,7 @@ The status column and the details pane use the same states:
 | Status | Meaning |
 | :--- | :--- |
 | **Ready** | The source is available, the configuration is complete, and the provider can run its models. |
-| **Needs configuration** | A required field or the host key is missing. The details pane lists the missing fields; open the configure dialog to fill them. |
+| **Needs configuration** | A required field or the host key is missing. Hover over the status or open the details pane to see missing fields, then open the configure dialog to fill them. |
 | **Source disabled** | The selected plugin is disabled, revoked, uninstalled, or its contribution is gone. The details pane shows the reason and keeps the configured values. |
 | **Schema unavailable** | The model schema could not be loaded, so the model cannot be called. |
 | **Unavailable** | The provider is known but not callable for another reason. |

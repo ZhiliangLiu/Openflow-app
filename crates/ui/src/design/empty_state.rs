@@ -290,8 +290,10 @@ impl RenderOnce for EmptyState {
                         .children(description)
                         .when_some(self.action, |content, action| {
                             content.child(
-                                div()
+                                h_flex()
                                     .w_full()
+                                    .items_center()
+                                    .gap(theme.style.space.control_gap)
                                     .pt(self.variant.action_gap(&theme.style))
                                     .child(action),
                             )

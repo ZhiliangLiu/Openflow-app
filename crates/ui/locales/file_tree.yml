@@ -128,6 +128,18 @@ file_tree.default_folder_name:
 file_tree.rename.title:
   en: 'Rename "%{name}"'
   zh-CN: '重命名“%{name}”'
+file_tree.rename.name:
+  en: 'Name'
+  zh-CN: '名称'
+file_tree.rename.invalid:
+  en: 'Enter a different, valid name.'
+  zh-CN: '请输入有效且与原名不同的名称。'
+file_tree.delete.folder_body:
+  en: 'This folder and everything inside it will be permanently deleted from disk.'
+  zh-CN: '此文件夹及其中的所有内容都将从磁盘永久删除，无法恢复。'
+file_tree.delete.folder_confirm:
+  en: 'Delete folder'
+  zh-CN: '删除文件夹'
 file_tree.delete.title:
   en: 'Delete "%{name}"?'
   zh-CN: '删除“%{name}”？'

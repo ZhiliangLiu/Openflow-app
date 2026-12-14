@@ -4,7 +4,6 @@ use std::rc::Rc;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Size, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -1417,7 +1416,7 @@ impl Render for NewProjectDialog {
         let aspect_ratio =
             SegmentedControl::new("new-project-aspect-ratio", self.aspect_ratio.clone())
                 .full_width(true)
-                .small()
+                .with_size(size)
                 .item(SegmentedItem::text("16:9".to_owned(), "16:9"))
                 .item(SegmentedItem::text("9:16".to_owned(), "9:16"))
                 .item(SegmentedItem::text("1:1".to_owned(), "1:1"))
@@ -1429,7 +1428,7 @@ impl Render for NewProjectDialog {
                 }));
         let resolution = SegmentedControl::new("new-project-resolution", self.resolution.clone())
             .full_width(true)
-            .small()
+            .with_size(size)
             .item(SegmentedItem::text("720p".to_owned(), "720p"))
             .item(SegmentedItem::text("1080p".to_owned(), "1080p"))
             .item(SegmentedItem::text("2160p".to_owned(), "2160p"))
@@ -1441,7 +1440,7 @@ impl Render for NewProjectDialog {
             }));
         let frame_rate = SegmentedControl::new("new-project-frame-rate", self.fps)
             .full_width(true)
-            .small()
+            .with_size(size)
             .item(SegmentedItem::text(24, "24"))
             .item(SegmentedItem::text(30, "30"))
             .item(SegmentedItem::text(60, "60"))
@@ -1527,7 +1526,6 @@ impl Render for NewProjectDialog {
             false,
             cx,
         ));
-        let reason = self.disabled_reason(cx);
         v_flex()
             .id("new-project-dialog")
             .w_full()
@@ -1538,20 +1536,6 @@ impl Render for NewProjectDialog {
             .child(creative_field)
             .child(models_field)
             .child(prompt_field)
-            .when_some(reason, |body, reason| {
-                let text = reason.clone();
-                body.child(
-                    typography(
-                        div().id("new-project-disabled-reason").test_support(),
-                        TypographyRole::Caption,
-                        size,
-                        cx,
-                    )
-                    .text_color(theme.colors.text.muted)
-                    .child(reason)
-                    .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx)),
-                )
-            })
             .when(non_empty && !prompt_empty, |body| {
                 body.child(
                     InlineAlert::new("new-project-nonempty", t!("projects.new.non_empty_warn"))
@@ -1682,7 +1666,11 @@ mod tests {
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
             assert!(window.has_active_dialog(cx));
-            assert!(window.try_find("new-project-disabled-reason").is_some());
+            assert!(
+                window
+                    .try_find(("new-project", "disabled-reason"))
+                    .is_some()
+            );
         });
         let projects = runtime
             .block_on(handle.list_projects())

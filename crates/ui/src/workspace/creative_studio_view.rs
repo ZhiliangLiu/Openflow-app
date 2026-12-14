@@ -891,7 +891,7 @@ impl CreativeStudioPanel {
                     t!("studio.rough_cut.source.unknown").to_string(),
                 ),
             };
-            let media_source = shot_media_source(shot);
+            let media_source = studio_media_source(shot.visual_path.as_deref());
             let media_id = SharedString::from(format!("rough-cut-media-{}", shot.node_id));
             let duration_fraction = if max_shot_duration == 0 {
                 0.
@@ -1412,9 +1412,9 @@ impl CreativeStudioPanel {
                     .outline()
                     .when(selected, |button| {
                         button
-                            .bg(theme.colors.text.primary)
-                            .text_color(theme.colors.surface.panel)
-                            .border_color(theme.colors.text.primary)
+                            .bg(theme.colors.state.selected)
+                            .text_color(theme.colors.accent.text)
+                            .border_color(theme.colors.accent.default)
                     })
                     .toggled(selected)
                     .selected(selected)
@@ -2034,7 +2034,7 @@ impl CreativeStudioPanel {
             .into_any_element()
     }
 
-    fn render_contact_sheet(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_contact_sheet(&self, frames: &StudioFrames, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>();
         let space = theme.style.space.clone();
         let Some(sheet) = self.state.contact_sheet.as_ref() else {
@@ -2050,6 +2050,15 @@ impl CreativeStudioPanel {
         let mut rows = v_flex().w_full().gap(space.control_gap);
         for entry in &sheet.entries {
             let node_id = entry.node_id.clone();
+            let path = entry.adopted_media_path.as_deref();
+            let thumbnail = frames.frame(
+                format!("contact-media-{node_id}").into(),
+                studio_media_source(path),
+                media_asset_type(path.unwrap_or_default()),
+                MediaFit::Contain,
+                ROUGH_CUT_THUMBNAIL_WIDTH,
+                cx,
+            );
             rows = rows.child(
                 Surface::new()
                     .variant(SurfaceVariant::Card)
@@ -2058,23 +2067,21 @@ impl CreativeStudioPanel {
                         h_flex()
                             .w_full()
                             .items_center()
-                            .justify_between()
+                            .gap(space.control_gap)
+                            .child(div().w(ROUGH_CUT_THUMBNAIL_WIDTH).flex_shrink_0().child(thumbnail))
                             .child(
                                 v_flex()
+                                    .flex_1()
+                                    .min_w_0()
                                     .gap(space.control_gap)
                                     .child(typography(
-                                        div().child(entry.display_name.clone()),
+                                        div().truncate().child(entry.display_name.clone()),
                                         TypographyRole::Body,
                                         ControlSize::Medium,
                                         cx,
                                     ))
                                     .child(typography(
-                                        div().child(
-                                            entry
-                                                .adopted_media_path
-                                                .clone()
-                                                .unwrap_or_else(|| entry.file.clone()),
-                                        ),
+                                        div().truncate().child(path.unwrap_or(&entry.file).to_owned()),
                                         TypographyRole::Caption,
                                         ControlSize::Small,
                                         cx,
@@ -2705,9 +2712,8 @@ impl CreativeStudioPanel {
     }
 }
 
-fn shot_media_source(shot: &RoughCutShot) -> MediaSource {
-    shot.visual_path
-        .as_deref()
+fn studio_media_source(path: Option<&str>) -> MediaSource {
+    path
         .and_then(|path| {
             let path = WorkspacePath::parse(path).ok()?;
             (!path.as_str().is_empty()).then_some(MediaSource::ProjectFile(path))
@@ -2844,7 +2850,7 @@ fn cut_side_block(
             SharedString::from(format!("{id_prefix}-{}", side.node_id)),
             media_source,
             asset_type,
-            MediaFit::Cover,
+            MediaFit::Contain,
             LIGHTBOX_CARD_MIN_WIDTH,
             cx,
         )))
@@ -3321,7 +3327,7 @@ impl Render for CreativeStudioPanel {
             ),
             CreativeStudioDrawer::EntityContactSheet => (
                 t!("studio.contact_sheet.title").to_string(),
-                self.render_contact_sheet(cx),
+                self.render_contact_sheet(&frames, cx),
             ),
             CreativeStudioDrawer::AudioFirstPlanner => (
                 t!("studio.audio_first.title").to_string(),
@@ -3398,10 +3404,24 @@ mod tests {
     use super::{
         CutSide, TakeAdoptAction, budget_blocks_dispatch, continuity_check_key, cut_side,
         drawer_nav_groups, lightbox_media_source, lightbox_timecode, matrix_badges,
-        media_file_name, shot_meta, take_adopt_action, take_card_variant,
+        media_file_name, shot_meta, studio_media_source, take_adopt_action, take_card_variant,
     };
     use crate::design::SurfaceVariant;
     use crate::design::media::frame::{MediaSource, MediaState};
+
+    #[test]
+    fn studio_thumbnails_only_load_valid_project_paths() {
+        for path in [None, Some(""), Some("../private.png")] {
+            assert!(matches!(
+                studio_media_source(path),
+                MediaSource::Placeholder(MediaState::PosterUnavailable)
+            ));
+        }
+        assert!(matches!(
+            studio_media_source(Some("media/take.png")),
+            MediaSource::ProjectFile(path) if path.as_str() == "media/take.png"
+        ));
+    }
 
     fn take(media_path: &str) -> LightboxTake {
         LightboxTake {

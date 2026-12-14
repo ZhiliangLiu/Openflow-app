@@ -152,7 +152,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             .border_color(theme.border_hairline())
             .cursor_default()
             .when(full_width, |track| track.w_full())
-            .when(!full_width, |track| track.self_start());
+            .when(!full_width, |track| track.flex_shrink_0());
         let mut content = div()
             .relative()
             .size_full()
@@ -175,7 +175,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                             .rounded(theme.style.radius.sm)
                             .bg(selected_fill)
                             .border(selected_surface_border(&theme))
-                            .border_color(theme.colors.border.default)
+                            .border_color(theme.border_hairline())
                             .shadow(theme.shadow(Elevation::Control)),
                     ),
             );
@@ -228,7 +228,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                         segment = segment
                             .bg(selected_fill)
                             .border(selected_surface_border(&theme))
-                            .border_color(theme.colors.border.default)
+                            .border_color(theme.border_hairline())
                             .shadow(theme.shadow(Elevation::Control));
                     }
                 } else {
