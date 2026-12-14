@@ -231,21 +231,27 @@ pub(crate) struct DisplayRow {
     pub(crate) kind: DisplayRowKind,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// What a display row leaves behind for the block after it, mirroring the host's
+/// `PrevBlock`: only a heading or rule changes the next block's top gap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrevFlow {
+    Start,
+    Heading(u8),
+    Rule,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FlowKey {
-    first: bool,
     last: bool,
-    previous: u8,
-    rule: bool,
+    previous: Option<PrevFlow>,
 }
 
 impl FlowKey {
     fn unresolved() -> Self {
         Self {
-            first: false,
             last: false,
-            previous: u8::MAX,
-            rule: false,
+            previous: None,
         }
     }
 }
@@ -1688,6 +1694,10 @@ impl RichTextEditor {
     fn refresh_rendered(&mut self, cx: &App) {
         let theme = app_theme(cx);
         let rendered = build_rendered(&self.session, &theme);
+        // References and revealed spans move the caret's coordinate without
+        // touching the content revision, so a cached coordinate cannot outlive
+        // a rebuild of the projected rows.
+        self.caret_coordinate.borrow_mut().take();
         self.install_rendered(rendered);
     }
 
@@ -3333,17 +3343,27 @@ fn rebuild_table_rows_incremental(
         let DisplayRowKind::TableRow(table) = &row.kind else {
             return None;
         };
-        fingerprints.push((table.fingerprint, row.leaf_range.len(), table.bottom_gap));
+        fingerprints.push((
+            table.fingerprint,
+            table.cells.len(),
+            row.leaf_range.len(),
+            table.bottom_gap,
+        ));
     }
     let offsets = table_row_leaf_offsets(grid);
     let mut updates = Vec::new();
-    for (row_index, (fingerprint, leaf_count, bottom_gap)) in fingerprints.iter().enumerate() {
+    for (row_index, (fingerprint, cell_count, leaf_count, bottom_gap)) in
+        fingerprints.iter().enumerate()
+    {
         let expected = (offsets.get(row_index + 1).copied().unwrap_or(0)
             - offsets.get(row_index).copied().unwrap_or(0)) as usize;
         if *leaf_count != expected {
             return None;
         }
         let row = grid.rows.get(row_index)?;
+        if row.cells.len() != *cell_count {
+            return None;
+        }
         if table_row_fingerprint(row, row_index == 0) == *fingerprint {
             continue;
         }
@@ -3435,54 +3455,42 @@ fn table_row_leaf_offsets(grid: &TableGrid) -> Vec<u32> {
 }
 
 fn assign_flows(rows: &mut [Rc<DisplayRow>]) {
-    let kit: Vec<usize> = rows
-        .iter()
-        .enumerate()
-        .filter_map(|(index, row)| matches!(row.kind, DisplayRowKind::Kit { .. }).then_some(index))
-        .collect();
-    let last = kit.len().saturating_sub(1);
-    let mut previous: Option<usize> = None;
-    for (ordinal, &index) in kit.iter().enumerate() {
-        let Some(row) = rows.get(index) else {
-            continue;
-        };
+    let last_row = rows.len().saturating_sub(1);
+    let mut previous = Some(PrevFlow::Start);
+    let mut previous_node: Option<&BlockNode> = None;
+    // Collected first: rewriting a row needs the previous row's node, which
+    // borrows the same slice.
+    let mut updates: Vec<(usize, FlowKey, FlowPosition)> = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
         let DisplayRowKind::Kit { node, key, .. } = &row.kind else {
+            previous = Some(PrevFlow::Other);
+            previous_node = None;
             continue;
         };
-        let (first, previous_node) = match previous {
-            None => (true, None),
-            Some(previous) => {
-                let Some(previous_row) = rows.get(previous) else {
-                    continue;
-                };
-                let DisplayRowKind::Kit {
-                    node: previous_node,
-                    ..
-                } = &previous_row.kind
-                else {
-                    continue;
-                };
-                (false, Some(previous_node))
-            }
-        };
+        let is_last = index == last_row;
         let flow_key = FlowKey {
-            first,
-            last: ordinal == last,
-            previous: previous_node.map_or(0, |node| match node {
-                BlockNode::Heading { level, .. } => *level,
-                _ => 0,
-            }),
-            rule: previous_node
-                .is_some_and(|node| matches!(node, BlockNode::HorizontalRule { .. })),
+            last: is_last,
+            previous,
         };
-        if *key == flow_key {
-            previous = Some(index);
-            continue;
+        if *key != flow_key {
+            // A list item or table row between two blocks still separates them:
+            // it stands in as the previous block so the gap after it is a gap
+            // after ordinary content, not after the block before it.
+            let flow = match previous_node {
+                Some(previous_node) => FlowPosition::at(&[previous_node, node], 1, is_last),
+                None if previous == Some(PrevFlow::Start) => FlowPosition::at(&[node], 0, is_last),
+                None => FlowPosition::at(&[node], 0, is_last).first(false),
+            };
+            updates.push((index, flow_key, flow));
         }
-        let flow = match previous_node {
-            None => FlowPosition::at(&[node], 0, ordinal == last),
-            Some(previous_node) => FlowPosition::at(&[previous_node, node], 1, ordinal == last),
-        };
+        previous = Some(match node {
+            BlockNode::Heading { level, .. } => PrevFlow::Heading(*level),
+            BlockNode::HorizontalRule { .. } => PrevFlow::Rule,
+            _ => PrevFlow::Other,
+        });
+        previous_node = Some(node);
+    }
+    for (index, flow_key, flow) in updates {
         if let Some(row) = rows.get_mut(index)
             && let DisplayRowKind::Kit {
                 flow: slot,
@@ -3493,7 +3501,6 @@ fn assign_flows(rows: &mut [Rc<DisplayRow>]) {
             *slot = flow;
             *slot_key = flow_key;
         }
-        previous = Some(index);
     }
 }
 
@@ -4611,5 +4618,48 @@ mod tests {
         let full = build_rendered(&session, &theme);
         assert_eq!(rendered_row_texts(&rendered), rendered_row_texts(&full));
         assert_eq!(rendered_row_texts(&rendered)[1], vec!["cX", "d"]);
+    }
+
+    fn kit_key(row: &DisplayRow) -> Option<FlowKey> {
+        match &row.kind {
+            DisplayRowKind::Kit { key, .. } => Some(*key),
+            DisplayRowKind::TableRow(_)
+            | DisplayRowKind::TableBand(_)
+            | DisplayRowKind::ListItem { .. }
+            | DisplayRowKind::TaskItem { .. } => None,
+        }
+    }
+
+    #[test]
+    fn list_and_table_rows_separate_the_blocks_around_them() {
+        let session = EditSession::new(
+            parse_document(
+                "# Title\n\n- a\n- b\n\n## Next\n\n| c | d |\n| --- | --- |\n| e | f |\n\nTail\n",
+            )
+            .expect("document parses"),
+        )
+        .expect("session opens");
+        let rendered = build_rendered(&session, &theme());
+        assert_eq!(rendered.block_rows.len(), 5);
+        let heading = kit_key(&rendered.rows[0]).expect("title renders as a block");
+        assert!(!heading.last, "the list after the title takes a gap");
+        let next = kit_key(&rendered.rows[rendered.block_rows[2].start])
+            .expect("second heading renders as a block");
+        assert_eq!(next.previous, Some(PrevFlow::Other));
+        let tail = kit_key(&rendered.rows[rendered.block_rows[4].start])
+            .expect("tail paragraph renders as a block");
+        assert_eq!(tail.previous, Some(PrevFlow::Other));
+        assert!(tail.last);
+
+        let session = EditSession::new(
+            parse_document("# Title\n\npara\n\n- a\n").expect("document parses"),
+        )
+        .expect("session opens");
+        let rendered = build_rendered(&session, &theme());
+        let paragraph = kit_key(&rendered.rows[1]).expect("paragraph renders as a block");
+        assert!(
+            !paragraph.last,
+            "the list below the paragraph keeps its gap"
+        );
     }
 }

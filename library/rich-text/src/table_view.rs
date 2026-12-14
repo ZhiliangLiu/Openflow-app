@@ -296,7 +296,7 @@ pub(crate) fn table_bands(grid: &TableGrid) -> Vec<(usize, usize)> {
     let mut start = 0;
     while start < grid.rows.len() {
         let mut end = start + 1;
-        loop {
+        while end < grid.rows.len() {
             let mut required = end;
             for (row_index, row) in grid.rows.iter().enumerate().take(end).skip(start) {
                 for cell in &row.cells {
