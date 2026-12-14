@@ -3658,7 +3658,8 @@ impl RuntimeInner {
             )],
         )
         .with_system("你负责压缩上下文。".to_owned())
-        .with_max_output_tokens(selection.max_output_tokens.min(8_000));
+        .with_max_output_tokens(selection.max_output_tokens.min(8_000))
+        .with_session_id(state.handle.session_id().as_str());
         let mut stream = match self
             .dependencies
             .model

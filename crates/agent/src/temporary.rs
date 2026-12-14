@@ -724,6 +724,7 @@ fn build_request(
         .with_tools(definitions)
         .with_thinking(selection.thinking_level)
         .with_max_output_tokens(selection.max_output_tokens)
+        .with_session_id(session.handle.session_id().as_str())
 }
 
 struct TemporaryTurn {
@@ -1277,7 +1278,8 @@ async fn maybe_compact(inner: &Arc<RuntimeInner>, input: &TemporaryRunInput) {
             ))],
         )],
     )
-    .with_max_output_tokens(input.selection.max_output_tokens.min(8_000));
+    .with_max_output_tokens(input.selection.max_output_tokens.min(8_000))
+    .with_session_id(input.session.handle.session_id().as_str());
     let stream = tokio::select! {
         _ = input.run.cancel.cancelled() => return,
         stream = inner

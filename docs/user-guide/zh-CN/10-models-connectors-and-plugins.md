@@ -17,8 +17,10 @@ Openflow 将语言推理、图像/视频/音频生成与外部工具生态拆分
   - **OpenAI Completions**：标准 OpenAI Chat Completions 兼容接口（适用于 OpenAI 及绝大多数兼容网关与本地推理服务）。
   - **OpenAI Responses**：OpenAI Responses API 协议，适合需要最新推理与工具调用能力的模型。
   - **Anthropic Messages**：Claude 系列原生 Messages API 协议。
-- **Base URL 与自定义请求头**：可填写官方地址或私有中转/企业网关地址。需要附加鉴权头或路由标识时，在`自定义请求头`中按每行 `名称: 值` 的格式填写（请求头名称不可重复）。
+- **Base URL 与自定义请求头**：可填写官方地址或私有中转/企业网关地址。需要附加鉴权头或路由标识时，在`自定义请求头`中按每行 `名称: 值` 的格式填写（请求头名称不可重复），值中可使用 `{{session_id}}` 引用会话 ID。
 - **API 密钥与本地凭据文件存储**：输入的 `API 密钥`不会写入项目文件或日志，而是保存在 Openflow 的本地凭据文件中。后续编辑供应商时，密钥框留空即可保留已保存的密钥。
+
+当 Base URL 的主机为 `opencode.ai` 或其子域（例如 `api.opencode.ai`）时，Openflow 会自动在 `x-opencode-session` 请求头中发送会话 ID；自定义的 `x-opencode-session` 请求头优先。
 
 ### 凭据存储
 

@@ -2860,6 +2860,9 @@ impl From<AgentError> for AppError {
             .source(error.clone());
         if let AgentError::Provider(provider) = &error {
             builder = builder.cause(ErrorCode::from_static(provider.code()));
+            if let Some(message) = AppError::from(provider.clone()).external_message() {
+                builder = builder.external_message(message.as_str());
+            }
         }
         builder.build()
     }
@@ -2968,6 +2971,36 @@ mod tests {
             let app_error: AppError = error.into();
             assert_eq!(app_error.code().as_str(), code);
         }
+    }
+
+    #[test]
+    fn provider_errors_keep_sanitized_external_messages_through_agent_errors() {
+        let error = AgentError::Provider(providers::ProviderError::bad_response(
+            "invalid model: gpt-5",
+        ));
+        let app: AppError = error.into();
+        assert!(
+            app.causes()
+                .iter()
+                .any(|cause| cause.as_str() == "providers.bad_response")
+        );
+        assert_eq!(
+            app.external_message().map(|message| message.as_str()),
+            Some("invalid model: gpt-5")
+        );
+
+        let control = AgentError::Provider(providers::ProviderError::bad_response(
+            "rejected\u{0007} request",
+        ));
+        let app: AppError = control.into();
+        assert_eq!(
+            app.external_message().map(|message| message.as_str()),
+            Some("rejected request")
+        );
+
+        let blank = AgentError::Provider(providers::ProviderError::bad_response("   "));
+        let app: AppError = blank.into();
+        assert!(app.external_message().is_none());
     }
 
     #[test]

@@ -493,6 +493,7 @@ pub struct TextRequest {
     pub tools: Vec<ToolDefinition>,
     pub thinking: ThinkingLevel,
     pub max_output_tokens: Option<u64>,
+    pub session_id: Option<String>,
 }
 
 impl TextRequest {
@@ -504,6 +505,7 @@ impl TextRequest {
             tools: Vec::new(),
             thinking: ThinkingLevel::Off,
             max_output_tokens: None,
+            session_id: None,
         }
     }
 
@@ -524,6 +526,11 @@ impl TextRequest {
 
     pub fn with_max_output_tokens(mut self, max_output_tokens: u64) -> Self {
         self.max_output_tokens = Some(max_output_tokens);
+        self
+    }
+
+    pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
         self
     }
 
@@ -825,6 +832,9 @@ impl From<ProviderError> for AppError {
             | ProviderError::Unsupported { message }
             | ProviderError::TaskFailed { message } => {
                 builder = builder.param("message", message.as_str());
+                if !message.trim().is_empty() {
+                    builder = builder.external_message(message);
+                }
             }
             ProviderError::ConversionUnavailable { tool } => {
                 builder = builder.param("tool", tool.as_str());
@@ -4620,5 +4630,32 @@ mod tests {
         assert_eq!(limits.tool_parameters_bytes, 100 * 1024);
         assert_eq!(limits.system_characters, 100_000);
         assert_eq!(limits.total_bytes, 8 * 1024 * 1024);
+    }
+
+    #[test]
+    fn header_validation_accepts_session_id_placeholders() {
+        let config = ProviderConfig::new(
+            "test",
+            Url::parse("https://example.com/v1").unwrap(),
+            Protocol::OpenAiCompletions,
+        )
+        .with_headers(vec![(
+            "x-session".to_owned(),
+            "{{session_id}}".to_owned(),
+        )]);
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn sanitized_provider_messages_become_external_messages() {
+        let app: AppError = ProviderError::bad_response("invalid model: gpt-5").into();
+        assert_eq!(
+            app.external_message().map(|message| message.as_str()),
+            Some("invalid model: gpt-5")
+        );
+        let app: AppError = ProviderError::bad_response("   ").into();
+        assert!(app.external_message().is_none());
+        let app: AppError = ProviderError::Server { status: 503 }.into();
+        assert!(app.external_message().is_none());
     }
 }
