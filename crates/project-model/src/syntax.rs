@@ -1149,8 +1149,11 @@ impl<'source> BodyParser<'source> {
         self.expected = ExpectedToken::SelectorArgument;
         let start = self.cursor;
         while let Some(byte) = self.peek() {
-            let part =
-                byte.is_ascii_digit() || byte == b'.' || byte == b':' || byte.is_ascii_lowercase();
+            let part = byte.is_ascii_digit()
+                || byte == b'.'
+                || byte == b':'
+                || byte.is_ascii_lowercase()
+                || (argument == SelectorArgument::Ratio && byte == b'%');
             if !part {
                 break;
             }
@@ -1335,6 +1338,40 @@ fn parse_frame_literal(text: &str, start: usize) -> Result<FrameIndex, LiteralFa
 fn parse_ratio_literal(text: &str, start: usize) -> Result<RatioBasisPoints, LiteralFailure> {
     let bytes = text.as_bytes();
     let whole = start..start.saturating_add(bytes.len());
+    if bytes.last().copied() == Some(b'%') {
+        let number = text.get(..bytes.len().saturating_sub(1)).unwrap_or("");
+        let mut parts = number.splitn(2, '.');
+        let integer_text = parts.next().unwrap_or("");
+        let fraction_text = parts.next();
+        if integer_text.is_empty()
+            || !integer_text.bytes().all(|byte| byte.is_ascii_digit())
+            || integer_text.len() > 3
+        {
+            return Err(invalid_literal(whole, ExpectedToken::SelectorArgument));
+        }
+        let integer = small_decimal(integer_text.as_bytes());
+        if integer > 100 {
+            return Err(invalid_literal(whole, ExpectedToken::SelectorArgument));
+        }
+        let fraction = match fraction_text {
+            Some(fraction) => {
+                if fraction.is_empty()
+                    || fraction.len() > 2
+                    || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+                {
+                    return Err(invalid_literal(whole, ExpectedToken::SelectorArgument));
+                }
+                let value = small_decimal(fraction.as_bytes());
+                if fraction.len() == 1 { value * 10 } else { value }
+            }
+            None => 0,
+        };
+        let basis_points = integer * 100 + fraction;
+        if basis_points > 10_000 {
+            return Err(invalid_literal(whole, ExpectedToken::SelectorArgument));
+        }
+        return Ok(RatioBasisPoints::new(basis_points));
+    }
     let mut index = 0;
     while bytes.get(index).is_some_and(u8::is_ascii_digit) {
         index += 1;

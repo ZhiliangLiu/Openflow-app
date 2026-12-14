@@ -29,9 +29,9 @@ Append `#<selector>` to force a specific projection:
 | `#output` | Latest generated output of a node |
 | `#first` | First frame of a video |
 | `#last` | Last frame of a video |
-| `#t=<time>` | Frame at timestamp (`500ms`, `3.8s`) |
+| `#t=<time>` | Frame at timestamp: `#t=2.5s`, `#t=2500ms`, `#t=1:02.5` |
 | `#f=<index>` | Frame at 0-based frame index (`#f=24`) |
-| `#at=<ratio>` | Frame at relative position from `0` to `1` (`#at=0.5`) |
+| `#at=<ratio>` | Frame at relative position from `0` to `1`, or as a percentage (`#at=0.5` or `#at=50%`) |
 
 ## Examples
 
@@ -39,15 +39,19 @@ Append `#<selector>` to force a specific projection:
 - `@{linxiao/elder#desc}` — text description of variant `elder`.
 - `@{linxiao/default#image}` — default image of variant `default`.
 - `@{shot01#last}` — last frame of video node `shot01`.
+- `@{shot01#t=2.5s}` / `@{shot01#t=2500ms}` — frame at 2.5 seconds.
+- `@{shot01#f=24}` — zero-based frame 24.
+- `@{shot01#at=50%}` / `@{shot01#at=0.5}` — frame halfway through the clip.
 - `@{media:imports/ref.mp4#t=3800ms}` — frame at 3.8 seconds from imported video.
 
 ## Prompt Authoring
 
-- Never hand-write `{{ref 1}}`, `Image 1`, or `图1` inside `<prompt>`. Write semantic `@{...}` references (`@{node-id}`, `@{entity-id}`, `@{entity/variant}`) and let the compiler render the model-native markers.
-- Image models render `Image N`; video models render `{{ref N}}`. Both are numbered 1-based in attachment order and aligned with the outgoing reference list.
+- Inside Openflow `nodes/*.xml` always hand-write semantic `@{...}` references (`@{node-id}`, `@{entity-id}`, `@{entity/variant}`) and let the compiler render model-native markers. Never hand-write `{{ref 1}}`, `<Picture 1>`, `<Video 1>`, `<Audio 2>`, `<image1>`, `<<<image_1>>>`, `Image 1`, or `图1` in the XML source.
+- The compiler translates semantic references to the model's native syntax: Seedance `{{ref N}}`, MiniMax H3 `<Picture N>` / `<Video N>` / `<Audio N>`, Qwen Image 2.1 `<imageN>`, Kling `<<<image_N>>>`, Google Nano Banana `Image N`, and clean semantic text for Google Gemini Omni / Veo. Numbering is 1-based in attachment order.
 - When an upstream image, video, or audio generation node or an entity is referenced inline in a narrative `<prompt>`, write it directly as `@{su-bai-village}` (for example `Same face as @{su-bai-village}, now older with white hair`). Do not duplicate it in `<inputs>` and do not use `#output` on inline narrative references.
-- Reserve `<inputs><ref role="..." target="..." /></inputs>` for structural/non-narrative slots: `first-frame`, `last-frame`, `control-pose`, `inpaint-mask`, `control-depth`, `style-reference`, `background-audio`, `lip-sync-audio`, and other explicit input roles.
-- Referencing an upstream generation node that has not been generated yet is valid: Openflow builds the dependency edge automatically, runs upstream nodes first in cascade runs, and shows pending upstream slots in Preview Compilation.
+- Reserve `<inputs><ref role="..." target="..." /></inputs>` for structural/non-narrative slots: `first-frame`, `last-frame`, `control-pose`, `inpaint-mask`, `control-depth`, `style-reference`, `background-audio`, `lip-sync-audio`, and other explicit input roles. Use `role="sequence"` only for narrative/storyboard ordering with no frame passed.
+- Referencing an upstream generation node that has not been generated yet is valid: Openflow builds the dependency edge automatically, runs upstream nodes first in cascade runs, and shows pending upstream slots in Preview Compilation. (`role="sequence"` is ordering-only and does not create a media/execution dependency.)
+- For multi-segment long takes and handover frames, read [long-video-chaining](../../long-video-chaining/SKILL.md).
 
 ## Rules
 

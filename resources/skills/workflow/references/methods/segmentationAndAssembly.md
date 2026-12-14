@@ -110,7 +110,7 @@ Check the next clip's start state against **the actual ending of the adopted seg
 
 Run five lock sentences over each shot: what occupies the first frame (what is already there in the first frame after the hard cut), who is on which side and how far from whom, eye line and body facing, distance to fixed landmarks, and what must not have changed after the cut. **Write landmark adjacency separately**: tying a person to a door frame, a pillar or a table edge holds the person in place and stops the whole space from drifting with them.
 
-Using the previous clip's last frame as the next clip's first frame (tail-frame chaining) is a conditional technique, not the default: use it only when the split really does not join and the seam is a close shot; for a wide-shot seam, rewrite light direction and geometry instead.
+Using the previous clip's last frame as the next clip's first frame (tail-frame chaining) is a conditional technique, not the default: use it only when the split really does not join and the seam is a close shot; for a wide-shot seam, rewrite light direction and geometry instead. For multi-segment long takes, clean handover-frame selection, image-gen re-anchoring bridges, and `sequence` vs `first-frame` wiring, follow [long-video-chaining](../../../long-video-chaining/SKILL.md).
 
 ## 10. Constants first
 

@@ -140,6 +140,10 @@ fn builtin_skill_keys(name: &str) -> Option<(&'static str, &'static str)> {
             "file_tree.skill.template_authoring",
             "file_tree.skill.template_authoring.description",
         )),
+        "long-video-chaining" => Some((
+            "file_tree.skill.long_video_chaining",
+            "file_tree.skill.long_video_chaining.description",
+        )),
         _ => None,
     }
 }
@@ -286,6 +290,11 @@ mod tests {
             "Create template",
             "Turn a repeated writing or prompting pattern into a reusable project template saved under .agents/templates.",
         ),
+        (
+            "long-video-chaining",
+            "Long video chaining & continuity",
+            "Chain multi-segment long takes with clean handover frames, anti-drift re-anchoring, sequence ordering, and continuity checks.",
+        ),
     ];
 
     #[test]
@@ -321,7 +330,7 @@ mod tests {
 
     #[test]
     fn every_built_in_skill_has_a_localized_name_and_description() {
-        assert_eq!(BUILTIN_SKILLS.len(), 12);
+        assert_eq!(BUILTIN_SKILLS.len(), 13);
         let _locale_guard = scope_locale(LocalePreference::En, None);
         for &(name, display_name, description) in BUILTIN_SKILLS {
             assert_eq!(builtin_skill_name(name, ""), display_name);
@@ -352,5 +361,6 @@ mod tests {
         assert_eq!(builtin_skill_name("workflow", ""), "视频制作工作流");
         assert_eq!(builtin_skill_name("project-migration", ""), "项目迁移指南");
         assert_eq!(builtin_skill_name("template-authoring", ""), "创建模板");
+        assert_eq!(builtin_skill_name("long-video-chaining", ""), "长视频续接与连贯性");
     }
 }

@@ -16,7 +16,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use project_model::{GenerationKind, SymbolId};
+use project_model::{
+    BoundSlot, GenerationKind, SelectorValue, SlotSource, SlotTransform, SymbolId,
+};
 use rich_text::{EditorEvent, RichTextEditor};
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
@@ -38,8 +40,9 @@ use crate::design::media::preview::{MediaPreview, preview_dialog_size, preview_d
 
 use crate::design::toast::Toast;
 use crate::design::{
-    AppDialog, DialogActions, DialogSize, Disclosure, EmptyState, EmptyStateVariant, Field,
-    FieldRow, HoldToConfirmButton, IconButton, InlineAlert, MentionAcceptance, MentionPicker,
+    AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, Disclosure, EmptyState,
+    EmptyStateVariant, Field, FieldRow, HoldToConfirmButton, IconButton, InlineAlert,
+    MentionAcceptance, MentionPicker,
     MentionState, ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent, ScrollRegion,
     SearchField, SegmentedControl, SegmentedItem, StatusBadge, StatusDot, StatusTone, Surface,
     SurfaceVariant, action_button, apply_mention, apply_reference_edit, check_menu_item,
@@ -382,6 +385,31 @@ fn line_diff(before: &str, after: &str) -> Vec<DiffLine> {
     lines
 }
 
+const INPUT_THUMBNAIL_WIDTH: f32 = 44.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameInputMode {
+    Time,
+    Frame,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameChoice {
+    Last,
+    First,
+    Time,
+    Frame,
+    Sequence,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InputFrameEditor {
+    key: String,
+    role: String,
+    base: String,
+    mode: FrameInputMode,
+}
+
 pub struct SemanticInspector {
     app_state: Entity<AppState>,
     selected: Option<String>,
@@ -419,6 +447,11 @@ pub struct SemanticInspector {
     generation_preview: Option<GenerationPreview>,
     generation_schema: Option<app::SemanticModelSchema>,
     generation_param_inputs: BTreeMap<String, Entity<InputState>>,
+    inputs_time_input: Entity<InputState>,
+    inputs_frame_input: Entity<InputState>,
+    inputs_frame_editor: Option<InputFrameEditor>,
+    inputs_error: Option<SharedString>,
+    pending_inputs_focus: Option<String>,
     generation_schema_loading: bool,
     generation_schema_error: Option<SharedString>,
     generation_busy: bool,
@@ -526,6 +559,34 @@ impl SemanticInspector {
                 .placeholder(t!("workspace.inspector.generation.params_placeholder").into_owned())
                 .auto_grow(3, 8)
         });
+        let inputs_time_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("workspace.inspector.inputs.time_placeholder").into_owned())
+        });
+        let inputs_frame_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("workspace.inspector.inputs.frame_placeholder").into_owned())
+        });
+        let inputs_time_subscription = cx.subscribe_in(
+            &inputs_time_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    this.commit_inputs_frame_editor(FrameInputMode::Time, window, cx)
+                }
+                InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            },
+        );
+        let inputs_frame_subscription = cx.subscribe_in(
+            &inputs_frame_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    this.commit_inputs_frame_editor(FrameInputMode::Frame, window, cx)
+                }
+                InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            },
+        );
         let name_subscription = cx.subscribe_in(
             &name_input,
             window,
@@ -703,6 +764,11 @@ impl SemanticInspector {
             generation_preview: None,
             generation_schema: None,
             generation_param_inputs: BTreeMap::new(),
+            inputs_time_input,
+            inputs_frame_input,
+            inputs_frame_editor: None,
+            inputs_error: None,
+            pending_inputs_focus: None,
             generation_schema_loading: false,
             generation_schema_error: None,
             generation_busy: false,
@@ -749,6 +815,8 @@ impl SemanticInspector {
                 provider_subscription,
                 model_subscription,
                 params_subscription,
+                inputs_time_subscription,
+                inputs_frame_subscription,
                 state_subscription,
                 observed,
                 reference_details_subscription,
@@ -1121,6 +1189,9 @@ impl SemanticInspector {
         self.generation_kind = None;
         self.generation_params_expanded = true;
         self.incompatible_params.clear();
+        self.inputs_frame_editor = None;
+        self.inputs_error = None;
+        self.pending_inputs_focus = None;
         self.prompt_mention.clear();
         self.prompt_editor = None;
         self.prompt_subscription = None;
@@ -1172,6 +1243,61 @@ impl SemanticInspector {
             editor.update(cx, |editor, cx| editor.focus_handle(cx).focus(window, cx));
         }
         cx.notify();
+    }
+
+    pub fn request_inputs_focus(
+        &mut self,
+        address: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_inputs_focus = Some(address);
+        self.open_pending_inputs_focus(window, cx);
+        cx.notify();
+    }
+
+    fn open_pending_inputs_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(address) = self.pending_inputs_focus.clone() else {
+            return;
+        };
+        if self.selected.as_deref() != Some(address.as_str()) {
+            return;
+        }
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            return;
+        };
+        let Some(row) = snapshot.row(&address) else {
+            return;
+        };
+        let bindings = generation_input_bindings(&snapshot, row);
+        let Some(binding) = bindings.iter().find(|binding| {
+            matches!(binding.role(), "first-frame" | "last-frame")
+                && binding_target_is_video(&snapshot, binding.target())
+        }) else {
+            self.pending_inputs_focus = None;
+            return;
+        };
+        let base = target_base_address(binding.target());
+        let value = app::Target::parse(binding.target())
+            .ok()
+            .and_then(|target| target.selector())
+            .and_then(|selector| match selector {
+                SelectorValue::Time(time) => Some(time_editor_value(time.get())),
+                SelectorValue::Frame(index) => Some(index.get().to_string()),
+                SelectorValue::Name
+                | SelectorValue::Summary
+                | SelectorValue::Desc
+                | SelectorValue::Image
+                | SelectorValue::Output
+                | SelectorValue::First
+                | SelectorValue::Last
+                | SelectorValue::Ratio(_)
+                | SelectorValue::Unknown => None,
+                _ => None,
+            })
+            .unwrap_or_else(|| "2.5s".to_owned());
+        self.pending_inputs_focus = None;
+        self.open_frame_editor(binding.role(), &base, FrameInputMode::Time, Some(value), window, cx);
     }
 
     fn try_consume_pending_prompt_focus(
@@ -2277,6 +2403,7 @@ impl SemanticInspector {
         }
         self.sync_variant_inputs(&snapshot, &address, variant.as_deref(), window, cx);
         self.sync_generation_inputs(&snapshot, &address, window, cx);
+        self.open_pending_inputs_focus(window, cx);
         cx.notify();
     }
 
@@ -3500,6 +3627,641 @@ fn media_rows(snapshot: &app::SemanticSnapshot, address: &str, variant: &str) ->
     rows.into_iter().map(|(_, row)| row).collect()
 }
 
+fn generation_input_bindings(
+    snapshot: &app::SemanticSnapshot,
+    row: &app::SymbolRow,
+) -> Vec<app::InputBinding> {
+    let Some(text) = snapshot.text(row.file()) else {
+        return Vec::new();
+    };
+    project_model::parse_generation_node(text, row.revision())
+        .value()
+        .map(|node| node.inputs().to_vec())
+        .unwrap_or_default()
+}
+
+fn canonical_target(target: &str) -> String {
+    app::Target::parse(target)
+        .map(|target| target.as_str().to_owned())
+        .unwrap_or_else(|_| target.to_owned())
+}
+
+fn target_base_address(target: &str) -> String {
+    app::Target::parse(target)
+        .map(|target| target.address_text())
+        .unwrap_or_else(|_| {
+            target
+                .split('#')
+                .next()
+                .unwrap_or(target)
+                .to_owned()
+        })
+}
+
+fn binding_target_is_video(snapshot: &app::SemanticSnapshot, target: &str) -> bool {
+    let base = target_base_address(target);
+    if let Ok(resolved) = snapshot.resolve_reference(&base) {
+        if resolved
+            .media()
+            .is_some_and(|media| media.media_type() == project_model::MediaType::Video)
+        {
+            return true;
+        }
+        if resolved.generation_kind() == Some(GenerationKind::Video) {
+            return true;
+        }
+    }
+    app::Target::parse(target)
+        .ok()
+        .and_then(|target| target.media_path().map(media_asset_type))
+        .is_some_and(|asset| asset == app::AssetType::Video)
+}
+
+fn input_role_label_key(role: &str) -> &'static str {
+    match role {
+        "first-frame" => "canvas.semantic.role.first_frame",
+        "last-frame" => "canvas.semantic.role.last_frame",
+        "reference-image" => "canvas.semantic.role.reference_image",
+        "style-reference" => "canvas.semantic.role.style_reference",
+        "inpaint-mask" => "canvas.semantic.role.inpaint_mask",
+        "control-depth" => "canvas.semantic.role.control_depth",
+        "control-pose" => "canvas.semantic.role.control_pose",
+        "reference-video" => "canvas.semantic.role.reference_video",
+        "voice-reference" => "canvas.semantic.role.voice_reference",
+        "audio-reference" => "canvas.semantic.role.audio_reference",
+        "background-audio" => "canvas.semantic.role.background_audio",
+        "lip-sync-audio" => "canvas.semantic.role.lip_sync_audio",
+        "system-context" => "canvas.semantic.role.system_context",
+        "sequence" => "canvas.semantic.role.sequence",
+        "attachment" => "canvas.semantic.role.attachment",
+        _ => "canvas.semantic.role.attachment",
+    }
+}
+
+fn input_role_label(role: &str) -> String {
+    t!(input_role_label_key(role)).into_owned()
+}
+
+fn time_editor_value(milliseconds: u64) -> String {
+    let seconds = milliseconds / 1000;
+    let remainder = milliseconds % 1000;
+    if remainder == 0 {
+        return format!("{seconds}s");
+    }
+    let digits = format!("{remainder:03}");
+    format!("{seconds}.{}s", digits.trim_end_matches('0'))
+}
+
+fn ratio_percent_text(basis_points: u64) -> String {
+    let whole = basis_points / 100;
+    let remainder = basis_points % 100;
+    if remainder == 0 {
+        return format!("{whole}%");
+    }
+    let digits = format!("{remainder:02}");
+    format!("{whole}.{}%", digits.trim_end_matches('0'))
+}
+
+fn preview_slot_transform_badge(slot: &BoundSlot) -> Option<String> {
+    let selector = match slot.source() {
+        SlotSource::Media { selector, .. } => *selector,
+        _ => None,
+    };
+    match slot.transform() {
+        SlotTransform::FirstFrame => Some(
+            t!("workspace.inspector.generation.transform.first_frame").into_owned(),
+        ),
+        SlotTransform::LastFrame => Some(
+            t!("workspace.inspector.generation.transform.last_frame").into_owned(),
+        ),
+        SlotTransform::Time => match selector {
+            Some(SelectorValue::Time(time)) => Some(time_editor_value(time.get())),
+            _ => None,
+        },
+        SlotTransform::Frame => match selector {
+            Some(SelectorValue::Frame(index)) => Some(
+                t!(
+                    "workspace.inspector.generation.transform.frame",
+                    index = index.get()
+                )
+                .into_owned(),
+            ),
+            _ => None,
+        },
+        SlotTransform::Ratio => match selector {
+            Some(SelectorValue::Ratio(ratio)) => Some(ratio_percent_text(ratio.get())),
+            _ => None,
+        },
+        SlotTransform::Whole | SlotTransform::Range => None,
+        _ => None,
+    }
+}
+
+fn preview_slot_source_details(
+    source: &SlotSource,
+    snapshot: Option<&app::SemanticSnapshot>,
+) -> (String, Option<String>, Option<String>) {
+    match source {
+        SlotSource::Media { path, .. } => {
+            let display = snapshot
+                .and_then(|snapshot| {
+                    snapshot
+                        .symbols()
+                        .find(|row| {
+                            row.category() == app::SymbolCategory::Media
+                                && row.media_source() == Some(path.as_str())
+                        })
+                        .map(|row| row.display_name().to_owned())
+                })
+                .unwrap_or_else(|| {
+                    path.rsplit('/')
+                        .next()
+                        .unwrap_or(path.as_str())
+                        .to_owned()
+                });
+            let jump = app::Target::media(path.clone()).as_braced();
+            let thumbnail = (media_asset_type(path) == app::AssetType::Image)
+                .then(|| path.clone());
+            (display, Some(jump), thumbnail)
+        }
+        SlotSource::TextOutput { node } => {
+            let display = snapshot
+                .and_then(|snapshot| snapshot.row(node.as_str()))
+                .map(|row| row.display_name().to_owned())
+                .unwrap_or_else(|| node.as_str().to_owned());
+            (display, Some(format!("@{{{}}}", node.as_str())), None)
+        }
+        SlotSource::Marker { address } => {
+            let display = snapshot
+                .and_then(|snapshot| snapshot.resolve_reference(address).ok())
+                .map(|resolved| resolved.display_name().to_owned())
+                .unwrap_or_else(|| address.clone());
+            (display, Some(format!("@{{{address}}}")), None)
+        }
+        SlotSource::PendingUpstream { node, display_name } => (
+            display_name.clone(),
+            Some(format!("@{{{}}}", node.as_str())),
+            None,
+        ),
+        _ => (source.identity(), None, None),
+    }
+}
+
+fn input_primary_image_path(
+    snapshot: &app::SemanticSnapshot,
+    target: &str,
+) -> Option<String> {
+    let canonical = canonical_target(target);
+    if let Ok(resolved) = snapshot.resolve_reference(&canonical) {
+        if let Some(media) = resolved.media() {
+            return (media.media_type() == project_model::MediaType::Image)
+                .then(|| media.path().to_owned());
+        }
+    }
+    let base = target_base_address(target);
+    let parsed = app::Target::parse(&base).ok()?;
+    let root = parsed.root()?;
+    let variant = parsed.members().first().map(|member| member.as_str().to_owned());
+    let media_rows = snapshot
+        .symbols()
+        .filter(|row| {
+            row.category() == app::SymbolCategory::Media
+                && row.root() == root
+                && row.media_type() == Some(project_model::MediaType::Image)
+        })
+        .collect::<Vec<_>>();
+    let selected = match variant {
+        Some(variant) => media_rows
+            .iter()
+            .find(|row| {
+                row.members()
+                    .first()
+                    .is_some_and(|member| member.as_str() == variant.as_str())
+            })
+            .copied(),
+        None => media_rows
+            .iter()
+            .find(|row| {
+                row.members()
+                    .first()
+                    .is_some_and(|member| member.is_base_variant())
+            })
+            .copied()
+            .or_else(|| media_rows.first().copied()),
+    }?;
+    selected.media_source().map(str::to_owned)
+}
+
+fn input_target_display_name(snapshot: &app::SemanticSnapshot, target: &str) -> String {
+    let canonical = canonical_target(target);
+    if let Ok(resolved) = snapshot.resolve_reference(&canonical) {
+        return resolved.display_name().to_owned();
+    }
+    let base = target_base_address(target);
+    if let Some(row) = snapshot.row(&base) {
+        return row.display_name().to_owned();
+    }
+    base.rsplit('/')
+        .next()
+        .unwrap_or(base.as_str())
+        .to_owned()
+}
+
+fn placeholder_thumbnail(icon: Concept, width: f32, aspect: f32, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    div()
+        .w(px(width))
+        .h(px(width / aspect))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme.style.radius.sm)
+        .bg(theme.colors.surface.sunken)
+        .child(
+            Icon::new(concept(icon))
+                .xsmall()
+                .text_color(theme.colors.text.muted),
+        )
+        .into_any_element()
+}
+
+fn preview_slot_concept(role: &str, pending: bool, has_transform: bool) -> Concept {
+    if pending {
+        Concept::Generate
+    } else if role == "sequence" {
+        Concept::Canvas
+    } else if role == "reference-video" || has_transform {
+        Concept::Video
+    } else if matches!(
+        role,
+        "voice-reference" | "audio-reference" | "background-audio" | "lip-sync-audio"
+    ) {
+        Concept::Audio
+    } else if matches!(
+        role,
+        "first-frame"
+            | "last-frame"
+            | "reference-image"
+            | "style-reference"
+            | "inpaint-mask"
+            | "control-depth"
+            | "control-pose"
+    ) {
+        Concept::Image
+    } else {
+        Concept::Attachment
+    }
+}
+
+fn semantic_thumbnail_request(
+    id: &str,
+    label: &str,
+    path: &str,
+    width: f32,
+    aspect: f32,
+    window: &Window,
+) -> Option<ThumbnailRequest> {
+    let workspace_path = app::WorkspacePath::parse(path).ok()?;
+    let item = MediaItem::new(
+        SharedString::from(id.to_owned()),
+        SharedString::from(label.to_owned()),
+        image_asset_type(path),
+        MediaSource::ProjectFile(workspace_path),
+    );
+    Some(ThumbnailRequest::new(
+        item,
+        gpui_kit::Size {
+            width: px(width),
+            height: px(width / aspect),
+        },
+        window.scale_factor(),
+        MediaFit::Cover,
+        DecodeTier::Thumbnail,
+    ))
+}
+
+fn exclusive_counterpart(
+    schema: &app::SemanticModelSchema,
+    role: app::ReferenceRole,
+) -> Option<String> {
+    for pair in schema.exclusive_role_groups() {
+        let labels = if pair.left.iter().any(|candidate| *candidate == role) {
+            pair.right
+                .iter()
+                .map(|candidate| input_role_label(candidate.as_str()))
+                .collect::<Vec<_>>()
+        } else if pair.right.iter().any(|candidate| *candidate == role) {
+            pair.left
+                .iter()
+                .map(|candidate| input_role_label(candidate.as_str()))
+                .collect::<Vec<_>>()
+        } else {
+            continue;
+        };
+        if !labels.is_empty() {
+            return Some(labels.join(" / "));
+        }
+    }
+    None
+}
+
+fn generation_capability_tags(schema: &app::SemanticModelSchema) -> Vec<String> {
+    let mut tags = Vec::new();
+    let has_first = schema
+        .input_roles()
+        .iter()
+        .any(|spec| matches!(spec.role, app::ReferenceRole::FirstFrame));
+    let has_last = schema
+        .input_roles()
+        .iter()
+        .any(|spec| matches!(spec.role, app::ReferenceRole::LastFrame));
+    if has_first || has_last {
+        let mut parts = Vec::new();
+        if has_first {
+            parts.push(t!("canvas.semantic.role.first_frame").into_owned());
+        }
+        if has_last {
+            parts.push(t!("canvas.semantic.role.last_frame").into_owned());
+        }
+        tags.push(parts.join(" · "));
+    }
+    for spec in schema.input_roles() {
+        if matches!(
+            spec.role,
+            app::ReferenceRole::FirstFrame | app::ReferenceRole::LastFrame
+        ) {
+            continue;
+        }
+        let role_label = input_role_label(spec.role.as_str());
+        let mut tag = if spec.maximum > 1 {
+            t!(
+                "workspace.inspector.inputs.capability_limit",
+                role = role_label
+                    .clone(),
+                max = spec.maximum
+            )
+            .into_owned()
+        } else {
+            role_label
+        };
+        if let Some(others) = exclusive_counterpart(schema, spec.role) {
+            tag.push_str(
+                &t!(
+                    "workspace.inspector.inputs.capability_excludes",
+                    roles = others
+                )
+                .into_owned(),
+            );
+        }
+        tags.push(tag);
+    }
+    tags
+}
+
+fn generation_input_warnings(
+    bindings: &[app::InputBinding],
+    schema: &app::SemanticModelSchema,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for binding in bindings {
+        let role = binding.role();
+        if role == "sequence" {
+            continue;
+        }
+        if schema
+            .input_roles()
+            .iter()
+            .any(|spec| spec.role.as_str() == role)
+        {
+            *counts.entry(role.to_owned()).or_default() += 1;
+        } else {
+            let message = t!(
+                "workspace.inspector.inputs.unsupported",
+                role = input_role_label(role)
+            )
+            .into_owned();
+            if !warnings.contains(&message) {
+                warnings.push(message);
+            }
+        }
+    }
+    for spec in schema.input_roles() {
+        let count = counts
+            .get(spec.role.as_str())
+            .copied()
+            .unwrap_or_default();
+        if count > usize::from(spec.maximum) {
+            warnings.push(
+                t!(
+                    "workspace.inspector.inputs.over_limit",
+                    role = input_role_label(spec.role.as_str()),
+                    max = spec.maximum
+                )
+                .into_owned(),
+            );
+        }
+    }
+    for pair in schema.exclusive_role_groups() {
+        let left = pair
+            .left
+            .iter()
+            .find(|role| counts.get(role.as_str()).copied().unwrap_or_default() > 0);
+        let right = pair
+            .right
+            .iter()
+            .find(|role| counts.get(role.as_str()).copied().unwrap_or_default() > 0);
+        if let (Some(left), Some(right)) = (left, right) {
+            warnings.push(
+                t!(
+                    "workspace.inspector.inputs.mutually_exclusive",
+                    left = input_role_label(left.as_str()),
+                    right = input_role_label(right.as_str())
+                )
+                .into_owned(),
+            );
+        }
+    }
+    warnings
+}
+
+fn input_roles_for_generation(kind: GenerationKind) -> &'static [&'static str] {
+    match kind {
+        GenerationKind::Video => &[
+            "first-frame",
+            "last-frame",
+            "reference-image",
+            "style-reference",
+            "reference-video",
+            "audio-reference",
+            "lip-sync-audio",
+            "sequence",
+        ],
+        GenerationKind::Image => &[
+            "reference-image",
+            "style-reference",
+            "inpaint-mask",
+            "control-depth",
+            "control-pose",
+        ],
+        GenerationKind::Audio => &[
+            "voice-reference",
+            "audio-reference",
+            "background-audio",
+            "lip-sync-audio",
+        ],
+        GenerationKind::Text => &["system-context", "attachment"],
+        _ => &["attachment"],
+    }
+}
+
+fn input_role_supported_by_schema(
+    role: &str,
+    schema: Option<&app::SemanticModelSchema>,
+) -> bool {
+    if role == "sequence" || schema.is_none() {
+        return true;
+    }
+    schema.is_some_and(|schema| {
+        schema
+            .input_roles()
+            .iter()
+            .any(|spec| spec.role.as_str() == role)
+    })
+}
+
+fn node_kind_allows_role(kind: GenerationKind, role: &str) -> bool {
+    match role {
+        "sequence" => kind == GenerationKind::Video,
+        "first-frame"
+        | "last-frame"
+        | "reference-image"
+        | "style-reference"
+        | "inpaint-mask"
+        | "control-depth"
+        | "control-pose" => matches!(kind, GenerationKind::Image | GenerationKind::Video),
+        "reference-video" => kind == GenerationKind::Video,
+        "voice-reference"
+        | "audio-reference"
+        | "background-audio"
+        | "lip-sync-audio" => kind == GenerationKind::Audio,
+        "system-context" => kind == GenerationKind::Text,
+        _ => true,
+    }
+}
+
+fn entity_allows_role(
+    snapshot: &app::SemanticSnapshot,
+    row: &app::SymbolRow,
+    role: &str,
+) -> bool {
+    if role == "sequence" || role == "system-context" {
+        return false;
+    }
+    let is_voice = row
+        .entity_kind()
+        .or_else(|| {
+            snapshot
+                .row(row.root().as_str())
+                .and_then(|root| root.entity_kind())
+        })
+        == Some(app::EntityKind::Voice);
+    if matches!(
+        role,
+        "voice-reference" | "audio-reference" | "background-audio" | "lip-sync-audio"
+    ) {
+        is_voice
+    } else {
+        !is_voice
+    }
+}
+
+fn media_allows_role(media_type: Option<project_model::MediaType>, role: &str) -> bool {
+    match role {
+        "first-frame" | "last-frame" => matches!(
+            media_type,
+            Some(project_model::MediaType::Image | project_model::MediaType::Video)
+        ),
+        "reference-image" | "style-reference" | "inpaint-mask" | "control-depth"
+        | "control-pose" => media_type == Some(project_model::MediaType::Image),
+        "reference-video" | "sequence" => media_type == Some(project_model::MediaType::Video),
+        "voice-reference" | "audio-reference" | "background-audio" | "lip-sync-audio" => {
+            media_type == Some(project_model::MediaType::Audio)
+        }
+        _ => false,
+    }
+}
+
+fn add_input_menu_entries(
+    snapshot: &app::SemanticSnapshot,
+    row: &app::SymbolRow,
+    schema: Option<&app::SemanticModelSchema>,
+) -> Vec<(String, String, Vec<(String, String)>)> {
+    let kind = row.generation_kind().unwrap_or(GenerationKind::Text);
+    let mut entries = Vec::new();
+    for role in input_roles_for_generation(kind) {
+        if !input_role_supported_by_schema(role, schema) {
+            continue;
+        }
+        let mut candidates: Vec<(String, String)> = Vec::new();
+        for node in snapshot.core().generation_nodes() {
+            if node.root().as_str() == row.root().as_str() {
+                continue;
+            }
+            let node_kind = node.generation_kind().unwrap_or(GenerationKind::Text);
+            if !node_kind_allows_role(node_kind, role) {
+                continue;
+            }
+            let label = t!(
+                "workspace.inspector.inputs.from_node",
+                name = node.display_name()
+            )
+            .into_owned();
+            candidates.push((label, node.address().to_owned()));
+        }
+        for symbol in snapshot.symbols() {
+            if !matches!(
+                symbol.category(),
+                app::SymbolCategory::Entity | app::SymbolCategory::Variant
+            ) || !entity_allows_role(snapshot, symbol, role)
+            {
+                continue;
+            }
+            let target = symbol.address().to_owned();
+            if candidates.iter().any(|(_, existing)| existing == &target) {
+                continue;
+            }
+            let label = t!(
+                "workspace.inspector.inputs.from_entity",
+                name = symbol.display_name()
+            )
+            .into_owned();
+            candidates.push((label, target));
+        }
+        for symbol in snapshot.symbols() {
+            if symbol.category() != app::SymbolCategory::Media
+                || !media_allows_role(symbol.media_type(), role)
+            {
+                continue;
+            }
+            let target = symbol.address().to_owned();
+            if candidates.iter().any(|(_, existing)| existing == &target) {
+                continue;
+            }
+            let label = t!(
+                "workspace.inspector.inputs.from_media",
+                name = symbol.display_name()
+            )
+            .into_owned();
+            candidates.push((label, target));
+        }
+        candidates.truncate(12);
+        entries.push((input_role_label(role), (*role).to_owned(), candidates));
+    }
+    entries
+}
+
 fn reference_count(snapshot: &app::SemanticSnapshot, address: &str) -> usize {
     app::Target::parse(address)
         .map(|target| snapshot.references(&target).len())
@@ -4240,10 +5002,16 @@ impl Render for SemanticInspector {
                 )
                 .into_any_element()
         };
+        let generation_interests = if is_generation {
+            self.generation_thumbnail_requests(&row, &snapshot, window)
+        } else {
+            Vec::new()
+        };
         let media_interests = media
             .iter()
             .filter_map(|media| self.media_request(media, window))
             .chain(self.media_preview_request.iter().cloned())
+            .chain(generation_interests)
             .collect::<Vec<_>>();
         let interest_cache = self.thumbnails.clone();
         let inspector_weak = cx.weak_entity();
@@ -4980,6 +5748,402 @@ impl SemanticInspector {
             .into_any_element()
     }
 
+    fn open_frame_editor(
+        &mut self,
+        role: &str,
+        base: &str,
+        mode: FrameInputMode,
+        value: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = format!("{role}:{base}");
+        let input = match mode {
+            FrameInputMode::Time => self.inputs_time_input.clone(),
+            FrameInputMode::Frame => self.inputs_frame_input.clone(),
+        };
+        input.update(cx, |input, cx| {
+            input.set_value(value.unwrap_or_default(), window, cx);
+        });
+        self.inputs_frame_editor = Some(InputFrameEditor {
+            key,
+            role: role.to_owned(),
+            base: base.to_owned(),
+            mode,
+        });
+        self.inputs_error = None;
+        input.update(cx, |input, cx| {
+            input.focus_handle(cx).focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn close_inputs_frame_editor(&mut self, base: &str) {
+        if self
+            .inputs_frame_editor
+            .as_ref()
+            .is_some_and(|editor| editor.base == base)
+        {
+            self.inputs_frame_editor = None;
+        }
+    }
+
+    fn switch_input_frame(
+        &mut self,
+        role: String,
+        base: String,
+        target: String,
+        choice: FrameChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let parsed = app::Target::parse(&target).ok();
+        let selector = parsed.as_ref().and_then(|target| target.selector());
+        let old_target = canonical_target(&target);
+        let frame_role = if role == "last-frame" {
+            "last-frame"
+        } else {
+            "first-frame"
+        };
+        match choice {
+            FrameChoice::Sequence => {
+                self.close_inputs_frame_editor(&base);
+                if role != "sequence" || old_target != base {
+                    if let Some(node) = self.generation_node_id() {
+                        self.replace_generation_input(
+                            node,
+                            role,
+                            old_target,
+                            "sequence".to_owned(),
+                            base,
+                            window,
+                            cx,
+                        );
+                    }
+                }
+            }
+            FrameChoice::Last | FrameChoice::First => {
+                self.close_inputs_frame_editor(&base);
+                let selector = if choice == FrameChoice::Last {
+                    "last"
+                } else {
+                    "first"
+                };
+                let new_target = format!("{base}#{selector}");
+                if role.as_str() != frame_role || old_target != new_target {
+                    if let Some(node) = self.generation_node_id() {
+                        self.replace_generation_input(
+                            node,
+                            role,
+                            old_target,
+                            frame_role.to_owned(),
+                            new_target,
+                            window,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            }
+            FrameChoice::Time => {
+                let already_time = role.as_str() == frame_role
+                    && matches!(selector, Some(SelectorValue::Time(_)));
+                if already_time {
+                    let value = match selector {
+                        Some(SelectorValue::Time(time)) => time_editor_value(time.get()),
+                        _ => "2.5s".to_owned(),
+                    };
+                    self.open_frame_editor(
+                        frame_role,
+                        &base,
+                        FrameInputMode::Time,
+                        Some(value),
+                        window,
+                        cx,
+                    );
+                } else {
+                    let new_target = format!("{base}#t=2.5s");
+                    if let Some(node) = self.generation_node_id() {
+                        self.replace_generation_input(
+                            node,
+                            role,
+                            old_target,
+                            frame_role.to_owned(),
+                            new_target,
+                            window,
+                            cx,
+                        );
+                    }
+                    self.open_frame_editor(
+                        frame_role,
+                        &base,
+                        FrameInputMode::Time,
+                        Some("2.5s".to_owned()),
+                        window,
+                        cx,
+                    );
+                }
+            }
+            FrameChoice::Frame => {
+                let already_frame = role.as_str() == frame_role
+                    && matches!(selector, Some(SelectorValue::Frame(_)));
+                if already_frame {
+                    let value = match selector {
+                        Some(SelectorValue::Frame(index)) => index.get().to_string(),
+                        _ => "24".to_owned(),
+                    };
+                    self.open_frame_editor(
+                        frame_role,
+                        &base,
+                        FrameInputMode::Frame,
+                        Some(value),
+                        window,
+                        cx,
+                    );
+                } else {
+                    let new_target = format!("{base}#f=24");
+                    if let Some(node) = self.generation_node_id() {
+                        self.replace_generation_input(
+                            node,
+                            role,
+                            old_target,
+                            frame_role.to_owned(),
+                            new_target,
+                            window,
+                            cx,
+                        );
+                    }
+                    self.open_frame_editor(
+                        frame_role,
+                        &base,
+                        FrameInputMode::Frame,
+                        Some("24".to_owned()),
+                        window,
+                        cx,
+                    );
+                }
+            }
+        }
+    }
+
+    fn commit_inputs_frame_editor(
+        &mut self,
+        mode: FrameInputMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving {
+            return;
+        }
+        let Some(editor) = self.inputs_frame_editor.clone() else {
+            return;
+        };
+        if editor.mode != mode {
+            return;
+        }
+        let value = match mode {
+            FrameInputMode::Time => self.inputs_time_input.read(cx).value().trim().to_owned(),
+            FrameInputMode::Frame => self.inputs_frame_input.read(cx).value().trim().to_owned(),
+        };
+        if value.is_empty() {
+            self.inputs_frame_editor = None;
+            cx.notify();
+            return;
+        }
+        let target_text = match mode {
+            FrameInputMode::Time => format!("{}#t={}", editor.base, value),
+            FrameInputMode::Frame => format!("{}#f={}", editor.base, value),
+        };
+        let Ok(parsed) = app::Target::parse(&target_text) else {
+            self.inputs_error = Some(t!("workspace.inspector.inputs.invalid_value").into_owned().into());
+            cx.notify();
+            return;
+        };
+        let Some(node) = self.generation_node_id() else {
+            return;
+        };
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            self.inputs_error = Some(
+                t!("workspace.inspector.generation.project_unavailable")
+                    .into_owned()
+                    .into(),
+            );
+            cx.notify();
+            return;
+        };
+        let bindings = snapshot
+            .row(node.as_str())
+            .map(|row| generation_input_bindings(&snapshot, row))
+            .unwrap_or_default();
+        let Some(binding) = bindings.iter().find(|binding| {
+            binding.role() == editor.role.as_str()
+                && target_base_address(binding.target()) == editor.base
+        }) else {
+            self.inputs_frame_editor = None;
+            cx.notify();
+            return;
+        };
+        let old_role = binding.role().to_owned();
+        let old_target = canonical_target(binding.target());
+        if old_target == parsed.as_str() {
+            self.inputs_frame_editor = None;
+            cx.notify();
+            return;
+        }
+        self.inputs_frame_editor = None;
+        self.replace_generation_input(
+            node,
+            old_role,
+            old_target,
+            editor.role,
+            target_text,
+            window,
+            cx,
+        );
+    }
+
+    fn replace_generation_input(
+        &mut self,
+        node: SymbolId,
+        old_role: String,
+        old_target: String,
+        new_role: String,
+        new_target: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if old_role == new_role && canonical_target(&old_target) == canonical_target(&new_target) {
+            return;
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        self.saving = true;
+        self.inputs_error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = async {
+                let removal = app::SemanticInputRemoval::new(
+                    node.clone(),
+                    vec![old_role],
+                    canonical_target(&old_target),
+                );
+                handle
+                    .remove_semantic_generation_inputs(vec![removal], Default::default())
+                    .await?;
+                let request =
+                    app::SemanticInputBindingRequest::new(node, new_role, new_target);
+                handle
+                    .bind_semantic_generation_input(request, Default::default())
+                    .await?;
+                Ok::<(), app::AppError>(())
+            }
+            .await;
+            if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                inspector.saving = false;
+                match result {
+                    Ok(()) => {
+                        inspector.inputs_error = None;
+                        inspector.sync_from_snapshot(window, cx);
+                        inspector.preview_generation(window, cx);
+                    }
+                    Err(error) => {
+                        inspector.inputs_error = Some(generation_error_text(&error));
+                    }
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "generation input replace update failed");
+            }
+        })
+        .detach();
+    }
+
+    fn bind_generation_input(
+        &mut self,
+        role: String,
+        target: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(node) = self.generation_node_id() else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        self.saving = true;
+        self.inputs_error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let request = app::SemanticInputBindingRequest::new(node, role, target);
+            let result = handle
+                .bind_semantic_generation_input(request, Default::default())
+                .await;
+            if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                inspector.saving = false;
+                match result {
+                    Ok(_) => {
+                        inspector.inputs_error = None;
+                        inspector.sync_from_snapshot(window, cx);
+                        inspector.preview_generation(window, cx);
+                    }
+                    Err(error) => {
+                        inspector.inputs_error = Some(generation_error_text(&error));
+                    }
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "generation input bind update failed");
+            }
+        })
+        .detach();
+    }
+
+    fn remove_generation_input(
+        &mut self,
+        role: String,
+        target: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(node) = self.generation_node_id() else {
+            return;
+        };
+        let base = target_base_address(&target);
+        self.close_inputs_frame_editor(&base);
+        let handle = self.app_state.read(cx).handle().clone();
+        self.saving = true;
+        self.inputs_error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let removal = app::SemanticInputRemoval::new(
+                node,
+                vec![role],
+                canonical_target(&target),
+            );
+            let result = handle
+                .remove_semantic_generation_inputs(vec![removal], Default::default())
+                .await;
+            if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                inspector.saving = false;
+                match result {
+                    Ok(_) => {
+                        inspector.inputs_error = None;
+                        inspector.sync_from_snapshot(window, cx);
+                        inspector.preview_generation(window, cx);
+                    }
+                    Err(error) => {
+                        inspector.inputs_error = Some(generation_error_text(&error));
+                    }
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "generation input remove update failed");
+            }
+        })
+        .detach();
+    }
+
     fn sync_generation_inputs(
         &mut self,
         snapshot: &app::SemanticSnapshot,
@@ -5012,6 +6176,8 @@ impl SemanticInspector {
             self.generation_preview = None;
             self.incompatible_params.clear();
             self.generation_error = None;
+            self.inputs_frame_editor = None;
+            self.inputs_error = None;
             self.generation_params_expanded = true;
             self.generation_node = Some(address.to_owned());
             let editor = match RichTextEditor::open(&recipe.prompt, window, cx) {
@@ -5831,6 +6997,7 @@ impl SemanticInspector {
             return;
         };
         let handle = self.app_state.read(cx).handle().clone();
+        let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
         self.generation_preview = Some(GenerationPreview::Pending(0));
         self.generation_error = None;
         cx.notify();
@@ -5861,8 +7028,10 @@ impl SemanticInspector {
                             slots: plan
                                 .slots()
                                 .iter()
-                                .map(|slot| {
+                                .enumerate()
+                                .map(|(index, slot)| {
                                     let role = slot.role().as_str().to_owned();
+                                    let transform = preview_slot_transform_badge(slot);
                                     match slot.source().pending_upstream() {
                                         Some((node, display_name)) => GenerationPreviewSlot {
                                             role,
@@ -5872,13 +7041,31 @@ impl SemanticInspector {
                                                 "@{{{}}}",
                                                 node.as_str()
                                             )),
+                                            transform,
+                                            thumbnail_path: None,
+                                            jump_source: Some(format!(
+                                                "@{{{}}}",
+                                                node.as_str()
+                                            )),
+                                            index,
                                         },
-                                        None => GenerationPreviewSlot {
-                                            role,
-                                            source: slot.source().identity(),
-                                            pending: false,
-                                            upstream_reference: None,
-                                        },
+                                        None => {
+                                            let (source, jump_source, thumbnail_path) =
+                                                preview_slot_source_details(
+                                                    slot.source(),
+                                                    snapshot.as_ref(),
+                                                );
+                                            GenerationPreviewSlot {
+                                                role,
+                                                source,
+                                                pending: false,
+                                                upstream_reference: None,
+                                                transform,
+                                                thumbnail_path,
+                                                jump_source,
+                                                index,
+                                            }
+                                        }
                                     }
                                 })
                                 .collect(),
@@ -6249,6 +7436,439 @@ fn pending_upstream_reference(
 }
 
 impl SemanticInspector {
+    fn generation_thumbnail_requests(
+        &self,
+        row: &app::SymbolRow,
+        snapshot: &app::SemanticSnapshot,
+        window: &Window,
+    ) -> Vec<ThumbnailRequest> {
+        let mut requests = Vec::new();
+        for (index, binding) in generation_input_bindings(snapshot, row).iter().enumerate() {
+            let Some(path) = input_primary_image_path(snapshot, binding.target()) else {
+                continue;
+            };
+            let label = input_target_display_name(snapshot, binding.target());
+            if let Some(request) = semantic_thumbnail_request(
+                &format!("semantic-input-thumb-{}-{index}", row.root().as_str()),
+                &label,
+                &path,
+                INPUT_THUMBNAIL_WIDTH,
+                1.0,
+                window,
+            ) {
+                requests.push(request);
+            }
+        }
+        if let Some(GenerationPreview::Ready { slots, .. }) = self.generation_preview.as_ref() {
+            for slot in slots {
+                let Some(path) = slot.thumbnail_path.as_deref() else {
+                    continue;
+                };
+                if let Some(request) = semantic_thumbnail_request(
+                    &format!(
+                        "semantic-preview-thumb-{}-{}",
+                        row.root().as_str(),
+                        slot.index
+                    ),
+                    &slot.source,
+                    path,
+                    56.0,
+                    1.4,
+                    window,
+                ) {
+                    requests.push(request);
+                }
+            }
+        }
+        requests
+    }
+
+    fn local_thumbnail(
+        &self,
+        id: String,
+        label: String,
+        path: &str,
+        width: f32,
+        aspect: f32,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        let request = semantic_thumbnail_request(&id, &label, path, width, aspect, window);
+        let presentation = request
+            .as_ref()
+            .map(|request| self.thumbnails.read(cx).presentation(request));
+        let asset_type = image_asset_type(path);
+        match app::WorkspacePath::parse(path) {
+            Ok(workspace_path) => div()
+                .w(px(width))
+                .flex_shrink_0()
+                .child(
+                    MediaFrame::new(SharedString::from(id), MediaSource::ProjectFile(workspace_path))
+                        .asset_type(asset_type)
+                        .fit(MediaFit::Cover)
+                        .aspect(Some(aspect))
+                        .when_some(presentation, |frame, presentation| {
+                            frame.presentation(presentation)
+                        }),
+                )
+                .into_any_element(),
+            Err(_) => placeholder_thumbnail(Concept::Image, width, aspect, cx),
+        }
+    }
+
+    fn generation_input_row(
+        &self,
+        row: &app::SymbolRow,
+        snapshot: &app::SemanticSnapshot,
+        index: usize,
+        binding: &app::InputBinding,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let enabled = !self.saving && !self.generation_busy;
+        let role = binding.role().to_owned();
+        let target = binding.target().to_owned();
+        let canonical = canonical_target(&target);
+        let base = target_base_address(&target);
+        let key = format!("{role}:{base}");
+        let display_name = input_target_display_name(snapshot, &target);
+        let resolved = snapshot.resolve_reference(&canonical).ok();
+        let image_path = input_primary_image_path(snapshot, &target);
+        let is_sequence = role == "sequence";
+        let video_target = binding_target_is_video(snapshot, &target);
+        let pending = resolved
+            .as_ref()
+            .is_none_or(|resolved| resolved.media().is_none() && resolved.generation_kind().is_some());
+        let concept_icon = if is_sequence {
+            Concept::Canvas
+        } else if pending {
+            Concept::Generate
+        } else {
+            match resolved
+                .as_ref()
+                .and_then(|resolved| resolved.media())
+                .map(|media| media.media_type())
+            {
+                Some(project_model::MediaType::Video) => Concept::Video,
+                Some(project_model::MediaType::Audio) => Concept::Audio,
+                Some(project_model::MediaType::Image) => Concept::Image,
+                _ => Concept::Attachment,
+            }
+        };
+        let thumbnail = match image_path.as_deref() {
+            Some(path) => self.local_thumbnail(
+                format!("semantic-input-thumb-{}-{index}", row.root().as_str()),
+                display_name.clone(),
+                path,
+                INPUT_THUMBNAIL_WIDTH,
+                1.0,
+                window,
+                cx,
+            ),
+            None => placeholder_thumbnail(concept_icon, INPUT_THUMBNAIL_WIDTH, 1.0, cx),
+        };
+        let jump_source = format!("@{{{canonical}}}");
+        let jump = action_button(
+            SharedString::from(format!("generation-input-jump-{role}-{canonical}")),
+            !self.saving,
+            cx,
+        )
+        .xsmall()
+        .ghost()
+        .label(t!("doc.reference.jump"))
+        .on_click(cx.listener(move |_inspector, _, _window, cx| {
+            cx.emit(SemanticInspectorEvent::JumpToReference {
+                source: jump_source.clone(),
+            });
+        }));
+        let remove = icon_button(
+            SharedString::from(format!("generation-input-remove-{role}-{canonical}")),
+            Icon::new(concept(Concept::Close)),
+            t!("workspace.inspector.inputs.remove"),
+            !self.saving,
+            cx,
+        )
+        .xsmall()
+        .on_click({
+            let role = role.clone();
+            let target = target.clone();
+            cx.listener(move |inspector, _, window, cx| {
+                inspector.remove_generation_input(role.clone(), target.clone(), window, cx);
+            })
+        });
+        let header = h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .child(thumbnail)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Tag::new()
+                                    .outline()
+                                    .with_size(Size::XSmall)
+                                    .child(SharedString::from(input_role_label(&role))),
+                            )
+                            .child(
+                                typography(div().truncate(), TypographyRole::Metadata, Size::Small, cx)
+                                    .child(SharedString::from(display_name)),
+                            ),
+                    )
+                    .child(
+                        typography(
+                            div().truncate(),
+                            TypographyRole::Caption,
+                            Size::XSmall,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.muted)
+                        .child(SharedString::from(canonical.clone())),
+                    ),
+            )
+            .child(jump)
+            .child(remove);
+        let frame_selector = video_target.then(|| {
+            let selector = app::Target::parse(&target)
+                .ok()
+                .and_then(|target| target.selector());
+            let active = if is_sequence {
+                Some(FrameChoice::Sequence)
+            } else {
+                match selector {
+                    Some(SelectorValue::Last) => Some(FrameChoice::Last),
+                    Some(SelectorValue::First) => Some(FrameChoice::First),
+                    Some(SelectorValue::Time(_)) => Some(FrameChoice::Time),
+                    Some(SelectorValue::Frame(_)) => Some(FrameChoice::Frame),
+                    _ if role == "first-frame" => Some(FrameChoice::First),
+                    _ if role == "last-frame" => Some(FrameChoice::Last),
+                    _ => None,
+                }
+            };
+            let choices = [
+                (FrameChoice::Last, "workspace.inspector.inputs.frame.last", "last"),
+                (FrameChoice::First, "workspace.inspector.inputs.frame.first", "first"),
+                (FrameChoice::Time, "workspace.inspector.inputs.frame.time", "time"),
+                (FrameChoice::Frame, "workspace.inspector.inputs.frame.frame", "frame"),
+                (
+                    FrameChoice::Sequence,
+                    "workspace.inspector.inputs.frame.sequence",
+                    "sequence",
+                ),
+            ];
+            let mut buttons = h_flex().w_full().min_w_0().flex_wrap().items_center().gap_1();
+            for (choice, label_key, suffix) in choices {
+                let mut button = action_button(
+                    SharedString::from(format!(
+                        "generation-input-frame-{role}-{canonical}-{suffix}"
+                    )),
+                    enabled,
+                    cx,
+                )
+                .xsmall()
+                .label(t!(label_key));
+                button = if active == Some(choice) {
+                    button.secondary()
+                } else {
+                    button.ghost()
+                };
+                let role_for = role.clone();
+                let base_for = base.clone();
+                let target_for = canonical.clone();
+                buttons = buttons.child(button.on_click(cx.listener(
+                    move |inspector, _, window, cx| {
+                        inspector.switch_input_frame(
+                            role_for.clone(),
+                            base_for.clone(),
+                            target_for.clone(),
+                            choice,
+                            window,
+                            cx,
+                        );
+                    },
+                )));
+            }
+            let mut children = vec![buttons.into_any_element()];
+            if let Some(editor) = self
+                .inputs_frame_editor
+                .as_ref()
+                .filter(|editor| editor.key == key)
+            {
+                let input = match editor.mode {
+                    FrameInputMode::Time => &self.inputs_time_input,
+                    FrameInputMode::Frame => &self.inputs_frame_input,
+                };
+                let focused = input.read(cx).focus_handle(cx).is_focused(window);
+                let aria_key = match editor.mode {
+                    FrameInputMode::Time => "workspace.inspector.inputs.frame.time",
+                    FrameInputMode::Frame => "workspace.inspector.inputs.frame.frame",
+                };
+                children.push(
+                    input_style(
+                        Input::new(input)
+                            .w_full()
+                            .aria_label(t!(aria_key).into_owned()),
+                        ComponentSize::Small,
+                        enabled,
+                        focused,
+                        self.inputs_error.is_some(),
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+            } else if matches!(
+                selector,
+                Some(SelectorValue::Time(_)) | Some(SelectorValue::Frame(_))
+            ) {
+                let value = match selector {
+                    Some(SelectorValue::Time(time)) => {
+                        format!("#t={}", time_editor_value(time.get()))
+                    }
+                    Some(SelectorValue::Frame(index)) => format!("#f={}", index.get()),
+                    _ => String::new(),
+                };
+                children.push(
+                    typography(div(), TypographyRole::Code, Size::Small, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(SharedString::from(value))
+                        .into_any_element(),
+                );
+            }
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap_1()
+                .children(children)
+                .into_any_element()
+        });
+        Surface::new()
+            .variant(SurfaceVariant::Inset)
+            .padding(theme.style.space.control_gap)
+            .w_full()
+            .min_w_0()
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_1()
+                    .child(header)
+                    .when_some(frame_selector, |panel, selector| panel.child(selector)),
+            )
+            .into_any_element()
+    }
+
+    fn generation_inputs_panel(
+        &self,
+        row: &app::SymbolRow,
+        snapshot: &app::SemanticSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let enabled = !self.saving && !self.generation_busy;
+        let bindings = generation_input_bindings(snapshot, row);
+        let mut panel = v_flex().w_full().min_w_0().gap_1();
+        if let Some(schema) = self.generation_schema.as_ref() {
+            let tags = generation_capability_tags(schema);
+            if !tags.is_empty() {
+                panel = panel.child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .flex_wrap()
+                        .gap_1()
+                        .children(tags.into_iter().map(|tag| {
+                            Tag::new()
+                                .outline()
+                                .with_size(Size::XSmall)
+                                .child(SharedString::from(tag))
+                                .into_any_element()
+                        })),
+                );
+            }
+            let warnings = generation_input_warnings(&bindings, schema);
+            if !warnings.is_empty() {
+                panel = panel.child(
+                    InlineAlert::new(
+                        "generation-inputs-warning",
+                        t!("workspace.inspector.inputs.warning_title"),
+                    )
+                    .tone(StatusTone::Warning)
+                    .detail(SharedString::from(warnings.join(" "))),
+                );
+            }
+        }
+        if let Some(error) = self.inputs_error.clone() {
+            panel = panel.child(
+                InlineAlert::new("generation-inputs-error", error).tone(StatusTone::Danger),
+            );
+        }
+        if bindings.is_empty() {
+            panel = panel.child(
+                typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                    .text_color(theme.colors.text.muted)
+                    .child(t!("workspace.inspector.inputs.empty")),
+            );
+        } else {
+            for (index, binding) in bindings.iter().enumerate() {
+                panel = panel.child(self.generation_input_row(
+                    row, snapshot, index, binding, window, cx,
+                ));
+            }
+        }
+        let entries = add_input_menu_entries(snapshot, row, self.generation_schema.as_ref());
+        let add_panel = cx.weak_entity();
+        let add_button = action_button("generation-add-input", enabled, cx)
+            .xsmall()
+            .outline()
+            .dropdown_caret(true)
+            .label(t!("workspace.inspector.inputs.add"))
+            .dropdown_menu(move |menu, window, cx| {
+                let mut app_menu = AppMenu::new();
+                for (role_label, role_id, candidates) in &entries {
+                    let mut submenu = AppMenu::new();
+                    if candidates.is_empty() {
+                        submenu = submenu.item(
+                            AppMenuItem::new(t!("workspace.inspector.inputs.no_candidates"))
+                                .disabled(true),
+                        );
+                    }
+                    for (label, target) in candidates {
+                        let panel = add_panel.clone();
+                        let role_for = role_id.clone();
+                        let target_for = target.clone();
+                        submenu = submenu.item(AppMenuItem::new(SharedString::from(label.clone())).on_select(
+                            move |_, window, cx| {
+                                if let Some(panel) = panel.upgrade() {
+                                    panel.update(cx, |inspector, cx| {
+                                        inspector.bind_generation_input(
+                                            role_for.clone(),
+                                            target_for.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            },
+                        ));
+                    }
+                    app_menu = app_menu.submenu(SharedString::from(role_label.clone()), submenu);
+                }
+                app_menu.build_in(menu, window, cx)
+            });
+        panel = panel.child(h_flex().w_full().min_w_0().child(add_button));
+        panel.into_any_element()
+    }
+
     fn generation_form(
         &self,
         row: &app::SymbolRow,
@@ -6260,6 +7880,7 @@ impl SemanticInspector {
         let size = theme.style.default_size;
         let status = SemanticCardStatus::from_freshness(snapshot.freshness(row.root()));
         let state_stale = matches!(status, SemanticCardStatus::Stale);
+        let inputs_panel = self.generation_inputs_panel(row, snapshot, window, cx);
         let picker = self.prompt_mention.is_active().then(|| {
             let panel = cx.weak_entity();
             let drill_panel = cx.weak_entity();
@@ -6385,19 +8006,35 @@ impl SemanticInspector {
                     },
                     |panel, prompt_text| {
                         panel.child(
-                            Surface::new()
-                                .variant(SurfaceVariant::Inset)
+                            v_flex()
                                 .w_full()
                                 .min_w_0()
+                                .gap_1()
                                 .child(
                                     typography(
                                         div(),
-                                        TypographyRole::Code,
+                                        TypographyRole::Caption,
                                         ComponentSize::Small,
                                         cx,
                                     )
-                                    .text_color(theme.colors.text.secondary)
-                                    .child(SharedString::from(prompt_text)),
+                                    .text_color(theme.colors.text.muted)
+                                    .child(t!("workspace.inspector.generation.compiled_prompt")),
+                                )
+                                .child(
+                                    Surface::new()
+                                        .variant(SurfaceVariant::Inset)
+                                        .w_full()
+                                        .min_w_0()
+                                        .child(
+                                            typography(
+                                                div(),
+                                                TypographyRole::Code,
+                                                ComponentSize::Small,
+                                                cx,
+                                            )
+                                            .text_color(theme.colors.text.secondary)
+                                            .child(SharedString::from(prompt_text)),
+                                        ),
                                 ),
                         )
                     },
@@ -6450,31 +8087,148 @@ impl SemanticInspector {
                         GenerationPreview::Pending(_) | GenerationPreview::Invalid(_) => None,
                     },
                     |panel, slots| {
-                        panel.child(v_flex().w_full().min_w_0().gap_1().children(
-                            slots.into_iter().map(|slot| {
-                                let label = if slot.pending {
-                                    t!(
-                                        "workspace.inspector.generation.slot_pending_label",
-                                        role = slot.role.clone(),
-                                        source = slot.source.clone(),
-                                        status = t!("workspace.inspector.generation.slot_pending")
-                                            .into_owned()
+                        panel.child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap_1()
+                                .child(
+                                    typography(
+                                        div(),
+                                        TypographyRole::Caption,
+                                        ComponentSize::Small,
+                                        cx,
                                     )
-                                    .into_owned()
-                                } else {
-                                    format!("{} · {}", slot.role, slot.source)
-                                };
-                                typography(
-                                    div().truncate(),
-                                    TypographyRole::Code,
-                                    ComponentSize::Small,
-                                    cx,
+                                    .text_color(theme.colors.text.muted)
+                                    .child(t!("workspace.inspector.generation.slots_title")),
                                 )
-                                .text_color(theme.colors.text.muted)
-                                .child(SharedString::from(label))
-                                .into_any_element()
-                            }),
-                        ))
+                                .children(slots.into_iter().map(|slot| {
+                                    let role_label = input_role_label(&slot.role);
+                                    let concept_icon = preview_slot_concept(
+                                        &slot.role,
+                                        slot.pending,
+                                        slot.transform.is_some(),
+                                    );
+                                    let thumbnail = match slot.thumbnail_path.as_deref() {
+                                        Some(path) => self.local_thumbnail(
+                                            format!(
+                                                "semantic-preview-thumb-{}-{}",
+                                                row.root().as_str(),
+                                                slot.index
+                                            ),
+                                            slot.source.clone(),
+                                            path,
+                                            56.0,
+                                            1.4,
+                                            window,
+                                            cx,
+                                        ),
+                                        None => {
+                                            placeholder_thumbnail(concept_icon, 56.0, 1.4, cx)
+                                        }
+                                    };
+                                    let jump = slot.jump_source.clone().map(|source| {
+                                        action_button(
+                                            SharedString::from(format!(
+                                                "generation-preview-jump-{}-{}",
+                                                row.root().as_str(),
+                                                slot.index
+                                            )),
+                                            true,
+                                            cx,
+                                        )
+                                        .xsmall()
+                                        .ghost()
+                                        .label(t!("doc.reference.jump"))
+                                        .on_click(cx.listener(
+                                            move |_inspector, _, _window, cx| {
+                                                cx.emit(SemanticInspectorEvent::JumpToReference {
+                                                    source: source.clone(),
+                                                });
+                                            },
+                                        ))
+                                        .into_any_element()
+                                    });
+                                    Surface::new()
+                                        .variant(SurfaceVariant::Inset)
+                                        .padding(theme.style.space.control_gap)
+                                        .w_full()
+                                        .min_w_0()
+                                        .child(
+                                            h_flex()
+                                                .w_full()
+                                                .min_w_0()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(thumbnail)
+                                                .child(
+                                                    v_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .gap_1()
+                                                        .child(
+                                                            h_flex()
+                                                                .items_center()
+                                                                .flex_wrap()
+                                                                .gap_1()
+                                                                .child(
+                                                                    Tag::new()
+                                                                        .outline()
+                                                                        .with_size(Size::XSmall)
+                                                                        .child(SharedString::from(
+                                                                            role_label,
+                                                                        )),
+                                                                )
+                                                                .when_some(
+                                                                    slot.transform.clone(),
+                                                                    |row, transform| {
+                                                                        row.child(
+                                                                            Tag::new()
+                                                                                .with_size(
+                                                                                    Size::XSmall,
+                                                                                )
+                                                                                .child(
+                                                                                    SharedString::from(
+                                                                                        transform,
+                                                                                    ),
+                                                                                ),
+                                                                        )
+                                                                    },
+                                                                )
+                                                                .when(slot.pending, |row| {
+                                                                    row.child(
+                                                                        Tag::new()
+                                                                            .with_size(
+                                                                                Size::XSmall,
+                                                                            )
+                                                                            .child(
+                                                                                SharedString::from(
+                                                                                    t!(
+                                                                                        "workspace.inspector.generation.slot_pending"
+                                                                                    )
+                                                                                    .into_owned(),
+                                                                                ),
+                                                                            ),
+                                                                    )
+                                                                }),
+                                                        )
+                                                        .child(
+                                                            typography(
+                                                                div().truncate(),
+                                                                TypographyRole::Metadata,
+                                                                Size::Small,
+                                                                cx,
+                                                            )
+                                                            .child(SharedString::from(
+                                                                slot.source.clone(),
+                                                            )),
+                                                        ),
+                                                )
+                                                .when_some(jump, |row, jump| row.child(jump)),
+                                        )
+                                        .into_any_element()
+                                })),
+                        )
                     },
                 )
                 .into_any_element()
@@ -6807,6 +8561,7 @@ impl SemanticInspector {
                         )
                     }),
             )
+            .child(Field::new(t!("workspace.inspector.inputs.title")).child(inputs_panel))
             .child(
                 Disclosure::new("semantic-generation-params")
                     .with_size(size)
@@ -8373,6 +10128,10 @@ pub struct GenerationPreviewSlot {
     source: String,
     pending: bool,
     upstream_reference: Option<String>,
+    transform: Option<String>,
+    thumbnail_path: Option<String>,
+    jump_source: Option<String>,
+    index: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

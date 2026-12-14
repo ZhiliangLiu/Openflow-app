@@ -28,7 +28,7 @@ use theme::{AppTheme, TypographyRole};
 use crate::agent::panel::{AgentPanel, LocateMention, LocateReference, OpenSkill};
 use crate::assets::{EmptyArtScene, empty_art_path};
 use crate::canvas::nodes::semantic::{
-    SemanticCanvasEvent, SemanticCanvasPanel, SemanticInspectorTarget,
+    ProjectionPurpose, SemanticCanvasEvent, SemanticCanvasPanel, SemanticInspectorTarget,
 };
 use crate::canvas::run_bar::RunBarPhase;
 use crate::design::icons::{Concept, concept};
@@ -4304,15 +4304,62 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         let mut ordered = Vec::new();
         if let Some(canvas) = &self.semantic_canvas {
             let panel = canvas.read(cx);
-            for card in panel.projection().cards() {
+            let projection = panel.projection();
+            let mut positioned = Vec::new();
+            for card in projection.cards() {
                 let Some(address) = card.address() else {
                     continue;
                 };
                 let Ok(symbol) = app::SymbolId::parse(address) else {
                     continue;
                 };
-                if is_visual(&symbol) && !ordered.contains(&symbol) {
-                    ordered.push(symbol);
+                if is_visual(&symbol) {
+                    positioned.push((card.position().x(), card.position().y(), symbol));
+                }
+            }
+            positioned.sort_by(|left, right| {
+                left.0
+                    .total_cmp(&right.0)
+                    .then_with(|| left.1.total_cmp(&right.1))
+            });
+            let mut symbols = Vec::new();
+            for (_, _, symbol) in positioned {
+                if !symbols.contains(&symbol) {
+                    symbols.push(symbol);
+                }
+            }
+            let card_symbol = |node: &app::NodeId| {
+                projection
+                    .card(node)
+                    .and_then(|card| card.address())
+                    .and_then(|address| app::SymbolId::parse(address).ok())
+            };
+            let sequence_edges = projection
+                .lines()
+                .iter()
+                .filter(|line| line.purpose() == ProjectionPurpose::Sequence)
+                .filter_map(|line| {
+                    let source = card_symbol(line.source())?;
+                    let target = card_symbol(line.target())?;
+                    (source != target).then_some((source, target))
+                })
+                .collect::<Vec<_>>();
+            if sequence_edges.is_empty() {
+                ordered = symbols;
+            } else {
+                let mut remaining = symbols;
+                while !remaining.is_empty() {
+                    let next = remaining.iter().enumerate().find_map(|(index, symbol)| {
+                        let blocked = sequence_edges.iter().any(|(source, target)| {
+                            target == symbol && remaining.contains(source)
+                        });
+                        (!blocked).then_some(index)
+                    });
+                    let Some(index) = next else {
+                        ordered.extend(remaining.drain(..));
+                        break;
+                    };
+                    ordered.push(remaining.remove(index));
                 }
             }
         }
@@ -5038,9 +5085,12 @@ fn subscribe_canvas_events(
     cx: &mut Context<WorkspaceShell>,
 ) -> Subscription {
     cx.subscribe(panel, |_this, _, event: &SemanticCanvasEvent, cx| {
-        let (target, focus_prompt) = match event {
-            SemanticCanvasEvent::OpenInspector(target) => (target.clone(), false),
-            SemanticCanvasEvent::OpenInspectorAndFocusPrompt(target) => (target.clone(), true),
+        let (target, focus_prompt, focus_inputs) = match event {
+            SemanticCanvasEvent::OpenInspector(target) => (target.clone(), false, false),
+            SemanticCanvasEvent::OpenInspectorAndFocusPrompt(target) => (target.clone(), true, false),
+            SemanticCanvasEvent::OpenInspectorAndFocusInputs(target) => {
+                (target.clone(), false, true)
+            }
         };
         let workspace = cx.weak_entity();
         cx.spawn(async move |_this, cx| {
@@ -5058,6 +5108,13 @@ fn subscribe_canvas_events(
                     {
                         workspace.inspector.update(cx, |inspector, cx| {
                             inspector.request_prompt_focus(address.clone(), window, cx);
+                        });
+                    }
+                    if focus_inputs
+                        && let SemanticInspectorTarget::Address(address) = &target
+                    {
+                        workspace.inspector.update(cx, |inspector, cx| {
+                            inspector.request_inputs_focus(address.clone(), window, cx);
                         });
                     }
                 });

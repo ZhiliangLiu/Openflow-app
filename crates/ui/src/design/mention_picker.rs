@@ -120,6 +120,9 @@ fn selector_preview(selector: &str) -> Option<String> {
         "output" => Some(t!("doc.mention.selector.output").into_owned()),
         "first" => Some(t!("doc.mention.selector.first").into_owned()),
         "last" => Some(t!("doc.mention.selector.last").into_owned()),
+        "t=" => Some(t!("doc.mention.selector.time_template").into_owned()),
+        "f=" => Some(t!("doc.mention.selector.frame_template").into_owned()),
+        "at=" => Some(t!("doc.mention.selector.ratio_template").into_owned()),
         _ => None,
     }
 }

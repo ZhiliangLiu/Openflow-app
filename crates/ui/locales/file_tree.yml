@@ -83,6 +83,12 @@ file_tree.skill.template_authoring:
 file_tree.skill.template_authoring.description:
   en: "Turn a repeated writing or prompting pattern into a reusable project template saved under .agents/templates."
   zh-CN: "把反复使用的写作或提示词模式整理为项目模板，保存到 .agents/templates。"
+file_tree.skill.long_video_chaining:
+  en: "Long video chaining & continuity"
+  zh-CN: "长视频续接与连贯性"
+file_tree.skill.long_video_chaining.description:
+  en: "Chain multi-segment long takes with clean handover frames, anti-drift re-anchoring, sequence ordering, and continuity checks."
+  zh-CN: "通过干净的首尾帧交接、防漂移重锚、顺序连线与连贯性自检，拼接多段长镜头。"
 file_tree.action.new_file:
   en: 'New file…'
   zh-CN: '新建文件…'

@@ -64,11 +64,13 @@ impl EdgeGeometry {
         to_rect: Option<Rect>,
     ) -> EdgeGeometry {
         let points = match style {
-            EdgeStyle::Bezier => bezier_points(from, from_side, to, to_side, from_rect, to_rect),
+            EdgeStyle::Bezier | EdgeStyle::Dashed => {
+                bezier_points(from, from_side, to, to_side, from_rect, to_rect)
+            }
             EdgeStyle::Polyline => polyline_points(from, from_side, to),
         };
         let samples = match style {
-            EdgeStyle::Bezier => bezier_samples(&points),
+            EdgeStyle::Bezier | EdgeStyle::Dashed => bezier_samples(&points),
             EdgeStyle::Polyline => points.clone(),
         };
         let bounds = bounds_of(&points);

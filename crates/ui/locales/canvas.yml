@@ -337,3 +337,45 @@ canvas.semantic.edge.input_last_frame:
 canvas.semantic.edge.input_asset:
   en: 'Input · Asset'
   zh-CN: '输入 · 资产'
+canvas.semantic.projection.sequence:
+  en: 'Sequence'
+  zh-CN: '顺序'
+canvas.semantic.role.sequence:
+  en: 'Sequence'
+  zh-CN: '顺序'
+canvas.semantic.edge.label.sequence:
+  en: 'Sequence'
+  zh-CN: '顺序'
+canvas.semantic.edge.frame.first:
+  en: 'First'
+  zh-CN: '首帧'
+canvas.semantic.edge.frame.last:
+  en: 'Last'
+  zh-CN: '尾帧'
+canvas.semantic.video_wire.frame_group:
+  en: 'Frame / Media link'
+  zh-CN: '画面 / 媒体关联'
+canvas.semantic.video_wire.order_group:
+  en: 'Order only (no frame passed)'
+  zh-CN: '仅排序（不传画面）'
+canvas.semantic.video_wire.first_from_last_recommended:
+  en: 'First frame ← Previous last frame (#last) · Recommended'
+  zh-CN: '首帧 ← 上一镜尾帧（#last）· 推荐'
+canvas.semantic.video_wire.first_from_first:
+  en: 'First frame ← Previous first frame (#first)'
+  zh-CN: '首帧 ← 上一镜首帧（#first）'
+canvas.semantic.video_wire.first_specific:
+  en: 'First frame ← Specific time/frame…'
+  zh-CN: '首帧 ← 指定时间/帧…'
+canvas.semantic.video_wire.last_from_first:
+  en: 'Last frame ← Previous first frame (#first)'
+  zh-CN: '尾帧 ← 上一镜首帧（#first）'
+canvas.semantic.video_wire.last_from_last:
+  en: 'Last frame ← Previous last frame (#last)'
+  zh-CN: '尾帧 ← 上一镜尾帧（#last）'
+canvas.semantic.video_wire.reference_video:
+  en: 'Reference video (full clip)'
+  zh-CN: '参考视频（完整片段）'
+canvas.semantic.video_wire.sequence_only:
+  en: 'Sequence only (no frame)'
+  zh-CN: '仅顺序（不传画面）'

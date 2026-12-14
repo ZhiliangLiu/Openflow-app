@@ -86,6 +86,7 @@ pub struct Arrangement {
 pub enum ProjectionPurpose {
     StructuralInput,
     Prompt,
+    Sequence,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,15 +172,16 @@ struct LiftedEdge {
     target: usize,
     structural: usize,
     prompt: usize,
+    sequence: usize,
 }
 
 impl LiftedEdge {
     fn bias(&self) -> f64 {
-        let total = self.structural + self.prompt;
+        let total = self.structural + self.prompt + self.sequence;
         if total == 0 {
             return 0.0;
         }
-        (self.prompt as f64 - self.structural as f64) / total as f64 * 0.25
+        (self.prompt as f64 - self.structural as f64 - self.sequence as f64) / total as f64 * 0.25
     }
 }
 
@@ -661,10 +663,12 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
             target,
             structural: 0,
             prompt: 0,
+            sequence: 0,
         });
         match edge.purpose {
             ProjectionPurpose::StructuralInput => entry.structural += 1,
             ProjectionPurpose::Prompt => entry.prompt += 1,
+            ProjectionPurpose::Sequence => entry.sequence += 1,
         }
     }
 

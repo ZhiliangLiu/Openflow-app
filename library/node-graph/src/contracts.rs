@@ -282,6 +282,7 @@ pub enum EdgeStyle {
     #[default]
     Bezier,
     Polyline,
+    Dashed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

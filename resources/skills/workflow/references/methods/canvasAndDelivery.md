@@ -93,6 +93,8 @@ Deliver multiple versions (main cut, clips, vertical, silent) one by one, each a
 
 **Delivering a prompt = saving the full text + attaching a self-check in the reply.** Write the self-check one item per line according to the "Delivery self-check" list in the chosen model's structure rules, with the same number of items as the list (count the lines before delivery); do not merge it into a paragraph; write one line per shot for "opening | first beat". Give one basis per item (for example, "Dialogue: fastest line 30 characters / 7 seconds, about 4.3 characters per second"); write "not checked" for anything unchecked. If the self-check says "compared word for word", you must actually have read that file in this round; if not, write "not checked". A prompt without a self-check does not count as delivered.
 
+Inside Openflow `nodes/*.xml`, always write `@{...}` semantic references in `<prompt>`; the compiler renders model-native markers (`{{ref N}}`, `<Picture N>`/`<Video N>`/`<Audio N>`, `<imageN>`, `<<<image_N>>>`, `Image N`, or clean semantic text) automatically. Never hand-write those tokens in the XML source. For long-video shots over 15s or multi-segment continuity, read [long-video-chaining](../../../long-video-chaining/SKILL.md).
+
 ## 7. Checking generation status
 
 Do not poll proactively. Repeated reads of canvas, node, or task status consume model calls without advancing production.

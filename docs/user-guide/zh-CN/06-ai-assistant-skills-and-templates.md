@@ -135,6 +135,7 @@ Openflow 内置以下核心技能，技能名称随应用语言显示，将指�
 | `asset-design` | 资产设计 | 提取、定义并维护可复用的项目实体（人物、地点、道具、风格、声音）及其变体 |
 | `storyboard-shot` | 分镜与镜头设计 | 将剧本拆解为分镜表，设计景别、运镜与连贯性，并落地为生成节点 |
 | `video-prompting` | 视频提示词规范 | 针对 Seedance、MiniMax H3 等视频模型的专用提示词结构与语法约束 |
+| `long-video-chaining` | 长视频续接与连贯性 | 规划超过 15 秒的多段长镜头：干净交接帧、FL2V 与 R2V、图像重锚桥接、`sequence` 排序连线与连贯性自检 |
 | `project-migration` | 项目迁移指南 | 引导旧版（V1）项目在只读挂载源目录的前提下安全迁移至 V2 语义结构 |
 | `template-authoring` | 创建模板 | 把反复使用的写作或提示词模式整理为项目模板，保存到 `.agents/templates` |
 

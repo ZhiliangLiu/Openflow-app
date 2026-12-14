@@ -1781,6 +1781,9 @@ fn rebuild_graph(snapshot: &mut SemanticSnapshot) {
                 .find(|row| row.members.is_empty())
         });
         for usage in usages {
+            if usage.role.as_deref() == Some("sequence") {
+                continue;
+            }
             let Some(target_root) = usage.target.root() else {
                 continue;
             };
@@ -2653,6 +2656,7 @@ pub enum InputRole {
     LipSyncAudio,
     SystemContext,
     Attachment,
+    Sequence,
 }
 
 impl InputRole {
@@ -2672,6 +2676,7 @@ impl InputRole {
             "lip-sync-audio" => Some(Self::LipSyncAudio),
             "system-context" => Some(Self::SystemContext),
             "attachment" => Some(Self::Attachment),
+            "sequence" => Some(Self::Sequence),
             _ => None,
         }
     }
@@ -2692,6 +2697,7 @@ impl InputRole {
             Self::LipSyncAudio => "lip-sync-audio",
             Self::SystemContext => "system-context",
             Self::Attachment => "attachment",
+            Self::Sequence => "sequence",
         }
     }
 
@@ -2709,7 +2715,7 @@ impl InputRole {
             | Self::AudioReference
             | Self::BackgroundAudio
             | Self::LipSyncAudio => Some(MediaType::Audio),
-            Self::SystemContext => None,
+            Self::SystemContext | Self::Sequence => None,
             Self::Attachment => None,
         }
     }
@@ -4122,11 +4128,22 @@ fn input_effect(
         match target.category() {
             SymbolCategory::GenerationNode => {
                 let media_type = target.generation_kind().and_then(generation_media_type);
+                let transform = pending_transform(role, selector, media_type);
+                let frame_transform = matches!(
+                    transform,
+                    SlotTransform::FirstFrame
+                        | SlotTransform::LastFrame
+                        | SlotTransform::Time
+                        | SlotTransform::Frame
+                        | SlotTransform::Ratio
+                );
                 let compatible = match required_type {
                     None => true,
                     Some(MediaType::Image) => media_type
                         .is_some_and(|value| value.is_image() || value.is_video()),
-                    Some(MediaType::Video) => media_type.is_some_and(MediaType::is_video),
+                    Some(MediaType::Video) => {
+                        media_type.is_some_and(MediaType::is_video) && !frame_transform
+                    }
                     Some(MediaType::Audio) => media_type.is_some_and(MediaType::is_audio),
                     Some(MediaType::Other) => false,
                 };
@@ -4137,13 +4154,11 @@ fn input_effect(
                         Some(target.display_name()),
                         Some(role.as_str()),
                     );
-                    if mode == CompileMode::Preview {
-                        let transform = pending_transform(role, selector, media_type);
-                        if let Some(candidate) =
+                    if mode == CompileMode::Preview
+                        && let Some(candidate) =
                             pending_candidate(role, target, transform, true, false, 0)
-                        {
-                            effect.push_slot(candidate);
-                        }
+                    {
+                        effect.push_slot(candidate);
                     }
                 } else {
                     effect.push_diagnostic_detail(
@@ -4835,6 +4850,7 @@ fn role_fits(counts: &SlotCounts, model: &ModelSchema, role: InputRole) -> bool 
         | InputRole::ControlPose
         | InputRole::Attachment
         | InputRole::SystemContext => counts.image < model.image_slots(),
+        InputRole::Sequence => false,
     }
 }
 
@@ -4854,6 +4870,7 @@ fn role_counts(counts: &mut SlotCounts, role: InputRole) {
         | InputRole::ControlPose
         | InputRole::Attachment
         | InputRole::SystemContext => counts.image += 1,
+        InputRole::Sequence => {}
     }
 }
 
@@ -5574,6 +5591,38 @@ pub fn compile_for_preview(
     compile_with_mode(snapshot, node, schema, facts, CompileMode::Preview)
 }
 
+fn resolve_explicit_input(
+    snapshot: &SemanticSnapshot,
+    target: &Target,
+) -> Result<ResolvedTarget, ResolutionFailure> {
+    match resolve_internal(snapshot, target) {
+        Ok(resolved) => Ok(resolved),
+        Err(failure) => {
+            let pending_video_frame = failure.code == ReferenceDiagnosticCode::MediaMissing
+                && target.selector().is_some_and(|selector| {
+                    selector == SelectorValue::Image || selector_is_frame(selector)
+                })
+                && target.root().is_some_and(|root| {
+                    snapshot.rows.get(root.as_str()).is_some_and(|row| {
+                        row.category == SymbolCategory::GenerationNode
+                            && row.generation_kind() == Some(GenerationKind::Video)
+                    })
+                });
+            if !pending_video_frame {
+                return Err(failure);
+            }
+            let Some(root) = target.root().cloned() else {
+                return Err(failure);
+            };
+            let base = Target::symbol(root, target.members().to_vec());
+            match resolve_internal(snapshot, &base) {
+                Ok(resolved) if resolved.media().is_none() => Ok(resolved),
+                _ => Err(failure),
+            }
+        }
+    }
+}
+
 pub fn compile_with_mode(
     snapshot: &SemanticSnapshot,
     node: &SymbolId,
@@ -5825,13 +5874,16 @@ pub fn compile_with_mode(
             );
             continue;
         };
-        let resolved = match resolve_internal(snapshot, &usage.target) {
+        let resolved = match resolve_explicit_input(snapshot, &usage.target) {
             Ok(resolved) => resolved,
             Err(failure) => {
                 diagnostics.push(failure.diagnostic(&revision, &usage.segments));
                 continue;
             }
         };
+        if role == InputRole::Sequence {
+            continue;
+        }
         if let Some(media) = resolved.media() {
             validate_frame_media(
                 snapshot,

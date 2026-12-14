@@ -5,7 +5,9 @@ use app::{
     AppHandle, CanvasDocumentV2, CanvasNode, CanvasNodeData, CreativeDefaults, NewSemanticProject,
     NodeId, Point, ReferenceView, SemanticSnapshot, WorkspacePath,
 };
-use ui::canvas::nodes::semantic::{ProjectionPurpose, project_semantic_canvas};
+use ui::canvas::nodes::semantic::{
+    ProjectionPurpose, project_semantic_canvas, projection_edge_label,
+};
 
 const LOCATION_XML: &str = r#"<entity id="inn" kind="location" name="客栈">
   <summary>雨夜客栈</summary>
@@ -63,6 +65,73 @@ fn mounted_canvas() -> CanvasDocumentV2 {
             node("mounted-poster", "poster", 400.0, 0.0),
         ])
         .expect("nodes")
+}
+
+#[test]
+fn v2_projection_draws_sequence_edges_as_dashed_ordering_links() {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write(
+        &handle,
+        &runtime,
+        "nodes/shot_a.xml",
+        r#"<video-gen id="shot_a" name="First">
+  <params model="video-preview" provider="studio" duration="5" />
+  <prompt>First.</prompt>
+</video-gen>
+"#,
+    );
+    write(
+        &handle,
+        &runtime,
+        "nodes/shot_b.xml",
+        r#"<video-gen id="shot_b" name="Second">
+  <params model="video-preview" provider="studio" duration="5" />
+  <inputs>
+    <ref role="sequence" target="shot_a" />
+  </inputs>
+  <prompt>Second.</prompt>
+</video-gen>
+"#,
+    );
+    runtime
+        .block_on(handle.refresh_semantic_snapshot())
+        .expect("snapshot refreshed");
+    let snapshot: std::sync::Arc<SemanticSnapshot> =
+        handle.semantic_snapshot().expect("semantic snapshot");
+    let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+        .expect("canvas")
+        .with_nodes(vec![
+            CanvasNode::new(
+                NodeId::parse("mounted-a").expect("node id"),
+                CanvasNodeData::Reference(
+                    ReferenceView::new("shot_a".to_owned()).expect("reference"),
+                ),
+                Point::new(0.0, 0.0).expect("point"),
+            ),
+            CanvasNode::new(
+                NodeId::parse("mounted-b").expect("node id"),
+                CanvasNodeData::Reference(
+                    ReferenceView::new("shot_b".to_owned()).expect("reference"),
+                ),
+                Point::new(400.0, 0.0).expect("point"),
+            ),
+        ])
+        .expect("nodes");
+    let projection = project_semantic_canvas(&document, &snapshot);
+    let sequence = projection
+        .lines()
+        .iter()
+        .filter(|line| line.purpose() == ProjectionPurpose::Sequence)
+        .collect::<Vec<_>>();
+    assert_eq!(sequence.len(), 1);
+    let line = sequence[0];
+    assert!(line.roles().iter().any(|role| role == "sequence"));
+    assert!(projection_edge_label(line).is_some());
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
 #[test]

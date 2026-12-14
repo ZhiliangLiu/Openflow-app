@@ -20,9 +20,13 @@ metadata:
      - `provider` and `model` must be paired if either is present.
      - Common attributes: `aspect-ratio`, `resolution`, `duration`, `fps`, `language`, `mode` (required on `<audio-gen>`: `tts`, `music`, or `sfx`), `vision` and `doc-glossary` (text).
   3. Optional `<inputs>` containing `<ref role="<role>" target="<target>" />`.
-     - Reserve `<inputs>` for structural or non-narrative slots: `first-frame`, `last-frame`, `control-pose`, `inpaint-mask`, `control-depth`, `style-reference`, `background-audio`, `lip-sync-audio`, `voice-reference`, `audio-reference`, `system-context`, `attachment`, and `reference-video`.
-     - Valid `role` values: `first-frame`, `last-frame`, `reference-image`, `style-reference`, `inpaint-mask`, `control-depth`, `control-pose`, `reference-video`, `voice-reference`, `audio-reference`, `background-audio`, `lip-sync-audio`, `system-context`, `attachment`.
-     - `target` uses semantic address syntax without `@{}` wrappers (e.g. `shot01#first`, `linxiao/default`, `media:imports/a.mp4#first`).
+     - Reserve `<inputs>` for structural or narrative-ordering links: `first-frame`, `last-frame`, `reference-image`, `control-pose`, `inpaint-mask`, `control-depth`, `style-reference`, `background-audio`, `lip-sync-audio`, `voice-reference`, `audio-reference`, `system-context`, `attachment`, `reference-video`, and `sequence`.
+     - Valid `role` values: `first-frame`, `last-frame`, `reference-image`, `style-reference`, `inpaint-mask`, `control-depth`, `control-pose`, `reference-video`, `voice-reference`, `audio-reference`, `background-audio`, `lip-sync-audio`, `system-context`, `attachment`, `sequence`.
+     - `sequence` is an ordering/storyboard link only: it emits zero media slots, adds no prompt text, creates no execution dependency (the downstream node can run before the upstream has an output), creates no mutual-exclusion conflict, projects onto the canvas as a dashed secondary edge, and participates in left-to-right canvas arrangement and rough-cut ordering.
+     - `target` uses semantic address syntax without `@{}` wrappers (e.g. `shot01#first`, `shot01#last`, `shot01#t=4.2s`, `shot01#f=24`, `shot01#at=50%`, `linxiao/default`, `media:imports/a.mp4#first`). See [protocol/mentions](../mentions/SKILL.md) for the full selector syntax (including `#t=2500ms` / `#t=2.5s`, `#f=24`, `#at=50%`).
+     - Video frame handover wires use a target selector: `target="shot01#last"` takes the previous last frame, `target="shot01#first"` the previous first frame, `target="shot01#t=..."`, `#f=...`, or `#at=...` selects a specific frame. `role="first-frame"` locks frame 0 (FL2V); `role="reference-video"` and `role="reference-image"` are semantic R2V conditioning and drift on frame 0.
+     - Mutual exclusion: on models with exclusive role groups (for example MiniMax H3 with separate `fl2va`/`ref2va` weights, Seedance 2.5, and Google Gemini Omni 1.2), never bind `first-frame` / `last-frame` together with `reference-image` / `reference-video` / `audio-reference` on the same node.
+     - For multi-segment long takes, clean handover frame selection, image-gen re-anchoring, and `sequence` vs `first-frame` topologies, read [long-video-chaining](../../long-video-chaining/SKILL.md).
   4. Required `<prompt>...</prompt>`. Escape `&` as `&amp;` and `<` as `&lt;`.
   5. Optional `<markers>` — valid only on `<video-gen>` and `<audio-gen>`.
      - Point marker: `<marker id="<id>" name="<label>" t="3800ms" />` (`ms` or `s`).
@@ -30,6 +34,8 @@ metadata:
 - `<inputs>` binds explicit structural slots; `<prompt>` holds story text and inline `@{...}` references.
 
 ## Prompt References and Model-Native Markers
+
+For chaining strategy over 15s or across multiple clips, read [long-video-chaining](../../long-video-chaining/SKILL.md).
 
 1. Never hand-write `{{ref 1}}`, `Image 1`, or `图1` inside `<prompt>`. Always write semantic references: `@{node-id}`, `@{entity-id}`, or `@{entity/variant}`.
 2. The compiler renders model-native reference markers automatically and numbers them 1-based in attachment order: `Image N` for image models and `{{ref N}}` for video models. Audio references are attached without a text marker.
@@ -65,6 +71,16 @@ metadata:
 ```
 
 ```xml
+<video-gen id="shot02" name="Shot 02">
+  <params provider="studio" model="video-preview" duration="8" />
+  <inputs>
+    <ref role="sequence" target="shot01" />
+  </inputs>
+  <prompt>@{linxiao/default} continues the same scene.</prompt>
+</video-gen>
+```
+
+```xml
 <image-gen id="su-bai-older" name="Su Bai Older Portrait">
   <params provider="studio" model="image-preview" aspect-ratio="16:9" />
   <prompt>Same face as @{su-bai-village}, now older with white hair.</prompt>
@@ -93,3 +109,5 @@ metadata:
 - Hand-writing `{{ref 1}}`, `Image 1`, or `图1` in `<prompt>` instead of semantic `@{...}` references.
 - Duplicating a narrative prompt reference in `<inputs>` or appending `#output` to it.
 - Writing unescaped `&` or `<` inside `<prompt>`.
+- Mixing `first-frame`/`last-frame` with `reference-image`/`reference-video`/`audio-reference` on a model that declares those role groups mutually exclusive.
+- Passing `#last` as `reference-image` and expecting a pixel-locked first frame.

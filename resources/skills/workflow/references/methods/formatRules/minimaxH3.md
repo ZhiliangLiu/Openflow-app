@@ -2,6 +2,8 @@
 
 Format and usage of MiniMax H3 video prompts. H3 reads the prompt as one timeline in order and generates audio and picture in the same pass. Always write emotion as body part, order and degree; do not write abstract emotion words.
 
+Inside Openflow `nodes/*.xml`, always write `@{...}` semantic references in `<prompt>`; Openflow compiles them to `<Picture N>` / `<Video N>` / `<Audio N>` automatically, so never hand-write those tags in XML. For shots over 15 seconds or multi-segment chaining, use a 20-step quality tier (`MiniMax-H3`, not Turbo/Lite) and follow [long-video-chaining](../../../../long-video-chaining/SKILL.md) for FL2V vs R2V mutual exclusion and handover wiring.
+
 **For the H3 model prompt:** key names, shot markers, tags, vocabulary and fixed sentences are the model's fixed syntax and must be used in English as-is — do not translate them, change case, or coin new words. The narration inside key values is written in Chinese.
 
 ## 1. When to choose H3

@@ -608,3 +608,93 @@ workspace.inspector.copy_id:
 workspace.inspector.unsaved:
   en: 'Unsaved changes'
   zh-CN: '未保存'
+workspace.inspector.inputs.title:
+  en: 'Inputs'
+  zh-CN: '输入槽位'
+workspace.inspector.inputs.empty:
+  en: 'No explicit input bindings yet.'
+  zh-CN: '还没有显式输入槽位。'
+workspace.inspector.inputs.add:
+  en: '+ Add input'
+  zh-CN: '+ 添加输入'
+workspace.inspector.inputs.no_candidates:
+  en: 'No matching targets'
+  zh-CN: '没有可用目标'
+workspace.inspector.inputs.remove:
+  en: 'Remove input'
+  zh-CN: '移除输入'
+workspace.inspector.inputs.warning_title:
+  en: 'Model input check'
+  zh-CN: '模型输入检查'
+workspace.inspector.inputs.unsupported:
+  en: 'The active model does not support input role %{role}.'
+  zh-CN: '当前模型不支持输入角色：%{role}。'
+workspace.inspector.inputs.over_limit:
+  en: '%{role} supports at most %{max} inputs.'
+  zh-CN: '%{role} 最多支持 %{max} 个。'
+workspace.inspector.inputs.mutually_exclusive:
+  en: '%{left} cannot be combined with %{right} on this model.'
+  zh-CN: '%{left} 不能与 %{right} 同时使用。'
+workspace.inspector.inputs.capability_excludes:
+  en: ' (excludes %{roles})'
+  zh-CN: '（与 %{roles} 互斥）'
+workspace.inspector.inputs.capability_limit:
+  en: '%{role} ≤ %{max}'
+  zh-CN: '%{role} ≤ %{max}'
+workspace.inspector.inputs.frame.last:
+  en: 'Last frame (#last)'
+  zh-CN: '尾帧 (#last)'
+workspace.inspector.inputs.frame.first:
+  en: 'First frame (#first)'
+  zh-CN: '首帧 (#first)'
+workspace.inspector.inputs.frame.time:
+  en: 'Specific time (#t=)'
+  zh-CN: '指定时间 (#t=)'
+workspace.inspector.inputs.frame.frame:
+  en: 'Specific frame (#f=)'
+  zh-CN: '指定帧 (#f=)'
+workspace.inspector.inputs.frame.sequence:
+  en: 'Sequence only (no frame)'
+  zh-CN: '仅顺序（不传画面）'
+workspace.inspector.inputs.time_placeholder:
+  en: '13.5s or 2500ms'
+  zh-CN: '13.5s 或 2500ms'
+workspace.inspector.inputs.frame_placeholder:
+  en: '24'
+  zh-CN: '24'
+workspace.inspector.inputs.invalid_value:
+  en: 'Enter a valid time (13.5s, 2500ms) or frame number.'
+  zh-CN: '请输入有效时间（13.5s、2500ms）或帧号。'
+workspace.inspector.inputs.from_node:
+  en: 'Node · %{name}'
+  zh-CN: '节点 · %{name}'
+workspace.inspector.inputs.from_entity:
+  en: 'Entity · %{name}'
+  zh-CN: '实体 · %{name}'
+workspace.inspector.inputs.from_media:
+  en: 'Media · %{name}'
+  zh-CN: '媒体 · %{name}'
+workspace.inspector.generation.compiled_prompt:
+  en: 'Compiled prompt'
+  zh-CN: '编译后的提示词'
+workspace.inspector.generation.slots_title:
+  en: 'Compiled slots'
+  zh-CN: '编译槽位'
+workspace.inspector.generation.transform.last_frame:
+  en: 'Last frame'
+  zh-CN: '尾帧'
+workspace.inspector.generation.transform.first_frame:
+  en: 'First frame'
+  zh-CN: '首帧'
+workspace.inspector.generation.transform.frame:
+  en: 'Frame %{index}'
+  zh-CN: '第 %{index} 帧'
+workspace.inspector.generation.slot_placeholder_video:
+  en: 'Video frame'
+  zh-CN: '视频帧'
+workspace.inspector.generation.slot_placeholder_pending:
+  en: 'Pending upstream'
+  zh-CN: '待上游生成'
+workspace.inspector.generation.slot_placeholder_sequence:
+  en: 'Sequence'
+  zh-CN: '顺序'

@@ -20,6 +20,10 @@ The format rules have one owner each. Read the matching file before writing and 
 
 Use one format per film; read the matching rule file before writing. The [H3 conversion table](../workflow/references/methods/formatRules/minimaxH3.md#1-when-to-choose-h3) covers what a switch loses.
 
+**Inside Openflow `nodes/*.xml`, always write `@{...}` semantic references in `<prompt>` and `<inputs>`**; never hand-write model-native tokens in the XML source. The compiler renders `@{...}` automatically: Seedance `{{ref N}}`, MiniMax H3 `<Picture N>` / `<Video N>` / `<Audio N>`, Qwen Image 2.1 `<imageN>`, Kling `<<<image_N>>>`, Google Nano Banana `Image N`, and clean semantic text for Google Gemini Omni / Veo. The worked examples below show the compiled model-facing text; Preview Compilation in the Inspector shows the exact translated prompt.
+
+For continuous shots over 15s or multi-segment long takes, read [long-video-chaining](../long-video-chaining/SKILL.md) for handover frames, model FL2V vs R2V physics, and `sequence` vs `first-frame` wiring.
+
 ## Worked example: one shot in both formats
 
 The same five-second shot — a woman reads a letter under a doorway awning in the rain, then looks up, no dialogue — written completely in each format. Replace the identifiers and reference numbers with the project's real ones.

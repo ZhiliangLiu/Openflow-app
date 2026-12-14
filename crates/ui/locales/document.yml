@@ -194,6 +194,15 @@ doc.mention.selector.first:
 doc.mention.selector.last:
   en: 'Last frame of video'
   zh-CN: '引用视频尾帧'
+doc.mention.selector.time_template:
+  en: 'Frame at time, e.g. #t=13.5s'
+  zh-CN: '指定时间帧，如 #t=13.5s'
+doc.mention.selector.frame_template:
+  en: 'Frame number, e.g. #f=24'
+  zh-CN: '指定帧号，如 #f=24'
+doc.mention.selector.ratio_template:
+  en: 'Frame at ratio, e.g. #at=90%'
+  zh-CN: '按比例抽帧，如 #at=90%'
 doc.reference.category.entity:
   en: 'Entity'
   zh-CN: '实体'

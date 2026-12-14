@@ -2,6 +2,8 @@
 
 The format of a Seedance video prompt: block order, labels, reference binding, shot markers, lock sentences, capacity and multi-segment joining. This document covers format only, not how each shot's picture is decided.
 
+Inside Openflow `nodes/*.xml`, always write `@{...}` semantic references in `<prompt>` (never hand-write `{{ref N}}`); Openflow compiles them to the `{{ref N}}` markers shown in the compiled prompt. For multi-segment long takes beyond 15 seconds, clean handover frames and brick-by-brick continuity, read [long-video-chaining](../../../../long-video-chaining/SKILL.md).
+
 ## 1. Writing conventions
 
 | Part | Rule |
@@ -126,7 +128,7 @@ When the finished film exceeds the per-generation cap, cut it into segments: cli
 
 - **By default, write** light direction, geometry and opening state separately for each segment, aligning them through prompts rather than chaining.
 - Choose splice points at action pauses or cuts, not in the middle of movement.
-- **Tail-frame chaining is conditional, not the default**: only when the split really does not join and the seam is a close shot, take the last frame of the previous segment as the first frame of the next; at a wide-shot seam chaining gains little, so rewrite light direction and geometry instead. Ask the user before using it.
+- **Tail-frame chaining is conditional, not the default**: only when the split really does not join and the seam is a close shot, take the last frame of the previous segment as the first frame of the next; at a wide-shot seam chaining gains little, so rewrite light direction and geometry instead. Ask the user before using it. For multi-segment long takes, clean handover frames, image-gen re-anchoring, and `sequence` vs `first-frame` wiring, follow [long-video-chaining](../../../../long-video-chaining/SKILL.md).
 - When an asset board or an image is used directly as the first frame, image-to-video often outputs at the source image's ratio and does not guarantee 9:16 or 16:9. To fix the aspect ratio, first extend the canvas to the target ratio and then generate, or switch to first/last-frame mode and state the aspect ratio.
 
 ## 10. What does not go into the body

@@ -271,6 +271,90 @@ async fn role_bindings_replace_single_value_roles() {
 }
 
 #[tokio::test]
+async fn video_frame_and_sequence_bindings_accept_pending_video_nodes() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    write(&handle, "entities/linxiao.xml", ENTITY_XML).await;
+    write_bytes(
+        &handle,
+        "media/imports/portrait.png",
+        vec![0x89, b'P', b'N', b'G'],
+    )
+    .await;
+    write(
+        &handle,
+        "nodes/shot_a.xml",
+        r#"<video-gen id="shot_a" name="First">
+  <params model="video-preview" provider="studio" duration="5" />
+  <prompt>First.</prompt>
+</video-gen>
+"#,
+    )
+    .await;
+    write(
+        &handle,
+        "nodes/shot_b.xml",
+        r#"<video-gen id="shot_b" name="Second">
+  <params model="video-preview" provider="studio" duration="5" />
+  <prompt>Second.</prompt>
+</video-gen>
+"#,
+    )
+    .await;
+    refresh(&handle).await;
+    let shot_b = SymbolId::parse("shot_b").expect("node id");
+    let shot_a = SymbolId::parse("shot_a").expect("node id");
+
+    handle
+        .bind_semantic_generation_input(
+            SemanticInputBindingRequest::new(shot_b.clone(), "first-frame", "shot_a#last"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("pending frame binding");
+    let text = read(&handle, "nodes/shot_b.xml").await;
+    assert!(text.contains("role=\"first-frame\" target=\"shot_a#last\""));
+
+    handle
+        .bind_semantic_generation_input(
+            SemanticInputBindingRequest::new(shot_b.clone(), "first-frame", "shot_a#t=2.5s"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("specific frame binding");
+    let text = read(&handle, "nodes/shot_b.xml").await;
+    assert!(text.contains("role=\"first-frame\" target=\"shot_a#t=2.5s\""));
+    assert!(!text.contains("target=\"shot_a#last\""));
+
+    handle
+        .bind_semantic_generation_input(
+            SemanticInputBindingRequest::new(shot_b.clone(), "sequence", "shot_a"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("sequence binding");
+    let text = read(&handle, "nodes/shot_b.xml").await;
+    assert!(text.contains("role=\"sequence\" target=\"shot_a\""));
+
+    let wrong_target = handle
+        .bind_semantic_generation_input(
+            SemanticInputBindingRequest::new(shot_b.clone(), "sequence", "linxiao"),
+            CancellationToken::new(),
+        )
+        .await;
+    assert!(wrong_target.is_err());
+
+    let frame_video = handle
+        .bind_semantic_generation_input(
+            SemanticInputBindingRequest::new(shot_b, "reference-video", "shot_a#last"),
+            CancellationToken::new(),
+        )
+        .await;
+    assert!(frame_video.is_err());
+}
+
+#[tokio::test]
 async fn text_generation_accepts_an_attachment_binding() {
     let temp = tempfile::tempdir().expect("temp");
     let (_app, handle) = common::start_app(&temp).await;

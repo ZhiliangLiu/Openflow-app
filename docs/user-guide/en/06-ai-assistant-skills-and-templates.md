@@ -117,6 +117,7 @@ Open the `Skills` tab in the Workspace left panel to inspect the skills availabl
 | `Asset design` | `asset-design` | Extracts, defines, and maintains reusable `entities/*.xml` assets, variants, and reference sheet nodes |
 | `Storyboard and shot design` | `storyboard-shot` | Breaks confirmed scripts into structured `docs/*.md` shot tables and materializes shot generation nodes |
 | `Video prompt syntax` | `video-prompting` | Applies model-specific video prompt structure and optical/physics constraints (including Seedance and MiniMax H3 formats) |
+| `Long video chaining & continuity` | `long-video-chaining` | Plans multi-segment long takes over 15s: clean handover frames, FL2V vs R2V, image-gen re-anchoring, `sequence` wiring, and continuity self-checks |
 | `Project migration guide` | `project-migration` | Guides supervised migration from a read-only legacy V1 project into a validated V2 semantic project |
 | `Create template` | `template-authoring` | Turns a repeated writing or prompting pattern into a project template saved under `.agents/templates` |
 

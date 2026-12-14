@@ -122,6 +122,14 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
         location: "builtin://skills/template-authoring/SKILL.md",
         content: include_str!("../../../resources/skills/template-authoring/SKILL.md"),
     },
+    BuiltinSkill {
+        name: "long-video-chaining",
+        display_name: "Long video chaining & continuity",
+        description: "Chain multi-segment long takes with clean handover frames, anti-drift re-anchoring, sequence ordering, and continuity checks.",
+        category: BuiltinSkillCategory::Creative,
+        location: "builtin://skills/long-video-chaining/SKILL.md",
+        content: include_str!("../../../resources/skills/long-video-chaining/SKILL.md"),
+    },
 ];
 
 const BUILTIN_TEMPLATES: &[BuiltinTemplate] = &[
@@ -426,6 +434,15 @@ pub(crate) fn find_builtin_template(id: &str) -> Option<&'static BuiltinTemplate
 #[cfg(test)]
 mod tests {
     use super::{BuiltinSkillCategory, find_builtin_skill};
+
+    #[test]
+    fn long_video_chaining_skill_carries_the_chaining_guide() {
+        let skill = find_builtin_skill("long-video-chaining").expect("long video chaining skill");
+        assert_eq!(skill.category, BuiltinSkillCategory::Creative);
+        assert!(skill.content.contains("Topology A"));
+        assert!(skill.content.contains("sequence"));
+        assert!(skill.content.contains("protocol/gen-node"));
+    }
 
     #[test]
     fn template_authoring_skill_carries_the_project_template_guide() {

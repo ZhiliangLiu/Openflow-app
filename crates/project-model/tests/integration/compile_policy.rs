@@ -482,6 +482,18 @@ fn text_schema(vision: bool) -> ModelSchema {
         .with_parameter("language", ParameterRule::new(ParameterValueType::Text))
 }
 
+fn compiled_prompt_text(plan: &CompilePlan) -> String {
+    plan.prompt()
+        .iter()
+        .map(|part| match part {
+            PromptPart::Text(text) => text.clone(),
+            PromptPart::Language(language) => language.clone(),
+            PromptPart::Slot(index) => format!("{{slot:{index}}}"),
+            _ => String::new(),
+        })
+        .collect::<String>()
+}
+
 fn plan_text(result: &CompileResult) -> String {
     match result {
         CompileResult::Pending(requests) => format!(
@@ -1587,12 +1599,133 @@ fn completion_lists_only_selectors_valid_for_the_referenced_kind() {
         media.get(1).map(String::as_str),
         Some("@{clipentity/default/clip#last}")
     );
+    assert!(media.iter().any(|selector| selector == "@{clipentity/default/clip#t="));
+    assert!(media.iter().any(|selector| selector == "@{clipentity/default/clip#f="));
+    assert!(media.iter().any(|selector| selector == "@{clipentity/default/clip#at="));
+    assert_eq!(
+        selectors("@{clipentity/default/clip#t=2.5s"),
+        vec!["@{clipentity/default/clip#t=2.5s}".to_owned()]
+    );
+    assert_eq!(
+        selectors("@{clipentity/default/clip#f=24"),
+        vec!["@{clipentity/default/clip#f=24}".to_owned()]
+    );
+    assert_eq!(
+        selectors("@{clipentity/default/clip#at=50%"),
+        vec!["@{clipentity/default/clip#at=50%}".to_owned()]
+    );
     let video = selectors("@{shot#");
     assert_eq!(video.first().map(String::as_str), Some("@{shot#first}"));
     assert_eq!(video.get(1).map(String::as_str), Some("@{shot#last}"));
     let audio = selectors("@{line#");
     assert!(!audio.iter().any(|selector| selector.ends_with("#image}")));
     assert!(audio.iter().any(|selector| selector.ends_with("#output}")));
+}
+
+#[test]
+fn sequence_input_role_is_ordering_only_and_does_not_gate_execution() {
+    let first = r#"<video-gen id="shot_a" name="First">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>First shot.</prompt>
+</video-gen>
+"#;
+    let second = r#"<video-gen id="shot_b" name="Second">
+  <params provider="studio" model="video-preview" duration="5" />
+  <inputs>
+    <ref role="sequence" target="shot_a" />
+  </inputs>
+  <prompt>Second shot.</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/shot_a.xml", first))
+        .with_file(file_delta("nodes/shot_b.xml", second));
+    let snapshot = update_snapshot(None, update);
+    assert!(snapshot.diagnostics("nodes/shot_b.xml").is_empty());
+    assert!(snapshot.dependencies(&symbol("shot_b")).is_empty());
+    let result = compile(&snapshot, &symbol("shot_b"), &video_schema(), &MediaFacts::new());
+    match result {
+        CompileResult::Ready(plan) => {
+            assert!(plan.slots().is_empty());
+            assert!(compiled_prompt_text(&plan).starts_with("Second shot."));
+            assert!(
+                !plan
+                    .prompt()
+                    .iter()
+                    .any(|part| matches!(part, PromptPart::Slot(_)))
+            );
+            assert!(plan.diagnostics().is_empty());
+        }
+        other => panic!("expected ready plan, got {}", plan_text(&other)),
+    }
+    let layers = plan_run(&snapshot, &[symbol("shot_b")]).expect("sequence does not gate runs");
+    let flattened = layers
+        .layers()
+        .iter()
+        .flatten()
+        .cloned()
+        .collect::<Vec<_>>();
+    assert!(flattened.contains(&symbol("shot_b")));
+    assert!(!flattened.contains(&symbol("shot_a")));
+}
+
+#[test]
+fn pending_video_frame_inputs_bind_in_preview_and_require_upstream_in_execution() {
+    let first = r#"<video-gen id="shot_a" name="First">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>First shot.</prompt>
+</video-gen>
+"#;
+    let second = r#"<video-gen id="shot_b" name="Second">
+  <params provider="studio" model="video-preview" duration="5" />
+  <inputs>
+    <ref role="first-frame" target="shot_a#last" />
+  </inputs>
+  <prompt>Second shot.</prompt>
+</video-gen>
+"#;
+    let ordered = r#"<video-gen id="shot_c" name="Third">
+  <params provider="studio" model="video-preview" duration="5" />
+  <inputs>
+    <ref role="sequence" target="shot_a" />
+  </inputs>
+  <prompt>Third shot.</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/shot_a.xml", first))
+        .with_file(file_delta("nodes/shot_b.xml", second))
+        .with_file(file_delta("nodes/shot_c.xml", ordered));
+    let snapshot = update_snapshot(None, update);
+    let preview = compile_for_preview(&snapshot, &symbol("shot_b"), &video_schema(), &MediaFacts::new());
+    let plan = match preview {
+        CompileResult::Ready(plan) => plan,
+        other => panic!("preview should bind pending frame: {}", plan_text(&other)),
+    };
+    assert_eq!(plan.slots().len(), 1);
+    assert_eq!(plan.slots()[0].role(), InputRole::FirstFrame);
+    assert_eq!(plan.slots()[0].transform().as_str(), "last_frame");
+    assert!(matches!(
+        plan.slots()[0].source(),
+        SlotSource::PendingUpstream { node, .. } if node.as_str() == "shot_a"
+    ));
+    assert!(plan.diagnostics().iter().any(|diagnostic| {
+        diagnostic.code() == DiagnosticCode::UPSTREAM_OUTPUT_PENDING
+            && diagnostic.severity() == Severity::Warning
+    }));
+    let execution = compile(&snapshot, &symbol("shot_b"), &video_schema(), &MediaFacts::new());
+    assert!(matches!(execution, CompileResult::Invalid(diagnostics) if diagnostics.iter().any(|diagnostic| {
+        diagnostic.code() == DiagnosticCode::UPSTREAM_OUTPUT_PENDING
+            && diagnostic.severity() == Severity::Error
+    })));
+    let sequence = compile(&snapshot, &symbol("shot_c"), &video_schema(), &MediaFacts::new());
+    match sequence {
+        CompileResult::Ready(plan) => {
+            assert!(plan.slots().is_empty());
+            assert!(plan.diagnostics().is_empty());
+        }
+        other => panic!("sequence input should not add a slot: {}", plan_text(&other)),
+    }
 }
 
 #[test]

@@ -945,11 +945,8 @@ impl AppHandle {
                 ensure_role_allowed(file.kind, role)?;
                 let target = Target::parse(&request.target)
                     .map_err(|_| app_error("project_model.ref.unexpected_token"))?;
-                let resolved = resolve(snapshot.core(), &target).map_err(|diagnostic| {
-                    AppError::builder(types::ErrorCode::from_static(diagnostic.code().as_str()))
-                        .build()
-                })?;
-                ensure_role_matches_target(role, &resolved)?;
+                let resolved = resolve_binding_target(&snapshot, &target)?;
+                ensure_role_matches_target(role, &resolved, target.selector())?;
                 file.inputs = updated_inputs(&file.inputs, role, &request.target);
             }
             let mut patches = Vec::with_capacity(pending.len());
@@ -1054,11 +1051,8 @@ impl AppHandle {
                 .root()
                 .is_some_and(|root| pending_roots.iter().any(|pending| pending == root));
             if !pending {
-                let resolved = resolve(snapshot.core(), &target).map_err(|diagnostic| {
-                    AppError::builder(types::ErrorCode::from_static(diagnostic.code().as_str()))
-                        .build()
-                })?;
-                ensure_role_matches_target(role, &resolved)?;
+                let resolved = resolve_binding_target(snapshot, &target)?;
+                ensure_role_matches_target(role, &resolved, target.selector())?;
             }
             inputs = updated_inputs(&inputs, role, &request.target);
         }
@@ -1625,6 +1619,7 @@ fn ensure_role_allowed(
                 | project_model::InputRole::ReferenceVideo
                 | project_model::InputRole::AudioReference
                 | project_model::InputRole::LipSyncAudio
+                | project_model::InputRole::Sequence
         ),
         project_model::GenerationKind::Audio => matches!(
             role,
@@ -1646,9 +1641,57 @@ fn ensure_role_allowed(
     }
 }
 
+fn selector_is_frame(selector: Option<project_model::SelectorValue>) -> bool {
+    matches!(
+        selector,
+        Some(
+            project_model::SelectorValue::Image
+                | project_model::SelectorValue::First
+                | project_model::SelectorValue::Last
+                | project_model::SelectorValue::Time(_)
+                | project_model::SelectorValue::Frame(_)
+                | project_model::SelectorValue::Ratio(_)
+        )
+    )
+}
+
+fn resolve_binding_target(
+    snapshot: &SemanticSnapshot,
+    target: &Target,
+) -> Result<project_model::ResolvedTarget, AppError> {
+    let failure = match resolve(snapshot.core(), target) {
+        Ok(resolved) => return Ok(resolved),
+        Err(diagnostic) => diagnostic,
+    };
+    let pending_video_frame = failure.code().as_str() == "project_model.ref.media_missing"
+        && selector_is_frame(target.selector())
+        && target.root().is_some_and(|root| {
+            snapshot.core().row(root.as_str()).is_some_and(|row| {
+                row.category() == project_model::SymbolCategory::GenerationNode
+                    && row.generation_kind() == Some(project_model::GenerationKind::Video)
+            })
+        });
+    if pending_video_frame
+        && let Some(root) = target.root().cloned()
+    {
+        let base = Target::symbol(root, target.members().to_vec());
+        if let Ok(resolved) = resolve(snapshot.core(), &base)
+            && resolved.generation_kind() == Some(project_model::GenerationKind::Video)
+            && resolved.media().is_none()
+        {
+            return Ok(resolved);
+        }
+    }
+    Err(
+        AppError::builder(types::ErrorCode::from_static(failure.code().as_str()))
+            .build(),
+    )
+}
+
 fn ensure_role_matches_target(
     role: project_model::InputRole,
     resolved: &project_model::ResolvedTarget,
+    selector: Option<project_model::SelectorValue>,
 ) -> Result<(), AppError> {
     let media_type = match role {
         project_model::InputRole::SystemContext => {
@@ -1659,16 +1702,56 @@ fn ensure_role_matches_target(
             };
         }
         project_model::InputRole::Attachment => return Ok(()),
+        project_model::InputRole::Sequence => {
+            return if resolved.generation_kind() == Some(project_model::GenerationKind::Video)
+                || resolved
+                    .media()
+                    .is_some_and(|media| media.media_type() == project_model::MediaType::Video)
+            {
+                Ok(())
+            } else {
+                Err(app_error("project_model.ref.selector_forbidden"))
+            };
+        }
         other => other
             .media_type()
             .ok_or_else(|| app_error("project_model.ref.selector_forbidden"))?,
     };
-    let resolved_media = match media_type {
-        project_model::MediaType::Audio => resolved.audio_media().or_else(|| resolved.media()),
-        project_model::MediaType::Image | project_model::MediaType::Video => resolved.media(),
-        _ => None,
+    let frame_selector = selector_is_frame(selector);
+    let compatible = match media_type {
+        project_model::MediaType::Audio => {
+            resolved
+                .audio_media()
+                .or_else(|| resolved.media())
+                .is_some_and(|media| media.media_type() == project_model::MediaType::Audio)
+                || (resolved.media().is_none()
+                    && resolved.generation_kind() == Some(project_model::GenerationKind::Audio))
+        }
+        project_model::MediaType::Image => {
+            resolved.media().is_some_and(|media| {
+                media.media_type() == project_model::MediaType::Image
+                    || media.media_type() == project_model::MediaType::Video
+            }) || (resolved.media().is_none()
+                && matches!(
+                    resolved.generation_kind(),
+                    Some(
+                        project_model::GenerationKind::Image
+                            | project_model::GenerationKind::Video
+                    )
+                ))
+        }
+        project_model::MediaType::Video => {
+            !frame_selector
+                && (resolved
+                    .media()
+                    .is_some_and(|media| media.media_type() == project_model::MediaType::Video)
+                    || (resolved.media().is_none()
+                        && resolved.generation_kind()
+                            == Some(project_model::GenerationKind::Video)))
+        }
+        _ => false,
     };
-    if resolved_media.is_some_and(|media| media.media_type() == media_type) {
+    if compatible {
         Ok(())
     } else {
         Err(app_error("project_model.ref.selector_forbidden"))

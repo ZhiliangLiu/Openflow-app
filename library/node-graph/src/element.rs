@@ -1711,8 +1711,6 @@ fn apply_overlay_flags(
     if preview.moved.is_empty() && preview.resized.is_none() {
         return;
     }
-    // A dragged card only needs the per-card pass when it can cover another visible card;
-    // otherwise it stays in the batch and still sorts above the rest via `raise_preview_nodes`.
     for index in 0..painted.len() {
         let Some(id) = nodes.get(index).map(|node| &node.id) else {
             continue;
@@ -2726,6 +2724,65 @@ fn push_world_edge_instances(
                 }
             }
         }
+        crate::contracts::EdgeStyle::Dashed => {
+            push_dashed_edge_instances(out, geometry, color, width);
+        }
+    }
+}
+
+fn push_dashed_edge_instances(
+    out: &mut Vec<EdgeInstance>,
+    geometry: &EdgeGeometry,
+    color: [f32; 4],
+    width: f32,
+) {
+    const DASH_LENGTH: f32 = 8.0;
+    const GAP_LENGTH: f32 = 6.0;
+    let Some(first) = geometry.samples.first() else {
+        return;
+    };
+    let mut cursor = *first;
+    let mut pen_down = true;
+    let mut remaining = DASH_LENGTH;
+    for sample in geometry.samples.iter().skip(1) {
+        let target = *sample;
+        let dx = target.x - cursor.x;
+        let dy = target.y - cursor.y;
+        let length = (dx * dx + dy * dy).sqrt();
+        if length <= 0.0001 {
+            continue;
+        }
+        let mut consumed = 0.0_f32;
+        while consumed < length {
+            let step = remaining.min(length - consumed);
+            if step > 0.0001 && pen_down {
+                let start_ratio = consumed / length;
+                let end_ratio = (consumed + step) / length;
+                let start = [
+                    cursor.x + dx * start_ratio,
+                    cursor.y + dy * start_ratio,
+                ];
+                let end = [
+                    cursor.x + dx * end_ratio,
+                    cursor.y + dy * end_ratio,
+                ];
+                out.push(EdgeInstance {
+                    point0: start,
+                    point1: start,
+                    point2: end,
+                    point3: end,
+                    color,
+                    width_and_style: [width, 0.0],
+                });
+            }
+            consumed += step;
+            remaining -= step;
+            if remaining <= 0.0001 {
+                pen_down = !pen_down;
+                remaining = if pen_down { DASH_LENGTH } else { GAP_LENGTH };
+            }
+        }
+        cursor = target;
     }
 }
 

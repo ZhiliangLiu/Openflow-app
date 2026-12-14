@@ -371,9 +371,12 @@ fn complete_selector(
     let Ok(resolved) = resolve(snapshot, &target) else {
         return Vec::new();
     };
-    let media_is_video = resolved
-        .media()
-        .is_some_and(|media| media.media_type().is_video());
+    let media_is_video = resolved.category() == SymbolCategory::Media
+        && resolved
+            .media()
+            .is_some_and(|media| media.media_type().is_video());
+    let generation_is_video = resolved.category() == SymbolCategory::GenerationNode
+        && resolved.generation_kind() == Some(crate::schema::GenerationKind::Video);
     let mut selectors = Vec::new();
     match resolved.category() {
         SymbolCategory::Entity => selectors.extend([
@@ -423,24 +426,59 @@ fn complete_selector(
         }
         SymbolCategory::Project => {}
     }
-    selectors
+    let mut candidates = selectors
         .into_iter()
         .filter(|selector| !matches!(selector, SelectorValue::Unknown))
         .filter(|selector| selector_text(*selector).starts_with(selector_prefix))
+        .map(|selector| {
+            let text = selector_text(selector);
+            (
+                format!("{address}#{text}"),
+                format!("@{{{address}#{text}}}"),
+                format!("#{text}"),
+            )
+        })
+        .collect::<Vec<_>>();
+    if media_is_video || generation_is_video {
+        for template in ["t=", "f=", "at="] {
+            if template.starts_with(selector_prefix) {
+                candidates.push((
+                    format!("{address}#{template}"),
+                    format!("@{{{address}#{template}"),
+                    format!("#{template}"),
+                ));
+            }
+        }
+        if selector_prefix.starts_with("t=")
+            || selector_prefix.starts_with("f=")
+            || selector_prefix.starts_with("at=")
+        {
+            let source = format!("{address}#{selector_prefix}");
+            let reference = crate::syntax::parse_address(&source);
+            if reference.error().is_none()
+                && let Some(selector) = reference.selector()
+            {
+                candidates.push((
+                    format!("{address}#{}", selector.canonical()),
+                    format!("@{{{address}#{selector_prefix}}}"),
+                    format!("#{selector_prefix}"),
+                ));
+            }
+        }
+    }
+    candidates
+        .into_iter()
         .take(limit)
         .enumerate()
-        .map(|(index, selector)| {
-            let text = selector_text(selector);
-            CompletionItem {
-                insertion_range: context.reference_start..context.insertion_end,
-                canonical_address: format!("{address}#{text}"),
-                insert_text: format!("@{{{address}#{text}}}"),
-                label: format!("#{text}"),
-                category: resolved.category(),
-                matched: CompletionMatch::default(),
-                preview: String::new(),
-                score: u32::MAX - index as u32,
-            }
+        .map(|(index, (canonical_address, insert_text, label))| CompletionItem {
+            insertion_range: context.reference_start..context.insertion_end,
+            canonical_address,
+            insert_text,
+            label,
+            category: resolved.category(),
+            matched: CompletionMatch::default(),
+            preview: String::new(),
+            score: u32::MAX - index as u32,
         })
         .collect()
 }

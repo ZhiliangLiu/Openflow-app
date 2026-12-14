@@ -226,11 +226,15 @@ fn append_edge(
     origin: PixelPoint,
     simplify_beziers: bool,
 ) -> bool {
+    if geometry.style == EdgeStyle::Dashed {
+        return append_dashed_edge(builder, &geometry.samples, viewport, origin);
+    }
     let Some(first) = geometry.samples.first() else {
         return false;
     };
     builder.move_to(screen_point(*first, viewport, origin));
     match geometry.style {
+        EdgeStyle::Dashed => return false,
         EdgeStyle::Bezier if simplify_beziers => {
             let mut index = 1;
             while geometry.points.len() >= index + 3 {
@@ -268,6 +272,62 @@ fn append_edge(
         }
     }
     true
+}
+
+fn append_dashed_edge(
+    builder: &mut PathBuilder,
+    samples: &[Point],
+    viewport: Viewport,
+    origin: PixelPoint,
+) -> bool {
+    const DASH_LENGTH: f32 = 8.0;
+    const GAP_LENGTH: f32 = 6.0;
+    let Some(first) = samples.first() else {
+        return false;
+    };
+    let mut cursor = screen_point(*first, viewport, origin);
+    let mut pen_down = true;
+    let mut remaining = DASH_LENGTH;
+    let mut drew = false;
+    for sample in samples.iter().skip(1) {
+        let target = screen_point(*sample, viewport, origin);
+        let dx = f32::from(target.x) - f32::from(cursor.x);
+        let dy = f32::from(target.y) - f32::from(cursor.y);
+        let length = (dx * dx + dy * dy).sqrt();
+        if length <= 0.0001 {
+            continue;
+        }
+        let mut consumed = 0.0_f32;
+        while consumed < length {
+            let step = remaining.min(length - consumed);
+            if step <= 0.0001 {
+                break;
+            }
+            let start_ratio = consumed / length;
+            let end_ratio = (consumed + step) / length;
+            let start = point(
+                px(f32::from(cursor.x) + dx * start_ratio),
+                px(f32::from(cursor.y) + dy * start_ratio),
+            );
+            let end = point(
+                px(f32::from(cursor.x) + dx * end_ratio),
+                px(f32::from(cursor.y) + dy * end_ratio),
+            );
+            if pen_down {
+                builder.move_to(start);
+                builder.line_to(end);
+                drew = true;
+            }
+            consumed += step;
+            remaining -= step;
+            if remaining <= 0.0001 {
+                pen_down = !pen_down;
+                remaining = if pen_down { DASH_LENGTH } else { GAP_LENGTH };
+            }
+        }
+        cursor = target;
+    }
+    drew
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

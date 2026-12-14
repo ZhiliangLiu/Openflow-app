@@ -29,7 +29,7 @@ use node_graph::{
     GraphEvent, GraphNode, GraphPort, GraphTarget, MiniMap, NodeGraph, PortDirection, PortId,
     PortRef, PortSide, Selection, Viewport,
 };
-use project_model::EntityKind;
+use project_model::{EntityKind, SelectorValue};
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 use theme::{AppTheme, Category, TypographyRole};
@@ -84,6 +84,7 @@ const PREVIEW_CONTENT_HEIGHT_RATIO: f32 = 0.55;
 pub enum ProjectionPurpose {
     Input,
     Prompt,
+    Sequence,
 }
 
 impl ProjectionPurpose {
@@ -91,6 +92,7 @@ impl ProjectionPurpose {
         match self {
             Self::Input => "canvas.semantic.projection.input",
             Self::Prompt => "canvas.semantic.projection.prompt",
+            Self::Sequence => "canvas.semantic.projection.sequence",
         }
     }
 }
@@ -193,6 +195,74 @@ pub fn projection_edge_hover_label(line: &ProjectionLine) -> String {
                 t!("canvas.semantic.edge.input_asset").into_owned()
             }
         }
+        ProjectionPurpose::Sequence => t!("canvas.semantic.edge.label.sequence").into_owned(),
+    }
+}
+
+fn edge_seconds_text(milliseconds: u64) -> String {
+    let seconds = milliseconds / 1000;
+    let remainder = milliseconds % 1000;
+    if remainder == 0 {
+        return format!("{seconds}s");
+    }
+    let digits = format!("{remainder:03}");
+    format!("{seconds}.{}s", digits.trim_end_matches('0'))
+}
+
+fn edge_ratio_text(basis_points: u64) -> String {
+    let whole = basis_points / 100;
+    let remainder = basis_points % 100;
+    if remainder == 0 {
+        return format!("{whole}%");
+    }
+    let digits = format!("{remainder:02}");
+    format!("{whole}.{}%", digits.trim_end_matches('0'))
+}
+
+fn edge_selector_label(selector: SelectorValue) -> Option<String> {
+    match selector {
+        SelectorValue::First => Some(t!("canvas.semantic.edge.frame.first").into_owned()),
+        SelectorValue::Last => Some(t!("canvas.semantic.edge.frame.last").into_owned()),
+        SelectorValue::Time(time) => Some(edge_seconds_text(time.get())),
+        SelectorValue::Frame(index) => Some(format!("#{}", index.get())),
+        SelectorValue::Ratio(ratio) => Some(edge_ratio_text(ratio.get())),
+        SelectorValue::Name
+        | SelectorValue::Summary
+        | SelectorValue::Desc
+        | SelectorValue::Image
+        | SelectorValue::Output
+        | SelectorValue::Unknown => None,
+        _ => None,
+    }
+}
+
+pub fn projection_edge_label(line: &ProjectionLine) -> Option<String> {
+    if line.purpose() == ProjectionPurpose::Sequence
+        || line.roles().iter().any(|role| role == "sequence")
+    {
+        return Some(t!("canvas.semantic.edge.label.sequence").into_owned());
+    }
+    let role = line.roles().iter().find_map(|role| match role.as_str() {
+        "first-frame" => Some(SemanticRole::FirstFrame),
+        "last-frame" => Some(SemanticRole::LastFrame),
+        "reference-video" => Some(SemanticRole::ReferenceVideo),
+        _ => None,
+    })?;
+    let role_label = match role {
+        SemanticRole::FirstFrame => t!("canvas.semantic.edge.frame.first").into_owned(),
+        SemanticRole::LastFrame => t!("canvas.semantic.edge.frame.last").into_owned(),
+        SemanticRole::ReferenceVideo => t!(role.label_key()).into_owned(),
+        _ => t!(role.label_key()).into_owned(),
+    };
+    if role == SemanticRole::ReferenceVideo {
+        return Some(role_label);
+    }
+    let selector = Target::parse(line.address())
+        .ok()
+        .and_then(|target| target.selector());
+    match selector.and_then(edge_selector_label) {
+        Some(selector) => Some(format!("{role_label} · {selector}")),
+        None => Some(role_label),
     }
 }
 
@@ -701,10 +771,10 @@ fn project_lines(mounts: &[MountedReference], snapshot: &SemanticSnapshot) -> Ve
             )) {
                 continue;
             }
-            let purpose = if usage.role().is_some() {
-                ProjectionPurpose::Input
-            } else {
-                ProjectionPurpose::Prompt
+            let purpose = match usage.role() {
+                Some("sequence") => ProjectionPurpose::Sequence,
+                Some(_) => ProjectionPurpose::Input,
+                None => ProjectionPurpose::Prompt,
             };
             let Some(source) = select_source(mounts, usage.target()) else {
                 continue;
@@ -1272,6 +1342,7 @@ pub enum SemanticRole {
     LipSyncAudio,
     SystemContext,
     Attachment,
+    Sequence,
 }
 
 impl SemanticRole {
@@ -1291,6 +1362,7 @@ impl SemanticRole {
             Self::LipSyncAudio => "lip-sync-audio",
             Self::SystemContext => "system-context",
             Self::Attachment => "attachment",
+            Self::Sequence => "sequence",
         }
     }
 
@@ -1310,6 +1382,7 @@ impl SemanticRole {
             Self::LipSyncAudio => "canvas.semantic.role.lip_sync_audio",
             Self::SystemContext => "canvas.semantic.role.system_context",
             Self::Attachment => "canvas.semantic.role.attachment",
+            Self::Sequence => "canvas.semantic.role.sequence",
         }
     }
 
@@ -1341,6 +1414,7 @@ impl SemanticRole {
             | Self::BackgroundAudio
             | Self::LipSyncAudio => source == ReferenceMedia::Audio,
             Self::SystemContext => source == ReferenceMedia::Text,
+            Self::Sequence => source == ReferenceMedia::Video,
         }
     }
 }
@@ -1512,6 +1586,7 @@ pub enum SemanticInspectorTarget {
 pub enum SemanticCanvasEvent {
     OpenInspector(SemanticInspectorTarget),
     OpenInspectorAndFocusPrompt(SemanticInspectorTarget),
+    OpenInspectorAndFocusInputs(SemanticInspectorTarget),
 }
 
 impl gpui_kit::EventEmitter<SemanticCanvasEvent> for SemanticCanvasPanel {}
@@ -2934,12 +3009,15 @@ impl SemanticCanvasPanel {
             let mut to = PortRef::default();
             to.node = node_graph::NodeId::new(line.target().as_str().to_owned());
             to.port = PortId::new(match line.purpose() {
-                ProjectionPurpose::Input => "in",
+                ProjectionPurpose::Input | ProjectionPurpose::Sequence => "in",
                 ProjectionPurpose::Prompt => "prompt",
             });
             edge.from = from;
             edge.to = to;
-            edge.style = EdgeStyle::Bezier;
+            edge.style = match line.purpose() {
+                ProjectionPurpose::Sequence => EdgeStyle::Dashed,
+                ProjectionPurpose::Input | ProjectionPurpose::Prompt => EdgeStyle::Bezier,
+            };
             edges.push(edge);
         }
         let node_count = nodes.len();
@@ -3587,6 +3665,7 @@ impl SemanticCanvasPanel {
                     match line.purpose() {
                         ProjectionPurpose::Input => app::CanvasProjectionPurpose::StructuralInput,
                         ProjectionPurpose::Prompt => app::CanvasProjectionPurpose::Prompt,
+                        ProjectionPurpose::Sequence => app::CanvasProjectionPurpose::Sequence,
                     },
                 )
             })
@@ -4255,13 +4334,24 @@ impl SemanticCanvasPanel {
             || reference_media_for_address(&address).unwrap_or(ReferenceMedia::Image),
             |row| source_media(&snapshot, row),
         );
-        let existing = existing_input_roles(&snapshot, row);
-        let options = role_options(generation, source, &existing);
-        if options.is_empty() {
-            self.notice = Some(t!("canvas.semantic.input.no_roles").into());
-            cx.notify();
-            return;
-        }
+        let is_video_wire =
+            source == ReferenceMedia::Video && generation == SemanticGenerationCategory::Video;
+        let options = if is_video_wire {
+            Vec::new()
+        } else {
+            let existing = existing_input_roles(&snapshot, row);
+            let options = role_options(generation, source, &existing);
+            if options.is_empty() {
+                self.notice = Some(t!("canvas.semantic.input.no_roles").into());
+                cx.notify();
+                return;
+            }
+            options
+        };
+        let base = Target::parse(&address)
+            .ok()
+            .map(|target| target.address_text())
+            .unwrap_or_else(|| address.clone());
         let node = row.root().clone();
         self.pending_role = Some(PendingRoleDrop {
             node,
@@ -4271,7 +4361,11 @@ impl SemanticCanvasPanel {
         self.pending_image = None;
         let panel = cx.weak_entity();
         let menu_entity = PopupMenu::build(window, cx, move |menu, window, cx| {
-            role_menu(panel.clone(), &options).build_in(menu, window, cx)
+            if is_video_wire {
+                video_wire_menu(panel.clone(), &base).build_in(menu, window, cx)
+            } else {
+                role_menu(panel.clone(), &options).build_in(menu, window, cx)
+            }
         });
         let subscription = cx.subscribe_in(
             &menu_entity,
@@ -4296,18 +4390,37 @@ impl SemanticCanvasPanel {
     }
 
     fn confirm_role(&mut self, role: SemanticRole, cx: &mut Context<Self>) {
+        self.confirm_role_with(role, None, false, cx);
+    }
+
+    fn confirm_role_with(
+        &mut self,
+        role: SemanticRole,
+        target_override: Option<String>,
+        focus_inputs: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(pending) = self.pending_role.take() else {
             return;
         };
         self.menu = None;
+        let target = target_override.unwrap_or(pending.target);
+        let node_address = pending.node.as_str().to_owned();
         let actions = self.actions(cx);
         cx.spawn(async move |this, cx| {
             let result = actions
-                .bind_role(pending.node, role.as_str(), &pending.target)
+                .bind_role(pending.node, role.as_str(), &target)
                 .await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| match result {
-                    Ok(()) => panel.reload(cx),
+                    Ok(()) => {
+                        panel.reload(cx);
+                        if focus_inputs {
+                            cx.emit(SemanticCanvasEvent::OpenInspectorAndFocusInputs(
+                                SemanticInspectorTarget::Address(node_address.clone()),
+                            ));
+                        }
+                    }
                     Err(error) => {
                         ErrorCenter::report("canvas.semantic.bind_role", error, cx);
                     }
@@ -4412,7 +4525,7 @@ impl SemanticCanvasPanel {
             };
             match line.purpose() {
                 ProjectionPurpose::Prompt => prompt_selected = true,
-                ProjectionPurpose::Input => {
+                ProjectionPurpose::Input | ProjectionPurpose::Sequence => {
                     let Some(card) = self.projection.card(line.target()) else {
                         continue;
                     };
@@ -4668,7 +4781,7 @@ impl SemanticCanvasPanel {
             GraphEvent::Connected { from, to } => {
                 if let Some(target) = connection_target(&self.projection, from, to) {
                     match target.purpose() {
-                        ProjectionPurpose::Input => {
+                        ProjectionPurpose::Input | ProjectionPurpose::Sequence => {
                             self.begin_role_selection(
                                 target.consumer().clone(),
                                 target.address().to_owned(),
@@ -4712,6 +4825,70 @@ impl SemanticCanvasPanel {
         }
     }
 
+    fn edge_label_overlays(&self, theme: &AppTheme, cx: &App) -> Vec<AnyElement> {
+        let graph = self.graph.read(cx);
+        let size_for = |card: &SemanticCard| {
+            let graph_id = node_graph::NodeId::new(card.id().as_str().to_owned());
+            graph
+                .node(&graph_id)
+                .and_then(|node| node.size)
+                .or_else(|| card.size())
+                .unwrap_or_else(|| node_graph::Size::new(288.0, 120.0))
+        };
+        self.projection
+            .lines()
+            .iter()
+            .filter_map(|line| {
+                let label = projection_edge_label(line)?;
+                let source = self.projection.card(line.source())?;
+                let target = self.projection.card(line.target())?;
+                let source_size = size_for(source);
+                let source_x = source.position().x() as f32 + source_size.width;
+                let source_y = source.position().y() as f32 + 32.0;
+                let target_x = target.position().x() as f32;
+                let target_y = target.position().y() as f32 + 32.0;
+                let world_x = (source_x + target_x) * 0.5;
+                let world_y = (source_y + target_y) * 0.5;
+                let screen_x = world_x * self.viewport.zoom + self.viewport.offset.x;
+                let screen_y = world_y * self.viewport.zoom + self.viewport.offset.y;
+                if !screen_x.is_finite() || !screen_y.is_finite() {
+                    return None;
+                }
+                Some(
+                    div()
+                        .absolute()
+                        .left(px(screen_x))
+                        .top(px(screen_y))
+                        .ml(px(-70.0))
+                        .w(px(140.0))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .flex_none()
+                                .rounded(theme.style.radius.sm)
+                                .border(theme.style.border.width)
+                                .border_color(theme.colors.border.subtle)
+                                .bg(theme.colors.surface.raised)
+                                .px(theme.style.space.control_gap)
+                                .py(theme.style.space.control_gap * 0.5)
+                                .child(
+                                    typography(
+                                        div(),
+                                        TypographyRole::Caption,
+                                        Size::XSmall,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.muted)
+                                    .child(SharedString::from(label)),
+                                ),
+                        )
+                        .into_any_element(),
+                )
+            })
+            .collect()
+    }
+
     fn canvas(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.loading {
             return v_flex()
@@ -4723,6 +4900,7 @@ impl SemanticCanvasPanel {
         }
         let empty = self.projection.cards().is_empty();
         let theme = cx.global::<AppTheme>().clone();
+        let edge_labels = self.edge_label_overlays(&theme, cx);
         let text_scale = crate::design::text_scale(cx);
         let panel = cx.weak_entity();
         let status_panel = panel.clone();
@@ -4989,6 +5167,7 @@ impl SemanticCanvasPanel {
                 }),
             )
             .child(element)
+            .children(edge_labels)
             .when(empty, |surface| {
                 surface.child(
                     div()
@@ -5297,6 +5476,7 @@ fn purpose_key(purpose: ProjectionPurpose) -> &'static str {
     match purpose {
         ProjectionPurpose::Input => "input",
         ProjectionPurpose::Prompt => "prompt",
+        ProjectionPurpose::Sequence => "sequence",
     }
 }
 
@@ -6434,6 +6614,87 @@ fn entity_category_key(category: &str) -> &'static str {
         "other" => "canvas.semantic.entity.other",
         _ => "canvas.semantic.entity.other",
     }
+}
+
+fn video_wire_item(
+    panel: WeakEntity<SemanticCanvasPanel>,
+    label: String,
+    role: SemanticRole,
+    target: String,
+    focus_inputs: bool,
+) -> AppMenuItem {
+    AppMenuItem::new(label).on_select(move |_, _, cx| {
+        if let Some(panel) = panel.upgrade() {
+            let target = target.clone();
+            panel.update(cx, |panel, cx| {
+                panel.confirm_role_with(role, Some(target), focus_inputs, cx);
+            });
+        }
+    })
+}
+
+fn video_wire_menu(panel: WeakEntity<SemanticCanvasPanel>, base: &str) -> AppMenu {
+    let last_target = format!("{base}#last");
+    let first_target = format!("{base}#first");
+    let frame_menu = AppMenu::new()
+        .item(video_wire_item(
+            panel.clone(),
+            t!("canvas.semantic.video_wire.first_from_last_recommended").into_owned(),
+            SemanticRole::FirstFrame,
+            last_target.clone(),
+            false,
+        ))
+        .item(video_wire_item(
+            panel.clone(),
+            t!("canvas.semantic.video_wire.first_from_first").into_owned(),
+            SemanticRole::FirstFrame,
+            first_target.clone(),
+            false,
+        ))
+        .item(video_wire_item(
+            panel.clone(),
+            t!("canvas.semantic.video_wire.first_specific").into_owned(),
+            SemanticRole::FirstFrame,
+            last_target.clone(),
+            true,
+        ))
+        .item(video_wire_item(
+            panel.clone(),
+            t!("canvas.semantic.video_wire.last_from_first").into_owned(),
+            SemanticRole::LastFrame,
+            first_target,
+            false,
+        ))
+        .item(video_wire_item(
+            panel.clone(),
+            t!("canvas.semantic.video_wire.last_from_last").into_owned(),
+            SemanticRole::LastFrame,
+            last_target,
+            false,
+        ))
+        .item(video_wire_item(
+            panel.clone(),
+            t!("canvas.semantic.video_wire.reference_video").into_owned(),
+            SemanticRole::ReferenceVideo,
+            base.to_owned(),
+            false,
+        ));
+    let order_menu = AppMenu::new().item(video_wire_item(
+        panel,
+        t!("canvas.semantic.video_wire.sequence_only").into_owned(),
+        SemanticRole::Sequence,
+        base.to_owned(),
+        false,
+    ));
+    AppMenu::new()
+        .submenu(
+            t!("canvas.semantic.video_wire.frame_group"),
+            frame_menu,
+        )
+        .submenu(
+            t!("canvas.semantic.video_wire.order_group"),
+            order_menu,
+        )
 }
 
 fn role_menu(panel: WeakEntity<SemanticCanvasPanel>, options: &[RoleOption]) -> AppMenu {

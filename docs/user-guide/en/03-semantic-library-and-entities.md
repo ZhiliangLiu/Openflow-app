@@ -148,18 +148,18 @@ Append a `#selector` to extract a specific text field, image, output artifact, o
 | `#output` | Media / Text | Resolves to the adopted output of a generation node (image, video, audio, or text). |
 | `#first` | Image (Frame) | Extracts the first frame of a video target (generation node output or direct media video). |
 | `#last` | Image (Frame) | Extracts the last frame of a video target, ideal for chaining shot continuity into the next shot's `First frame`. |
-| `#time(ms)` | Image (Frame) | Extracts the video frame at an exact timestamp in milliseconds (for example, `@{shot-01#time(2500)}`). |
-| `#frame(idx)` | Image (Frame) | Extracts the video frame at a specific zero-based frame index (for example, `@{shot-01#frame(48)}`). |
-| `#ratio(bps)` | Image (Frame) | Extracts the video frame at a proportional position expressed in basis points from `0` to `10000` (for example, `@{shot-01#ratio(5000)}` for 50% through the clip). |
+| `#t=<time>` | Image (Frame) | Extracts the video frame at a timestamp (`ms`, `s`, or `mm:ss`, for example `@{shot-01#t=2.5s}` or `@{shot-01#t=2500ms}`). |
+| `#f=<index>` | Image (Frame) | Extracts the video frame at a zero-based frame index (for example, `@{shot-01#f=24}`). |
+| `#at=<ratio>` | Image (Frame) | Extracts the video frame at a relative position from `0` to `1`, or as a percentage (for example `@{shot-01#at=0.5}` or `@{shot-01#at=50%}`). |
 
-When a video frame selector (`#first`, `#last`, `#time(ms)`, `#frame(idx)`, or `#ratio(bps)`) is compiled for the first time, Openflow probes the video's media metadata and extracts the frame automatically.
+When a video frame selector (`#first`, `#last`, `#t=`, `#f=`, or `#at=`) is compiled for the first time, Openflow probes the video's media metadata and extracts the frame automatically.
 
 ### Mention Picker and Refinement
 
 The `@` mention picker appears in generation prompt editors, the Document editor, and the AI Assistant composer.
 
 - **Top-level search**: Type `@` or `@{` on its own to list root symbols only. Starting a query searches both root symbols and nested variants, media, and document sections; root matches rank above nested matches, and nested results show their parent path (for example `林霄 / 少年`) as muted metadata.
-- **Drilling down**: Press `/` or `→` on a row with children to expand its variants, media, or sections. Press `#` to open the selector list for a symbol that supports selectors. Selector rows show a localized description such as `Name only`, `Summary text only`, `Description text only`, `Primary image only`, `Generated output`, `First frame of video`, or `Last frame of video`.
+- **Drilling down**: Press `/` or `→` on a row with children to expand its variants, media, or sections. Press `#` to open the selector list for a symbol that supports selectors. Selector rows show a localized description such as `Name only`, `Summary text only`, `Description text only`, `Primary image only`, `Generated output`, `First frame of video`, or `Last frame of video`. For video generation nodes and video media, the list also surfaces the frame templates `#t=` (`Frame at time, e.g. #t=13.5s`), `#f=` (`Frame number, e.g. #f=24`), and `#at=` (`Frame at ratio, e.g. #at=90%`). Choosing a template inserts an unclosed `@{id#t=` so you can type the value and close `}` — or press `Enter` once the value is a valid selector to insert the closed reference.
 - **Mouse navigation**: Rows with children show a trailing chevron button with the child count (`Show children`). Click it to drill into that row. When you are inside a parent or selector list, the picker header shows a `Back` button; click the button or breadcrumb, or press `←` while the filter after the last `/` or `#` is empty, to step back one level. Pressing `←` while typing a filter word moves the text caret instead.
 - **Post-chip continuation**: After inserting a closed chip such as `@{linxiao}`, type `/` or `#` immediately after it to reopen the picker at that refinement without retyping the reference. Press `Esc` to restore the original closed `@{...}` chip instead of leaving incomplete text behind.
 - **Keyboard controls**: Press `↑` or `↓` to move through candidates, `Enter` or `Tab` to insert the selected candidate, and `Esc` to close the picker.
