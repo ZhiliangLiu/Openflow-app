@@ -491,6 +491,13 @@ async fn client_tool_round_trip_returns_partial_and_final_results() {
     assert!(matches!(run.completion().await, RunOutcome::Completed));
     let requests = model.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
+    let session_id = requests[0].session_id.clone();
+    assert!(session_id.as_deref().is_some_and(|id| !id.is_empty()));
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.session_id == session_id)
+    );
     assert!(requests[1].messages.iter().any(|message| {
         message.role == providers::MessageRole::Tool
             && message.blocks.iter().any(|block| {

@@ -27,6 +27,9 @@ const DEEPSEEK_MAX_TOTAL_BYTES: u64 = 200 * 1024 * 1024;
 const DEEPSEEK_MAX_FILES: usize = 600;
 const DEEPSEEK_VIDEO_NOTE: &str =
     "当前 DeepSeek 接口不接收视频输入；本次未发送视频内容，尚未读取或理解视频画面和声音。";
+const OPENFLOW_USER_AGENT: &str = concat!("Openflow/", env!("CARGO_PKG_VERSION"));
+const SESSION_ID_TEMPLATE: &str = "{{session_id}}";
+const OPENCODE_SESSION_HEADER: &str = "x-opencode-session";
 
 pub(crate) async fn stream(
     client: &TextClient,
@@ -39,6 +42,7 @@ pub(crate) async fn stream(
         .cloned()
         .ok_or_else(|| ProviderError::unsupported("selected model is not configured"))?;
     validate_request(client, &model, &request)?;
+    let session_id = effective_session_id(request.session_id.as_deref());
     let provider_id = client.config.id.clone();
     let model_id = request.model.clone();
     request.tools = portable_tools(request.tools);
@@ -62,7 +66,7 @@ pub(crate) async fn stream(
     let mut recovered = false;
     loop {
         if let Some(files) = files.as_mut() {
-            prepare_uploads(client, &request, files, &cancel).await?;
+            prepare_uploads(client, &request, &session_id, files, &cancel).await?;
         }
         let body = build_body(
             &client.config,
@@ -94,6 +98,7 @@ pub(crate) async fn stream(
         let mut headers = build_headers(
             &client.config,
             client.secret_value(),
+            &session_id,
             matches!(
                 client.config.protocol,
                 Protocol::OpenAiCompletions | Protocol::OpenAiResponses
@@ -238,6 +243,7 @@ fn normalized_base_url(config: &ProviderConfig) -> String {
 fn build_headers(
     config: &ProviderConfig,
     secret: &str,
+    session_id: &str,
     _openai: bool,
     adaptive: bool,
 ) -> Result<reqwest::header::HeaderMap, ProviderError> {
@@ -279,14 +285,44 @@ fn build_headers(
         reqwest::header::ACCEPT,
         reqwest::header::HeaderValue::from_static("text/event-stream"),
     );
+    headers.insert(
+        reqwest::header::USER_AGENT,
+        reqwest::header::HeaderValue::from_static(OPENFLOW_USER_AGENT),
+    );
     for (name, value) in &config.headers {
         let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
             .map_err(|_| ProviderError::invalid_config("invalid header name"))?;
-        let value = reqwest::header::HeaderValue::from_str(value)
+        let value = reqwest::header::HeaderValue::from_str(&expand_session_id(value, session_id))
             .map_err(|_| ProviderError::invalid_config("invalid header value"))?;
         headers.insert(name, value);
     }
+    if is_opencode_url(&config.api_url) && !headers.contains_key(OPENCODE_SESSION_HEADER) {
+        headers.insert(
+            reqwest::header::HeaderName::from_static(OPENCODE_SESSION_HEADER),
+            reqwest::header::HeaderValue::from_str(session_id).map_err(|_| {
+                ProviderError::invalid_config("session id contains invalid header characters")
+            })?,
+        );
+    }
     Ok(headers)
+}
+
+fn effective_session_id(session_id: Option<&str>) -> String {
+    session_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| types::SessionId::new().to_string())
+}
+
+fn expand_session_id(value: &str, session_id: &str) -> String {
+    value.replace(SESSION_ID_TEMPLATE, session_id)
+}
+
+fn is_opencode_url(url: &Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        host.eq_ignore_ascii_case("opencode.ai") || host.to_ascii_lowercase().ends_with(".opencode.ai")
+    })
 }
 
 fn validate_request(
@@ -1346,6 +1382,7 @@ impl DeepSeekFiles {
         &mut self,
         client: &TextClient,
         input: &MediaInput,
+        session_id: &str,
         cancel: &CancellationToken,
     ) -> Result<(), ProviderError> {
         if !supported_image_mime(&input.mime_type) {
@@ -1368,7 +1405,7 @@ impl DeepSeekFiles {
             return Ok(());
         }
         let file = self
-            .upload(client, &bytes, &digest, &input.mime_type, cancel)
+            .upload(client, &bytes, &digest, &input.mime_type, session_id, cancel)
             .await?;
         if let Some(cache) = client.cache.as_ref() {
             cache
@@ -1410,6 +1447,7 @@ impl DeepSeekFiles {
         bytes: &[u8],
         digest: &str,
         mime_type: &str,
+        session_id: &str,
         cancel: &CancellationToken,
     ) -> Result<UploadedFile, ProviderError> {
         let mime_type = normalized_mime(mime_type);
@@ -1428,7 +1466,7 @@ impl DeepSeekFiles {
                 DEEPSEEK_FILE_TTL_SECONDS.to_string(),
             )
             .part("file", part);
-        let headers = upload_headers(client)?;
+        let headers = upload_headers(client, session_id)?;
         logging::debug!(provider_id = %client.config.id, bytes = bytes.len(), "providers.file_upload_started");
         let response = tokio::select! {
             _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
@@ -1513,13 +1551,14 @@ struct UploadedFile {
 async fn prepare_uploads(
     client: &TextClient,
     request: &TextRequest,
+    session_id: &str,
     files: &mut DeepSeekFiles,
     cancel: &CancellationToken,
 ) -> Result<(), ProviderError> {
     let images = inline_image_inputs(request);
     validate_upload_limits(&images)?;
     for (_, input) in images {
-        files.ensure(client, input, cancel).await?;
+        files.ensure(client, input, session_id, cancel).await?;
     }
     Ok(())
 }
@@ -1681,7 +1720,10 @@ fn now_seconds() -> i64 {
         .unwrap_or(0)
 }
 
-fn upload_headers(client: &TextClient) -> Result<reqwest::header::HeaderMap, ProviderError> {
+fn upload_headers(
+    client: &TextClient,
+    session_id: &str,
+) -> Result<reqwest::header::HeaderMap, ProviderError> {
     let mut headers = reqwest::header::HeaderMap::new();
     let secret = client.secret_value();
     if !secret.is_empty() {
@@ -1692,6 +1734,10 @@ fn upload_headers(client: &TextClient) -> Result<reqwest::header::HeaderMap, Pro
             })?,
         );
     }
+    headers.insert(
+        reqwest::header::USER_AGENT,
+        reqwest::header::HeaderValue::from_static(OPENFLOW_USER_AGENT),
+    );
     for (name, value) in &client.config.headers {
         if name.eq_ignore_ascii_case("content-type") || name.eq_ignore_ascii_case("content-length")
         {
@@ -1699,7 +1745,7 @@ fn upload_headers(client: &TextClient) -> Result<reqwest::header::HeaderMap, Pro
         }
         let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
             .map_err(|_| ProviderError::invalid_config("invalid header name"))?;
-        let value = reqwest::header::HeaderValue::from_str(value)
+        let value = reqwest::header::HeaderValue::from_str(&expand_session_id(value, session_id))
             .map_err(|_| ProviderError::invalid_config("invalid header value"))?;
         headers.insert(name, value);
     }
@@ -2849,6 +2895,11 @@ fn status_error(
     limit: u64,
 ) -> ProviderError {
     let message = error_message(&body, secret);
+    let message = if message.trim().is_empty() {
+        format!("HTTP {status}")
+    } else {
+        message
+    };
     let error = match status {
         401 | 403 => ProviderError::Unauthorized { status },
         402 => ProviderError::InsufficientBalance { status },
@@ -3002,7 +3053,14 @@ async fn list_models_once(
     if anthropic {
         url.query_pairs_mut().append_pair("limit", "1000");
     }
-    let headers = build_headers(&client.config, client.secret_value(), !anthropic, false)?;
+    let session_id = effective_session_id(None);
+    let headers = build_headers(
+        &client.config,
+        client.secret_value(),
+        &session_id,
+        !anthropic,
+        false,
+    )?;
     let mut headers = headers;
     headers.insert(
         reqwest::header::ACCEPT,
@@ -3139,5 +3197,131 @@ mod tests {
         ));
 
         assert!(validate_upload_lengths(&[(0, DEEPSEEK_MAX_FILE_BYTES)]).is_ok());
+    }
+
+    fn header_config(api_url: &str, headers: Vec<(&str, &str)>) -> ProviderConfig {
+        ProviderConfig::new(
+            "test",
+            Url::parse(api_url).unwrap(),
+            Protocol::OpenAiCompletions,
+        )
+        .with_headers(
+            headers
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .collect(),
+        )
+    }
+
+    fn header_value(headers: &reqwest::header::HeaderMap, name: &str) -> Option<String> {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    }
+
+    #[test]
+    fn session_header_templates_expand_to_the_request_session_id() {
+        let config = header_config(
+            "https://example.com/v1",
+            vec![("x-request-session", "{{session_id}}")],
+        );
+        let headers = build_headers(&config, "key", "session-1", true, false).unwrap();
+        assert_eq!(
+            header_value(&headers, "x-request-session").as_deref(),
+            Some("session-1")
+        );
+    }
+
+    #[test]
+    fn effective_session_ids_trim_input_and_fall_back_to_opaque_values() {
+        assert_eq!(effective_session_id(Some("  session-1 ")), "session-1");
+        let fallback = effective_session_id(None);
+        assert!(!fallback.is_empty());
+        let blank = effective_session_id(Some("   "));
+        assert!(!blank.is_empty());
+        assert_ne!(blank, "   ");
+        let first = effective_session_id(None);
+        let second = effective_session_id(None);
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn opencode_hosts_get_the_session_header_unless_the_user_configures_one() {
+        for api_url in ["https://opencode.ai/v1", "https://api.opencode.ai/v1"] {
+            let headers =
+                build_headers(&header_config(api_url, Vec::new()), "key", "session-1", true, false)
+                    .unwrap();
+            assert_eq!(
+                header_value(&headers, OPENCODE_SESSION_HEADER).as_deref(),
+                Some("session-1"),
+                "{api_url}"
+            );
+        }
+
+        let custom = header_config(
+            "https://opencode.ai/v1",
+            vec![("X-OpenCode-Session", "custom-session")],
+        );
+        let headers = build_headers(&custom, "key", "session-1", true, false).unwrap();
+        assert_eq!(
+            header_value(&headers, OPENCODE_SESSION_HEADER).as_deref(),
+            Some("custom-session")
+        );
+
+        let other = header_config("https://example.com/v1", Vec::new());
+        let headers = build_headers(&other, "key", "session-1", true, false).unwrap();
+        assert!(header_value(&headers, OPENCODE_SESSION_HEADER).is_none());
+    }
+
+    #[test]
+    fn custom_user_agent_overrides_the_openflow_default() {
+        let default = header_config("https://example.com/v1", Vec::new());
+        let headers = build_headers(&default, "key", "session-1", true, false).unwrap();
+        assert_eq!(
+            header_value(&headers, "user-agent").as_deref(),
+            Some(OPENFLOW_USER_AGENT)
+        );
+
+        let custom = header_config(
+            "https://example.com/v1",
+            vec![("User-Agent", "client/1.0")],
+        );
+        let headers = build_headers(&custom, "key", "session-1", true, false).unwrap();
+        assert_eq!(
+            header_value(&headers, "user-agent").as_deref(),
+            Some("client/1.0")
+        );
+    }
+
+    #[test]
+    fn empty_provider_error_messages_fall_back_to_the_http_status() {
+        let error = status_error(
+            "provider",
+            "model",
+            418,
+            None,
+            String::new(),
+            "secret",
+            1024,
+        );
+        assert!(matches!(
+            error,
+            ProviderError::BadResponse { ref message } if message == "HTTP 418"
+        ));
+
+        let error = status_error(
+            "provider",
+            "model",
+            422,
+            None,
+            r#"{"error":{"message":"invalid model"}}"#.to_owned(),
+            "secret",
+            1024,
+        );
+        assert!(matches!(
+            error,
+            ProviderError::BadResponse { ref message } if message == "invalid model"
+        ));
     }
 }

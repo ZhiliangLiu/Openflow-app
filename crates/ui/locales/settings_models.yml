@@ -180,8 +180,8 @@ models.text.headers:
   en: 'Custom request headers'
   zh-CN: '自定义请求头'
 models.text.headers_hint:
-  en: 'One per line as Name: value'
-  zh-CN: '每行一个，格式为 名称: 值'
+  en: 'One per line as Name: value; use {{session_id}} for the conversation session ID'
+  zh-CN: '每行一个，格式为 名称: 值；可使用 {{session_id}} 引用会话 ID'
 models.text.err_header_name:
   en: 'Every header needs a name.'
   zh-CN: '每个请求头都必须有名称。'
