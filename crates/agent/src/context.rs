@@ -248,7 +248,8 @@ impl RuntimeInner {
                         .with_system(system)
                         .with_tools(tool_definitions)
                         .with_thinking(selection.thinking_level)
-                        .with_max_output_tokens(selection.max_output_tokens),
+                        .with_max_output_tokens(selection.max_output_tokens)
+                        .with_session_id(state.handle.session_id().as_str()),
                 );
             }
             if rebuild == MAX_IMAGE_OFFLOAD_REBUILDS {

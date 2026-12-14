@@ -24,8 +24,10 @@ Open **Settings > Text models** to manage the language model providers that powe
    - **Display name** — Human-readable label shown across model pickers.
    - **Base URL** — Custom endpoint URL (for proxies, gateways, or self-hosted compatible servers).
    - **API key** — Stored in the local Openflow credentials file. When editing an existing provider, leave this field empty to keep the stored key (`Leave empty to keep the stored key.`).
-   - **Custom request headers** — Optional extra HTTP headers entered one per line as `Name: value`. Every header requires a unique, valid name.
+   - **Custom request headers** — Optional extra HTTP headers entered one per line as `Name: value`. Every header requires a unique, valid name. Use `{{session_id}}` in a value to send the conversation session ID.
 4. Save the provider (`Model settings saved`).
+
+When the base URL host is `opencode.ai` or a subdomain such as `api.opencode.ai`, Openflow automatically sends the conversation session ID in the `x-opencode-session` header. A custom `x-opencode-session` header takes precedence.
 
 ![Add or edit text model provider dialog](../assets/screenshots/en/settings-text-provider-editor.png)
 

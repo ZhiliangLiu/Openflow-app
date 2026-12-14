@@ -1361,3 +1361,33 @@ async fn scheduled_runs_request_scheduled_tools() {
     assert!(!names.contains("report"));
     assert!(!names.contains("manageAutomation"));
 }
+
+#[tokio::test]
+async fn main_requests_carry_the_conversation_session_id() {
+    let model = Arc::new(RecordingModel::new(Vec::new()));
+    let runtime = AgentRuntime::new(default_dependencies(
+        model.clone(),
+        Arc::new(RecordingTools::new(Vec::new())),
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("hi"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let requests = model.requests.lock().unwrap();
+    assert!(!requests.is_empty());
+    assert!(requests.iter().all(|request| {
+        request.session_id.as_deref() == Some(session.session_id().as_str())
+    }));
+}

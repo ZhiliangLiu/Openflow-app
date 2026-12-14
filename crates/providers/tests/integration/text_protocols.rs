@@ -786,6 +786,75 @@ async fn http_408_is_retryable_while_409_and_422_stay_bad_response() {
 }
 
 #[tokio::test]
+async fn text_requests_expand_session_header_templates_with_and_without_session_ids() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse(&[
+                    ("", r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#),
+                    ("", "[DONE]"),
+                ])),
+        )
+        .mount(&server)
+        .await;
+    let base = format!("{}/v1", server.uri());
+    let config = ProviderConfig::new("test", Url::parse(&base).unwrap(), Protocol::OpenAiCompletions)
+        .with_label("Test")
+        .with_headers(vec![(
+            "x-request-session".to_owned(),
+            "{{session_id}}".to_owned(),
+        )])
+        .with_models(vec![ModelConfig::new("fixture", "Test Model")]);
+    let client = TextClient::new(config, Secret::new("fixture-key".to_owned())).unwrap();
+    let request = || {
+        TextRequest::new(
+            "fixture",
+            vec![Message::new(
+                MessageRole::User,
+                vec![MessageBlock::text("Hi")],
+            )],
+        )
+    };
+    client
+        .stream(
+            request().with_session_id("session-abc"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    client
+        .stream(request(), CancellationToken::new())
+        .await
+        .unwrap();
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    let explicit = requests[0]
+        .headers
+        .get("x-request-session")
+        .and_then(|value| value.to_str().ok());
+    assert_eq!(explicit, Some("session-abc"));
+    let fallback = requests[1]
+        .headers
+        .get("x-request-session")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    assert!(!fallback.is_empty());
+    assert_ne!(fallback, "{{session_id}}");
+    for request in &requests {
+        let user_agent = request
+            .headers
+            .get("user-agent")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        assert!(user_agent.starts_with("Openflow/"), "{user_agent}");
+    }
+}
+
+#[tokio::test]
 async fn tool_parameters_strip_any_json_definitions() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
