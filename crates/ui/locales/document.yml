@@ -161,6 +161,9 @@ doc.mention.hint_selector:
 doc.mention.hint_leaf:
   en: '↑↓ preview · # selector · Enter insert · Esc close'
   zh-CN: '↑↓ 预览 · # 选择器 · Enter 插入 · Esc 关闭'
+doc.mention.hint_plain:
+  en: '↑↓ preview · Enter insert · Esc close'
+  zh-CN: '↑↓ 预览 · Enter 插入 · Esc 关闭'
 doc.mention.back:
   en: 'Back'
   zh-CN: '返回'

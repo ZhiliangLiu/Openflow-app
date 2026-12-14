@@ -954,6 +954,13 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self
+            .input
+            .as_ref()
+            .is_some_and(|input| input.read(cx).is_composing())
+        {
+            return false;
+        }
         let key = event.keystroke.key.as_str();
         let shift = event.keystroke.modifiers.shift;
         if self.mention.is_active() {
@@ -1026,9 +1033,16 @@ impl Composer {
                 }
                 return false;
             }
-            if let Some(acceptance) = refinement_acceptance(&self.mention, key, shift) {
-                self.apply_mention(acceptance, window, cx);
-                return true;
+            if mention_refinement_marker(key, shift).is_some() {
+                if let Some(acceptance) = refinement_acceptance(&self.mention, key, shift) {
+                    self.apply_mention(acceptance, window, cx);
+                    return true;
+                }
+                if self.mention.selected().is_some_and(|candidate| {
+                    matches!(candidate.kind(), MentionCandidateKind::Symbol(_))
+                }) {
+                    return true;
+                }
             }
         }
         if !self.mention.is_active()
@@ -1066,11 +1080,7 @@ impl Composer {
             return true;
         }
         let empty = !self.has_text(cx);
-        let composing = self
-            .input
-            .as_ref()
-            .is_some_and(|input| input.read(cx).is_composing());
-        match enter_action(shift, composing, empty) {
+        match enter_action(shift, false, empty) {
             EnterAction::Send => {
                 self.submit(window, cx);
                 true

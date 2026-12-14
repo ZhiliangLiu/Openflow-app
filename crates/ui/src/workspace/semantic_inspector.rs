@@ -6109,24 +6109,12 @@ impl SemanticInspector {
                 cx.notify();
                 return true;
             }
-            if key == "/" || key == "slash" {
-                if let Some(acceptance) = self.prompt_mention.refinement('/') {
-                    self.apply_prompt_mention(acceptance, window, cx);
-                }
-                return true;
-            }
             if key == "right" {
                 if let Some(acceptance) = self.prompt_mention.refinement('/') {
                     self.apply_prompt_mention(acceptance, window, cx);
                     return true;
                 }
                 return false;
-            }
-            if key == "#" || (key == "3" && shift) {
-                if let Some(acceptance) = self.prompt_mention.refinement('#') {
-                    self.apply_prompt_mention(acceptance, window, cx);
-                }
-                return true;
             }
             if key == "left" {
                 if self.prompt_mention.can_step_back_on_left()
@@ -6136,6 +6124,12 @@ impl SemanticInspector {
                     return true;
                 }
                 return false;
+            }
+            if let Some(marker) = mention_refinement_marker(key, shift) {
+                if let Some(acceptance) = self.prompt_mention.refinement(marker) {
+                    self.apply_prompt_mention(acceptance, window, cx);
+                }
+                return true;
             }
         } else if let Some(marker) = mention_refinement_marker(key, shift) {
             let caret = self

@@ -565,9 +565,11 @@ fn complete_path(
         }
     }
     scored.sort_by(|left, right| {
-        right
-            .0
-            .cmp(&left.0)
+        let left_nested = top_level && left.1.address().contains('/');
+        let right_nested = top_level && right.1.address().contains('/');
+        left_nested
+            .cmp(&right_nested)
+            .then_with(|| right.0.cmp(&left.0))
             .then_with(|| left.1.display_name().cmp(right.1.display_name()))
     });
     scored.truncate(limit);
@@ -1375,5 +1377,29 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(addresses, vec!["elder-hall", "hero/elder"]);
         assert!(ranked[0].score() > ranked[1].score());
+    }
+
+    #[test]
+    fn top_level_fuzzy_search_keeps_roots_ahead_of_descendants_without_duplicates() {
+        let snapshot = snapshot();
+        let items = complete(&snapshot, CompletionQuery::new("@{er", "@{er".len(), 20));
+        let addresses = items
+            .iter()
+            .map(CompletionItem::canonical_address)
+            .collect::<Vec<_>>();
+        let first_nested = addresses
+            .iter()
+            .position(|address| address.contains('/'))
+            .expect("the descendant variant matches");
+        assert!(first_nested > 0);
+        assert!(
+            addresses[..first_nested]
+                .iter()
+                .all(|address| !address.contains('/'))
+        );
+        let mut unique = addresses.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), addresses.len());
     }
 }

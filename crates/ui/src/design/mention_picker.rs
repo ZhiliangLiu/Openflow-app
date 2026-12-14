@@ -820,10 +820,11 @@ pub fn reopen_closed_chip_for_refinement(
         }
     };
     let inner = before.get(open + 2..close)?;
-    if inner.is_empty() || inner.contains('#') {
+    let base = inner.split_once('#').map_or(inner, |(base, _)| base);
+    if base.is_empty() {
         return None;
     }
-    let target = Target::parse(inner).ok()?;
+    let target = Target::parse(base).ok()?;
     let resolved = resolve(snapshot, &target).ok()?;
     match marker {
         '/' => {
@@ -1298,20 +1299,21 @@ impl RenderOnce for MentionPicker {
                 (candidate.label().to_owned(), text)
             })
             .unwrap_or_default();
-        let back_button = self
+        let back_handler = self
             .on_back
             .clone()
-            .filter(|_| self.state.step_back().is_some())
-            .map(|handler| {
-                let id = ElementId::Name(format!("{}-back", self.id).into());
-                IconButton::new(
-                    id,
-                    Icon::new(concept(Concept::Back)),
-                    t!("doc.mention.back").into_owned(),
-                )
-                .xsmall()
-                .on_click(move |_, window, cx| (handler.as_ref())(window, cx))
-            });
+            .filter(|_| self.state.step_back().is_some());
+        let back_button = back_handler.as_ref().map(|handler| {
+            let handler = Rc::clone(handler);
+            let id = ElementId::Name(format!("{}-back", self.id).into());
+            IconButton::new(
+                id,
+                Icon::new(concept(Concept::Back)),
+                t!("doc.mention.back").into_owned(),
+            )
+            .xsmall()
+            .on_click(move |_, window, cx| (handler.as_ref())(window, cx))
+        });
         let on_drill = self.on_drill.clone();
         let hint = if self.state.selected().is_some_and(MentionCandidate::is_selector) {
             t!("doc.mention.hint_selector").into_owned()
@@ -1322,7 +1324,7 @@ impl RenderOnce for MentionPicker {
         } else if self.state.selected().is_some_and(MentionCandidate::has_selectors) {
             t!("doc.mention.hint_leaf").into_owned()
         } else {
-            t!("doc.mention.hint").into_owned()
+            t!("doc.mention.hint_plain").into_owned()
         };
         let visible: Vec<&MentionCandidate> = self
             .state
@@ -1376,7 +1378,7 @@ impl RenderOnce for MentionPicker {
                         .xsmall()
                         .ghost()
                         .icon(Icon::new(concept(Concept::Expand)).xsmall())
-                        .label(SharedString::from(format!("{}", candidate.child_count())))
+                        .label(SharedString::from(candidate.child_count().to_string()))
                         .tooltip(drill_tooltip.clone())
                         .accessibility_label(format!(
                             "{} {}",
@@ -1501,7 +1503,16 @@ impl RenderOnce for MentionPicker {
                                 .min_w_0()
                                 .truncate()
                                 .id(title_id)
-                                .test_support(),
+                                .test_support()
+                                .when_some(back_handler, |title, handler| {
+                                    title
+                                        .role(Role::Button)
+                                        .aria_label(t!("doc.mention.back").into_owned())
+                                        .cursor_default()
+                                        .on_click(move |_, window, cx| {
+                                            (handler.as_ref())(window, cx)
+                                        })
+                                }),
                             TypographyRole::Caption,
                             size,
                             cx,
@@ -2162,24 +2173,24 @@ mod tests {
         assert!(reopen_closed_chip_for_refinement(&snapshot, node, node.len(), '#').is_some());
 
         let closed_selector = "@{linxiao#desc}";
-        assert!(
-            reopen_closed_chip_for_refinement(
-                &snapshot,
-                closed_selector,
-                closed_selector.len(),
-                '/'
-            )
-            .is_none()
-        );
-        assert!(
-            reopen_closed_chip_for_refinement(
-                &snapshot,
-                closed_selector,
-                closed_selector.len(),
-                '#'
-            )
-            .is_none()
-        );
+        let reopened_selector = reopen_closed_chip_for_refinement(
+            &snapshot,
+            closed_selector,
+            closed_selector.len(),
+            '/',
+        )
+        .expect("the selector target has variant children");
+        assert_eq!(reopened_selector.acceptance().text(), "@{linxiao/");
+        assert_eq!(reopened_selector.restore_text(), "@{linxiao#desc}");
+        let reopened_hash = reopen_closed_chip_for_refinement(
+            &snapshot,
+            closed_selector,
+            closed_selector.len(),
+            '#',
+        )
+        .expect("the selector target supports selectors");
+        assert_eq!(reopened_hash.acceptance().text(), "@{linxiao#");
+        assert_eq!(reopened_hash.restore_text(), "@{linxiao#desc}");
 
         let spaced = "@{linxiao} ";
         assert!(reopen_closed_chip_for_refinement(&snapshot, spaced, spaced.len(), '/').is_none());
