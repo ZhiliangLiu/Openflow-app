@@ -115,14 +115,10 @@ fn project_creation_presets_match_the_design() {
 }
 
 #[test]
-fn creation_form_rejects_missing_names_and_unpaired_models() {
+fn creation_form_rejects_missing_names_and_invalid_tags() {
     let presets = CreationPresets::for_locale("en");
     let missing_name = CreationDraft::new("   ", presets.clone()).validate();
     assert_eq!(missing_name, vec![CreationIssue::NameRequired]);
-    let unpaired = CreationDraft::new("Inn", presets.clone())
-        .with_model_pair(ModelTask::Text, "studio", "  ")
-        .validate();
-    assert_eq!(unpaired, vec![CreationIssue::ModelPair(ModelTask::Text)]);
     let invalid_language =
         CreationDraft::new("Inn", presets.clone().with_language("not a tag")).validate();
     assert_eq!(invalid_language, vec![CreationIssue::Language]);

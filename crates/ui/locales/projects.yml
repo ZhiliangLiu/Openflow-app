@@ -317,27 +317,27 @@ projects.new.language_invalid:
 projects.new.models:
   en: 'Default models (optional)'
   zh-CN: '默认模型（可选）'
-projects.new.model_pair_error:
-  en: 'Choose both a provider and a model for %{task}.'
-  zh-CN: '请为%{task}同时选择供应商和模型。'
+projects.new.model_not_set:
+  en: 'Not set'
+  zh-CN: '不设置'
+projects.new.models_loading:
+  en: 'Loading configured models…'
+  zh-CN: '正在加载已配置的模型…'
+projects.new.models_empty:
+  en: 'No models are configured for this task. Add models in Settings.'
+  zh-CN: '此任务没有已配置的模型。请在设置中添加模型。'
 projects.new.model_task.text:
-  en: 'text'
+  en: 'Text'
   zh-CN: '文本'
 projects.new.model_task.image:
-  en: 'image'
+  en: 'Image'
   zh-CN: '图像'
 projects.new.model_task.video:
-  en: 'video'
+  en: 'Video'
   zh-CN: '视频'
 projects.new.model_task.audio:
-  en: 'audio'
+  en: 'Audio'
   zh-CN: '音频'
-projects.new.provider_placeholder:
-  en: 'Provider ID'
-  zh-CN: '供应商 ID'
-projects.new.model_placeholder:
-  en: 'Model ID'
-  zh-CN: '模型 ID'
 projects.identity.title:
   en: 'This project already exists elsewhere'
   zh-CN: '此项目已在其他位置存在'
