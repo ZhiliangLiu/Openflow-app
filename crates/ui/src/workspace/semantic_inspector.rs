@@ -5855,7 +5855,24 @@ impl SemanticInspector {
                                 .slots()
                                 .iter()
                                 .map(|slot| {
-                                    (slot.role().as_str().to_owned(), slot.source().identity())
+                                    let role = slot.role().as_str().to_owned();
+                                    match slot.source().pending_upstream() {
+                                        Some((node, display_name)) => GenerationPreviewSlot {
+                                            role,
+                                            source: display_name.to_owned(),
+                                            pending: true,
+                                            upstream_reference: Some(format!(
+                                                "@{{{}}}",
+                                                node.as_str()
+                                            )),
+                                        },
+                                        None => GenerationPreviewSlot {
+                                            role,
+                                            source: slot.source().identity(),
+                                            pending: false,
+                                            upstream_reference: None,
+                                        },
+                                    }
                                 })
                                 .collect(),
                             diagnostics: plan.diagnostics().to_vec(),
@@ -6144,6 +6161,26 @@ fn diagnostic_reference(
         .then_some(source)
 }
 
+fn pending_upstream_reference(
+    slots: &[GenerationPreviewSlot],
+    diagnostic: &app::Diagnostic,
+) -> Option<String> {
+    let code = diagnostic.code().as_str();
+    if code != "upstream_output_pending" && code != "project_model.upstream_output_pending" {
+        return None;
+    }
+    let field = diagnostic.field()?;
+    let expected = diagnostic.expected();
+    slots
+        .iter()
+        .filter(|slot| slot.pending && slot.source.as_str() == field)
+        .find(|slot| match expected {
+            Some(role) => slot.role.as_str() == role,
+            None => true,
+        })
+        .and_then(|slot| slot.upstream_reference.clone())
+}
+
 impl SemanticInspector {
     fn generation_form(
         &self,
@@ -6206,9 +6243,18 @@ impl SemanticInspector {
         let incompatible = self.incompatible_params.iter().cloned().collect::<Vec<_>>();
         let preview = self.generation_preview.as_ref().map(|preview| {
             let diagnostics = preview.diagnostics().to_vec();
+            let preview_slots = match preview {
+                GenerationPreview::Ready { slots, .. } => Some(slots.as_slice()),
+                GenerationPreview::Pending(_) | GenerationPreview::Invalid(_) => None,
+            };
             let jump_sources = diagnostics
                 .iter()
-                .map(|diagnostic| diagnostic_reference(snapshot, row, diagnostic))
+                .map(|diagnostic| {
+                    diagnostic_reference(snapshot, row, diagnostic).or_else(|| {
+                        preview_slots
+                            .and_then(|slots| pending_upstream_reference(slots, diagnostic))
+                    })
+                })
                 .collect::<Vec<_>>();
             v_flex()
                 .w_full()
@@ -6317,7 +6363,17 @@ impl SemanticInspector {
                     },
                     |panel, slots| {
                         panel.child(v_flex().w_full().min_w_0().gap_1().children(
-                            slots.into_iter().map(|(role, source)| {
+                            slots.into_iter().map(|slot| {
+                                let label = if slot.pending {
+                                    format!(
+                                        "{} · {} ({})",
+                                        slot.role,
+                                        slot.source,
+                                        t!("workspace.inspector.generation.slot_pending")
+                                    )
+                                } else {
+                                    format!("{} · {}", slot.role, slot.source)
+                                };
                                 typography(
                                     div().truncate(),
                                     TypographyRole::Code,
@@ -6325,7 +6381,7 @@ impl SemanticInspector {
                                     cx,
                                 )
                                 .text_color(theme.colors.text.muted)
-                                .child(SharedString::from(format!("{role} · {source}")))
+                                .child(SharedString::from(label))
                                 .into_any_element()
                             }),
                         ))
@@ -8222,6 +8278,14 @@ pub fn parse_parameter_lines(text: &str) -> Vec<(String, String)> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GenerationPreviewSlot {
+    role: String,
+    source: String,
+    pending: bool,
+    upstream_reference: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GenerationPreview {
     Pending(usize),
     Invalid(Vec<app::Diagnostic>),
@@ -8229,7 +8293,7 @@ pub enum GenerationPreview {
         fingerprint: String,
         content_bound: bool,
         prompt_text: String,
-        slots: Vec<(String, String)>,
+        slots: Vec<GenerationPreviewSlot>,
         diagnostics: Vec<app::Diagnostic>,
     },
 }

@@ -41,6 +41,14 @@ Append `#<selector>` to force a specific projection:
 - `@{shot01#last}` — last frame of video node `shot01`.
 - `@{media:imports/ref.mp4#t=3800ms}` — frame at 3.8 seconds from imported video.
 
+## Prompt Authoring
+
+- Never hand-write `{{ref 1}}`, `Image 1`, or `图1` inside `<prompt>`. Write semantic `@{...}` references (`@{node-id}`, `@{entity-id}`, `@{entity/variant}`) and let the compiler render the model-native markers.
+- Image models render `Image N`; video models render `{{ref N}}`. Both are numbered 1-based in attachment order and aligned with the outgoing reference list.
+- When an upstream image, video, or audio generation node or an entity is referenced inline in a narrative `<prompt>`, write it directly as `@{su-bai-village}` (for example `Same face as @{su-bai-village}, now older with white hair`). Do not duplicate it in `<inputs>` and do not use `#output` on inline narrative references.
+- Reserve `<inputs><ref role="..." target="..." /></inputs>` for structural/non-narrative slots: `first-frame`, `last-frame`, `control-pose`, `inpaint-mask`, `control-depth`, `style-reference`, `background-audio`, `lip-sync-audio`, and other explicit input roles.
+- Referencing an upstream generation node that has not been generated yet is valid: Openflow builds the dependency edge automatically, runs upstream nodes first in cascade runs, and shows pending upstream slots in Preview Compilation.
+
 ## Rules
 
 - Run `semantic_query` before authoring references to confirm exact IDs and member names.

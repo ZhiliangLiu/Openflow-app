@@ -18,12 +18,12 @@ pub use audio_first::{
     estimate_shot_durations, extract_dialogue_lines, format_srt,
 };
 pub use compiler::{
-    AudioMode, BoundSlot, CandidateSlot, CompilePlan, CompileResult, Consumer, EffectFragment,
-    InputRole, MediaFactCategory, MediaFactEntry, MediaFactError, MediaFactRequest,
-    MediaFactResult, MediaFacts, ModelSchema, ParameterEffect, ParameterRule, ParameterValueType,
-    PromptPart, ReferenceEffect, ResolvedMedia, ResolvedTarget, SelectorLabel, SlotSource,
-    SlotTransform, TextPromptPolicy, TypedParams, compile, parse_source, reference_effect, resolve,
-    update_snapshot,
+    AudioMode, BoundSlot, CandidateSlot, CompileMode, CompilePlan, CompileResult, Consumer,
+    EffectFragment, InputRole, MediaFactCategory, MediaFactEntry, MediaFactError,
+    MediaFactRequest, MediaFactResult, MediaFacts, ModelSchema, ParameterEffect, ParameterRule,
+    ParameterValueType, PromptPart, ReferenceEffect, ResolvedMedia, ResolvedTarget, SelectorLabel,
+    SlotSource, SlotTransform, TextPromptPolicy, TypedParams, compile, compile_for_preview,
+    compile_with_mode, parse_source, reference_effect, resolve, update_snapshot,
 };
 pub use contracts::*;
 pub use creative_ops::{
