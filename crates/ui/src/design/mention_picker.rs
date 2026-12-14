@@ -3,17 +3,19 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, RenderOnce, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
 };
 use project_model::{
-    CompletionItem, CompletionQuery, SelectorLabel, SymbolCategory, Target, resolve,
+    CompletionItem, CompletionQuery, SemanticSnapshot, SelectorLabel, SymbolCategory, Target,
+    resolve,
 };
 use rich_text::{
     ReferenceCatalog, ReferenceCategory, ReferenceDisplay, ReferenceDisposition, ReferenceSpan,
@@ -23,7 +25,7 @@ use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
 
 use super::icons::{Concept, concept};
 use super::scroll_region::contain_vertical_scroll;
-use super::{Row, typography};
+use super::{IconButton, Row, action_button, typography};
 use crate::builtin_names::{builtin_template_description, builtin_template_name};
 
 pub const MENTION_LIMIT: usize = 50;
@@ -62,6 +64,10 @@ pub struct MentionCandidate {
     preview: String,
     category: SymbolCategory,
     kind: MentionCandidateKind,
+    child_count: usize,
+    has_selectors: bool,
+    parent_label: Option<String>,
+    is_selector: bool,
 }
 
 #[cfg(test)]
@@ -82,6 +88,10 @@ impl MentionCandidate {
                 kind,
                 scope,
             },
+            child_count: 0,
+            has_selectors: false,
+            parent_label: None,
+            is_selector: false,
         }
     }
 
@@ -93,20 +103,116 @@ impl MentionCandidate {
             preview: String::new(),
             category: SymbolCategory::Entity,
             kind: MentionCandidateKind::Symbol(SymbolCategory::Entity),
+            child_count: 0,
+            has_selectors: true,
+            parent_label: None,
+            is_selector: false,
         }
     }
 }
 
+fn selector_preview(selector: &str) -> Option<String> {
+    match selector {
+        "name" => Some(t!("doc.mention.selector.name").into_owned()),
+        "summary" => Some(t!("doc.mention.selector.summary").into_owned()),
+        "desc" => Some(t!("doc.mention.selector.desc").into_owned()),
+        "image" => Some(t!("doc.mention.selector.image").into_owned()),
+        "output" => Some(t!("doc.mention.selector.output").into_owned()),
+        "first" => Some(t!("doc.mention.selector.first").into_owned()),
+        "last" => Some(t!("doc.mention.selector.last").into_owned()),
+        _ => None,
+    }
+}
+
+fn ancestor_display_label(snapshot: &SemanticSnapshot, address: &str) -> Option<String> {
+    let segments = address.split('/').collect::<Vec<_>>();
+    if segments.len() <= 1 {
+        return None;
+    }
+    let mut labels = Vec::with_capacity(segments.len() - 1);
+    let mut prefix = String::new();
+    for segment in &segments[..segments.len() - 1] {
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix.push_str(segment);
+        let label = snapshot
+            .row(&prefix)
+            .map(|row| row.display_name().to_owned())
+            .unwrap_or_else(|| (*segment).to_owned());
+        labels.push(label);
+    }
+    Some(labels.join(" / "))
+}
+
+fn display_path_names(snapshot: &SemanticSnapshot, address: &str) -> Option<String> {
+    let segments = address
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>();
+    if segments.is_empty() {
+        return None;
+    }
+    let mut labels = Vec::with_capacity(segments.len());
+    let mut prefix = String::new();
+    for segment in segments {
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix.push_str(segment);
+        let label = snapshot
+            .row(&prefix)
+            .map(|row| row.display_name().to_owned())
+            .unwrap_or_else(|| segment.to_owned());
+        labels.push(label);
+    }
+    Some(labels.join(" / "))
+}
+
 impl MentionCandidate {
     pub fn from_completion(item: &CompletionItem) -> Self {
+        let is_selector =
+            item.canonical_address().contains('#') && item.label().starts_with('#');
+        let preview = if is_selector {
+            item.label()
+                .strip_prefix('#')
+                .and_then(selector_preview)
+                .unwrap_or_else(|| item.preview().to_owned())
+        } else {
+            item.preview().to_owned()
+        };
+        let has_selectors = !is_selector && item.category() != SymbolCategory::Project;
         Self {
             label: item.label().to_owned(),
             address: item.canonical_address().to_owned(),
             insert_text: item.insert_text().to_owned(),
-            preview: item.preview().to_owned(),
+            preview,
             category: item.category(),
             kind: MentionCandidateKind::Symbol(item.category()),
+            child_count: 0,
+            has_selectors,
+            parent_label: None,
+            is_selector,
         }
+    }
+
+    fn from_completion_with_context(
+        snapshot: &SemanticSnapshot,
+        item: &CompletionItem,
+        top_level_query: bool,
+    ) -> Self {
+        let mut candidate = Self::from_completion(item);
+        if candidate.is_selector {
+            return candidate;
+        }
+        let address = item.canonical_address();
+        candidate.child_count = snapshot
+            .children_of(address)
+            .map_or(0, |children| children.len());
+        if top_level_query && address.contains('/') {
+            candidate.parent_label = ancestor_display_label(snapshot, address);
+        }
+        candidate
     }
 
     pub fn category_entry(
@@ -123,6 +229,10 @@ impl MentionCandidate {
             preview: preview.into(),
             category: SymbolCategory::Project,
             kind: MentionCandidateKind::Category { scope },
+            child_count: 0,
+            has_selectors: false,
+            parent_label: None,
+            is_selector: false,
         }
     }
 
@@ -150,6 +260,10 @@ impl MentionCandidate {
                 kind: entry.kind(),
                 scope: entry.scope(),
             },
+            child_count: 0,
+            has_selectors: false,
+            parent_label: None,
+            is_selector: false,
         }
     }
 
@@ -174,6 +288,10 @@ impl MentionCandidate {
                     kind: MentionCandidateKind::CanvasOutput {
                         reference: item.reference().clone(),
                     },
+                    child_count: 0,
+                    has_selectors: false,
+                    parent_label: None,
+                    is_selector: false,
                 })
             }
             app::MentionCandidateRef::CanvasFile { path } => Some(Self {
@@ -183,6 +301,10 @@ impl MentionCandidate {
                 preview: detail,
                 category: SymbolCategory::Project,
                 kind: MentionCandidateKind::CanvasFile { path: path.clone() },
+                child_count: 0,
+                has_selectors: false,
+                parent_label: None,
+                is_selector: false,
             }),
             app::MentionCandidateRef::AssetFile { path } => Some(Self {
                 label: item.label().to_owned(),
@@ -193,6 +315,10 @@ impl MentionCandidate {
                 kind: MentionCandidateKind::AssetFile {
                     reference: item.reference().clone(),
                 },
+                child_count: 0,
+                has_selectors: false,
+                parent_label: None,
+                is_selector: false,
             }),
             app::MentionCandidateRef::AssetDirectory { path } => Some(Self {
                 label: item.label().to_owned(),
@@ -201,6 +327,10 @@ impl MentionCandidate {
                 preview: detail,
                 category: SymbolCategory::Project,
                 kind: MentionCandidateKind::AssetDirectory { path: path.clone() },
+                child_count: 0,
+                has_selectors: false,
+                parent_label: None,
+                is_selector: false,
             }),
             app::MentionCandidateRef::Template { id, kind, scope } => {
                 let builtin = *scope == app::TemplateScope::Builtin;
@@ -223,6 +353,10 @@ impl MentionCandidate {
                         kind: *kind,
                         scope: *scope,
                     },
+                    child_count: 0,
+                    has_selectors: false,
+                    parent_label: None,
+                    is_selector: false,
                 })
             }
             _ => None,
@@ -253,6 +387,22 @@ impl MentionCandidate {
         &self.kind
     }
 
+    pub fn child_count(&self) -> usize {
+        self.child_count
+    }
+
+    pub fn has_selectors(&self) -> bool {
+        self.has_selectors
+    }
+
+    pub fn parent_label(&self) -> Option<&str> {
+        self.parent_label.as_deref()
+    }
+
+    pub fn is_selector(&self) -> bool {
+        self.is_selector
+    }
+
     pub fn accessibility_label(&self) -> String {
         format!("{} {}", candidate_kind_label(&self.kind), self.label)
     }
@@ -274,22 +424,159 @@ impl MentionAcceptance {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReopenedMention {
+    acceptance: MentionAcceptance,
+    restore_text: String,
+    restore_start: usize,
+}
+
+impl ReopenedMention {
+    pub fn acceptance(&self) -> &MentionAcceptance {
+        &self.acceptance
+    }
+
+    pub fn restore_text(&self) -> &str {
+        &self.restore_text
+    }
+
+    pub fn restore_start(&self) -> usize {
+        self.restore_start
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReopenRestore {
+    restore_start: usize,
+    restore_text: String,
+}
+
+pub fn mention_refinement_marker(key: &str, shift: bool) -> Option<char> {
+    if key == "/" || key == "slash" {
+        Some('/')
+    } else if key == "#" || (key == "3" && shift) {
+        Some('#')
+    } else {
+        None
+    }
+}
+
+fn mention_query_body<'a>(source: &'a str, cursor: usize) -> Option<&'a str> {
+    let before = source.get(..cursor)?;
+    let mut search_end = before.len();
+    while let Some(found) = before[..search_end].rfind("@{") {
+        if found > 0 && before.as_bytes().get(found - 1) == Some(&b'\\') {
+            search_end = found;
+            continue;
+        }
+        let after = before.get(found + 2..)?;
+        if after.contains('\n') || after.contains('}') {
+            search_end = found;
+            continue;
+        }
+        return Some(after);
+    }
+    let trimmed = before.trim_end_matches(|character: char| character != '@');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let at = trimmed.len() - 1;
+    if at > 0 && before.as_bytes().get(at - 1) == Some(&b'\\') {
+        return None;
+    }
+    before.get(at + 1..)
+}
+
+fn filter_segment_is_empty(body: &str) -> bool {
+    if let Some((_, filter)) = body.rsplit_once('#') {
+        filter.is_empty()
+    } else if let Some((_, filter)) = body.rsplit_once('/') {
+        filter.is_empty()
+    } else {
+        body.is_empty()
+    }
+}
+
+struct MentionNavigation {
+    breadcrumb: Option<SharedString>,
+    step_back: Option<MentionAcceptance>,
+    can_step_back_on_left: bool,
+}
+
+fn mention_navigation(
+    snapshot: &SemanticSnapshot,
+    body: &str,
+    range: &Range<usize>,
+) -> MentionNavigation {
+    if let Some((address, _)) = body.split_once('#') {
+        let breadcrumb = display_path_names(snapshot, address)
+            .map(|names| SharedString::from(format!("{names} · #")));
+        let step_back = Target::parse(address).ok().and_then(|target| {
+            resolve(snapshot, &target).ok()?;
+            let text = if snapshot
+                .children_of(address)
+                .is_some_and(|children| !children.is_empty())
+            {
+                format!("@{{{address}/")
+            } else if let Some((parent, _)) = address.rsplit_once('/') {
+                format!("@{{{parent}/")
+            } else {
+                "@{".to_owned()
+            };
+            Some(MentionAcceptance {
+                range: range.clone(),
+                text,
+            })
+        });
+        let can_step_back_on_left =
+            step_back.is_some() && filter_segment_is_empty(body);
+        return MentionNavigation {
+            breadcrumb,
+            step_back,
+            can_step_back_on_left,
+        };
+    }
+    let (parent, _) = match body.rsplit_once('/') {
+        Some((parent, prefix)) => (parent, prefix),
+        None => ("", body),
+    };
+    if parent.is_empty() {
+        return MentionNavigation {
+            breadcrumb: None,
+            step_back: None,
+            can_step_back_on_left: false,
+        };
+    }
+    let breadcrumb = display_path_names(snapshot, parent).map(SharedString::from);
+    let text = if let Some((grandparent, _)) = parent.rsplit_once('/') {
+        format!("@{{{grandparent}/")
+    } else {
+        "@{".to_owned()
+    };
+    MentionNavigation {
+        breadcrumb,
+        step_back: Some(MentionAcceptance {
+            range: range.clone(),
+            text,
+        }),
+        can_step_back_on_left: filter_segment_is_empty(body),
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MentionState {
     candidates: Vec<MentionCandidate>,
     selected: usize,
     range: Range<usize>,
     breadcrumb: Option<SharedString>,
+    step_back: Option<MentionAcceptance>,
+    can_step_back_on_left: bool,
+    reopen_restore: Option<ReopenRestore>,
 }
 
 impl MentionState {
     pub fn refresh(&mut self, candidates: Vec<MentionCandidate>, range: Range<usize>) {
-        self.candidates = candidates.into_iter().take(MENTION_WINDOW).collect();
-        self.range = range;
-        self.breadcrumb = None;
-        if self.selected >= self.candidates.len() {
-            self.selected = 0;
-        }
+        self.refresh_with_navigation(candidates, range, None, None, false);
     }
 
     pub fn refresh_with_breadcrumb(
@@ -298,9 +585,29 @@ impl MentionState {
         range: Range<usize>,
         breadcrumb: Option<SharedString>,
     ) {
+        self.refresh_with_navigation(candidates, range, breadcrumb, None, false);
+    }
+
+    pub fn refresh_with_navigation(
+        &mut self,
+        candidates: Vec<MentionCandidate>,
+        range: Range<usize>,
+        breadcrumb: Option<SharedString>,
+        step_back: Option<MentionAcceptance>,
+        can_step_back_on_left: bool,
+    ) {
+        if self
+            .reopen_restore
+            .as_ref()
+            .is_some_and(|restore| restore.restore_start != range.start)
+        {
+            self.reopen_restore = None;
+        }
         self.candidates = candidates.into_iter().take(MENTION_WINDOW).collect();
         self.range = range;
         self.breadcrumb = breadcrumb;
+        self.step_back = step_back;
+        self.can_step_back_on_left = can_step_back_on_left;
         if self.selected >= self.candidates.len() {
             self.selected = 0;
         }
@@ -308,6 +615,29 @@ impl MentionState {
 
     pub fn breadcrumb(&self) -> Option<&SharedString> {
         self.breadcrumb.as_ref()
+    }
+
+    pub fn step_back(&self) -> Option<MentionAcceptance> {
+        self.step_back.clone()
+    }
+
+    pub fn can_step_back_on_left(&self) -> bool {
+        self.can_step_back_on_left
+    }
+
+    pub fn set_reopen_restore(&mut self, restore_start: usize, restore_text: String) {
+        self.reopen_restore = Some(ReopenRestore {
+            restore_start,
+            restore_text,
+        });
+    }
+
+    pub fn escape_restore(&self) -> Option<MentionAcceptance> {
+        let restore = self.reopen_restore.as_ref()?;
+        (restore.restore_start == self.range.start).then(|| MentionAcceptance {
+            range: self.range.clone(),
+            text: restore.restore_text.clone(),
+        })
     }
 
     pub fn range(&self) -> &Range<usize> {
@@ -319,6 +649,9 @@ impl MentionState {
         self.selected = 0;
         self.range = 0..0;
         self.breadcrumb = None;
+        self.step_back = None;
+        self.can_step_back_on_left = false;
+        self.reopen_restore = None;
     }
 
     pub fn is_active(&self) -> bool {
@@ -361,23 +694,34 @@ impl MentionState {
         self.selected = (self.selected + 1) % self.candidates.len();
     }
 
-    pub fn acceptance(&self) -> Option<MentionAcceptance> {
-        let candidate = self.selected()?;
+    pub fn acceptance(&mut self) -> Option<MentionAcceptance> {
+        let text = self.selected()?.insert_text().to_owned();
+        self.reopen_restore = None;
         Some(MentionAcceptance {
             range: self.range.clone(),
-            text: candidate.insert_text().to_owned(),
+            text,
         })
     }
 
-    pub fn refinement(&self, marker: char) -> Option<MentionAcceptance> {
-        let candidate = self.selected()?;
+    pub fn refinement_at(&self, index: usize, marker: char) -> Option<MentionAcceptance> {
+        let candidate = self.candidates.get(index)?;
         if !matches!(candidate.kind(), MentionCandidateKind::Symbol(_)) {
             return None;
+        }
+        match marker {
+            '/' if candidate.child_count() == 0 => return None,
+            '#' if !candidate.has_selectors() => return None,
+            '/' | '#' => {}
+            _ => return None,
         }
         Some(MentionAcceptance {
             range: self.range.clone(),
             text: format!("@{{{}{marker}", candidate.address()),
         })
+    }
+
+    pub fn refinement(&self, marker: char) -> Option<MentionAcceptance> {
+        self.refinement_at(self.selected, marker)
     }
 }
 
@@ -385,6 +729,9 @@ impl MentionState {
 pub struct MentionCompletion {
     candidates: Vec<MentionCandidate>,
     range: Range<usize>,
+    breadcrumb: Option<SharedString>,
+    step_back: Option<MentionAcceptance>,
+    can_step_back_on_left: bool,
 }
 
 impl MentionCompletion {
@@ -394,6 +741,18 @@ impl MentionCompletion {
 
     pub fn range(&self) -> &Range<usize> {
         &self.range
+    }
+
+    pub fn breadcrumb(&self) -> Option<&SharedString> {
+        self.breadcrumb.as_ref()
+    }
+
+    pub fn step_back(&self) -> Option<MentionAcceptance> {
+        self.step_back.clone()
+    }
+
+    pub fn can_step_back_on_left(&self) -> bool {
+        self.can_step_back_on_left
     }
 }
 
@@ -410,11 +769,87 @@ pub fn completion(
         .first()
         .map(|item| item.insertion_range().clone())
         .unwrap_or(0..cursor);
+    let body = mention_query_body(source, cursor).unwrap_or("");
+    let top_level_query = !body.contains('/');
     let candidates = items
         .iter()
-        .map(MentionCandidate::from_completion)
+        .map(|item| {
+            MentionCandidate::from_completion_with_context(snapshot, item, top_level_query)
+        })
         .collect();
-    MentionCompletion { candidates, range }
+    let navigation = mention_navigation(snapshot, body, &range);
+    MentionCompletion {
+        candidates,
+        range,
+        breadcrumb: navigation.breadcrumb,
+        step_back: navigation.step_back,
+        can_step_back_on_left: navigation.can_step_back_on_left,
+    }
+}
+
+pub fn reopen_closed_chip_for_refinement(
+    snapshot: &SemanticSnapshot,
+    source: &str,
+    cursor: usize,
+    marker: char,
+) -> Option<ReopenedMention> {
+    if !matches!(marker, '/' | '#') {
+        return None;
+    }
+    if cursor > source.len() || !source.is_char_boundary(cursor) {
+        return None;
+    }
+    let before = source.get(..cursor)?;
+    if !before.ends_with('}') {
+        return None;
+    }
+    let close = cursor.checked_sub(1)?;
+    let open = {
+        let mut search_end = close;
+        loop {
+            let found = before[..search_end].rfind("@{")?;
+            if found > 0 && before.as_bytes().get(found - 1) == Some(&b'\\') {
+                search_end = found;
+                continue;
+            }
+            let inner = before.get(found + 2..close)?;
+            if inner.contains('\n') || inner.contains('{') || inner.contains('}') {
+                return None;
+            }
+            break found;
+        }
+    };
+    let inner = before.get(open + 2..close)?;
+    if inner.is_empty() || inner.contains('#') {
+        return None;
+    }
+    let target = Target::parse(inner).ok()?;
+    let resolved = resolve(snapshot, &target).ok()?;
+    match marker {
+        '/' => {
+            if !snapshot
+                .children_of(resolved.address())
+                .is_some_and(|children| !children.is_empty())
+            {
+                return None;
+            }
+        }
+        '#' => {
+            if resolved.category() == SymbolCategory::Project {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    let restore_text = before.get(open..cursor)?.to_owned();
+    Some(ReopenedMention {
+        acceptance: MentionAcceptance {
+            range: open..cursor,
+            text: format!("@{{{}{marker}", resolved.address()),
+        },
+        restore_text,
+        restore_start: open,
+    })
 }
 
 pub fn apply_mention(
@@ -794,12 +1229,15 @@ fn candidate_badge(kind: &MentionCandidateKind) -> Option<String> {
 }
 
 type RowPick = dyn Fn(usize, &mut Window, &mut App);
+type BackAction = dyn Fn(&mut Window, &mut App);
 
 #[derive(IntoElement)]
 pub struct MentionPicker {
     id: ElementId,
     state: MentionState,
     on_pick: Option<Rc<RowPick>>,
+    on_drill: Option<Rc<RowPick>>,
+    on_back: Option<Rc<BackAction>>,
 }
 
 impl MentionPicker {
@@ -808,11 +1246,23 @@ impl MentionPicker {
             id: id.into(),
             state: state.clone(),
             on_pick: None,
+            on_drill: None,
+            on_back: None,
         }
     }
 
     pub fn on_pick(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_pick = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_drill(mut self, handler: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_drill = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_back(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_back = Some(Rc::new(handler));
         self
     }
 }
@@ -848,6 +1298,32 @@ impl RenderOnce for MentionPicker {
                 (candidate.label().to_owned(), text)
             })
             .unwrap_or_default();
+        let back_button = self
+            .on_back
+            .clone()
+            .filter(|_| self.state.step_back().is_some())
+            .map(|handler| {
+                let id = ElementId::Name(format!("{}-back", self.id).into());
+                IconButton::new(
+                    id,
+                    Icon::new(concept(Concept::Back)),
+                    t!("doc.mention.back").into_owned(),
+                )
+                .xsmall()
+                .on_click(move |_, window, cx| (handler.as_ref())(window, cx))
+            });
+        let on_drill = self.on_drill.clone();
+        let hint = if self.state.selected().is_some_and(MentionCandidate::is_selector) {
+            t!("doc.mention.hint_selector").into_owned()
+        } else if self.state.selected().is_some_and(|candidate| {
+            candidate.child_count() > 0 && candidate.has_selectors()
+        }) {
+            t!("doc.mention.hint").into_owned()
+        } else if self.state.selected().is_some_and(MentionCandidate::has_selectors) {
+            t!("doc.mention.hint_leaf").into_owned()
+        } else {
+            t!("doc.mention.hint").into_owned()
+        };
         let visible: Vec<&MentionCandidate> = self
             .state
             .candidates()
@@ -885,6 +1361,62 @@ impl RenderOnce for MentionPicker {
             }
             let on_pick = self.on_pick.clone();
             let badge = candidate_badge(candidate.kind());
+            let metadata = candidate
+                .parent_label()
+                .map(str::to_owned)
+                .unwrap_or_else(|| candidate.address().to_owned());
+            let drill = if candidate.child_count() > 0 {
+                on_drill.as_ref().map(|handler| {
+                    let handler = handler.clone();
+                    let drill_id = ElementId::Name(
+                        format!("{}-{}-drill", self.id, candidate.address()).into(),
+                    );
+                    let drill_tooltip = t!("doc.mention.drill_tooltip").into_owned();
+                    action_button(drill_id, true, cx)
+                        .xsmall()
+                        .ghost()
+                        .icon(Icon::new(concept(Concept::Expand)).xsmall())
+                        .label(SharedString::from(format!("{}", candidate.child_count())))
+                        .tooltip(drill_tooltip.clone())
+                        .accessibility_label(format!(
+                            "{} {}",
+                            candidate.accessibility_label(),
+                            drill_tooltip
+                        ))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            (handler.as_ref())(index, window, cx);
+                        })
+                        .into_any_element()
+                })
+            } else {
+                None
+            };
+            let trailing = match (badge, drill) {
+                (Some(text), Some(drill)) => Some(
+                    h_flex()
+                        .items_center()
+                        .gap(theme.style.space.control_gap)
+                        .child(
+                            Tag::new()
+                                .outline()
+                                .with_size(Size::XSmall)
+                                .child(SharedString::from(text)),
+                        )
+                        .child(drill)
+                        .into_any_element(),
+                ),
+                (Some(text), None) => Some(
+                    Tag::new()
+                        .outline()
+                        .with_size(Size::XSmall)
+                        .child(SharedString::from(text))
+                        .into_any_element(),
+                ),
+                (None, Some(drill)) => Some(drill),
+                (None, None) => None,
+            };
             let row = Row::new(ElementId::Name(
                 format!("{}-{index}-{}", self.id, candidate.address()).into(),
             ))
@@ -919,16 +1451,9 @@ impl RenderOnce for MentionPicker {
                     cx,
                 )
                 .text_color(muted)
-                .child(SharedString::from(candidate.address().to_owned())),
+                .child(SharedString::from(metadata)),
             )
-            .when_some(badge, |row, text| {
-                row.trailing(
-                    Tag::new()
-                        .outline()
-                        .with_size(Size::XSmall)
-                        .child(SharedString::from(text)),
-                )
-            });
+            .when_some(trailing, |row, trailing| row.trailing(trailing));
             rows.push(
                 div()
                     .flex_none()
@@ -968,6 +1493,7 @@ impl RenderOnce for MentionPicker {
                     .min_w_0()
                     .gap(theme.style.space.control_gap)
                     .items_center()
+                    .when_some(back_button, |header, button| header.child(button))
                     .child(
                         typography(
                             div()
@@ -1067,7 +1593,7 @@ impl RenderOnce for MentionPicker {
                             cx,
                         )
                         .text_color(muted)
-                        .child(t!("doc.mention.hint").into_owned()),
+                        .child(hint),
                     ),
             )
     }
@@ -1326,9 +1852,10 @@ mod tests {
 
     use super::{
         MentionAcceptance, MentionCandidate, MentionCandidateKind, MentionPicker, MentionState,
-        ReferenceSelectorMode, candidate_badge, candidate_group_label, diagnostic_key,
-        diagnostic_message, reference_addresses, reference_at_offset, reference_catalog_for,
-        reference_display_name, rewrite_reference_selector,
+        ReferenceSelectorMode, candidate_badge, candidate_group_label, completion, diagnostic_key,
+        diagnostic_message, reopen_closed_chip_for_refinement, reference_addresses,
+        reference_at_offset, reference_catalog_for, reference_display_name,
+        rewrite_reference_selector,
     };
 
     const LINXIAO: &str = r#"<entity id="linxiao" kind="character" name="林霄">
@@ -1341,6 +1868,12 @@ mod tests {
 </entity>
 "#;
 
+    const VIDEO_NODE: &str = r#"<video-gen id="shot" name="镜头">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>镜头</prompt>
+</video-gen>
+"#;
+
     fn candidate(label: &str, address: &str) -> MentionCandidate {
         MentionCandidate {
             label: label.to_owned(),
@@ -1349,19 +1882,57 @@ mod tests {
             preview: String::new(),
             category: SymbolCategory::Entity,
             kind: MentionCandidateKind::Symbol(SymbolCategory::Entity),
+            child_count: 1,
+            has_selectors: true,
+            parent_label: None,
+            is_selector: false,
         }
     }
 
-    fn reference_snapshot() -> SemanticSnapshot {
-        let source = SourceFile::new(
-            "entities/linxiao.xml".to_owned(),
-            "rev-1".to_owned(),
-            Arc::from(LINXIAO.as_bytes()),
-        );
-        let update = SemanticUpdate::new()
-            .with_defaults(CreativeDefaults::default())
-            .with_file(parse_source(source, None));
+    fn symbol_candidate(
+        label: &str,
+        address: &str,
+        child_count: usize,
+        has_selectors: bool,
+    ) -> MentionCandidate {
+        MentionCandidate {
+            label: label.to_owned(),
+            address: address.to_owned(),
+            insert_text: format!("@{{{address}}}"),
+            preview: String::new(),
+            category: SymbolCategory::Entity,
+            kind: MentionCandidateKind::Symbol(SymbolCategory::Entity),
+            child_count,
+            has_selectors,
+            parent_label: None,
+            is_selector: false,
+        }
+    }
+
+    fn snapshot_with_sources(sources: &[(&str, &str)]) -> SemanticSnapshot {
+        let mut update = SemanticUpdate::new().with_defaults(CreativeDefaults::default());
+        for (path, text) in sources {
+            update = update.with_file(parse_source(
+                SourceFile::new(
+                    (*path).to_owned(),
+                    "rev-1".to_owned(),
+                    Arc::from(text.as_bytes()),
+                ),
+                None,
+            ));
+        }
         update_snapshot(None, update)
+    }
+
+    fn reference_snapshot() -> SemanticSnapshot {
+        snapshot_with_sources(&[("entities/linxiao.xml", LINXIAO)])
+    }
+
+    fn mention_snapshot() -> SemanticSnapshot {
+        snapshot_with_sources(&[
+            ("entities/linxiao.xml", LINXIAO),
+            ("nodes/shot.xml", VIDEO_NODE),
+        ])
     }
 
     fn picker_state(breadcrumb: &str) -> MentionState {
@@ -1374,6 +1945,10 @@ mod tests {
                 preview: "主角，左眉尾有一道浅疤".to_owned(),
                 category: SymbolCategory::Entity,
                 kind: MentionCandidateKind::Symbol(SymbolCategory::Entity),
+                child_count: 1,
+                has_selectors: true,
+                parent_label: None,
+                is_selector: false,
             }],
             0..6,
             Some(SharedString::from(breadcrumb.to_owned())),
@@ -1428,6 +2003,10 @@ mod tests {
                 kind: app::TemplateKind::Drafting,
                 scope: app::TemplateScope::Builtin,
             },
+            child_count: 0,
+            has_selectors: false,
+            parent_label: None,
+            is_selector: false,
         };
         let scope = MentionCandidate::category_entry(
             "template",
@@ -1487,6 +2066,248 @@ mod tests {
         );
         let selector = state.refinement('#').expect("selector");
         assert_eq!(selector.text(), "@{a#");
+    }
+
+    #[test]
+    fn refinement_gates_slash_on_children_and_hash_on_selector_support() {
+        let mut leaf = MentionState::default();
+        leaf.refresh(
+            vec![symbol_candidate("Leaf", "a/leaf", 0, true)],
+            0..1,
+        );
+        assert!(leaf.refinement('/').is_none());
+        assert_eq!(
+            leaf.refinement('#').map(|acceptance| acceptance.text().to_owned()),
+            Some("@{a/leaf#".to_owned())
+        );
+        let mut branch = MentionState::default();
+        branch.refresh(vec![symbol_candidate("Branch", "a", 2, false)], 0..1);
+        assert_eq!(
+            branch
+                .refinement('/')
+                .map(|acceptance| acceptance.text().to_owned()),
+            Some("@{a/".to_owned())
+        );
+        assert!(branch.refinement('#').is_none());
+    }
+
+    #[test]
+    fn selector_candidates_carry_localized_descriptions_and_flags() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let snapshot = reference_snapshot();
+        let result = completion(&snapshot, "@{linxiao#", "@{linxiao#".len());
+        let descriptions = result
+            .candidates()
+            .iter()
+            .map(|candidate| (candidate.label().to_owned(), candidate.preview().to_owned()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            descriptions,
+            vec![
+                ("#name".to_owned(), "Name only".to_owned()),
+                ("#summary".to_owned(), "Summary text only".to_owned()),
+                ("#desc".to_owned(), "Description text only".to_owned()),
+                ("#image".to_owned(), "Primary image only".to_owned()),
+            ]
+        );
+        assert!(
+            result
+                .candidates()
+                .iter()
+                .all(MentionCandidate::is_selector)
+        );
+        assert!(
+            result
+                .candidates()
+                .iter()
+                .all(|candidate| candidate.child_count() == 0)
+        );
+        assert!(
+            result
+                .candidates()
+                .iter()
+                .all(|candidate| !candidate.has_selectors())
+        );
+        assert_eq!(
+            result.breadcrumb().cloned(),
+            Some(SharedString::from("林霄 · #"))
+        );
+    }
+
+    #[test]
+    fn reopening_a_closed_chip_requires_an_existing_refinement_target() {
+        let snapshot = mention_snapshot();
+        let entity = "甲 @{linxiao}";
+        let reopened = reopen_closed_chip_for_refinement(&snapshot, entity, entity.len(), '/')
+            .expect("entity has variant children");
+        let open = entity.find("@{").expect("chip start");
+        assert_eq!(reopened.restore_start(), open);
+        assert_eq!(reopened.restore_text(), "@{linxiao}");
+        assert_eq!(reopened.acceptance().range(), &(open..entity.len()));
+        assert_eq!(reopened.acceptance().text(), "@{linxiao/");
+        assert!(
+            reopen_closed_chip_for_refinement(&snapshot, entity, entity.len(), '#').is_some()
+        );
+
+        let leaf = "@{linxiao/elder}";
+        assert!(
+            reopen_closed_chip_for_refinement(&snapshot, leaf, leaf.len(), '/').is_none()
+        );
+        assert!(
+            reopen_closed_chip_for_refinement(&snapshot, leaf, leaf.len(), '#').is_some()
+        );
+
+        let node = "@{shot}";
+        assert!(reopen_closed_chip_for_refinement(&snapshot, node, node.len(), '/').is_none());
+        assert!(reopen_closed_chip_for_refinement(&snapshot, node, node.len(), '#').is_some());
+
+        let closed_selector = "@{linxiao#desc}";
+        assert!(
+            reopen_closed_chip_for_refinement(
+                &snapshot,
+                closed_selector,
+                closed_selector.len(),
+                '/'
+            )
+            .is_none()
+        );
+        assert!(
+            reopen_closed_chip_for_refinement(
+                &snapshot,
+                closed_selector,
+                closed_selector.len(),
+                '#'
+            )
+            .is_none()
+        );
+
+        let spaced = "@{linxiao} ";
+        assert!(reopen_closed_chip_for_refinement(&snapshot, spaced, spaced.len(), '/').is_none());
+        assert!(reopen_closed_chip_for_refinement(&snapshot, "plain text", 10, '/').is_none());
+        assert!(reopen_closed_chip_for_refinement(&snapshot, "@{linxiao", 9, '/').is_none());
+    }
+
+    #[test]
+    fn escape_restore_survives_child_refresh_and_clears_on_accept_or_range_change() {
+        let mut state = MentionState::default();
+        state.refresh(vec![candidate("林霄", "linxiao")], 0..9);
+        state.set_reopen_restore(0, "@{linxiao}".to_owned());
+        assert_eq!(
+            state.escape_restore(),
+            Some(MentionAcceptance {
+                range: 0..9,
+                text: "@{linxiao}".to_owned(),
+            })
+        );
+        state.refresh(
+            vec![symbol_candidate("少年", "linxiao/default", 0, true)],
+            0..10,
+        );
+        assert_eq!(
+            state.escape_restore(),
+            Some(MentionAcceptance {
+                range: 0..10,
+                text: "@{linxiao}".to_owned(),
+            })
+        );
+        state.refresh(
+            vec![symbol_candidate("少年", "linxiao/default", 0, true)],
+            2..10,
+        );
+        assert!(state.escape_restore().is_none());
+
+        state.set_reopen_restore(2, "@{linxiao}".to_owned());
+        let acceptance = state.acceptance().expect("acceptance");
+        assert_eq!(acceptance.text(), "@{linxiao/default}");
+        assert!(state.escape_restore().is_none());
+
+        state.set_reopen_restore(2, "@{linxiao}".to_owned());
+        state.clear();
+        assert!(state.escape_restore().is_none());
+    }
+
+    #[test]
+    fn step_back_navigation_tracks_parent_paths_and_empty_filters() {
+        let snapshot = mention_snapshot();
+        let root_members = completion(&snapshot, "@{linxiao/", "@{linxiao/".len());
+        assert_eq!(
+            root_members.breadcrumb().cloned(),
+            Some(SharedString::from("林霄"))
+        );
+        assert_eq!(
+            root_members.step_back().map(|acceptance| acceptance.text().to_owned()),
+            Some("@{".to_owned())
+        );
+        assert!(root_members.can_step_back_on_left());
+
+        let variant_members = completion(&snapshot, "@{linxiao/elder/", "@{linxiao/elder/".len());
+        assert_eq!(
+            variant_members.breadcrumb().cloned(),
+            Some(SharedString::from("林霄 / 老年"))
+        );
+        assert_eq!(
+            variant_members
+                .step_back()
+                .map(|acceptance| acceptance.text().to_owned()),
+            Some("@{linxiao/".to_owned())
+        );
+        assert!(variant_members.can_step_back_on_left());
+
+        let filtered = completion(&snapshot, "@{linxiao/elder/foo", "@{linxiao/elder/foo".len());
+        assert!(!filtered.can_step_back_on_left());
+        assert_eq!(
+            filtered.step_back().map(|acceptance| acceptance.text().to_owned()),
+            Some("@{linxiao/".to_owned())
+        );
+
+        let root_selector = completion(&snapshot, "@{linxiao#", "@{linxiao#".len());
+        assert_eq!(
+            root_selector.breadcrumb().cloned(),
+            Some(SharedString::from("林霄 · #"))
+        );
+        assert_eq!(
+            root_selector
+                .step_back()
+                .map(|acceptance| acceptance.text().to_owned()),
+            Some("@{linxiao/".to_owned())
+        );
+        assert!(root_selector.can_step_back_on_left());
+
+        let variant_selector = completion(&snapshot, "@{linxiao/elder#", "@{linxiao/elder#".len());
+        assert_eq!(
+            variant_selector.breadcrumb().cloned(),
+            Some(SharedString::from("林霄 / 老年 · #"))
+        );
+        assert_eq!(
+            variant_selector
+                .step_back()
+                .map(|acceptance| acceptance.text().to_owned()),
+            Some("@{linxiao/".to_owned())
+        );
+        assert!(variant_selector.can_step_back_on_left());
+
+        let filtered_selector = completion(&snapshot, "@{linxiao#d", "@{linxiao#d".len());
+        assert!(!filtered_selector.can_step_back_on_left());
+        assert_eq!(
+            filtered_selector
+                .step_back()
+                .map(|acceptance| acceptance.text().to_owned()),
+            Some("@{linxiao/".to_owned())
+        );
+    }
+
+    #[test]
+    fn descendant_candidates_during_top_level_search_show_their_parent_path() {
+        let snapshot = reference_snapshot();
+        let result = completion(&snapshot, "@{老年", "@{老年".len());
+        let candidate = result
+            .candidates()
+            .iter()
+            .find(|candidate| candidate.address() == "linxiao/elder")
+            .expect("variant match");
+        assert_eq!(candidate.parent_label(), Some("林霄"));
+        assert_eq!(candidate.child_count(), 0);
+        assert!(candidate.has_selectors());
     }
 
     #[test]
@@ -1651,6 +2472,10 @@ mod tests {
                 preview: "极长的预览文本".repeat(80),
                 category: SymbolCategory::Entity,
                 kind: MentionCandidateKind::Symbol(SymbolCategory::Entity),
+                child_count: 0,
+                has_selectors: true,
+                parent_label: None,
+                is_selector: false,
             }],
             0..6,
             Some(SharedString::from("角色")),

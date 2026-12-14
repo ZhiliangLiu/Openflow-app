@@ -154,6 +154,16 @@ Append a `#selector` to extract a specific text field, image, output artifact, o
 
 When a video frame selector (`#first`, `#last`, `#time(ms)`, `#frame(idx)`, or `#ratio(bps)`) is compiled for the first time, Openflow probes the video's media metadata and extracts the frame automatically.
 
+### Mention Picker and Refinement
+
+The `@` mention picker appears in generation prompt editors, the Document editor, and the AI Assistant composer.
+
+- **Top-level search**: Type `@` or `@{` on its own to list root symbols only. Starting a query searches both root symbols and nested variants, media, and document sections; root matches rank above nested matches, and nested results show their parent path (for example `林霄 / 少年`) as muted metadata.
+- **Drilling down**: Press `/` or `→` on a row with children to expand its variants, media, or sections. Press `#` to open the selector list for a symbol that supports selectors. Selector rows show a localized description such as `Name only`, `Summary text only`, `Description text only`, `Primary image only`, `Generated output`, `First frame of video`, or `Last frame of video`.
+- **Mouse navigation**: Rows with children show a trailing chevron button with the child count (`Show children`). Click it to drill into that row. When you are inside a parent or selector list, the picker header shows a `Back` button; click it or press `←` while the filter after the last `/` or `#` is empty to step back one level. Pressing `←` while typing a filter word moves the text caret instead.
+- **Post-chip continuation**: After inserting a closed chip such as `@{linxiao}`, type `/` or `#` immediately after it to reopen the picker at that refinement without retyping the reference. Press `Esc` to restore the original closed `@{...}` chip instead of leaving incomplete text behind.
+- **Keyboard controls**: Press `↑` or `↓` to move through candidates, `Enter` or `Tab` to insert the selected candidate, and `Esc` to close the picker.
+
 ### Creating Generation Nodes from the Library & Entities
 
 - **From the Semantic Library**: Open **New ▸ New generation node** to create an Image, Video, Text, or Audio node inline (`Audio` requires selecting `Speech (TTS)`, `Music`, or `Sound effect`). After creation, the library switches to the **Generation nodes** filter (clearing any blocking search query with a subtle notice) and focuses the new node's prompt editor in the Inspector.

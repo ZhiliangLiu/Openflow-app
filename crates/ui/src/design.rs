@@ -60,10 +60,11 @@ pub use icon_button::{IconButton, IconButtonVariant};
 pub use inline_alert::InlineAlert;
 pub use mention_picker::{
     MENTION_WINDOW, MentionAcceptance, MentionCandidate, MentionCandidateKind, MentionCompletion,
-    MentionPicker, MentionState, ReferenceChip, apply_mention, apply_reference_edit, category_name,
-    completion, diagnostic_key, diagnostic_message, insert_reference, reference_addresses,
-    reference_at_offset, reference_catalog, reference_catalog_for, reference_category,
-    reference_chips, reference_preview, reference_source_address,
+    MentionPicker, MentionState, ReferenceChip, ReopenedMention, apply_mention,
+    apply_reference_edit, category_name, completion, diagnostic_key, diagnostic_message,
+    insert_reference, mention_refinement_marker, reference_addresses, reference_at_offset,
+    reference_catalog, reference_catalog_for, reference_category, reference_chips,
+    reference_preview, reference_source_address, reopen_closed_chip_for_refinement,
 };
 pub use menu::{AppMenu, AppMenuItem};
 pub use overlay_panel::{OverlayHeader, OverlayPanel};

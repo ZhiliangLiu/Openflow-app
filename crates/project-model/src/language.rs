@@ -466,6 +466,8 @@ fn complete_path(
             Err(_) => return Vec::new(),
         }
     };
+    let normalized_prefix = normalize_search_text(prefix);
+    let top_level = parent_address.is_none();
     let candidates = match &parent_address {
         Some(parent_address) => snapshot
             .children_of(parent_address)
@@ -473,9 +475,19 @@ fn complete_path(
             .iter()
             .filter_map(|address| snapshot.row(address))
             .collect::<Vec<_>>(),
-        None => snapshot.root_symbols().collect::<Vec<_>>(),
+        None if normalized_prefix.is_empty() => snapshot.root_symbols().collect::<Vec<_>>(),
+        None => {
+            let mut candidates = snapshot.root_symbols().collect::<Vec<_>>();
+            let has_project_root = candidates
+                .iter()
+                .any(|row| row.category() == SymbolCategory::Project);
+            candidates.extend(snapshot.symbols().filter(|row| {
+                row.address().contains('/')
+                    && !(has_project_root && row.category() == SymbolCategory::Project)
+            }));
+            candidates
+        }
     };
-    let normalized_prefix = normalize_search_text(prefix);
     if normalized_prefix.is_empty() {
         let mut candidates = candidates;
         candidates.sort_by(|left, right| left.display_name().cmp(right.display_name()));
@@ -491,10 +503,15 @@ fn complete_path(
         let forms = row.search();
         let mut matched = CompletionMatch::default();
         let mut score = 0u32;
+        let base_score = if top_level && row.address().contains('/') {
+            350
+        } else {
+            500
+        };
         let mut check = |text: &str, flag: &mut bool| {
             if text.starts_with(normalized_prefix.as_str()) {
                 *flag = true;
-                score = score.max(500 + prefix_bytes);
+                score = score.max(base_score + prefix_bytes);
             }
         };
         check(&forms.normalized_name, &mut matched.name);
@@ -539,6 +556,11 @@ fn complete_path(
             &normalized_prefix,
         );
         if let Some(score) = score {
+            let score = if top_level && !row.address().contains('/') {
+                score.saturating_add(150)
+            } else {
+                score
+            };
             scored.push((score, row, matched));
         }
     }
@@ -1267,4 +1289,91 @@ pub fn plan_reference_repair(
 
 pub fn find_references<'a>(snapshot: &'a SemanticSnapshot, target: &Target) -> Vec<&'a Usage> {
     snapshot.references(target).iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::compiler::{parse_source, update_snapshot};
+    use crate::contracts::{
+        CompletionItem, CreativeDefaults, SemanticSnapshot, SemanticUpdate, SourceFile,
+    };
+
+    use super::{CompletionQuery, complete};
+
+    fn snapshot() -> SemanticSnapshot {
+        let entity = r#"<entity id="hero" kind="character" name="Hero">
+  <variant id="default" name="Rain Coat">
+    <desc>Rain</desc>
+    <media id="front" src="media/imports/front.png" name="Front Portrait" />
+  </variant>
+  <variant id="elder" name="Elder">
+    <desc>Elder</desc>
+  </variant>
+</entity>
+"#;
+        let hall = r#"<entity id="elder-hall" kind="location" name="Elder Hall">
+  <variant id="default" name="Night">
+    <desc>Night</desc>
+  </variant>
+</entity>
+"#;
+        let update = SemanticUpdate::new()
+            .with_defaults(CreativeDefaults::default())
+            .with_file(parse_source(
+                SourceFile::new(
+                    "entities/hero.xml".to_owned(),
+                    "rev-1".to_owned(),
+                    Arc::from(entity.as_bytes()),
+                ),
+                None,
+            ))
+            .with_file(parse_source(
+                SourceFile::new(
+                    "entities/elder-hall.xml".to_owned(),
+                    "rev-1".to_owned(),
+                    Arc::from(hall.as_bytes()),
+                ),
+                None,
+            ));
+        update_snapshot(None, update)
+    }
+
+    #[test]
+    fn empty_top_level_query_lists_only_root_symbols() {
+        let snapshot = snapshot();
+        let items = complete(&snapshot, CompletionQuery::new("@{", 2, 20));
+        let addresses = items
+            .iter()
+            .map(CompletionItem::canonical_address)
+            .collect::<Vec<_>>();
+        assert_eq!(addresses, vec!["elder-hall", "hero"]);
+        assert!(items.iter().all(|item| !item.canonical_address().contains('/')));
+        let bare = complete(&snapshot, CompletionQuery::new("@", 1, 20));
+        assert_eq!(bare.len(), 2);
+        assert!(bare.iter().all(|item| !item.canonical_address().contains('/')));
+    }
+
+    #[test]
+    fn top_level_search_reaches_variants_and_media_with_roots_first() {
+        let snapshot = snapshot();
+        let variant = complete(&snapshot, CompletionQuery::new("@{Rain", "@{Rain".len(), 20));
+        assert_eq!(
+            variant.iter().map(CompletionItem::canonical_address).collect::<Vec<_>>(),
+            vec!["hero/default"]
+        );
+        let media = complete(&snapshot, CompletionQuery::new("@{Front", "@{Front".len(), 20));
+        assert_eq!(
+            media.iter().map(CompletionItem::canonical_address).collect::<Vec<_>>(),
+            vec!["hero/default/front"]
+        );
+        let ranked = complete(&snapshot, CompletionQuery::new("@{Elder", "@{Elder".len(), 20));
+        let addresses = ranked
+            .iter()
+            .map(CompletionItem::canonical_address)
+            .collect::<Vec<_>>();
+        assert_eq!(addresses, vec!["elder-hall", "hero/elder"]);
+        assert!(ranked[0].score() > ranked[1].score());
+    }
 }
