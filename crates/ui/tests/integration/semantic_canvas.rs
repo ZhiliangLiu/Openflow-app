@@ -816,7 +816,7 @@ fn the_semantic_panel_hosts_the_run_bar_and_candidate_strip(cx: &mut TestAppCont
     let panel = cx.update(|cx| cx.new(|cx| SemanticCanvasPanel::from_view(state, view, cx)));
     panel.update(cx, |panel, cx| {
         assert!(panel.candidate_strip().is_none());
-        panel.focus_node(&NodeId::parse("c2").expect("generation card"), cx);
+        panel.focus_node_on_layout(&NodeId::parse("c2").expect("generation card"), cx);
         assert!(panel.candidate_strip().is_some());
         let _run_bar: Entity<ui::canvas::run_bar::RunBar> = panel.run_bar().clone();
     });

@@ -576,35 +576,37 @@ impl WorkspaceShell {
                     }
                 }
                 SemanticInspectorEvent::LocateOnCanvas { address, node } => {
-                    let located = if let Some(canvas) = this.semantic_canvas.clone() {
-                        let can_locate = match (address, node) {
-                            (Some(address), _) => canvas.read(cx).can_locate_address(address),
-                            (None, Some(node)) => app::NodeId::parse(node)
-                                .ok()
-                                .is_some_and(|node| canvas.read(cx).can_locate_node(&node)),
-                            (None, None) => false,
-                        };
-                        if !can_locate {
-                            false
-                        } else {
-                            if this.mode == CenterMode::Document {
-                                this.set_mode(CenterMode::Canvas, cx);
-                            }
-                            match (address, node) {
-                                (Some(address), _) => canvas.update(cx, |panel, cx| {
-                                    panel.reveal_address(address, window, cx)
-                                }),
-                                (None, Some(node)) => app::NodeId::parse(node).is_ok_and(|node| {
-                                    canvas.update(cx, |panel, cx| {
-                                        panel.focus_node_in_window(&node, window, cx);
-                                    });
-                                    true
-                                }),
-                                (None, None) => false,
-                            }
+                    let Some(canvas) = this.semantic_canvas.clone() else {
+                        Toast::info(t!("workspace.inspector.no_canvas").into_owned())
+                            .push(window, cx);
+                        return;
+                    };
+                    let can_locate = match (address, node) {
+                        (Some(address), _) => canvas.read(cx).can_locate_address(address),
+                        (None, Some(node)) => app::NodeId::parse(node)
+                            .ok()
+                            .is_some_and(|node| canvas.read(cx).can_locate_node(&node)),
+                        (None, None) => false,
+                    };
+                    if !can_locate {
+                        Toast::info(t!("workspace.inspector.not_on_canvas").into_owned())
+                            .push(window, cx);
+                        return;
+                    }
+                    if this.mode == CenterMode::Document {
+                        this.set_mode(CenterMode::Canvas, cx);
+                    }
+                    let located = match (address, node) {
+                        (Some(address), _) => {
+                            canvas.update(cx, |panel, cx| panel.reveal_address(address, window, cx))
                         }
-                    } else {
-                        false
+                        (None, Some(node)) => app::NodeId::parse(node).is_ok_and(|node| {
+                            canvas.update(cx, |panel, cx| {
+                                panel.focus_node(&node, window, cx);
+                            });
+                            true
+                        }),
+                        (None, None) => false,
                     };
                     if !located {
                         Toast::info(t!("workspace.inspector.not_on_canvas").into_owned())
@@ -620,6 +622,11 @@ impl WorkspaceShell {
                             .push(window, cx);
                         return;
                     };
+                    if this.run_active(cx) {
+                        Toast::info(t!("workspace.inspector.run_in_progress").into_owned())
+                            .push(window, cx);
+                        return;
+                    }
                     if this.mode == CenterMode::Document {
                         this.set_mode(CenterMode::Canvas, cx);
                     }
@@ -726,6 +733,7 @@ impl WorkspaceShell {
         if project_key != self.active_project_key {
             self.active_project_key = project_key.clone();
             self.semantic_canvas = None;
+            self.sync_inspector_run_bar(cx);
             self.canvas_subscription = None;
             self.canvas_path = None;
             self.loading_canvas = None;
@@ -811,6 +819,7 @@ impl WorkspaceShell {
         self.load_layout(cx);
         if project_key.is_none() {
             self.semantic_canvas = None;
+            self.sync_inspector_run_bar(cx);
             self.canvas_subscription = None;
             self.canvas_path = None;
             self.loading_canvas = None;
@@ -989,6 +998,7 @@ impl WorkspaceShell {
         let panel = cx.new(|cx| SemanticCanvasPanel::from_view(app_state, view, cx));
         let subscription = subscribe_canvas_events(&panel, cx);
         self.semantic_canvas = Some(panel);
+        self.sync_inspector_run_bar(cx);
         self.canvas_subscription = Some(subscription);
         self.canvas_path = Some(path.clone());
         self.app_state
@@ -1001,7 +1011,7 @@ impl WorkspaceShell {
         if let Some((pending_path, node)) = self.pending_canvas_focus.take() {
             if pending_path == path {
                 if let Some(canvas) = &self.semantic_canvas {
-                    canvas.update(cx, |panel, cx| panel.focus_node(&node, cx));
+                    canvas.update(cx, |panel, cx| panel.focus_node_on_layout(&node, cx));
                 }
             } else {
                 self.pending_canvas_focus = Some((pending_path, node));
@@ -2426,6 +2436,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             .is_some_and(|path| path_matches(path.as_str(), &from))
         {
             self.semantic_canvas = None;
+            self.sync_inspector_run_bar(cx);
             self.canvas_subscription = None;
             self.canvas_path = None;
             self.canvas_load_generation = self.canvas_load_generation.wrapping_add(1);
@@ -2615,7 +2626,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         let current = self.canvas_path.as_ref() == Some(&path) && self.mode == CenterMode::Canvas;
         if current {
             if let Some(canvas) = &self.semantic_canvas {
-                canvas.update(cx, |panel, cx| panel.focus_node(&node, cx));
+                canvas.update(cx, |panel, cx| panel.focus_node(&node, window, cx));
             }
             return;
         }
@@ -2691,7 +2702,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         {
             if let Some((pending_path, node)) = self.pending_canvas_focus.take() {
                 if pending_path == path {
-                    canvas.update(cx, |panel, cx| panel.focus_node(&node, cx));
+                    canvas.update(cx, |panel, cx| panel.focus_node_on_layout(&node, cx));
                 } else {
                     self.pending_canvas_focus = Some((pending_path, node));
                 }
@@ -2847,6 +2858,15 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
     fn toggle_search(&mut self, cx: &mut Context<Self>) {
         self.show_search = !self.show_search;
         cx.notify();
+    }
+
+    fn sync_inspector_run_bar(&mut self, cx: &mut Context<Self>) {
+        let run_bar = self
+            .semantic_canvas
+            .as_ref()
+            .map(|canvas| canvas.read(cx).run_bar().clone());
+        self.inspector
+            .update(cx, |inspector, cx| inspector.set_run_bar(run_bar, cx));
     }
 
     fn run_canvas(&mut self, cx: &mut Context<Self>) {
@@ -3645,7 +3665,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 };
                 self.mode = CenterMode::Canvas;
                 if let Some(canvas) = &self.semantic_canvas {
-                    canvas.update(cx, |panel, cx| panel.focus_node(&node, cx));
+                    canvas.update(cx, |panel, cx| panel.focus_node(&node, window, cx));
                 }
                 cx.notify();
             }

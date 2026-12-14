@@ -26,6 +26,7 @@ use app::{CancellationToken, escape_xml_attribute, escape_xml_text};
 use crate::canvas::nodes::semantic::{
     SemanticCardStatus, SemanticInspectorTarget, media_asset_type,
 };
+use crate::canvas::run_bar::RunBar;
 use crate::design::dialog::AppDialogWindowExt;
 
 use crate::design::icons::{Concept, concept};
@@ -233,7 +234,7 @@ fn generation_provider_options(
     kind: GenerationKind,
     current: &str,
 ) -> Vec<(String, String)> {
-    let mut options = Vec::new();
+    let mut options: Vec<(String, String)> = Vec::new();
     for choice in choices.iter().filter(|choice| choice.kind == kind) {
         if options
             .iter()
@@ -281,6 +282,15 @@ fn generation_model_options(
         ));
     }
     options
+}
+
+fn select_options_changed(
+    cached: &[(String, String)],
+    options: &[(String, String)],
+    selected: Option<&str>,
+    current: &str,
+) -> bool {
+    cached != options || selected != (!current.is_empty()).then_some(current)
 }
 
 fn generation_plan_can_run_directly(quote: &app::RunQuote) -> bool {
@@ -388,11 +398,14 @@ pub struct SemanticInspector {
     relink_search: Entity<InputState>,
     provider_select: Entity<SelectState<Vec<SettingsChoice<String>>>>,
     model_select: Entity<SelectState<Vec<SettingsChoice<String>>>>,
+    provider_select_options: Vec<(String, String)>,
+    model_select_options: Vec<(String, String)>,
     generation_choices: Vec<GenerationModelChoice>,
     generation_choices_loading: bool,
     generation_kind: Option<GenerationKind>,
     generation_params_expanded: bool,
-    generation_task: Option<app::TaskId>,
+    generation_tasks: BTreeMap<String, app::TaskId>,
+    run_bar: Option<Entity<RunBar>>,
     params_input: Entity<TextareaState>,
     prompt_mention: MentionState,
     prompt_editor: Option<Entity<RichTextEditor>>,
@@ -438,6 +451,7 @@ pub struct SemanticInspector {
     pose_studio_open: bool,
     pose_studio_target: Option<String>,
     _thumbnails_subscription: Subscription,
+    _run_bar_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -611,20 +625,21 @@ impl SemanticInspector {
                     this.refresh_generation_choices(window, cx);
                 }
                 crate::state::AppStateEvent::TasksUpdated => {
-                    if let Some(task) = this.generation_task.clone()
-                        && let Some(snapshot) = this
-                            .app_state
-                            .read(cx)
-                            .tasks()
-                            .iter()
-                            .find(|snapshot| snapshot.id() == &task)
-                        && !matches!(
-                            snapshot.state(),
-                            app::TaskState::Queued | app::TaskState::Running
-                        )
-                    {
-                        this.generation_task = None;
-                    }
+                    let active = this
+                        .app_state
+                        .read(cx)
+                        .tasks()
+                        .iter()
+                        .filter(|snapshot| {
+                            matches!(
+                                snapshot.state(),
+                                app::TaskState::Queued | app::TaskState::Running
+                            )
+                        })
+                        .map(|snapshot| snapshot.id().clone())
+                        .collect::<Vec<_>>();
+                    this.generation_tasks
+                        .retain(|_, task| active.contains(task));
                     cx.notify();
                 }
                 crate::state::AppStateEvent::ProjectsListChanged
@@ -666,11 +681,14 @@ impl SemanticInspector {
             relink_search,
             provider_select,
             model_select,
+            provider_select_options: Vec::new(),
+            model_select_options: Vec::new(),
             generation_choices: Vec::new(),
             generation_choices_loading: false,
             generation_kind: None,
             generation_params_expanded: true,
-            generation_task: None,
+            generation_tasks: BTreeMap::new(),
+            run_bar: None,
             params_input,
             prompt_mention: MentionState::default(),
             prompt_editor: None,
@@ -716,6 +734,7 @@ impl SemanticInspector {
             pose_studio_open: false,
             pose_studio_target: None,
             _thumbnails_subscription: thumbnails_subscription,
+            _run_bar_subscription: None,
             _subscriptions: vec![
                 name_subscription,
                 alias_subscription,
@@ -1058,6 +1077,7 @@ impl SemanticInspector {
         self.last_saved_description.clear();
         self.description_source = None;
         self.last_saved_variant_name.clear();
+        self.generation_tasks.clear();
         self.reset_generation_form();
         self.pose_studio = None;
         self.pose_studio_open = false;
@@ -1096,7 +1116,6 @@ impl SemanticInspector {
         self.generation_error = None;
         self.generation_kind = None;
         self.generation_params_expanded = true;
-        self.generation_task = None;
         self.incompatible_params.clear();
         self.prompt_mention.clear();
         self.prompt_editor = None;
@@ -1113,6 +1132,20 @@ impl SemanticInspector {
 
     pub fn selected_variant(&self) -> Option<&str> {
         self.selected_variant.as_deref()
+    }
+
+    pub fn set_run_bar(&mut self, run_bar: Option<Entity<RunBar>>, cx: &mut Context<Self>) {
+        let current = self.run_bar.as_ref().map(|run_bar| run_bar.entity_id());
+        let next = run_bar.as_ref().map(|run_bar| run_bar.entity_id());
+        if current == next {
+            return;
+        }
+        self._run_bar_subscription =
+            run_bar
+                .as_ref()
+                .map(|run_bar| cx.observe(run_bar, |_, _, cx| cx.notify()));
+        self.run_bar = run_bar;
+        cx.notify();
     }
 
     pub fn focus_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4348,18 +4381,32 @@ impl Render for SemanticInspector {
                     .text_color(theme.colors.text.secondary)
                     .flex_shrink_0(),
             )
-            .child(
-                div().flex_1().min_w_0().child(input_style(
-                    Input::new(&self.name_input)
-                        .w_full()
-                        .aria_label(t!("workspace.inspector.name").into_owned()),
+            .child(if is_generation || is_entity {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(input_style(
+                        Input::new(&self.name_input)
+                            .w_full()
+                            .aria_label(t!("workspace.inspector.name").into_owned()),
+                        size,
+                        !self.saving,
+                        name_focused,
+                        false,
+                        cx,
+                    ))
+                    .into_any_element()
+            } else {
+                typography(
+                    div().flex_1().min_w_0().truncate(),
+                    TypographyRole::SectionTitle,
                     size,
-                    !self.saving,
-                    name_focused,
-                    false,
                     cx,
-                )),
-            )
+                )
+                .text_color(theme.colors.text.primary)
+                .child(row.display_name().to_owned())
+                .into_any_element()
+            })
             .child(type_tag)
             .when_some(generation_state, |row, (tone, label)| {
                 row.child(StatusBadge::new(tone, t!(label)))
@@ -4724,11 +4771,6 @@ impl Render for SemanticInspector {
                 .when_some(studio, |column, studio| column.child(studio))
         });
         let mut body = v_flex()
-            .id("semantic-inspector")
-            .test_support()
-            .w_full()
-            .min_w_0()
-            .gap(theme.style.space.section_gap)
             .on_children_prepainted(move |_, window, cx| {
                 if interest_cache.read(cx).matches_interest(&media_interests, &[]) {
                     return;
@@ -4750,7 +4792,12 @@ impl Render for SemanticInspector {
                         cache.replace_interest(media_interests, Vec::new(), window, cx);
                     });
                 });
-            });
+            })
+            .id("semantic-inspector")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.section_gap);
         if let Some(conflict) = conflict_view {
             body = body.child(conflict);
         }
@@ -4821,7 +4868,7 @@ impl SemanticInspector {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
-        let running = self.generation_task_active(cx);
+        let running = self.generation_run_active(cx);
         let configured = self.generation_recipe.as_ref().is_some_and(|recipe| {
             !recipe.provider.trim().is_empty() && !recipe.model.trim().is_empty()
         });
@@ -5209,35 +5256,49 @@ impl SemanticInspector {
             generation_provider_options(&self.generation_choices, kind, provider);
         let provider_index = provider_options
             .iter()
-            .position(|(id, _)| id.as_str() == provider);
-        let provider_choices = provider_options
-            .into_iter()
-            .map(|(id, label)| SettingsChoice::new(label, id))
-            .collect::<Vec<_>>();
-        self.provider_select.update(cx, |select, cx| {
-            select.set_items(provider_choices, window, cx);
-            select.set_selected_index(
-                provider_index.map(|index| IndexPath::default().row(index)),
-                window,
-                cx,
-            );
-        });
+            .position(|(id, _)| id.as_str() == provider)
+            .map(|index| IndexPath::default().row(index));
+        let selected_provider = self.provider_select.read(cx).selected_value().cloned();
+        let provider_changed = select_options_changed(
+            &self.provider_select_options,
+            &provider_options,
+            selected_provider.as_deref(),
+            provider,
+        );
+        if provider_changed {
+            self.provider_select_options = provider_options.clone();
+            let provider_choices = provider_options
+                .into_iter()
+                .map(|(id, label)| SettingsChoice::new(label, id))
+                .collect::<Vec<_>>();
+            self.provider_select.update(cx, |select, cx| {
+                select.set_items(provider_choices, window, cx);
+                select.set_selected_index(provider_index, window, cx);
+            });
+        }
         let model_options = generation_model_options(&self.generation_choices, kind, provider, model);
         let model_index = model_options
             .iter()
-            .position(|(id, _)| id.as_str() == model);
-        let model_choices = model_options
-            .into_iter()
-            .map(|(id, label)| SettingsChoice::new(label, id))
-            .collect::<Vec<_>>();
-        self.model_select.update(cx, |select, cx| {
-            select.set_items(model_choices, window, cx);
-            select.set_selected_index(
-                model_index.map(|index| IndexPath::default().row(index)),
-                window,
-                cx,
-            );
-        });
+            .position(|(id, _)| id.as_str() == model)
+            .map(|index| IndexPath::default().row(index));
+        let selected_model = self.model_select.read(cx).selected_value().cloned();
+        let model_changed = select_options_changed(
+            &self.model_select_options,
+            &model_options,
+            selected_model.as_deref(),
+            model,
+        );
+        if model_changed {
+            self.model_select_options = model_options.clone();
+            let model_choices = model_options
+                .into_iter()
+                .map(|(id, label)| SettingsChoice::new(label, id))
+                .collect::<Vec<_>>();
+            self.model_select.update(cx, |select, cx| {
+                select.set_items(model_choices, window, cx);
+                select.set_selected_index(model_index, window, cx);
+            });
+        }
     }
 
     fn refresh_generation_choices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -5315,7 +5376,7 @@ impl SemanticInspector {
         match text {
             Ok(text) => {
                 for choice in text {
-                    let provider = choice.selection().provider().to_owned();
+                    let provider = choice.selection().provider_id.clone();
                     let label = text_provider_labels.get(&provider).cloned().unwrap_or_else(|| {
                         choice
                             .label()
@@ -5324,7 +5385,7 @@ impl SemanticInspector {
                             .unwrap_or(provider.as_str())
                             .to_owned()
                     });
-                    let model = choice.selection().model().to_owned();
+                    let model = choice.selection().model_id.clone();
                     let model_label = choice
                         .label()
                         .split(" · ")
@@ -5415,7 +5476,10 @@ impl SemanticInspector {
     }
 
     fn generation_task_active(&self, cx: &App) -> bool {
-        let Some(task) = self.generation_task.as_ref() else {
+        let Some(node) = self.generation_node.as_deref() else {
+            return false;
+        };
+        let Some(task) = self.generation_tasks.get(node) else {
             return false;
         };
         self.app_state
@@ -5431,19 +5495,41 @@ impl SemanticInspector {
             })
     }
 
-    fn cancel_generation_run(&mut self, cx: &mut Context<Self>) {
-        let Some(task) = self.generation_task.clone() else {
-            return;
+    fn run_bar_active(&self, cx: &App) -> bool {
+        let Some(node) = self.generation_node_id() else {
+            return false;
         };
-        let handle = self.app_state.read(cx).handle().clone();
-        if let Err(error) = handle.cancel(&task) {
-            self.generation_error = Some(crate::i18n::localize_error(&error).message.into());
+        self.run_bar
+            .as_ref()
+            .is_some_and(|run_bar| run_bar.read(cx).node_is_active(&node))
+    }
+
+    fn generation_run_active(&self, cx: &App) -> bool {
+        self.generation_task_active(cx) || self.run_bar_active(cx)
+    }
+
+    fn cancel_generation_run(&mut self, cx: &mut Context<Self>) {
+        let task = self
+            .generation_node
+            .as_deref()
+            .and_then(|node| self.generation_tasks.get(node))
+            .cloned();
+        if let Some(task) = task {
+            let handle = self.app_state.read(cx).handle().clone();
+            if let Err(error) = handle.cancel(&task) {
+                self.generation_error = Some(crate::i18n::localize_error(&error).message.into());
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(run_bar) = self.run_bar.clone() {
+            run_bar.update(cx, |run_bar, cx| run_bar.cancel(cx));
         }
         cx.notify();
     }
 
     fn generate_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving || self.generation_busy || self.generation_task_active(cx) {
+        if self.saving || self.generation_busy || self.generation_run_active(cx) {
             return;
         }
         let Some(node) = self.generation_node_id() else {
@@ -5477,6 +5563,7 @@ impl SemanticInspector {
         }
         let edit = generation_recipe_edit(&current, &next);
         let expected = app::FileRevision::from_bytes(source.as_bytes());
+        let node_key = node.as_str().to_owned();
         let handle = self.app_state.read(cx).handle().clone();
         self.generation_busy = true;
         self.saving = true;
@@ -5553,10 +5640,10 @@ impl SemanticInspector {
                 }
             };
             let task_id = task.id().clone();
-            if let Err(report) = this.update_in(cx, |inspector, window, cx| {
+            if let Err(report) = this.update_in(cx, |inspector, _window, cx| {
                 inspector.generation_busy = false;
                 inspector.saving = false;
-                inspector.generation_task = Some(task_id);
+                inspector.generation_tasks.insert(node_key.clone(), task_id);
                 cx.notify();
             }) {
                 logging::warn!(reason = ?report, "generation running update failed");
@@ -5565,7 +5652,7 @@ impl SemanticInspector {
                 .await
                 .unwrap_or_else(|_| Err(crate::state::runtime::runtime_unavailable()));
             if let Err(report) = this.update_in(cx, |inspector, window, cx| {
-                inspector.generation_task = None;
+                inspector.generation_tasks.remove(&node_key);
                 inspector.generation_busy = false;
                 inspector.saving = false;
                 match result {
@@ -8786,8 +8873,8 @@ mod tests {
         generation_provider_options, generation_warning_kind, image_extension, line_diff,
         media_display_name, media_element, media_info_rows, media_insertion, media_path,
         media_reorder_replacement, media_rows, media_warning, parameter_control,
-        parse_parameter_lines, pending_replacement, slugify, unique_id, variant_element_range,
-        variant_insertion, variant_name_attribute, variant_name_error,
+        parse_parameter_lines, pending_replacement, select_options_changed, slugify, unique_id,
+        variant_element_range, variant_insertion, variant_name_attribute, variant_name_error,
     };
     use crate::canvas::nodes::semantic::SemanticInspectorTarget;
     use crate::design::EmptyStateVariant;
@@ -9383,6 +9470,36 @@ mod tests {
             .iter()
             .all(|(id, _)| id.as_str() == "render")
         );
+    }
+
+    #[test]
+    fn select_options_do_not_change_while_the_selection_is_current() {
+        let options = vec![
+            ("image-a".to_owned(), "Image A".to_owned()),
+            ("image-b".to_owned(), "Image B".to_owned()),
+        ];
+        assert!(!select_options_changed(
+            &options,
+            &options,
+            Some("image-a"),
+            "image-a"
+        ));
+        assert!(select_options_changed(
+            &options,
+            &options,
+            Some("image-b"),
+            "image-a"
+        ));
+        let mut next = options.clone();
+        next.push(("image-c".to_owned(), "Image C".to_owned()));
+        assert!(select_options_changed(
+            &options,
+            &next,
+            Some("image-a"),
+            "image-a"
+        ));
+        assert!(!select_options_changed(&[], &[], None, ""));
+        assert!(select_options_changed(&[], &[], Some("image-a"), ""));
     }
 
     #[test]

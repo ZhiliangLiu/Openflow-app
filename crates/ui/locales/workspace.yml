@@ -278,6 +278,9 @@ workspace.inspector.not_on_canvas:
 workspace.inspector.no_canvas:
   en: 'Open a canvas to locate or run this node.'
   zh-CN: '请先打开画布，再定位或运行此节点。'
+workspace.inspector.run_in_progress:
+  en: 'A generation run is already in progress.'
+  zh-CN: '已有生成任务正在运行。'
 workspace.inspector.identity_advanced:
   en: 'Identity & Advanced'
   zh-CN: '身份与高级'

@@ -112,8 +112,6 @@ The right-panel `Inspector` also adapts to standalone `Media` and `Previz` scene
 
 ![Scene Card Details in Inspector](../assets/screenshots/en/semantic-scene-inspector.png)
 
-![Scene Card Details in Inspector](../assets/screenshots/en/semantic-scene-inspector.png)
-
 ## Broken-Link Relinker
 
 When an entity, node, or document has unresolved references, the Inspector displays a **Broken links** section.

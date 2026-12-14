@@ -321,6 +321,20 @@ impl RunBar {
                 .is_some_and(|quote| scheduled_for_run(quote.layers(), node))
     }
 
+    pub fn node_is_active(&self, node: &app::SymbolId) -> bool {
+        match self.phase {
+            RunBarPhase::Planning => self.targets.contains(node),
+            RunBarPhase::Running | RunBarPhase::Gate | RunBarPhase::Requote => self
+                .quote
+                .as_ref()
+                .is_some_and(|quote| scheduled_for_run(quote.layers(), node)),
+            RunBarPhase::Idle
+            | RunBarPhase::Planned
+            | RunBarPhase::Finished
+            | RunBarPhase::Failed => false,
+        }
+    }
+
     pub fn gate(&self) -> Option<&RunBarGate> {
         self.gate.as_ref()
     }

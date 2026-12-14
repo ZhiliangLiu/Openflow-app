@@ -807,7 +807,7 @@ fn a_real_workspace_tab_mounts_inputs_runs_and_adopts_one_revision(cx: &mut Test
             .cloned()
             .expect("semantic canvas panel");
         panel.update(cx, |panel, cx| {
-            panel.focus_node(
+            panel.focus_node_on_layout(
                 &NodeId::parse("mounted-line").expect("mounted line node"),
                 cx,
             );

@@ -262,7 +262,7 @@ fn creative_drawers_load_selected_node_candidates_and_script_context(cx: &mut Te
             .cloned()
             .expect("semantic canvas panel");
         panel.update(cx, |panel, cx| {
-            panel.focus_node(&NodeId::parse("mounted-poster").expect("mounted node"), cx);
+            panel.focus_node_on_layout(&NodeId::parse("mounted-poster").expect("mounted node"), cx);
         });
     });
 

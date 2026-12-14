@@ -2157,13 +2157,7 @@ impl SemanticCanvasPanel {
         cx.notify();
     }
 
-    pub fn focus_node(&mut self, node: &app::NodeId, cx: &mut Context<Self>) {
-        let id = node_graph::NodeId::new(node.as_str().to_owned());
-        self.controller.focus_node_on_layout(id.clone());
-        self.select_focused_node(id, cx);
-    }
-
-    pub fn focus_node_in_window(
+    pub fn focus_node(
         &mut self,
         node: &app::NodeId,
         window: &mut Window,
@@ -2177,6 +2171,12 @@ impl SemanticCanvasPanel {
         }
         self.select_focused_node(id, cx);
         self.focus_handle.focus(window, cx);
+    }
+
+    pub fn focus_node_on_layout(&mut self, node: &app::NodeId, cx: &mut Context<Self>) {
+        let id = node_graph::NodeId::new(node.as_str().to_owned());
+        self.controller.focus_node_on_layout(id.clone());
+        self.select_focused_node(id, cx);
     }
 
     fn select_focused_node(&mut self, id: node_graph::NodeId, cx: &mut Context<Self>) {
@@ -2623,9 +2623,7 @@ impl SemanticCanvasPanel {
     }
 
     pub fn can_locate_node(&self, node: &app::NodeId) -> bool {
-        self.projection
-            .card(&node_graph::NodeId::new(node.as_str().to_owned()))
-            .is_some()
+        self.projection.card(node).is_some()
     }
 
     pub fn reveal_address(
@@ -2641,7 +2639,7 @@ impl SemanticCanvasPanel {
         let Ok(node) = app::NodeId::parse(card.id().as_str()) else {
             return false;
         };
-        self.focus_node_in_window(&node, window, cx);
+        self.focus_node(&node, window, cx);
         true
     }
 
