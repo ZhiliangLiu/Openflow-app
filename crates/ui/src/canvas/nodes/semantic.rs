@@ -3065,13 +3065,20 @@ impl SemanticCanvasPanel {
             Vec::new()
         };
         let panel = cx.weak_entity();
+        let entity_action = if multi {
+            None
+        } else {
+            address
+                .as_deref()
+                .and_then(|address| entity_generation_action(&self.app_state, address, cx))
+        };
         let menu_entity = PopupMenu::build(window, cx, move |menu, window, cx| {
             node_menu(
                 panel.clone(),
                 address.clone(),
                 multi,
                 plugin_actions.clone(),
-                cx,
+                entity_action.clone(),
             )
             .build_in(menu, window, cx)
         });
@@ -6120,12 +6127,48 @@ fn generation_node_item(
     })
 }
 
+fn entity_generation_action(
+    app_state: &Entity<AppState>,
+    address: &str,
+    cx: &App,
+) -> Option<(String, bool)> {
+    let snapshot = app_state.read(cx).handle().semantic_snapshot().ok()?;
+    let row = snapshot.row(address)?;
+    let (kind, is_non_default, default_has_primary) = match row.category() {
+        app::SymbolCategory::Entity => (row.entity_kind()?, false, false),
+        app::SymbolCategory::Variant => {
+            let parent = snapshot.row(row.root().as_str())?;
+            let non_default = row
+                .members()
+                .first()
+                .is_some_and(|member| member.as_str() != "default");
+            let default_primary = snapshot
+                .row(&format!("{}/default", row.root().as_str()))
+                .and_then(|default_row| default_row.media_source())
+                .is_some();
+            (parent.entity_kind()?, non_default, default_primary)
+        }
+        _ => return None,
+    };
+    if kind == app::EntityKind::Voice {
+        return None;
+    }
+    let label = match kind {
+        app::EntityKind::Character => t!("canvas.semantic.entity_generate.character"),
+        app::EntityKind::Location => t!("canvas.semantic.entity_generate.location"),
+        app::EntityKind::Prop => t!("canvas.semantic.entity_generate.prop"),
+        app::EntityKind::Style => t!("canvas.semantic.entity_generate.style"),
+        _ => t!("canvas.semantic.entity_generate.other"),
+    };
+    Some((label.into_owned(), is_non_default && default_has_primary))
+}
+
 fn node_menu(
     panel: WeakEntity<SemanticCanvasPanel>,
     address: Option<String>,
     multi: bool,
     plugin_actions: Vec<app::PluginNodeAction>,
-    cx: &App,
+    entity_action: Option<(String, bool)>,
 ) -> AppMenu {
     let delete_panel = panel.clone();
     let mut menu = AppMenu::new();
@@ -6200,46 +6243,7 @@ fn node_menu(
     }
     if let Some(address) = address {
         leading = true;
-        if !multi
-            && let Some(entity_action) = panel.upgrade().and_then(|panel_entity| {
-                let snapshot = panel_entity
-                    .read(cx)
-                    .app_state
-                    .read(cx)
-                    .handle()
-                    .semantic_snapshot()
-                    .ok()?;
-                let row = snapshot.row(&address)?;
-                let (kind, is_non_default, default_has_primary) = match row.category() {
-                    app::SymbolCategory::Entity => (row.entity_kind()?, false, false),
-                    app::SymbolCategory::Variant => {
-                        let parent = snapshot.row(row.root().as_str())?;
-                        let non_default = row
-                            .members()
-                            .first()
-                            .is_some_and(|member| member.as_str() != "default");
-                        let default_primary = snapshot
-                            .row(&format!("{}/default", row.root().as_str()))
-                            .and_then(|default_row| default_row.media_source())
-                            .is_some();
-                        (parent.entity_kind()?, non_default, default_primary)
-                    }
-                    _ => return None,
-                };
-                if kind == app::EntityKind::Voice {
-                    return None;
-                }
-                let label = match kind {
-                    app::EntityKind::Character => t!("canvas.semantic.entity_generate.character"),
-                    app::EntityKind::Location => t!("canvas.semantic.entity_generate.location"),
-                    app::EntityKind::Prop => t!("canvas.semantic.entity_generate.prop"),
-                    app::EntityKind::Style => t!("canvas.semantic.entity_generate.style"),
-                    _ => t!("canvas.semantic.entity_generate.other"),
-                };
-                Some((label, is_non_default && default_has_primary))
-            })
-        {
-            let (label, show_ref_submenu) = entity_action;
+        if let Some((label, show_ref_submenu)) = entity_action {
             if show_ref_submenu {
                 let ref_panel = panel.clone();
                 let ref_addr = address.clone();
@@ -8007,6 +8011,87 @@ mod tests {
         });
         assert_eq!(latin, 2);
         assert_eq!(cjk, 2);
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn right_clicking_a_reference_card_builds_its_menu(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Canvas")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        runtime
+            .block_on(handle.write_project_file(
+                &WorkspacePath::parse("entities/hero.xml").expect("entity path"),
+                "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc>calm</desc></variant></entity>",
+                None,
+            ))
+            .expect("entity written");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+            .expect("canvas")
+            .with_nodes(vec![CanvasNode::new(
+                NodeId::parse("hero-card").expect("node id"),
+                CanvasNodeData::Reference(
+                    ReferenceView::new("hero".to_owned()).expect("reference"),
+                ),
+                Point::new(300.0, 200.0).expect("point"),
+            )])
+            .expect("nodes");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let panel = cx.update(|cx| {
+            cx.new(|cx| {
+                SemanticCanvasPanel::build(
+                    state,
+                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    document,
+                    None,
+                    cx,
+                )
+            })
+        });
+        let (_root, window) = cx.add_window_view(|window, cx| {
+            gpui_kit::component::Root::new(panel.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            panel.update(cx, |panel, cx| {
+                panel.handle_event(
+                    &node_graph::GraphEvent::ContextMenu {
+                        target: node_graph::GraphTarget::Node(node_graph::NodeId::new("hero-card")),
+                        position: node_graph::Point::new(320.0, 220.0),
+                    },
+                    window,
+                    cx,
+                );
+                assert!(panel.menu.is_some());
+            });
+            window.draw(cx).clear(cx);
+        });
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 

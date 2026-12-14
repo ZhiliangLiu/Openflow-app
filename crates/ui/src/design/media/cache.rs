@@ -19,7 +19,7 @@ use image::{
 
 use super::frame::{MediaFit, MediaItem, MediaSource, MediaState, default_placeholder};
 
-const RUNGS: [u32; 5] = [128, 256, 512, 1024, 2048];
+const RUNGS: [u32; 6] = [128, 256, 384, 512, 1024, 2048];
 const VIEWER_FINAL_RUNG: u32 = 4096;
 const BROWSE_CEILING: u32 = 1024;
 const MAX_JOBS: usize = 6;
@@ -206,6 +206,7 @@ pub struct ThumbnailCache {
     byte_budget: usize,
     bytes_used: usize,
     resident: HashMap<CacheKey, Resident>,
+    resident_rungs: HashMap<RevisionKey, Vec<u32>>,
     order: Vec<CacheKey>,
     states: HashMap<RevisionKey, MediaState>,
     metadata: HashMap<RevisionKey, ImageMetadata>,
@@ -230,6 +231,7 @@ impl ThumbnailCache {
             byte_budget,
             bytes_used: 0,
             resident: HashMap::new(),
+            resident_rungs: HashMap::new(),
             order: Vec::new(),
             states: HashMap::new(),
             metadata: HashMap::new(),
@@ -250,9 +252,7 @@ impl ThumbnailCache {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let unchanged =
-            requests_equal(&self.visible, &visible) && requests_equal(&self.prefetch, &prefetch);
-        if unchanged {
+        if self.matches_interest(&visible, &prefetch) {
             return;
         }
         let now = cx.background_executor().now();
@@ -269,13 +269,22 @@ impl ThumbnailCache {
         self.prefetch = prefetch;
         self.prune_superseded();
         self.generation = self.generation.wrapping_add(1);
-        self.prune_evicted();
+        let interest_keys = self.interest_keys();
+        self.prune_evicted(&interest_keys);
         for job in &self.jobs {
-            if !self.interest_contains_key(&job.key) {
+            if !interest_keys.contains(&job.key) {
                 job.cancel.store(true, Ordering::Relaxed);
             }
         }
         self.launch_jobs(cx);
+    }
+
+    pub fn matches_interest(
+        &self,
+        visible: &[ThumbnailRequest],
+        prefetch: &[ThumbnailRequest],
+    ) -> bool {
+        requests_equal(&self.visible, visible) && requests_equal(&self.prefetch, prefetch)
     }
 
     pub fn presentation(&self, request: &ThumbnailRequest) -> ThumbnailPresentation {
@@ -303,18 +312,17 @@ impl ThumbnailCache {
 
     pub fn best_contained(&self, item: &MediaItem) -> Option<ThumbnailPresentation> {
         let revision = RevisionKey::new(item);
+        let rung = *self.resident_rungs.get(&revision)?.last()?;
+        let visible_since = self.visible_since.get(&revision).copied();
         let resident = self
             .resident
-            .iter()
-            .filter(|(key, _)| key.revision == revision)
-            .max_by_key(|(key, _)| key.rung)
-            .map(|(_, resident)| resident)?;
+            .get(&CacheKey { revision, rung })?;
         Some(ThumbnailPresentation {
             state: MediaState::Ready,
             image: Some(resident.image.clone()),
             metadata: Some(resident.metadata.clone()),
             ready_at: Some(resident.ready_at),
-            visible_since: self.visible_since.get(&revision).copied(),
+            visible_since,
         })
     }
 
@@ -330,6 +338,7 @@ impl ThumbnailCache {
         for (_, resident) in self.resident.drain() {
             cx.drop_image(resident.image, None);
         }
+        self.resident_rungs.clear();
         self.bytes_used = 0;
         self.order.clear();
         self.states.clear();
@@ -345,8 +354,11 @@ impl ThumbnailCache {
     }
 
     pub fn entry_cap(&self) -> usize {
-        let unique = self.interest_keys().len().saturating_mul(2);
-        unique.max(MIN_ENTRY_CAP)
+        Self::entry_cap_for(self.interest_keys().len())
+    }
+
+    fn entry_cap_for(interest_len: usize) -> usize {
+        interest_len.saturating_mul(2).max(MIN_ENTRY_CAP)
     }
 
     fn interest_keys(&self) -> HashSet<CacheKey> {
@@ -363,8 +375,7 @@ impl ThumbnailCache {
             .collect()
     }
 
-    fn prune_evicted(&mut self) {
-        let keys = self.interest_keys();
+    fn prune_evicted(&mut self, keys: &HashSet<CacheKey>) {
         self.evicted_while_requested
             .retain(|key| keys.contains(key));
     }
@@ -387,10 +398,6 @@ impl ThumbnailCache {
         self.metadata.retain(|key, _| !superseded(key));
     }
 
-    fn interest_contains_key(&self, key: &CacheKey) -> bool {
-        self.interest_keys().contains(key)
-    }
-
     fn needed_rung(&self, request: &ThumbnailRequest) -> u32 {
         let Some(metadata) = self.metadata.get(&RevisionKey::new(&request.item)) else {
             return 0;
@@ -402,21 +409,22 @@ impl ThumbnailCache {
     }
 
     fn best_resident(&self, revision: &RevisionKey, needed: u32) -> Option<&Resident> {
-        let largest = self
-            .resident
-            .iter()
-            .filter(|(key, _)| &key.revision == revision)
-            .max_by_key(|(key, _)| key.rung)
-            .map(|(_, resident)| resident);
-        if needed == 0 {
-            return largest;
+        let rungs = self.resident_rungs.get(revision)?;
+        let mut largest = None;
+        let mut containing = None;
+        for rung in rungs {
+            let resident = self.resident.get(&CacheKey {
+                revision: revision.clone(),
+                rung: *rung,
+            });
+            if let Some(resident) = resident {
+                largest = Some(resident);
+                if containing.is_none() && *rung >= needed {
+                    containing = Some(resident);
+                }
+            }
         }
-        self.resident
-            .iter()
-            .filter(|(key, _)| &key.revision == revision && key.rung >= needed)
-            .min_by_key(|(key, _)| key.rung)
-            .map(|(_, resident)| resident)
-            .or(largest)
+        if needed == 0 { largest } else { containing.or(largest) }
     }
 
     fn launch_jobs(&mut self, cx: &mut Context<Self>) {
@@ -518,16 +526,10 @@ impl ThumbnailCache {
         }
         let needed = self.needed_rung(request);
         if needed > 0 {
-            if self.resident.contains_key(&CacheKey {
-                revision: revision.clone(),
-                rung: needed,
-            }) {
-                return None;
-            }
             let covered = self
-                .resident
-                .iter()
-                .any(|(key, _)| key.revision == revision && key.rung >= needed);
+                .resident_rungs
+                .get(&revision)
+                .is_some_and(|rungs| rungs.iter().any(|rung| *rung >= needed));
             if covered {
                 return None;
             }
@@ -619,6 +621,7 @@ impl ThumbnailCache {
                     self.resident.insert(resolved.clone(), resident);
                     self.bytes_used = self.bytes_used.saturating_add(decoded.bytes);
                 }
+                self.record_resident(&resolved);
                 self.touch(&resolved);
                 let dropped = self.enforce_budget();
                 for image in dropped {
@@ -656,15 +659,25 @@ impl ThumbnailCache {
 
     fn enforce_budget(&mut self) -> Vec<Arc<RenderImage>> {
         let mut dropped = Vec::new();
-        let cap = self.entry_cap();
+        let interest = self.interest_keys();
+        let prefetch: HashSet<CacheKey> = self
+            .prefetch
+            .iter()
+            .map(|request| CacheKey {
+                revision: RevisionKey::new(&request.item),
+                rung: self.needed_rung(request),
+            })
+            .collect();
+        let cap = Self::entry_cap_for(interest.len());
         while self.bytes_used > self.byte_budget || self.resident.len() > cap {
-            let Some(candidate) = self.eviction_candidate() else {
+            let Some(candidate) = self.eviction_candidate(&interest, &prefetch) else {
                 break;
             };
             if let Some(resident) = self.resident.remove(&candidate) {
+                self.forget_resident(&candidate);
                 self.bytes_used = self.bytes_used.saturating_sub(resident.bytes);
                 self.order.retain(|key| key != &candidate);
-                if self.interest_contains_key(&candidate) {
+                if interest.contains(&candidate) {
                     self.evicted_while_requested.insert(candidate);
                 }
                 dropped.push(resident.image);
@@ -675,22 +688,34 @@ impl ThumbnailCache {
         dropped
     }
 
-    fn eviction_candidate(&self) -> Option<CacheKey> {
-        let interest = self.interest_keys();
-        let prefetch: HashSet<CacheKey> = self
-            .prefetch
-            .iter()
-            .map(|request| CacheKey {
-                revision: RevisionKey::new(&request.item),
-                rung: self.needed_rung(request),
-            })
-            .collect();
+    fn eviction_candidate(
+        &self,
+        interest: &HashSet<CacheKey>,
+        prefetch: &HashSet<CacheKey>,
+    ) -> Option<CacheKey> {
         self.order
             .iter()
             .find(|key| !interest.contains(*key))
             .or_else(|| self.order.iter().find(|key| prefetch.contains(*key)))
             .or_else(|| self.order.first())
             .cloned()
+    }
+
+    fn record_resident(&mut self, key: &CacheKey) {
+        let rungs = self.resident_rungs.entry(key.revision.clone()).or_default();
+        if let Err(index) = rungs.binary_search(&key.rung) {
+            rungs.insert(index, key.rung);
+        }
+    }
+
+    fn forget_resident(&mut self, key: &CacheKey) {
+        let Some(rungs) = self.resident_rungs.get_mut(&key.revision) else {
+            return;
+        };
+        rungs.retain(|rung| *rung != key.rung);
+        if rungs.is_empty() {
+            self.resident_rungs.remove(&key.revision);
+        }
     }
 
     #[cfg(test)]
@@ -705,6 +730,7 @@ impl ThumbnailCache {
             byte_budget,
             bytes_used: 0,
             resident: HashMap::new(),
+            resident_rungs: HashMap::new(),
             order: Vec::new(),
             states: HashMap::new(),
             metadata: HashMap::new(),
@@ -748,6 +774,7 @@ impl ThumbnailCache {
             );
             self.bytes_used = self.bytes_used.saturating_add(bytes);
         }
+        self.record_resident(&key);
         self.touch(&key);
         self.enforce_budget();
     }
@@ -1156,6 +1183,18 @@ mod tests {
     }
 
     #[test]
+    fn library_card_132_by_82_5_at_double_scale_selects_384() {
+        let frame = Size {
+            width: px(132.),
+            height: px(82.5),
+        };
+        let request = request(frame, MediaFit::Cover, DecodeTier::Thumbnail);
+        let target = decode_target(1920, 1080, &request).unwrap();
+        assert_eq!(target, 294);
+        assert_eq!(rung_for(target, DecodeTier::Thumbnail), 384);
+    }
+
+    #[test]
     fn contain_and_extreme_aspect_use_oriented_dimensions() {
         let frame = Size {
             width: px(200.),
@@ -1371,6 +1410,107 @@ mod tests {
 
     fn cache_of_zero() -> ThumbnailCache {
         cache(0)
+    }
+
+    fn revision(id: &str, revision: u64) -> RevisionKey {
+        RevisionKey {
+            id: ElementId::Name(id.into()),
+            revision,
+        }
+    }
+
+    fn item(id: &str, revision_tag: u64) -> MediaItem {
+        MediaItem::new(
+            ElementId::Name(id.into()),
+            id,
+            AssetType::Image,
+            MediaSource::Encoded(Arc::from(vec![0_u8; 4])),
+        )
+        .revision(revision_tag)
+    }
+
+    #[test]
+    fn resident_index_tracks_insert_overwrite_and_eviction() {
+        let mut cache = cache(1024);
+        let alpha = revision("alpha", 1);
+        cache.insert_for_test(key("alpha", 1, 256), 4);
+        cache.insert_for_test(key("alpha", 1, 384), 8);
+        assert_eq!(cache.resident_rungs.get(&alpha), Some(&vec![256, 384]));
+        assert_eq!(
+            cache.best_resident(&alpha, 0).map(|resident| resident.bytes),
+            Some(8)
+        );
+        assert_eq!(
+            cache.best_resident(&alpha, 300).map(|resident| resident.bytes),
+            Some(8)
+        );
+        assert_eq!(
+            cache.best_resident(&alpha, 1_000)
+                .map(|resident| resident.bytes),
+            Some(8)
+        );
+        assert_eq!(
+            cache.best_resident(&alpha, 200).map(|resident| resident.bytes),
+            Some(4)
+        );
+        cache.insert_for_test(key("alpha", 1, 256), 6);
+        assert_eq!(cache.resident_rungs.get(&alpha), Some(&vec![256, 384]));
+        assert_eq!(
+            cache.best_resident(&alpha, 256).map(|resident| resident.bytes),
+            Some(6)
+        );
+        let contained = cache.best_contained(&item("alpha", 1)).unwrap();
+        assert!(contained.image().is_some());
+        assert!(cache.best_contained(&item("alpha", 2)).is_none());
+    }
+
+    #[test]
+    fn resident_index_drops_evicted_rungs() {
+        let mut cache = cache(8);
+        let alpha = revision("alpha", 1);
+        cache.insert_for_test(key("alpha", 1, 256), 4);
+        cache.insert_for_test(key("alpha", 1, 384), 4);
+        cache.insert_for_test(key("beta", 1, 128), 4);
+        assert_eq!(cache.resident_rungs.get(&alpha), Some(&vec![384]));
+        assert_eq!(
+            cache.resident_rungs.get(&revision("beta", 1)),
+            Some(&vec![128])
+        );
+        assert_eq!(
+            cache.best_resident(&alpha, 256).map(|resident| resident.bytes),
+            Some(4)
+        );
+        cache.insert_for_test(key("gamma", 1, 256), 4);
+        assert!(!cache.resident_rungs.contains_key(&alpha));
+        assert!(cache.best_resident(&alpha, 0).is_none());
+        assert!(cache.best_contained(&item("alpha", 1)).is_none());
+        assert_eq!(
+            cache.resident_rungs.get(&revision("beta", 1)),
+            Some(&vec![128])
+        );
+        assert_eq!(
+            cache.resident_rungs.get(&revision("gamma", 1)),
+            Some(&vec![256])
+        );
+    }
+
+    #[gpui_kit::test]
+    fn resident_index_clears_with_the_cache(cx: &mut TestAppContext) {
+        let cache = cx.new(|_| cache(1024));
+        cache.update(cx, |cache, _| {
+            cache.insert_for_test(key("alpha", 1, 128), 4);
+            cache.insert_for_test(key("alpha", 1, 384), 4);
+            assert_eq!(
+                cache.resident_rungs.get(&revision("alpha", 1)),
+                Some(&vec![128, 384])
+            );
+        });
+        cache.update(cx, |cache, cx| cache.clear(cx));
+        cache.read_with(cx, |cache, _| {
+            assert!(cache.resident_rungs.is_empty());
+            assert!(cache.best_resident(&revision("alpha", 1), 0).is_none());
+            assert!(cache.best_contained(&item("alpha", 1)).is_none());
+        });
     }
 
     #[test]

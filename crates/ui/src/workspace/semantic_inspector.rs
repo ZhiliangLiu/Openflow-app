@@ -4122,6 +4122,9 @@ impl Render for SemanticInspector {
         };
         let inspector = v_flex()
             .on_children_prepainted(move |_, window, cx| {
+                if interest_cache.read(cx).matches_interest(&media_interests, &[]) {
+                    return;
+                }
                 let interest_cache = interest_cache.clone();
                 let cache_id = interest_cache.entity_id();
                 let media_interests = media_interests.clone();
@@ -7846,6 +7849,9 @@ impl SemanticInspector {
         let inspector = cx.weak_entity();
         let panel = v_flex()
             .on_children_prepainted(move |_, window, cx| {
+                if cache.read(cx).matches_interest(&interests, &[]) {
+                    return;
+                }
                 let cache = cache.clone();
                 let interests = interests.clone();
                 let inspector = inspector.clone();

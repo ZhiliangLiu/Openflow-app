@@ -75,7 +75,7 @@ pub use reference_details::{
 };
 pub use rolling_number::{RollingMode, RollingNumber};
 pub use row::Row;
-pub use scroll_region::ScrollRegion;
+pub use scroll_region::{ScrollRegion, contain_vertical_scroll, persistent_scroll_handle};
 pub use search_field::SearchField;
 pub use segmented::{SegmentedControl, SegmentedItem};
 pub use sidebar::{AppSidebar, NavItem, NavSection};

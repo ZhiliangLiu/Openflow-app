@@ -15,6 +15,7 @@ use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
 
 use super::row::styled_text;
+use super::scroll_region::{contain_vertical_scroll, persistent_scroll_handle};
 
 type DialogConfirm = dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool;
 type DialogCancel = dyn Fn(&ClickEvent, &mut Window, &mut App);
@@ -302,6 +303,7 @@ impl AppDialog {
         let viewport = window.viewport_size();
         let has_body = subtitle.is_some() || hint.is_some() || !children.is_empty();
         let body = has_body.then(|| {
+            let scroll = persistent_scroll_handle((id.clone(), "body-scroll"), window, cx);
             v_flex()
                 .id((id.clone(), "body"))
                 .test_support()
@@ -313,6 +315,11 @@ impl AppDialog {
                     max_height,
                 ))
                 .overflow_y_scroll()
+                .track_scroll(&scroll)
+                .on_scroll({
+                    let scroll = scroll.clone();
+                    move |event, window, cx| contain_vertical_scroll(&scroll, event, window, cx)
+                })
                 .gap(theme.style.space.section_gap)
                 .border_t(theme.style.border.width)
                 .border_color(theme.colors.border.subtle)

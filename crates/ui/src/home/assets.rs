@@ -49,7 +49,8 @@ use crate::design::{
     DropZone, EmptyState, EmptyStateVariant, FilterBar, GenerativeArt, HoldToConfirmButton,
     InlineAlert, OverlayHeader, OverlayPanel, PageScaffold, PageWidth, Row, ScrollRegion,
     SearchField, SegmentedControl, SegmentedItem, SelectionBar, SplitPanel, StatusTone, Surface,
-    SurfaceVariant, ToolbarSeparator, action_button,
+    SurfaceVariant, ToolbarSeparator, action_button, contain_vertical_scroll,
+    persistent_scroll_handle,
 };
 use crate::format;
 use crate::home::projects::RevealBatch;
@@ -2098,7 +2099,12 @@ impl AssetLibraryView {
                 let confirm_targets = targets.clone();
                 let confirm_directory = directory.clone();
                 let confirm_epoch = epoch.clone();
-                window.open_app_dialog(cx, move |_window, cx| {
+                window.open_app_dialog(cx, move |window, cx| {
+                    let names_scroll = persistent_scroll_handle(
+                        "assets-bulk-delete-names-scroll",
+                        window,
+                        cx,
+                    );
                     let confirm_view = confirm_view.clone();
                     let confirm_targets = confirm_targets.clone();
                     let confirm_directory = confirm_directory.clone();
@@ -2151,6 +2157,13 @@ impl AssetLibraryView {
                                 .w_full()
                                 .max_h(px(200.))
                                 .overflow_y_scroll()
+                                .track_scroll(&names_scroll)
+                                .on_scroll({
+                                    let names_scroll = names_scroll.clone();
+                                    move |event, window, cx| {
+                                        contain_vertical_scroll(&names_scroll, event, window, cx)
+                                    }
+                                })
                                 .gap(theme_control_gap(cx))
                                 .children(name_rows),
                         )
@@ -4083,7 +4096,9 @@ fn theme_control_gap(cx: &App) -> Pixels {
 
 fn open_failure_dialog(failures: Vec<(String, String)>, window: &mut Window, cx: &mut App) {
     let failures = Rc::new(failures);
-    window.open_app_dialog(cx, move |_window, cx| {
+    window.open_app_dialog(cx, move |window, cx| {
+        let list_scroll =
+            persistent_scroll_handle("assets-delete-failures-scroll", window, cx);
         let theme = cx.global::<AppTheme>().clone();
         let rows: Vec<AnyElement> = failures
             .iter()
@@ -4126,6 +4141,13 @@ fn open_failure_dialog(failures: Vec<(String, String)>, window: &mut Window, cx:
                     .w_full()
                     .max_h(px(220.))
                     .overflow_y_scroll()
+                    .track_scroll(&list_scroll)
+                    .on_scroll({
+                        let list_scroll = list_scroll.clone();
+                        move |event, window, cx| {
+                            contain_vertical_scroll(&list_scroll, event, window, cx)
+                        }
+                    })
                     .gap(theme.style.space.control_gap)
                     .children(rows),
             )
