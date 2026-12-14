@@ -21,7 +21,7 @@ use crate::design::{
 };
 use crate::settings::{SettingsChoice, choice_select};
 use crate::shell::root::{Navigate, Route};
-use crate::state::{AppState, ErrorCenter};
+use crate::state::{AppState, AppStateEvent, ErrorCenter};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FolderPick {
@@ -962,6 +962,29 @@ impl NewProjectDialog {
                 }
             })
             .collect();
+        input_subscriptions.push(cx.subscribe_in(
+            &app_state,
+            window,
+            |this, _, event: &AppStateEvent, window, cx| match event {
+                AppStateEvent::PluginsChanged
+                | AppStateEvent::SettingsChanged
+                | AppStateEvent::CapabilitiesChanged => this.load_models(window, cx),
+                AppStateEvent::SnapshotReplaced
+                | AppStateEvent::ProjectChanged
+                | AppStateEvent::SessionOpenRequested
+                | AppStateEvent::ProjectsListChanged
+                | AppStateEvent::DocumentChanged
+                | AppStateEvent::TasksUpdated
+                | AppStateEvent::PendingInteractionsUpdated
+                | AppStateEvent::ExternalChange { .. }
+                | AppStateEvent::LocalModelsChanged
+                | AppStateEvent::UpdateChanged
+                | AppStateEvent::RepositoryChanged
+                | AppStateEvent::TrashChanged
+                | AppStateEvent::PluginSettingsChanged { .. }
+                | AppStateEvent::PluginNodeStatusChanged { .. } => {}
+            },
+        ));
         Self {
             app_state,
             name,

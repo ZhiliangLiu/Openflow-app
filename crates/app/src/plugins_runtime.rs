@@ -495,7 +495,10 @@ impl PluginCoordinator {
         if self.runtime.set(runtime.clone()).is_err() {
             logging::warn!("app.plugin_coordinator_runtime_already_initialized");
         }
-        let host = match plugins::PluginHost::new(plugins::HostConfig::new(runtime)) {
+        let host = match plugins::PluginHost::new(
+            plugins::HostConfig::new(runtime)
+                .with_cache_directory(handle.0.data_directory.join("plugins").join("compiled")),
+        ) {
             Ok(host) => Arc::new(host),
             Err(error) => {
                 let error: AppError = error.into();
@@ -2201,6 +2204,13 @@ impl PluginCoordinator {
                 "app.plugin_package_sweep_failed"
             );
         }
+        let active_digests = referenced
+            .values()
+            .cloned()
+            .collect::<HashSet<plugins::PackageDigest>>();
+        if let Some(host) = self.host.get() {
+            host.sweep_disk_cache(&active_digests);
+        }
         self.state_mut().plugins = records;
         if published {
             let generation = self.bump_inventory();
@@ -2564,6 +2574,7 @@ impl PluginCoordinator {
                     &cancel,
                 )
                 .await?;
+                self.sweep_compiled_cache();
                 return Err(error);
             }
         };
@@ -2601,6 +2612,7 @@ impl PluginCoordinator {
                 &cancel,
             )
             .await?;
+            self.sweep_compiled_cache();
             return Err(if error.code() == plugins::PluginErrorCode::StaleHandle {
                 app_error("app.conflict")
             } else {
@@ -2991,6 +3003,7 @@ impl PluginCoordinator {
                 .delete_config(&approval.plugin, digest, &cancel)
                 .await?;
         }
+        self.sweep_compiled_cache();
         let generation = self.bump_inventory();
         emit_plugins_changed(handle, generation);
         Ok(())
@@ -3692,6 +3705,21 @@ impl PluginCoordinator {
             .unwrap_or_else(|error| error.into_inner())
             .clone()
             .ok_or_else(unavailable_error)
+    }
+
+    fn sweep_compiled_cache(&self) {
+        let Some(host) = self.host.get() else {
+            return;
+        };
+        let active_digests = {
+            let state = self.state();
+            state
+                .plugins
+                .values()
+                .map(|record| record.digest.clone())
+                .collect::<HashSet<plugins::PackageDigest>>()
+        };
+        host.sweep_disk_cache(&active_digests);
     }
 
     fn host(&self) -> Result<Arc<plugins::PluginHost>, AppError> {

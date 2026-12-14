@@ -1,14 +1,21 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
+use std::hash::{Hash, Hasher};
+use std::io::Write as _;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use logging::Instrument as _;
 use semver::Version;
+use sha2::{Digest, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use types::CancellationToken;
+use uuid::Uuid;
 use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Engine, ResourceLimiter, Store, Trap, UpdateDeadline};
 
@@ -73,6 +80,10 @@ const PROVIDER_DOMAIN_CODES: [&str; 12] = [
     "providers.cancelled",
     "providers.audio_conversion_unavailable",
 ];
+const COMPONENT_CACHE_FORMAT: &str = "openflow-wasmtime-component-cache-v1";
+const COMPONENT_CACHE_MAGIC: &[u8] = b"openflow-cwasm01";
+const COMPONENT_CACHE_DIGEST_BYTES: usize = 32;
+const COMPONENT_CACHE_COMPAT_PREFIX_LEN: usize = 16;
 
 mod interactive_abi {
     wasmtime::component::bindgen!({
@@ -132,7 +143,9 @@ pub struct HostConfig {
     provider_price_timeout: Duration,
     provider_balance_timeout: Duration,
     activation_timeout: Duration,
+    compile_timeout: Duration,
     deactivation_timeout: Duration,
+    cache_directory: Option<PathBuf>,
     max_queued_calls: usize,
     max_inflight_calls: usize,
     max_long_inflight_calls: usize,
@@ -158,7 +171,9 @@ impl HostConfig {
             provider_price_timeout: Duration::from_secs(8),
             provider_balance_timeout: Duration::from_secs(20),
             activation_timeout: Duration::from_secs(5),
+            compile_timeout: Duration::from_secs(60),
             deactivation_timeout: Duration::from_millis(500),
+            cache_directory: None,
             max_queued_calls: 32,
             max_inflight_calls: 8,
             max_long_inflight_calls: 2,
@@ -221,8 +236,18 @@ impl HostConfig {
         self
     }
 
+    pub fn with_compile_timeout(mut self, timeout: Duration) -> Self {
+        self.compile_timeout = timeout;
+        self
+    }
+
     pub fn with_deactivation_timeout(mut self, timeout: Duration) -> Self {
         self.deactivation_timeout = timeout;
+        self
+    }
+
+    pub fn with_cache_directory(mut self, directory: PathBuf) -> Self {
+        self.cache_directory = Some(directory);
         self
     }
 
@@ -755,7 +780,7 @@ impl PluginHost {
         let world = manifest.world();
         let digest = verified.digest().clone();
         let component = match self
-            .component_async(&verified, self.config.activation_timeout)
+            .component_async(&verified, self.config.compile_timeout)
             .await
         {
             Ok(component) => component,
@@ -981,8 +1006,15 @@ impl PluginHost {
         if let Some(component) = self.cached_component(verified.digest()) {
             return Ok(component);
         }
+        if let Some(component) = self.load_disk_component(verified.digest()) {
+            self.cache_component(verified.digest(), &component);
+            return Ok(component);
+        }
         let component =
             Arc::new(Component::new(&self.engine, verified.wasm()).map_err(|_| invalid_package())?);
+        if let Some(target) = self.component_cache_target(verified.digest()) {
+            write_component_cache_file(&target, &component);
+        }
         self.cache_component(verified.digest(), &component);
         Ok(component)
     }
@@ -993,6 +1025,10 @@ impl PluginHost {
         budget: Duration,
     ) -> Result<Arc<Component>, PluginError> {
         if let Some(component) = self.cached_component(verified.digest()) {
+            return Ok(component);
+        }
+        if let Some(component) = self.load_disk_component(verified.digest()) {
+            self.cache_component(verified.digest(), &component);
             return Ok(component);
         }
         let permit = match tokio::time::timeout(
@@ -1008,12 +1044,23 @@ impl PluginHost {
         if let Some(component) = self.cached_component(verified.digest()) {
             return Ok(component);
         }
+        if let Some(component) = self.load_disk_component(verified.digest()) {
+            self.cache_component(verified.digest(), &component);
+            return Ok(component);
+        }
         let engine = self.engine.clone();
         let wasm = verified.wasm().to_vec();
         let digest = verified.digest().clone();
+        let target = self.component_cache_target(&digest);
         let compiled = tokio::time::timeout(
             budget,
-            tokio::task::spawn_blocking(move || Component::new(&engine, &wasm)),
+            tokio::task::spawn_blocking(move || {
+                let component = Component::new(&engine, &wasm)?;
+                if let Some(target) = target.as_ref() {
+                    write_component_cache_file(target, &component);
+                }
+                Ok::<Component, wasmtime::Error>(component)
+            }),
         )
         .await;
         drop(permit);
@@ -1091,6 +1138,119 @@ impl PluginHost {
             .insert(digest.clone(), component.clone());
     }
 
+    pub fn sweep_disk_cache(&self, active_digests: &HashSet<PackageDigest>) {
+        let Some(directory) = self.prepared_cache_directory() else {
+            return;
+        };
+        let entries = match std::fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) => {
+                logging::warn!(reason = %error, "plugins.component_cache_directory_read_failed");
+                return;
+            }
+        };
+        let active = active_digests
+            .iter()
+            .map(PackageDigest::to_hex)
+            .collect::<HashSet<_>>();
+        for entry in entries {
+            let Ok(entry) = entry else {
+                logging::warn!("plugins.component_cache_entry_read_failed");
+                continue;
+            };
+            let path = entry.path();
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if name.contains(".tmp.") {
+                remove_component_cache_file(&path);
+                continue;
+            }
+            let Some(stem) = name.strip_suffix(".cwasm") else {
+                continue;
+            };
+            let Some((digest_hex, _)) = stem.split_once('-') else {
+                remove_component_cache_file(&path);
+                continue;
+            };
+            if !active.contains(digest_hex) {
+                remove_component_cache_file(&path);
+                continue;
+            }
+            let Ok(digest) = PackageDigest::parse_hex(digest_hex) else {
+                remove_component_cache_file(&path);
+                continue;
+            };
+            let matches_engine = self
+                .component_cache_target(&digest)
+                .is_some_and(|target| target.file_name == name);
+            if !matches_engine {
+                remove_component_cache_file(&path);
+            }
+        }
+    }
+
+    fn prepared_cache_directory(&self) -> Option<PathBuf> {
+        let directory = self.config.cache_directory.as_deref()?;
+        prepare_component_cache_directory(directory)?;
+        Some(directory.to_path_buf())
+    }
+
+    fn component_cache_target(&self, digest: &PackageDigest) -> Option<ComponentCacheTarget> {
+        let directory = self.prepared_cache_directory()?;
+        let digest_hex = digest.to_hex();
+        let mut compatibility = Sha256::new();
+        compatibility.update(COMPONENT_CACHE_FORMAT.as_bytes());
+        compatibility.update(std::env::consts::OS.as_bytes());
+        compatibility.update(std::env::consts::ARCH.as_bytes());
+        let mut engine_hasher = Sha256Hasher::new();
+        self.engine
+            .precompile_compatibility_hash()
+            .hash(&mut engine_hasher);
+        compatibility.update(engine_hasher.into_bytes());
+        compatibility.update(digest_hex.as_bytes());
+        let compatibility_hex = hex_lower(&compatibility.finalize());
+        let compatibility_prefix = compatibility_hex
+            .chars()
+            .take(COMPONENT_CACHE_COMPAT_PREFIX_LEN)
+            .collect::<String>();
+        Some(ComponentCacheTarget {
+            directory,
+            file_name: format!("{digest_hex}-{compatibility_prefix}.cwasm"),
+            key: format!("{digest_hex}-{compatibility_hex}").into_bytes(),
+        })
+    }
+
+    fn load_disk_component(&self, digest: &PackageDigest) -> Option<Arc<Component>> {
+        let target = self.component_cache_target(digest)?;
+        let path = target.directory.join(&target.file_name);
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => {
+                logging::warn!(reason = %error, "plugins.component_cache_metadata_failed");
+                return None;
+            }
+        };
+        if !component_cache_entry_is_trusted(&metadata) {
+            remove_component_cache_file(&path);
+            return None;
+        }
+        let envelope = match std::fs::read(&path) {
+            Ok(envelope) => envelope,
+            Err(error) => {
+                logging::warn!(reason = %error, "plugins.component_cache_read_failed");
+                remove_component_cache_file(&path);
+                return None;
+            }
+        };
+        let component = verify_component_cache_envelope(&self.engine, &target.key, &envelope);
+        if component.is_none() {
+            remove_component_cache_file(&path);
+        }
+        component.map(Arc::new)
+    }
+
     fn lock_state(&self) -> MutexGuard<'_, HostState> {
         match self.state.lock() {
             Ok(state) => state,
@@ -1103,6 +1263,189 @@ impl PluginHost {
             Ok(compiled) => compiled,
             Err(poisoned) => poisoned.into_inner(),
         }
+    }
+}
+
+struct ComponentCacheTarget {
+    directory: PathBuf,
+    file_name: String,
+    key: Vec<u8>,
+}
+
+struct Sha256Hasher(Sha256);
+
+impl Sha256Hasher {
+    fn new() -> Self {
+        Self(Sha256::new())
+    }
+
+    fn into_bytes(self) -> [u8; COMPONENT_CACHE_DIGEST_BYTES] {
+        self.0.finalize().into()
+    }
+}
+
+impl Hasher for Sha256Hasher {
+    fn finish(&self) -> u64 {
+        let digest = self.0.clone().finalize();
+        let mut prefix = [0_u8; 8];
+        for (slot, byte) in prefix.iter_mut().zip(digest.as_slice()) {
+            *slot = *byte;
+        }
+        u64::from_le_bytes(prefix)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        text.push_str(&format!("{byte:02x}"));
+    }
+    text
+}
+
+fn prepare_component_cache_directory(directory: &Path) -> Option<()> {
+    match std::fs::symlink_metadata(directory) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if let Err(error) = std::fs::create_dir_all(directory) {
+                logging::warn!(
+                    reason = %error,
+                    "plugins.component_cache_directory_create_failed"
+                );
+                return None;
+            }
+        }
+        Err(error) => {
+            logging::warn!(
+                reason = %error,
+                "plugins.component_cache_directory_metadata_failed"
+            );
+            return None;
+        }
+    }
+    let metadata = match std::fs::symlink_metadata(directory) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            logging::warn!(
+                reason = %error,
+                "plugins.component_cache_directory_metadata_failed"
+            );
+            return None;
+        }
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        logging::warn!("plugins.component_cache_directory_rejected");
+        return None;
+    }
+    if let Err(error) = restrict_component_cache_permissions(directory) {
+        logging::warn!(
+            reason = %error,
+            "plugins.component_cache_directory_permissions_failed"
+        );
+        return None;
+    }
+    Some(())
+}
+
+#[cfg(unix)]
+fn restrict_component_cache_permissions(directory: &Path) -> std::io::Result<()> {
+    std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+fn restrict_component_cache_permissions(_directory: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn component_cache_entry_is_trusted(metadata: &std::fs::Metadata) -> bool {
+    metadata.file_type().is_file()
+        && metadata.uid() == rustix::process::geteuid().as_raw()
+        && metadata.nlink() == 1
+        && metadata.mode() & 0o077 == 0
+}
+
+#[cfg(not(unix))]
+fn component_cache_entry_is_trusted(metadata: &std::fs::Metadata) -> bool {
+    metadata.file_type().is_file()
+}
+
+fn write_component_cache_file(target: &ComponentCacheTarget, component: &Component) {
+    let payload = match component.serialize() {
+        Ok(payload) => payload,
+        Err(_) => {
+            logging::warn!("plugins.component_cache_serialize_failed");
+            return;
+        }
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(&target.key);
+    hasher.update(&payload);
+    let envelope_digest = hasher.finalize();
+    let mut envelope = Vec::with_capacity(
+        COMPONENT_CACHE_MAGIC.len() + COMPONENT_CACHE_DIGEST_BYTES + payload.len(),
+    );
+    envelope.extend_from_slice(COMPONENT_CACHE_MAGIC);
+    envelope.extend_from_slice(envelope_digest.as_slice());
+    envelope.extend_from_slice(&payload);
+    let final_path = target.directory.join(&target.file_name);
+    let temporary_path = target
+        .directory
+        .join(format!("{}.tmp.{}", target.file_name, Uuid::new_v4()));
+    if let Err(error) = write_component_cache_temporary(&temporary_path, &envelope) {
+        logging::warn!(reason = %error, "plugins.component_cache_write_failed");
+        remove_component_cache_file(&temporary_path);
+        return;
+    }
+    if let Err(error) = std::fs::rename(&temporary_path, &final_path) {
+        logging::warn!(reason = %error, "plugins.component_cache_rename_failed");
+        remove_component_cache_file(&temporary_path);
+    }
+}
+
+fn write_component_cache_temporary(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+fn verify_component_cache_envelope(
+    engine: &Engine,
+    key: &[u8],
+    envelope: &[u8],
+) -> Option<Component> {
+    let header = COMPONENT_CACHE_MAGIC.len() + COMPONENT_CACHE_DIGEST_BYTES;
+    if envelope.len() < header {
+        return None;
+    }
+    let (magic, remainder) = envelope.split_at(COMPONENT_CACHE_MAGIC.len());
+    if magic != COMPONENT_CACHE_MAGIC {
+        return None;
+    }
+    let (stored_digest, payload) = remainder.split_at(COMPONENT_CACHE_DIGEST_BYTES);
+    let mut hasher = Sha256::new();
+    hasher.update(key);
+    hasher.update(payload);
+    let expected_digest = hasher.finalize();
+    if expected_digest.as_slice() != stored_digest {
+        return None;
+    }
+    unsafe { Component::deserialize(engine, payload).ok() }
+}
+
+fn remove_component_cache_file(path: &Path) {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => logging::warn!(reason = %error, "plugins.component_cache_remove_failed"),
     }
 }
 
@@ -5607,6 +5950,11 @@ fn stale_handle() -> PluginError {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Cursor, Write as _};
+
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, DateTime, ZipWriter};
+
     use super::*;
 
     fn staging(token: &str, bytes: u64) -> StagingFile {
@@ -5643,5 +5991,147 @@ mod tests {
             files.insert(index.to_string(), staging(&index.to_string(), chunk));
         }
         assert!(!staging_fits(&files, chunk));
+    }
+
+    fn sample_cache_component(engine: &Engine) -> Component {
+        let wasm = wat::parse_str("(component)").expect("component wat");
+        Component::new(engine, &wasm).expect("component")
+    }
+
+    fn sample_package() -> Vec<u8> {
+        let manifest = r#"schema_version = 1
+id = "example.cache"
+name = "Example Cache"
+version = "1.0.0"
+world = "media-provider-plugin"
+wit_version = "1.0.0"
+
+[permissions]
+
+[contributions]
+[[contributions.media_providers]]
+id = "example-cache"
+"#;
+        let component = wat::parse_str("(component)").expect("component wat");
+        let locale = br#"{"media.catalog":"Example models"}"#;
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Stored)
+            .last_modified_time(DateTime::default())
+            .unix_permissions(0o644);
+        for (name, bytes) in [
+            ("plugin.toml", manifest.as_bytes()),
+            ("plugin.wasm", component.as_slice()),
+            ("i18n/en.json", locale.as_slice()),
+        ] {
+            writer.start_file(name, options).expect("zip entry");
+            writer.write_all(bytes).expect("zip bytes");
+        }
+        writer.finish().expect("zip finish").into_inner()
+    }
+
+    fn test_host(cache_directory: &Path) -> PluginHost {
+        PluginHost::new(
+            HostConfig::new(tokio::runtime::Handle::current())
+                .with_cache_directory(cache_directory.to_path_buf()),
+        )
+        .expect("plugin host")
+    }
+
+    #[tokio::test]
+    async fn host_config_keeps_activation_and_compile_budgets_separate() {
+        let config = HostConfig::new(tokio::runtime::Handle::current());
+        assert_eq!(config.activation_timeout, Duration::from_secs(5));
+        assert_eq!(config.compile_timeout, Duration::from_secs(60));
+        assert!(config.cache_directory.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_cold_component_compile_writes_a_cache_file_that_a_second_host_reuses() {
+        let directory = tempfile::tempdir().expect("cache root");
+        let cache_directory = directory.path().join("compiled");
+        let package = sample_package();
+        let verified = VerifiedPackage::parse(&package).expect("verified package");
+        let first = test_host(&cache_directory);
+        first
+            .component_async(&verified, Duration::from_secs(60))
+            .await
+            .expect("cold compile");
+        let target = first
+            .component_cache_target(verified.digest())
+            .expect("cache target");
+        let cached_path = cache_directory.join(&target.file_name);
+        assert!(cached_path.is_file());
+        assert!(
+            target
+                .file_name
+                .starts_with(verified.digest().to_hex().as_str())
+        );
+        assert!(target.file_name.ends_with(".cwasm"));
+
+        let second = test_host(&cache_directory);
+        let cached = second
+            .component_async(&verified, Duration::ZERO)
+            .await
+            .expect("disk cache load");
+        assert!(second.cached_component(verified.digest()).is_some());
+        drop(cached);
+        assert!(cached_path.is_file());
+    }
+
+    #[tokio::test]
+    async fn a_tampered_component_cache_file_is_evicted_and_recompiled() {
+        let directory = tempfile::tempdir().expect("cache root");
+        let cache_directory = directory.path().join("compiled");
+        let package = sample_package();
+        let verified = VerifiedPackage::parse(&package).expect("verified package");
+        let first = test_host(&cache_directory);
+        first
+            .component_async(&verified, Duration::from_secs(60))
+            .await
+            .expect("cold compile");
+        let target = first
+            .component_cache_target(verified.digest())
+            .expect("cache target");
+        let cached_path = cache_directory.join(&target.file_name);
+        let mut bytes = std::fs::read(&cached_path).expect("cached bytes");
+        let last = bytes.last_mut().expect("payload byte");
+        *last ^= 0xff;
+        std::fs::write(&cached_path, &bytes).expect("tampered cache");
+
+        let second = test_host(&cache_directory);
+        second
+            .component_async(&verified, Duration::from_secs(60))
+            .await
+            .expect("fallback compile");
+        let refreshed = std::fs::read(&cached_path).expect("recompiled cache");
+        assert_ne!(refreshed, bytes);
+        assert!(second.cached_component(verified.digest()).is_some());
+    }
+
+    #[tokio::test]
+    async fn sweep_disk_cache_prunes_unreferenced_and_keeps_active_entries() {
+        let directory = tempfile::tempdir().expect("cache root");
+        let cache_directory = directory.path().join("compiled");
+        let host = test_host(&cache_directory);
+        let active_digest = PackageDigest::from_bytes(b"active fixture");
+        let stale_digest = PackageDigest::from_bytes(b"stale fixture");
+        let component = sample_cache_component(&host.engine);
+        let active_target = host
+            .component_cache_target(&active_digest)
+            .expect("active target");
+        let stale_target = host
+            .component_cache_target(&stale_digest)
+            .expect("stale target");
+        write_component_cache_file(&active_target, &component);
+        write_component_cache_file(&stale_target, &component);
+        let leftover = cache_directory.join("leftover.cwasm.tmp.0000");
+        std::fs::write(&leftover, b"partial").expect("leftover");
+
+        host.sweep_disk_cache(&HashSet::from([active_digest]));
+
+        assert!(cache_directory.join(&active_target.file_name).is_file());
+        assert!(!cache_directory.join(&stale_target.file_name).exists());
+        assert!(!leftover.exists());
     }
 }

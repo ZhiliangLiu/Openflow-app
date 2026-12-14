@@ -402,6 +402,7 @@ pub struct SemanticInspector {
     model_select_options: Vec<(String, String)>,
     generation_choices: Vec<GenerationModelChoice>,
     generation_choices_loading: bool,
+    generation_choices_pending: bool,
     generation_kind: Option<GenerationKind>,
     generation_params_expanded: bool,
     generation_tasks: BTreeMap<String, app::TaskId>,
@@ -621,7 +622,9 @@ impl SemanticInspector {
                 }
                 crate::state::AppStateEvent::SettingsChanged
                 | crate::state::AppStateEvent::CapabilitiesChanged
-                | crate::state::AppStateEvent::LocalModelsChanged => {
+                | crate::state::AppStateEvent::LocalModelsChanged
+                | crate::state::AppStateEvent::PluginsChanged
+                | crate::state::AppStateEvent::PluginSettingsChanged { .. } => {
                     this.refresh_generation_choices(window, cx);
                 }
                 crate::state::AppStateEvent::TasksUpdated => {
@@ -647,8 +650,6 @@ impl SemanticInspector {
                 | crate::state::AppStateEvent::PendingInteractionsUpdated
                 | crate::state::AppStateEvent::RepositoryChanged
                 | crate::state::AppStateEvent::TrashChanged
-                | crate::state::AppStateEvent::PluginsChanged
-                | crate::state::AppStateEvent::PluginSettingsChanged { .. }
                 | crate::state::AppStateEvent::PluginNodeStatusChanged { .. }
                 | crate::state::AppStateEvent::UpdateChanged
                 | crate::state::AppStateEvent::SessionOpenRequested => {}
@@ -685,6 +686,7 @@ impl SemanticInspector {
             model_select_options: Vec::new(),
             generation_choices: Vec::new(),
             generation_choices_loading: false,
+            generation_choices_pending: false,
             generation_kind: None,
             generation_params_expanded: true,
             generation_tasks: BTreeMap::new(),
@@ -5303,6 +5305,7 @@ impl SemanticInspector {
 
     fn refresh_generation_choices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.generation_choices_loading {
+            self.generation_choices_pending = true;
             return;
         }
         self.generation_choices_loading = true;
@@ -5414,6 +5417,9 @@ impl SemanticInspector {
             self.sync_generation_selects(&recipe.provider, &recipe.model, window, cx);
         }
         cx.notify();
+        if std::mem::take(&mut self.generation_choices_pending) {
+            self.refresh_generation_choices(window, cx);
+        }
     }
 
     fn select_generation_provider(
@@ -10149,6 +10155,51 @@ mod tests {
             assert_eq!(details.error(), None);
         });
 
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn plugin_changes_refresh_generation_choices_and_coalesce_inflight_loads(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        wait_for_inspector(&window, &project.runtime, &inspector, |inspector| {
+            !inspector.generation_choices_loading
+        });
+        window.update(|_, cx| {
+            project
+                .state
+                .update(cx, |_, cx| cx.emit(crate::state::AppStateEvent::PluginsChanged));
+        });
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            assert!(inspector.generation_choices_loading);
+            assert!(!inspector.generation_choices_pending);
+        });
+        window.update(|_, cx| {
+            project.state.update(cx, |_, cx| {
+                cx.emit(crate::state::AppStateEvent::PluginSettingsChanged {
+                    plugin: app::PluginId::parse("example.media").expect("plugin id"),
+                });
+            });
+        });
+        window.update(|_, cx| {
+            assert!(inspector.read(cx).generation_choices_pending);
+        });
+        wait_for_inspector(&window, &project.runtime, &inspector, |inspector| {
+            !inspector.generation_choices_loading && !inspector.generation_choices_pending
+        });
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            assert!(!inspector.generation_choices_loading);
+            assert!(!inspector.generation_choices_pending);
+        });
         project
             .runtime
             .block_on(project.harness.shutdown())
