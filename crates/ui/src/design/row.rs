@@ -383,7 +383,7 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
         .when(multiline, |this| {
             this.min_h(row_height).py(theme.style.space.control_gap)
         })
-        .when(!multiline, |this| this.h(row_height))
+        .when(!multiline, |this| this.h(row_height).overflow_hidden())
         .rounded(radius)
         .when(!profile.section_indicator, |element| element.bg(background))
         .text_color(text_color)
@@ -455,6 +455,7 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
                 .min_w_0()
                 .overflow_hidden()
                 .gap(profile.gap)
+                .when(!multiline, |this| this.h_full())
                 .when_some(label.filter(|_| !row.label_hidden), |body, label| {
                     let text = styled_text(
                         div().id(label_id).test_support(),

@@ -97,6 +97,10 @@ fn queued_preview(message: &LastMessage) -> SharedString {
     )
 }
 
+fn single_line_queue_preview(text: &str) -> SharedString {
+    SharedString::from(text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
 fn draft_mentions(mentions: &[app::AgentMention]) -> Vec<PendingMention> {
     mentions
         .iter()
@@ -2363,7 +2367,7 @@ impl AgentPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let icon_color = cx.global::<AppTheme>().colors.text.muted;
-        let size = cx.global::<AppTheme>().style.default_size;
+        let text_color = cx.global::<AppTheme>().colors.text.primary;
         let key = match &target {
             QueueTarget::Local(id) => format!("local-{id}"),
             QueueTarget::Runtime(id) => id.clone(),
@@ -2429,25 +2433,30 @@ impl AgentPanel {
             panel.apply_queue_action(edit_target.clone(), QueueAction::Edit, window, cx);
         }));
         let text_tooltip = text.clone();
+        let preview = single_line_queue_preview(&text);
         Row::new(ElementId::Name(format!("agent-queue-row-{key}").into()))
-            .with_size(Size::XSmall)
+            .with_size(Size::Small)
             .leading(
                 Icon::new(concept(Concept::Tasks))
                     .with_size(Size::XSmall)
                     .text_color(icon_color),
             )
             .child(
-                div()
-                    .id(ElementId::Name(format!("agent-queue-text-{key}").into()))
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .tooltip(move |window, cx| Tooltip::new(text_tooltip.clone()).build(window, cx))
-                    .child(
-                        typography(div(), TypographyRole::Body, size, cx)
-                            .truncate()
-                            .child(text),
-                    ),
+                typography(
+                    div()
+                        .id(ElementId::Name(format!("agent-queue-text-{key}").into()))
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(text_tooltip.clone()).build(window, cx)
+                        }),
+                    TypographyRole::Control,
+                    Size::Small,
+                    cx,
+                )
+                .text_color(text_color)
+                .child(preview),
             )
             .trailing(h_flex().items_center().gap_1().child(steer).child(delete).child(edit))
             .into_any_element()
@@ -3779,8 +3788,8 @@ mod tests {
 
     use super::{
         AgentPanel, ApprovalAnswers, ApprovalChoice, QueueAction, QueueTarget, TranscriptRow,
-        banner_scrim, error_tone, header_title, retry_seconds, suggestion_affordance,
-        tick_retry_remaining,
+        banner_scrim, error_tone, header_title, retry_seconds, single_line_queue_preview,
+        suggestion_affordance, tick_retry_remaining,
     };
     use crate::agent::history_and_auto::{can_delete, can_fork};
     use crate::design::StatusTone;
@@ -3976,6 +3985,20 @@ mod tests {
         assert_eq!(remaining, 0);
         assert!(!tick_retry_remaining(&mut remaining));
         assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn queue_preview_collapses_leading_and_embedded_newlines() {
+        assert_eq!(
+            single_line_queue_preview("\n\n  first line\nsecond line\t\n  ").as_ref(),
+            "first line second line"
+        );
+        assert_eq!(
+            single_line_queue_preview("  keep words  ").as_ref(),
+            "keep words"
+        );
+        assert_eq!(single_line_queue_preview("\r\n\t  \n").as_ref(), "");
+        assert_eq!(single_line_queue_preview("").as_ref(), "");
     }
 
     #[test]
