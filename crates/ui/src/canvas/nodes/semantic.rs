@@ -8375,7 +8375,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn right_clicking_a_reference_card_builds_its_menu(cx: &mut TestAppContext) {
+    fn right_clicking_each_node_kind_builds_its_menu(cx: &mut TestAppContext) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -8405,13 +8405,41 @@ mod tests {
             .expect("snapshot refreshed");
         let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
             .expect("canvas")
-            .with_nodes(vec![CanvasNode::new(
-                NodeId::parse("hero-card").expect("node id"),
-                CanvasNodeData::Reference(
-                    ReferenceView::new("hero".to_owned()).expect("reference"),
+            .with_nodes(vec![
+                CanvasNode::new(
+                    NodeId::parse("hero-card").expect("node id"),
+                    CanvasNodeData::Reference(
+                        ReferenceView::new("hero".to_owned()).expect("reference"),
+                    ),
+                    Point::new(300.0, 200.0).expect("point"),
                 ),
-                Point::new(300.0, 200.0).expect("point"),
-            )])
+                CanvasNode::new(
+                    NodeId::parse("media-card").expect("node id"),
+                    CanvasNodeData::Media(
+                        MediaContent::new("media/imports/portrait.png".to_owned())
+                            .expect("media content"),
+                    ),
+                    Point::new(300.0, 500.0).expect("point"),
+                ),
+                CanvasNode::new(
+                    NodeId::parse("note-card").expect("node id"),
+                    CanvasNodeData::Note(NoteContent::new("note".to_owned())),
+                    Point::new(700.0, 200.0).expect("point"),
+                ),
+                CanvasNode::new(
+                    NodeId::parse("group-card").expect("node id"),
+                    CanvasNodeData::Group(GroupContent::new()),
+                    Point::new(700.0, 500.0).expect("point"),
+                ),
+                CanvasNode::new(
+                    NodeId::parse("previz-card").expect("node id"),
+                    CanvasNodeData::Previz(
+                        PrevizContent::new("scenes/street/scene.json".to_owned())
+                            .expect("previz content"),
+                    ),
+                    Point::new(1100.0, 200.0).expect("point"),
+                ),
+            ])
             .expect("nodes");
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -8439,16 +8467,57 @@ mod tests {
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
             window.draw(cx).clear(cx);
+            for node in [
+                "hero-card",
+                "media-card",
+                "note-card",
+                "group-card",
+                "previz-card",
+            ] {
+                panel.update(cx, |panel, cx| {
+                    panel.handle_event(
+                        &node_graph::GraphEvent::ContextMenu {
+                            target: node_graph::GraphTarget::Node(node_graph::NodeId::new(node)),
+                            position: node_graph::Point::new(320.0, 220.0),
+                        },
+                        window,
+                        cx,
+                    );
+                    assert!(panel.menu.is_some(), "{node} did not open its menu");
+                });
+                window.draw(cx).clear(cx);
+            }
             panel.update(cx, |panel, cx| {
+                panel.selection = Selection::new(
+                    [
+                        node_graph::NodeId::new("hero-card"),
+                        node_graph::NodeId::new("media-card"),
+                    ],
+                    std::iter::empty(),
+                );
                 panel.handle_event(
                     &node_graph::GraphEvent::ContextMenu {
-                        target: node_graph::GraphTarget::Node(node_graph::NodeId::new("hero-card")),
+                        target: node_graph::GraphTarget::Node(node_graph::NodeId::new(
+                            "hero-card",
+                        )),
                         position: node_graph::Point::new(320.0, 220.0),
                     },
                     window,
                     cx,
                 );
-                assert!(panel.menu.is_some());
+                assert!(panel.menu.is_some(), "multi-selection menu did not open");
+            });
+            window.draw(cx).clear(cx);
+            panel.update(cx, |panel, cx| {
+                panel.handle_event(
+                    &node_graph::GraphEvent::ContextMenu {
+                        target: node_graph::GraphTarget::Canvas,
+                        position: node_graph::Point::new(900.0, 700.0),
+                    },
+                    window,
+                    cx,
+                );
+                assert!(panel.menu.is_some(), "canvas menu did not open");
             });
             window.draw(cx).clear(cx);
         });
