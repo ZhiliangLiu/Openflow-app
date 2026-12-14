@@ -264,7 +264,10 @@ impl AppHandle {
         let file_revision = store.revision();
         let current = read_connectors(store)?;
         if connectors_revision(&current)? != expected {
-            logging::warn!(code = "app.conflict", "app.connector_settings_conflict");
+            logging::warn!(
+                error.code = "app.conflict",
+                "app.connector_settings_conflict"
+            );
             return Err(conflict());
         }
         let change_value = build_change(&current)?;

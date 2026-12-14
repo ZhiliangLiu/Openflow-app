@@ -25,6 +25,7 @@ impl App {
         ports: PlatformPorts,
         runtime: tokio::runtime::Handle,
     ) -> Result<Self, AppError> {
+        let started = std::time::Instant::now();
         let environment = crate::directories::DirectoryEnvironment::current();
         let startup_directory = crate::directories::startup_directory(&environment);
         let installation = WorkspaceRoot::open(&config.installation_directory).await?;
@@ -36,6 +37,8 @@ impl App {
             .with_events(connectors::LOG_EVENTS)
             .with_events(workspace::LOG_EVENTS)
             .with_events(canvas::LOG_EVENTS)
+            .with_events(plugins::LOG_EVENTS)
+            .with_events(media::LOG_EVENTS)
             .with_events(crate::LOG_EVENTS);
         let logging = runtime
             .spawn_blocking(move || logging::init(log_config))
@@ -191,7 +194,10 @@ impl App {
         if let Err(error) = handle.0.plugins.start(&handle, plugin_storage).await {
             handle.state().capability_unavailable(error);
         }
-        logging::info!("app.started");
+        logging::info!(
+            duration_ms = started.elapsed().as_millis() as u64,
+            "app.started"
+        );
         Ok(Self {
             handle,
             logs,
@@ -204,6 +210,7 @@ impl App {
     }
 
     pub async fn shutdown(&mut self) -> Result<FlushOutcome, AppError> {
+        let started = std::time::Instant::now();
         let close_result = self.handle.close(true).await;
         let handle = self.handle.clone();
         let teardown = self
@@ -229,7 +236,10 @@ impl App {
         };
         let guard = self.log_guard.take();
         let runtime = self.handle.0.runtime.clone();
-        logging::info!("app.stopped");
+        logging::info!(
+            duration_ms = started.elapsed().as_millis() as u64,
+            "app.stopped"
+        );
         runtime
             .spawn_blocking(move || {
                 let outcome = logs.flush(Duration::from_secs(2));

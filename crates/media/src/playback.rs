@@ -97,6 +97,28 @@ pub enum PlaybackError {
     Interrupted,
 }
 
+impl PlaybackError {
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::UnsupportedCodec => "media.unsupported_codec",
+            Self::MissingPlugin => "media.missing_plugin",
+            Self::FileMissing => "media.file_missing",
+            Self::FileChanged => "media.file_changed",
+            Self::PermissionDenied => "media.permission_denied",
+            Self::CorruptMedia => "media.corrupt_media",
+            Self::DeviceLost => "media.device_lost",
+            Self::OutputUnavailable => "media.output_unavailable",
+            Self::RateUnavailable => "media.rate_unavailable",
+            Self::TimedOut => "media.timed_out",
+            Self::InvalidRequest => "media.invalid_request",
+            Self::Busy => "media.busy",
+            Self::Cancelled => "media.cancelled",
+            Self::BackendUnavailable => "media.backend_unavailable",
+            Self::Interrupted => "media.interrupted",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct VideoMetadata {

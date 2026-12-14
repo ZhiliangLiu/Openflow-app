@@ -101,7 +101,10 @@ async fn load_summary(
         .strip_suffix(".jsonl")
         .unwrap_or(file.as_str());
     let Some(fallback_id) = types::SessionId::parse(stem).ok() else {
-        logging::warn!(file = %file, error.code = AgentError::SessionInvalid.code(), "agent.session_file_ignored");
+        logging::warn!(
+            error.code = AgentError::SessionInvalid.code(),
+            "agent.session_file_ignored"
+        );
         return None;
     };
     let stored = match inner
@@ -112,7 +115,7 @@ async fn load_summary(
     {
         Ok(stored) => stored,
         Err(error) => {
-            logging::warn!(file = %file, error.code = error.code(), "agent.session_read_failed");
+            logging::warn!(session_id = %fallback_id, error.code = error.code(), "agent.session_read_failed");
             return Some((
                 SessionSummary {
                     file,
@@ -132,7 +135,7 @@ async fn load_summary(
     let confirmed = SessionDocument::parse_confirmed_prefix(&stored.bytes);
     if confirmed.is_foreign() {
         logging::warn!(
-            file = %file,
+            session_id = %fallback_id,
             error.code = AgentError::SessionInvalid.code(),
             "agent.foreign_agent_session_file_ignored"
         );
@@ -142,7 +145,7 @@ async fn load_summary(
     let session_id = types::SessionId::parse(&document.header_id()).unwrap_or(fallback_id);
     if let Some(error) = confirmed.error() {
         logging::warn!(
-            file = %file,
+            session_id = %session_id,
             error.code = AgentError::SessionInvalid.code(),
             line = error.line,
             bytes = confirmed.bytes().len(),

@@ -142,11 +142,7 @@ impl State {
     }
 
     pub(crate) fn capability_unavailable(&mut self, error: AppError) {
-        logging::warn!(
-            error.code = %error.code(),
-            error.id = %error.id(),
-            "app.capability_unavailable"
-        );
+        logging::log_app_error!(warn, error, "app.capability_unavailable");
         self.unavailable
             .retain(|existing| existing.code() != error.code());
         self.unavailable.push(error.clone());

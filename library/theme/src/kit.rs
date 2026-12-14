@@ -263,8 +263,13 @@ fn kit_easing(curve: CubicBezier, fallback: Easing) -> Easing {
     static WARNED: Once = Once::new();
     match Easing::cubic_bezier(curve.x1, curve.y1, curve.x2, curve.y2) {
         Ok(easing) => easing,
-        Err(error) => {
-            WARNED.call_once(|| tracing::warn!(%error, "invalid theme easing; using Kit default"));
+        Err(_) => {
+            WARNED.call_once(|| {
+                tracing::warn!(
+                    error.code = "theme.invalid_easing",
+                    "invalid theme easing; using Kit default"
+                );
+            });
             fallback
         }
     }
@@ -274,8 +279,13 @@ fn kit_spring(tokens: SpringTokens, fallback: Spring) -> Spring {
     static WARNED: Once = Once::new();
     match Spring::new(tokens.response).try_with_damping(tokens.damping) {
         Ok(spring) => spring,
-        Err(error) => {
-            WARNED.call_once(|| tracing::warn!(%error, "invalid theme spring; using Kit default"));
+        Err(_) => {
+            WARNED.call_once(|| {
+                tracing::warn!(
+                    error.code = "theme.invalid_spring",
+                    "invalid theme spring; using Kit default"
+                );
+            });
             fallback
         }
     }

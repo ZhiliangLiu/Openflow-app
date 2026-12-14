@@ -1024,10 +1024,16 @@ impl EditSession {
         let serialized = match serialize(&self.document) {
             Ok(serialized) => serialized,
             Err(error) => {
-                if let Err(rollback) = editing::apply(&mut self.document, &transaction, false) {
-                    tracing::error!(error = %rollback, "rich text rollback failed");
+                if editing::apply(&mut self.document, &transaction, false).is_err() {
+                    tracing::error!(
+                        error.code = "rich_text.rollback_failed",
+                        "rich_text.rollback_failed"
+                    );
                 }
-                tracing::warn!(error = %error, "rich text edit rolled back");
+                tracing::warn!(
+                    error.code = "rich_text.serialize_failed",
+                    "rich text edit rolled back"
+                );
                 return Err(error);
             }
         };

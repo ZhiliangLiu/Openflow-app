@@ -113,3 +113,51 @@ logs.canvas_perf.title:
 logs.canvas_perf.hint:
   en: 'Record per-frame canvas timing, phase detail, card layout tiers, thumbnail loads and hit-test detail at Debug/Trace. The 60-frame frame summary (frame time, visible and culled nodes, render backend mix, cache hit rate, R-tree queries and layout time), gesture summaries, canvas open and save timings and slow-frame or slow-operation warnings are always recorded.'
   zh-CN: '在调试/跟踪级别记录逐帧画布耗时、阶段明细、卡片布局档位、缩略图加载与命中测试明细。每 60 帧的帧摘要（帧耗时、可见与被裁剪节点、渲染后端分布、缓存命中率、R-tree 查询与布局耗时）、手势摘要、画布打开与保存耗时以及慢帧或慢操作警告始终记录。'
+logs.scope.all:
+  en: 'All runs'
+  zh-CN: '全部运行'
+logs.scope.current:
+  en: 'Current run'
+  zh-CN: '本次运行'
+logs.action.refresh:
+  en: 'Refresh'
+  zh-CN: '刷新'
+logs.summary.total:
+  en: '%{count} total'
+  zh-CN: '共 %{count} 条'
+logs.summary.errors:
+  en: '%{count} errors'
+  zh-CN: '%{count} 错误'
+logs.summary.warns:
+  en: '%{count} warnings'
+  zh-CN: '%{count} 警告'
+logs.summary.slow:
+  en: '%{count} slow'
+  zh-CN: '%{count} 慢操作'
+logs.summary.slow_max:
+  en: '%{count} slow (max %{max_ms}ms)'
+  zh-CN: '%{count} 慢操作 (峰值 %{max_ms}ms)'
+logs.summary.sampled:
+  en: 'Sampled'
+  zh-CN: '已采样'
+logs.summary.top_errors:
+  en: 'Top errors:'
+  zh-CN: '高频错误:'
+logs.summary.top_slow:
+  en: 'Slowest:'
+  zh-CN: '最慢操作:'
+logs.summary.pipeline_degraded:
+  en: 'Pipeline degraded (dropped %{dropped}, write failures %{failures})'
+  zh-CN: '日志通道降级 (丢弃 %{dropped}，写入失败 %{failures})'
+logs.detail.run_id:
+  en: 'run_id'
+  zh-CN: 'run_id'
+logs.detail.session_id:
+  en: 'session_id'
+  zh-CN: 'session_id'
+logs.detail.task_id:
+  en: 'task_id'
+  zh-CN: 'task_id'
+logs.detail.project_id:
+  en: 'project_id'
+  zh-CN: 'project_id'

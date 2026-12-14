@@ -389,7 +389,7 @@ impl AppHandle {
                 other => other.into(),
             })?;
         logging::info!(
-            server = %server,
+            server_id = %server,
             scope = grant_scope_name(scope),
             "app.connector_grant_recorded"
         );
