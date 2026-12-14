@@ -43,8 +43,9 @@ use crate::design::{
     MentionState, ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent, ScrollRegion,
     SearchField, SegmentedControl, SegmentedItem, StatusBadge, StatusDot, StatusTone, Surface,
     SurfaceVariant, action_button, apply_mention, apply_reference_edit, check_menu_item,
-    diagnostic_message, icon_button, input_style, reference_addresses, reference_at_offset,
-    reference_catalog_for, select_style, selection_switch, tab_style, textarea_style, typography,
+    format_diagnostic, format_diagnostic_error, icon_button, input_style, reference_addresses,
+    reference_at_offset, reference_catalog_for, select_style, selection_switch, tab_style,
+    textarea_style, typography,
 };
 use crate::settings::{SettingsChoice, choice_select, is_select_confirm};
 use crate::state::{AppState, ErrorCenter};
@@ -6120,7 +6121,7 @@ fn generation_output_key(row: &app::SymbolRow) -> &'static str {
 fn generation_error_text(error: &app::AppError) -> SharedString {
     let code = error.code().as_str();
     if code.starts_with("project_model.") {
-        SharedString::from(diagnostic_message(code))
+        SharedString::from(format_diagnostic_error(error))
     } else {
         SharedString::from(crate::i18n::localize_error(error).message)
     }
@@ -6281,15 +6282,12 @@ impl SemanticInspector {
                                 diagnostic.code().as_str(),
                                 diagnostic.range().start
                             ));
-                            InlineAlert::new(
-                                diagnostic_id.clone(),
-                                diagnostic_message(diagnostic.code().as_str()),
-                            )
-                            .tone(if diagnostic.has_error() {
-                                StatusTone::Danger
-                            } else {
-                                StatusTone::Warning
-                            })
+                            InlineAlert::new(diagnostic_id.clone(), format_diagnostic(diagnostic))
+                                .tone(if diagnostic.has_error() {
+                                    StatusTone::Danger
+                                } else {
+                                    StatusTone::Warning
+                                })
                             .when_some(detail, |alert, detail| alert.detail(detail))
                             .when_some(jump_source, |alert, source| {
                                 alert.action(
