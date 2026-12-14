@@ -276,6 +276,7 @@ pub(crate) fn text_field_name(name: &str) -> bool {
             | "provider_id"
             | "model_id"
             | "stream_type"
+            | "reason"
     )
 }
 
@@ -302,6 +303,7 @@ pub(crate) fn safe_text_field(name: &str, value: &str) -> bool {
                 && value.bytes().all(|byte| byte.is_ascii_graphic())
         }
         "stream_type" => !value.is_empty() && value.len() <= 64 && error_code_segment(value),
+        "reason" => safe_enum_token(value, 64),
         "operation" | "stage" | "phase" | "action" | "backend" | "media_type" | "kind"
         | "scope" | "fallback" | "encoding" | "target" | "binding" => safe_enum_token(value, 64),
         "decision" => matches!(value, "approve" | "deny" | "cancel"),
@@ -410,6 +412,10 @@ mod tests {
         }
         assert!(text_field_name("agent_run_id"));
         assert!(text_field_name("error.code"));
+        assert!(text_field_name("reason"));
+        assert!(safe_text_field("reason", "invalid_color"));
+        assert!(!safe_text_field("reason", "Invalid Color"));
+        assert!(!safe_text_field("reason", "/private/path"));
         assert!(!text_field_name("error.source"));
     }
 
