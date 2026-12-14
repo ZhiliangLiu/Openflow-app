@@ -719,6 +719,9 @@ impl Element for GraphCanvas {
                     }
                     let mut card_frames = Vec::with_capacity(frame.nodes.len());
                     for node in &frame.nodes {
+                        if node.overlay {
+                            continue;
+                        }
                         if let Some(color) = node.block {
                             render::paint_block(
                                 node.frame,
