@@ -72,6 +72,9 @@ pub enum ViewPatch {
         node: NodeId,
         data: CanvasNodeData,
     },
+    BringNodesToFront {
+        nodes: Vec<NodeId>,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -228,6 +231,9 @@ fn apply_view_patch(document: &mut CanvasDocumentV2, patch: ViewPatch) -> Result
                 return Err(CanvasError::InvalidCommand);
             }
             target.set_data(data);
+        }
+        ViewPatch::BringNodesToFront { nodes } => {
+            document.bring_nodes_to_front(&nodes)?;
         }
     }
     Ok(())

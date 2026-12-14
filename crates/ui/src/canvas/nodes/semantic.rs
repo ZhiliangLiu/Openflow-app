@@ -751,6 +751,16 @@ fn world_positions(document: &CanvasDocumentV2) -> HashMap<NodeId, Point> {
     positions
 }
 
+fn document_order(document: &CanvasDocumentV2, nodes: &[NodeId]) -> Vec<NodeId> {
+    let wanted = nodes.iter().cloned().collect::<HashSet<_>>();
+    document
+        .nodes()
+        .iter()
+        .filter(|node| wanted.contains(node.id()))
+        .map(|node| node.id().clone())
+        .collect()
+}
+
 fn local_position(
     document: &CanvasDocumentV2,
     positions: &HashMap<NodeId, Point>,
@@ -1102,7 +1112,8 @@ pub fn mount_node_ids(patches: &[ViewPatch]) -> Vec<NodeId> {
             | ViewPatch::ResizeNode { .. }
             | ViewPatch::ClearSize { .. }
             | ViewPatch::SetParent { .. }
-            | ViewPatch::SetData { .. } => None,
+            | ViewPatch::SetData { .. }
+            | ViewPatch::BringNodesToFront { .. } => None,
             _ => None,
         })
         .collect()
@@ -1988,7 +1999,8 @@ impl SemanticCanvasPanel {
     pub fn focus_node(&mut self, node: &app::NodeId, cx: &mut Context<Self>) {
         let id = node_graph::NodeId::new(node.as_str().to_owned());
         self.controller.focus_node_on_layout(id.clone());
-        self.selection = Selection::new([id], []);
+        self.selection = Selection::new([id.clone()], []);
+        self.raise_nodes(vec![id], cx);
         let base = self.edit_base(cx);
         self.edit_base = Some(base);
         self.sync_generation_targets(cx);
@@ -2626,9 +2638,13 @@ impl SemanticCanvasPanel {
         self.snapshot_version = Some(snapshot.version());
         self.document = Some(Arc::new(document));
         self.revision = revision;
-        self.document_project = self.project_identity(cx);
+        let project = self.project_identity(cx);
+        if self.document_project != project {
+            self.node_sizes.clear();
+            self.graph.update(cx, |graph, _| graph.clear_raises());
+        }
+        self.document_project = project;
         self.loading = false;
-        self.node_sizes.clear();
         self.rebuild_graph(cx);
         self.flush_queued_canvas_edits(cx);
         cx.notify();
@@ -2669,6 +2685,19 @@ impl SemanticCanvasPanel {
             if let Some(size) = card.size() {
                 node.size = Some(size);
                 node = node.with_fixed_size(true);
+            }
+            if card.card_type() == SemanticCardType::Group {
+                let width = node.size.unwrap_or(estimated_size).width;
+                let header = cx.try_global::<AppTheme>().map(|theme| {
+                    let metrics = card_metrics(theme, crate::design::text_scale(cx));
+                    let title_width = (width - metrics.em - metrics.gap).max(0.0);
+                    let lines = card_title_lines(card.title(), title_width, &metrics, theme, cx);
+                    f32::from(theme.style.space.node_padding)
+                        + metrics.title_line * lines as f32
+                });
+                if let Some(header) = header {
+                    node.content_size = Some(node_graph::Size::new(width, header));
+                }
             }
             let mut output = GraphPort::default();
             output.id = PortId::new("out");
@@ -2868,6 +2897,7 @@ impl SemanticCanvasPanel {
         let graph_node = node_graph::NodeId::new(node.as_str().to_owned());
         if !self.selection.contains_node(&graph_node) {
             self.selection = Selection::new(std::iter::once(node.clone()), std::iter::empty());
+            self.raise_nodes(vec![graph_node.clone()], cx);
             self.sync_generation_targets(cx);
         }
         let base = self.edit_base(cx);
@@ -3344,6 +3374,16 @@ impl SemanticCanvasPanel {
             })
             .collect::<Vec<_>>();
         self.move_nodes_patches(patches, cx);
+    }
+
+    fn raise_nodes(&mut self, nodes: Vec<node_graph::NodeId>, cx: &mut Context<Self>) {
+        if nodes.is_empty() {
+            return;
+        }
+        let raised = self.graph.update(cx, |graph, _| graph.raise_nodes(&nodes));
+        if raised {
+            cx.notify();
+        }
     }
 
     fn move_nodes_patches(&mut self, patches: Vec<ViewPatch>, cx: &mut Context<Self>) {
@@ -4011,28 +4051,59 @@ impl SemanticCanvasPanel {
         moves: &[(node_graph::NodeId, node_graph::Point)],
         cx: &mut Context<Self>,
     ) {
-        let patches = {
+        let (patches, raised) = {
             let Some(document) = self.document.as_ref() else {
                 return;
             };
             let positions = world_positions(document);
-            moves
-                .iter()
-                .filter_map(|(id, position)| {
-                    let node = NodeId::parse(id.as_str()).ok()?;
-                    let position = Point::new(f64::from(position.x), f64::from(position.y)).ok()?;
-                    let position = local_position(document, &positions, &node, position)?;
-                    Some(ViewPatch::MoveNode { node, position })
-                })
-                .collect::<Vec<_>>()
+            let mut patches = Vec::with_capacity(moves.len() + 1);
+            let mut moved = Vec::with_capacity(moves.len());
+            for (id, position) in moves {
+                let Some(node) = NodeId::parse(id.as_str()).ok() else {
+                    continue;
+                };
+                let Some(position) = Point::new(f64::from(position.x), f64::from(position.y)).ok()
+                else {
+                    continue;
+                };
+                let Some(position) = local_position(document, &positions, &node, position) else {
+                    continue;
+                };
+                patches.push(ViewPatch::MoveNode {
+                    node: node.clone(),
+                    position,
+                });
+                moved.push(node);
+            }
+            let raised = document_order(document, &moved);
+            if !raised.is_empty() {
+                patches.push(ViewPatch::BringNodesToFront {
+                    nodes: raised.clone(),
+                });
+            }
+            (patches, raised)
         };
+        self.raise_nodes(
+            raised
+                .iter()
+                .map(|id| node_graph::NodeId::new(id.as_str().to_owned()))
+                .collect(),
+            cx,
+        );
         self.queue_canvas_edit(patches, cx);
     }
 
     fn handle_event(&mut self, event: &GraphEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             GraphEvent::SelectionChanged(selection) => {
+                let raised = selection
+                    .nodes()
+                    .iter()
+                    .filter(|id| !self.selection.contains_node(id))
+                    .cloned()
+                    .collect::<Vec<_>>();
                 self.selection = selection.clone();
+                self.raise_nodes(raised, cx);
                 let base = self.edit_base(cx);
                 self.edit_base = Some(base);
                 self.sync_generation_targets(cx);
@@ -4096,6 +4167,9 @@ impl SemanticCanvasPanel {
                 let Ok(node_id) = NodeId::parse(node.as_str()) else {
                     return;
                 };
+                if self.selection.contains_node(node) {
+                    self.raise_nodes(vec![node.clone()], cx);
+                }
                 let single_selection = self.selection.nodes().len() == 1
                     && self
                         .selection
@@ -5759,9 +5833,9 @@ mod tests {
         GROUP_PADDING, GenerationPreview, LoadSequence, Selection, SemanticCanvasEvent,
         SemanticCanvasPanel, SemanticCard, SemanticCardStatus, SemanticCardType,
         SemanticGenerationCategory, SemanticInspectorTarget, canvas_after_patches, card_category,
-        card_concept, card_metrics, card_size, card_title_lines, coalesce_move_patches,
-        generation_preview, group_bounds, local_position, media_preview_path, menu_anchor,
-        selection_roots, stepped_zoom, world_positions,
+        card_concept, card_metrics, card_size, card_size_signature, card_title_lines,
+        coalesce_move_patches, generation_preview, group_bounds, local_position,
+        media_preview_path, menu_anchor, selection_roots, stepped_zoom, world_positions,
     };
     use crate::design::icons::Concept;
     use crate::state::AppState;
@@ -6084,6 +6158,225 @@ mod tests {
                 .content_bounds(Some(&[node_graph::NodeId::new("hero-card")]))
         });
         assert!(bounds.is_some());
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn node_sizes_survive_document_reloads_and_follow_the_card_signature(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Canvas")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let empty =
+            CanvasDocumentV2::new("main".to_owned(), "Main".to_owned()).expect("empty canvas");
+        let panel = cx.update(|cx| {
+            cx.new(|cx| {
+                SemanticCanvasPanel::build(
+                    state,
+                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    empty,
+                    None,
+                    cx,
+                )
+            })
+        });
+        let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+            .expect("canvas")
+            .with_nodes(vec![CanvasNode::new(
+                NodeId::parse("note-card").expect("node id"),
+                CanvasNodeData::Note(NoteContent::new("first draft".to_owned())),
+                Point::new(10.0, 20.0).expect("point"),
+            )])
+            .expect("nodes");
+        panel.update(cx, |panel, cx| {
+            panel.apply_document(document.clone(), None, cx);
+        });
+        let card_id = NodeId::parse("note-card").expect("node id");
+        let graph_id = node_graph::NodeId::new("note-card");
+        let measured = node_graph::Size::new(320.0, 240.0);
+        panel.update(cx, |panel, cx| {
+            let signature =
+                card_size_signature(panel.projection.card(&card_id).expect("projected card"));
+            panel
+                .node_sizes
+                .insert(graph_id.clone(), (measured, signature));
+            panel.apply_document(document.clone(), None, cx);
+        });
+        let node = cx
+            .update(|cx| panel.read(cx).graph.read(cx).node(&graph_id).cloned())
+            .expect("graph node");
+        assert_eq!(node.size, Some(measured));
+        assert!(!node.size_is_provisional);
+
+        let changed = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+            .expect("canvas")
+            .with_nodes(vec![CanvasNode::new(
+                card_id.clone(),
+                CanvasNodeData::Note(NoteContent::new("rewritten".to_owned())),
+                Point::new(10.0, 20.0).expect("point"),
+            )])
+            .expect("nodes");
+        panel.update(cx, |panel, cx| {
+            panel.apply_document(changed, None, cx);
+        });
+        let node = cx
+            .update(|cx| panel.read(cx).graph.read(cx).node(&graph_id).cloned())
+            .expect("graph node");
+        assert!(node.size_is_provisional);
+        assert_ne!(node.size, Some(measured));
+
+        panel.update(cx, |panel, cx| {
+            panel.document_project = Some("another-project".to_owned());
+            panel.apply_document(document, None, cx);
+        });
+        assert!(cx.update(|cx| panel.read(cx).node_sizes.is_empty()));
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn dragging_a_card_persists_the_new_order_and_raises_it(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Canvas")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+        let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+            .expect("canvas")
+            .with_nodes(vec![
+                CanvasNode::new(
+                    NodeId::parse("note-a").expect("note id"),
+                    CanvasNodeData::Note(NoteContent::new("drag me".to_owned())),
+                    Point::new(40.0, 40.0).expect("point"),
+                ),
+                CanvasNode::new(
+                    NodeId::parse("note-b").expect("note id"),
+                    CanvasNodeData::Note(NoteContent::new("stay".to_owned())),
+                    Point::new(420.0, 40.0).expect("point"),
+                ),
+            ])
+            .expect("nodes");
+        let text =
+            String::from_utf8(document.to_bytes().expect("canvas bytes")).expect("canvas text");
+        let revision = handle
+            .semantic_source_revision(&path)
+            .expect("revision")
+            .expect("source revision");
+        runtime
+            .block_on(handle.write_project_file(&path, &text, Some(revision)))
+            .expect("canvas written");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        let view = runtime
+            .block_on(handle.open_semantic_canvas(&path))
+            .expect("canvas view");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let (panel, window) =
+            cx.add_window_view(|_, cx| SemanticCanvasPanel::from_view(state, view, cx));
+        let note_a = node_graph::NodeId::new("note-a");
+        let note_b = node_graph::NodeId::new("note-b");
+        let version = cx.update(|cx| panel.read(cx).graph.read(cx).version());
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.handle_event(
+                    &node_graph::GraphEvent::SelectionChanged(Selection::new(
+                        vec![note_b.clone()],
+                        Vec::new(),
+                    )),
+                    window,
+                    cx,
+                );
+            });
+        });
+        assert!(cx.update(|cx| panel.read(cx).graph.read(cx).version()) > version);
+        let raised_version = cx.update(|cx| panel.read(cx).graph.read(cx).version());
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| panel.clear_selection(cx));
+        });
+        assert_eq!(
+            cx.update(|cx| panel.read(cx).graph.read(cx).version()),
+            raised_version
+        );
+        let bytes = runtime
+            .block_on(handle.read_project_file(&path))
+            .expect("canvas read");
+        let saved = CanvasDocumentV2::parse(&bytes).expect("canvas parsed");
+        let order = saved
+            .nodes()
+            .iter()
+            .map(|node| node.id().as_str().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(order, vec!["note-a".to_owned(), "note-b".to_owned()]);
+
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.move_nodes(&[(note_a.clone(), node_graph::Point::new(120.0, 80.0))], cx);
+            });
+        });
+        let mut landed = None;
+        for _ in 0..600 {
+            window.run_until_parked();
+            let bytes = runtime
+                .block_on(handle.read_project_file(&path))
+                .expect("canvas read");
+            let saved = CanvasDocumentV2::parse(&bytes).expect("canvas parsed");
+            let position = saved
+                .node(&NodeId::parse("note-a").expect("note id"))
+                .expect("note node")
+                .position();
+            landed = Some((position.x(), position.y()));
+            if landed == Some((120.0, 80.0)) {
+                let order = saved
+                    .nodes()
+                    .iter()
+                    .map(|node| node.id().as_str().to_owned())
+                    .collect::<Vec<_>>();
+                assert_eq!(order, vec!["note-b".to_owned(), "note-a".to_owned()]);
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            });
+        }
+        assert_eq!(landed, Some((120.0, 80.0)), "the moved card did not land");
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 

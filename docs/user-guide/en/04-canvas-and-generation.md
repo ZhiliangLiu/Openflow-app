@@ -13,6 +13,7 @@ Because `canvases/*.json` stores only visual layout, card placement, notes, grou
 | Interaction | Behavior |
 | :--- | :--- |
 | Select / Marquee | Click a card to select it; `Reference`, `Media`, and `Previz` cards also show their details in the `Inspector` (a closed right panel opens), while `Note` and `Group` cards only select. Drag across empty canvas space to marquee-select multiple cards (`N selected`). |
+| Stacking order | Clicking or dragging a card brings it to the front, above cards it overlaps, and it stays there when you deselect it. Moving a card saves that stacking order in the canvas file, and a card inside a group saves its place among that group's cards; selecting without moving only changes the current session. Group frames stay below their member cards. |
 | Open a card preview | Double-click a card with a previewable image, video, or audio file to open the preview dialog over the canvas. |
 | Pan | Hold `Space` and drag, or use middle-mouse / trackpad pan to move across the infinite canvas. |
 | Zoom (`0.2x`–`8.0x`) | Scroll or pinch to zoom continuously from **0.2x** (macro overview) to **8.0x** (close inspection). |

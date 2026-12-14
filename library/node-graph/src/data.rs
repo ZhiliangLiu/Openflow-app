@@ -18,6 +18,7 @@ use crate::spatial::SpatialIndex;
 use crate::spatial::marquee_selects;
 
 const REPLACE_BUDGET: Duration = Duration::from_millis(16);
+const GROUP_CONTENT_FALLBACK_HEIGHT: f32 = 32.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum InvalidReason {
@@ -46,6 +47,7 @@ struct NodeRecord {
     node: GraphNode,
     sequence: u32,
     rect: Rect,
+    raise: u64,
 }
 
 struct EdgeRecord {
@@ -72,6 +74,8 @@ pub struct GraphData {
     warned_reasons: HashSet<InvalidReason>,
     slow_update_warned: bool,
     version: u64,
+    raise_counter: u64,
+    overlapping: HashSet<NodeId>,
 }
 
 impl GraphData {
@@ -83,14 +87,18 @@ impl GraphData {
         for (sequence, node) in filtered.nodes.into_iter().enumerate() {
             let sequence = sequence as u32;
             let rect = node_rect(&node);
-            data.node_index.insert(node.id.clone(), rect, sequence);
+            let id = node.id.clone();
+            data.node_index.insert(id.clone(), rect, sequence);
             Self::set_ports(&mut data.port_grid, &node, sequence);
-            data.node_indices.insert(node.id.clone(), data.nodes.len());
+            let index = data.nodes.len();
             data.nodes.push(NodeRecord {
                 node,
                 sequence,
                 rect,
+                raise: 0,
             });
+            data.node_indices.insert(id.clone(), index);
+            data.record_inserted_overlaps(&id, rect);
         }
         for (sequence, edge) in filtered.edges.into_iter().enumerate() {
             let sequence = sequence as u32;
@@ -146,6 +154,8 @@ impl GraphData {
             .collect();
         let mut dirty_nodes = HashSet::new();
         let mut changed_nodes = 0;
+        let mut overlap_changes = Vec::new();
+        let mut removed_neighbors = HashSet::new();
         let mut new_nodes = Vec::with_capacity(filtered.nodes.len());
         let mut node_indices = HashMap::with_capacity(filtered.nodes.len());
         for (sequence, node) in filtered.nodes.into_iter().enumerate() {
@@ -159,12 +169,18 @@ impl GraphData {
                         let geometry_changed = old.node.position != node.position
                             || old.node.size != node.size
                             || old.node.ports != node.ports;
+                        let overlap_changed = geometry_changed
+                            || old.node.content_size != node.content_size
+                            || old.node.layer != node.layer;
                         if geometry_changed {
                             dirty_nodes.insert(node.id.clone());
                         }
                         if geometry_changed || old.sequence != sequence {
                             self.node_index.update(&node.id, rect, sequence);
                             Self::set_ports(&mut self.port_grid, &node, sequence);
+                        }
+                        if overlap_changed {
+                            overlap_changes.push((node.id.clone(), old.rect, rect));
                         }
                         old.node = node;
                         old.sequence = sequence;
@@ -176,12 +192,14 @@ impl GraphData {
                 None => {
                     self.node_index.insert(node.id.clone(), rect, sequence);
                     Self::set_ports(&mut self.port_grid, &node, sequence);
+                    overlap_changes.push((node.id.clone(), rect, rect));
                     dirty_nodes.insert(node.id.clone());
                     changed_nodes += 1;
                     NodeRecord {
                         node,
                         sequence,
                         rect,
+                        raise: 0,
                     }
                 }
             };
@@ -189,12 +207,22 @@ impl GraphData {
             new_nodes.push(record);
         }
         let removed_nodes = old_nodes.len();
-        for id in old_nodes.keys() {
+        for (id, record) in &old_nodes {
+            removed_neighbors.extend(self.rect_neighbors(record.rect, id));
             self.node_index.remove(id);
             self.port_grid.remove_node(id);
+            self.overlapping.remove(id);
         }
         self.nodes = new_nodes;
         self.node_indices = node_indices;
+        for neighbor in removed_neighbors {
+            if self.node_record(&neighbor).is_some() && !self.node_has_overlap(&neighbor) {
+                self.overlapping.remove(&neighbor);
+            }
+        }
+        for (id, previous, current) in overlap_changes {
+            self.refresh_changed_overlaps(&id, previous, current);
+        }
 
         let mut old_edges: HashMap<EdgeId, EdgeRecord> = std::mem::take(&mut self.edges)
             .into_iter()
@@ -288,11 +316,10 @@ impl GraphData {
         if !valid_size(size) {
             return false;
         }
-        let Some(record) = self
-            .node_indices
-            .get(id)
-            .and_then(|index| self.nodes.get_mut(*index))
-        else {
+        let Some(index) = self.node_indices.get(id).copied() else {
+            return false;
+        };
+        let Some(record) = self.nodes.get_mut(index) else {
             return false;
         };
         let geometry_changed = record.node.size != Some(size);
@@ -301,29 +328,36 @@ impl GraphData {
         }
         record.node.size = Some(size);
         record.node.size_is_provisional = false;
-        if geometry_changed {
-            record.rect = node_rect(&record.node);
-            self.node_index.update(id, record.rect, record.sequence);
-            Self::set_ports(&mut self.port_grid, &record.node, record.sequence);
-            for edge_id in self.edges_of_node.get(id).into_iter().flatten() {
-                let Some(&index) = self.edge_indices.get(edge_id) else {
-                    continue;
-                };
-                let Some(geometry) = self
-                    .edges
-                    .get(index)
-                    .and_then(|record| self.compute_geometry(&record.edge))
-                else {
-                    continue;
-                };
-                if let Some(record) = self.edges.get_mut(index) {
-                    self.edge_index
-                        .update(edge_id, geometry.bounds, record.sequence);
-                    record.geometry = Some(geometry);
-                }
-            }
-            self.version = self.version.wrapping_add(1);
+        if !geometry_changed {
+            return true;
         }
+        let previous = record.rect;
+        record.rect = node_rect(&record.node);
+        let current = record.rect;
+        let sequence = record.sequence;
+        self.node_index.update(id, current, sequence);
+        if let Some(record) = self.nodes.get(index) {
+            Self::set_ports(&mut self.port_grid, &record.node, sequence);
+        }
+        self.refresh_changed_overlaps(id, previous, current);
+        for edge_id in self.edges_of_node.get(id).into_iter().flatten() {
+            let Some(&edge_index) = self.edge_indices.get(edge_id) else {
+                continue;
+            };
+            let Some(geometry) = self
+                .edges
+                .get(edge_index)
+                .and_then(|record| self.compute_geometry(&record.edge))
+            else {
+                continue;
+            };
+            if let Some(record) = self.edges.get_mut(edge_index) {
+                self.edge_index
+                    .update(edge_id, geometry.bounds, record.sequence);
+                record.geometry = Some(geometry);
+            }
+        }
+        self.version = self.version.wrapping_add(1);
         true
     }
 
@@ -353,9 +387,52 @@ impl GraphData {
         self.node_index.query(area)
     }
 
+    pub(crate) fn node_overlaps(&self, id: &NodeId) -> bool {
+        self.overlapping.contains(id)
+    }
+
+    pub fn raise_nodes(&mut self, nodes: &[NodeId]) -> bool {
+        let mut raised = false;
+        for id in nodes {
+            let Some(&index) = self.node_indices.get(id) else {
+                continue;
+            };
+            if self
+                .nodes
+                .get(index)
+                .is_some_and(|record| record.raise == self.raise_counter && self.raise_counter != 0)
+            {
+                continue;
+            }
+            self.raise_counter = self.raise_counter.saturating_add(1);
+            if let Some(record) = self.nodes.get_mut(index) {
+                record.raise = self.raise_counter;
+                raised = true;
+            }
+        }
+        if raised {
+            self.version = self.version.wrapping_add(1);
+        }
+        raised
+    }
+
+    pub fn clear_raises(&mut self) {
+        let mut cleared = false;
+        for record in &mut self.nodes {
+            if record.raise != 0 {
+                record.raise = 0;
+                cleared = true;
+            }
+        }
+        self.raise_counter = 0;
+        if cleared {
+            self.version = self.version.wrapping_add(1);
+        }
+    }
+
     pub(crate) fn node_at(&self, point: Point, selection: &Selection) -> Option<NodeId> {
         let candidates = self.node_index.query_point(point);
-        let mut best: Option<(&NodeRecord, (i32, bool, u32))> = None;
+        let mut best: Option<(&NodeRecord, (i32, u64, bool, u32))> = None;
         for id in &candidates {
             let Some(record) = self.node_record(id) else {
                 continue;
@@ -365,6 +442,7 @@ impl GraphData {
             }
             let key = (
                 record.node.layer,
+                record.raise,
                 selection.contains_node(&record.node.id),
                 record.sequence,
             );
@@ -512,10 +590,11 @@ impl GraphData {
         nodes.sort_by_key(|id| match self.node_record(id) {
             Some(record) => (
                 record.node.layer,
+                record.raise,
                 selection.contains_node(id),
                 self.node_sequence(id).unwrap_or(record.sequence),
             ),
-            None => (i32::MIN, false, u32::MAX),
+            None => (i32::MIN, 0, false, u32::MAX),
         });
     }
 
@@ -540,7 +619,99 @@ impl GraphData {
             warned_reasons: HashSet::new(),
             slow_update_warned: false,
             version: 0,
+            raise_counter: 0,
+            overlapping: HashSet::new(),
         }
+    }
+
+    fn rect_neighbors(&self, rect: Rect, exclude: &NodeId) -> Vec<NodeId> {
+        self.node_index
+            .query(rect)
+            .into_iter()
+            .filter(|id| {
+                id != exclude
+                    && self
+                        .node_index
+                        .rect(id)
+                        .is_some_and(|other| other.intersection_area(&rect) > 0.0)
+            })
+            .collect()
+    }
+
+    fn content_rect(record: &NodeRecord) -> Rect {
+        match record.node.content_size {
+            Some(size) => Rect::new(record.node.position, size),
+            None if record.node.layer < 0 => Rect::new(
+                record.node.position,
+                Size::new(
+                    record.rect.size.width,
+                    record.rect.size.height.min(GROUP_CONTENT_FALLBACK_HEIGHT),
+                ),
+            ),
+            None => record.rect,
+        }
+    }
+
+    fn records_overlap(left: &NodeRecord, right: &NodeRecord) -> bool {
+        let left_content = Self::content_rect(left);
+        let right_content = Self::content_rect(right);
+        match (left.node.layer < 0, right.node.layer < 0) {
+            (false, false) => left.rect.intersection_area(&right.rect) > 0.0,
+            (true, false) => left_content.intersection_area(&right.rect) > 0.0,
+            (false, true) => left.rect.intersection_area(&right_content) > 0.0,
+            (true, true) => {
+                left_content.intersection_area(&right.rect) > 0.0
+                    || left.rect.intersection_area(&right_content) > 0.0
+            }
+        }
+    }
+
+    fn node_pair_overlaps(&self, left: &NodeId, right: &NodeId) -> bool {
+        let (Some(left), Some(right)) = (self.node_record(left), self.node_record(right)) else {
+            return false;
+        };
+        Self::records_overlap(left, right)
+    }
+
+    fn record_inserted_overlaps(&mut self, id: &NodeId, rect: Rect) {
+        for neighbor in self.rect_neighbors(rect, id) {
+            if self.node_pair_overlaps(id, &neighbor) {
+                self.overlapping.insert(id.clone());
+                self.overlapping.insert(neighbor);
+            }
+        }
+    }
+
+    fn refresh_changed_overlaps(&mut self, id: &NodeId, previous: Rect, current: Rect) {
+        self.overlapping.remove(id);
+        let mut neighbors = self.rect_neighbors(previous, id);
+        for neighbor in self.rect_neighbors(current, id) {
+            if !neighbors.contains(&neighbor) {
+                neighbors.push(neighbor);
+            }
+        }
+        let mut marked = false;
+        for neighbor in neighbors {
+            if self.node_pair_overlaps(id, &neighbor) {
+                self.overlapping.insert(id.clone());
+                self.overlapping.insert(neighbor);
+                marked = true;
+            } else if self.node_record(&neighbor).is_some() && !self.node_has_overlap(&neighbor) {
+                self.overlapping.remove(&neighbor);
+            }
+        }
+        if marked {
+            self.overlapping.insert(id.clone());
+        }
+    }
+
+    fn node_has_overlap(&self, id: &NodeId) -> bool {
+        let Some(record) = self.node_record(id) else {
+            return false;
+        };
+        self.rect_neighbors(record.rect, id)
+            .into_iter()
+            .any(|neighbor| self.node_pair_overlaps(id, &neighbor))
     }
 
     fn report_ignored(&mut self, ignored: &[(InvalidReason, usize)]) {
@@ -699,7 +870,9 @@ fn valid_geometry(node: &GraphNode) -> bool {
     if !node.position.x.is_finite() || !node.position.y.is_finite() {
         return false;
     }
-    node.size.is_none_or(valid_size) && node.ports.iter().all(|port| port.offset.is_finite())
+    node.size.is_none_or(valid_size)
+        && node.content_size.is_none_or(valid_size)
+        && node.ports.iter().all(|port| port.offset.is_finite())
 }
 
 fn valid_size(size: Size) -> bool {
@@ -879,13 +1052,114 @@ mod tests {
         let a = node("a", 0.0, 0.0, 100.0, 50.0);
         let b = node("b", 200.0, 0.0, 100.0, 50.0);
         let c = node("c", 400.0, 0.0, 100.0, 50.0);
-        let data = GraphData::new(vec![c.clone(), a.clone(), b.clone()], Vec::new());
+        let mut data = GraphData::new(vec![c.clone(), a.clone(), b.clone()], Vec::new());
         let mut ids = vec![a.id.clone(), b.id.clone(), c.id.clone()];
         data.draw_order(&mut ids, &Selection::default());
         assert_eq!(ids, vec![c.id.clone(), a.id.clone(), b.id.clone()]);
         let area = Rect::new(Point::new(-10.0, -10.0), Size::new(1000.0, 200.0));
         assert_eq!(data.nodes_in(area), vec![c.id.clone(), a.id, b.id]);
         assert_eq!(data.node_sequence(&NodeId::new("c")), Some(0));
+        let version = data.version();
+        data.replace(vec![b, c, a], Vec::new());
+        assert!(data.version() > version);
+        let mut ids = vec![NodeId::new("a"), NodeId::new("b"), NodeId::new("c")];
+        data.draw_order(&mut ids, &Selection::default());
+        assert_eq!(
+            ids,
+            vec![NodeId::new("b"), NodeId::new("c"), NodeId::new("a")]
+        );
+    }
+
+    #[test]
+    fn overlapping_nodes_are_tracked_and_raise_changes_hit_order() {
+        let a = node("a", 0.0, 0.0, 100.0, 100.0);
+        let b = node("b", 50.0, 50.0, 100.0, 100.0);
+        let c = node("c", 400.0, 0.0, 100.0, 100.0);
+        let mut data = GraphData::new(vec![a.clone(), b.clone(), c.clone()], Vec::new());
+        assert!(data.node_overlaps(&a.id));
+        assert!(data.node_overlaps(&b.id));
+        assert!(!data.node_overlaps(&c.id));
+        let empty = Selection::default();
+        assert_eq!(
+            data.node_at(Point::new(60.0, 60.0), &empty),
+            Some(b.id.clone())
+        );
+        let version = data.version();
+        assert!(data.raise_nodes(&[a.id.clone()]));
+        assert!(data.version() > version);
+        assert_eq!(
+            data.node_at(Point::new(60.0, 60.0), &empty),
+            Some(a.id.clone())
+        );
+        let mut order = vec![a.id.clone(), b.id.clone()];
+        data.draw_order(&mut order, &empty);
+        assert_eq!(order, vec![b.id.clone(), a.id.clone()]);
+        assert!(!data.raise_nodes(&[a.id.clone()]));
+        data.clear_raises();
+        assert_eq!(
+            data.node_at(Point::new(60.0, 60.0), &empty),
+            Some(b.id.clone())
+        );
+    }
+
+    #[test]
+    fn overlap_set_follows_moved_measured_and_removed_nodes() {
+        let mut a = node("a", 0.0, 0.0, 100.0, 100.0);
+        let b = node("b", 300.0, 0.0, 100.0, 100.0);
+        let c = node("c", 500.0, 0.0, 100.0, 100.0);
+        let mut data = GraphData::new(vec![a.clone(), b.clone(), c.clone()], Vec::new());
+        assert!(!data.node_overlaps(&a.id) && !data.node_overlaps(&b.id));
+
+        a.position = Point::new(250.0, 0.0);
+        data.replace(vec![a.clone(), b.clone(), c.clone()], Vec::new());
+        assert!(data.node_overlaps(&a.id) && data.node_overlaps(&b.id));
+        assert!(!data.node_overlaps(&c.id));
+
+        a.position = Point::new(0.0, 0.0);
+        data.replace(vec![a.clone(), b.clone(), c.clone()], Vec::new());
+        assert!(!data.node_overlaps(&a.id) && !data.node_overlaps(&b.id));
+
+        assert!(data.set_node_measured_size(&a.id, Size::new(350.0, 100.0)));
+        assert!(data.node_overlaps(&a.id) && data.node_overlaps(&b.id));
+
+        data.replace(vec![b.clone(), c.clone()], Vec::new());
+        assert!(!data.node_overlaps(&b.id));
+        assert!(!data.node_overlaps(&c.id));
+    }
+
+    #[test]
+    fn group_content_does_not_mark_its_members_or_an_occluding_body() {
+        let mut group = node("group", 0.0, 0.0, 1000.0, 500.0);
+        group.layer = -1;
+        group.content_size = Some(Size::new(1000.0, 30.0));
+        let first = node("first", 40.0, 80.0, 200.0, 150.0);
+        let second = node("second", 300.0, 80.0, 200.0, 150.0);
+        let data = GraphData::new(
+            vec![group.clone(), first.clone(), second.clone()],
+            Vec::new(),
+        );
+        assert!(!data.node_overlaps(&group.id));
+        assert!(!data.node_overlaps(&first.id));
+        assert!(!data.node_overlaps(&second.id));
+
+        let low = node("low", 100.0, 300.0, 200.0, 150.0);
+        let high = node("high", 150.0, 350.0, 200.0, 150.0);
+        let data = GraphData::new(vec![group.clone(), low.clone(), high.clone()], Vec::new());
+        assert!(data.node_overlaps(&low.id));
+        assert!(data.node_overlaps(&high.id));
+        assert!(!data.node_overlaps(&group.id));
+
+        let header = node("header", 0.0, 0.0, 200.0, 80.0);
+        let data = GraphData::new(vec![group.clone(), header.clone()], Vec::new());
+        assert!(data.node_overlaps(&group.id));
+        assert!(data.node_overlaps(&header.id));
+
+        let mut fallback_group = node("fallback", 0.0, 0.0, 1000.0, 500.0);
+        fallback_group.layer = -1;
+        let member = node("member", 40.0, 80.0, 200.0, 150.0);
+        let data = GraphData::new(vec![fallback_group.clone(), member.clone()], Vec::new());
+        assert!(!data.node_overlaps(&fallback_group.id));
+        assert!(!data.node_overlaps(&member.id));
     }
 
     #[test]

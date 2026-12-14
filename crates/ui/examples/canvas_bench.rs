@@ -5,8 +5,9 @@ use std::time::Instant;
 
 use app::test_support::TestAppHarness;
 use app::{
-    AppError, AppHandle, CreativeDefaults, NewSemanticProject, ProjectLocation, SemanticCanvasView,
-    Viewport, WorkspacePath,
+    AppError, AppHandle, CanvasDocumentV2, CanvasNode, CanvasNodeData, CreativeDefaults,
+    GroupContent, NewSemanticProject, NodeId, Point, ProjectLocation, SemanticCanvasView, Viewport,
+    WorkspacePath,
 };
 use gpui_kit::*;
 use theme::{ThemePreference, ThemeRegistry};
@@ -274,10 +275,10 @@ fn apply_mode_step(
     }
 }
 
-fn resolve_zoom(nodes: usize, requested_zoom: Option<f64>) -> f64 {
+fn resolve_zoom(nodes: usize, requested_zoom: Option<f64>, spread: bool) -> f64 {
     match requested_zoom {
         Some(zoom) if zoom.is_finite() => zoom.clamp(0.2, 8.0),
-        _ => grid_zoom(nodes),
+        _ => grid_zoom(nodes, spread),
     }
 }
 
@@ -306,6 +307,8 @@ async fn prepare_project(
     nodes: usize,
     edges: usize,
     requested_zoom: Option<f64>,
+    spread: bool,
+    groups: bool,
 ) -> Result<(SemanticCanvasView, f64), AppError> {
     handle
         .create_semantic_project(
@@ -317,7 +320,17 @@ async fn prepare_project(
     for (path, text) in &fixture.files {
         write_fixture(handle, path, text).await?;
     }
-    let canvas_bytes = fixture.canvas.to_bytes().map_err(AppError::from)?;
+    let canvas = if spread {
+        spread_canvas(&fixture.canvas)?
+    } else {
+        fixture.canvas
+    };
+    let canvas = if groups {
+        grouped_canvas(&canvas)?
+    } else {
+        canvas
+    };
+    let canvas_bytes = canvas.to_bytes().map_err(AppError::from)?;
     let canvas_text = String::from_utf8(canvas_bytes).map_err(|error| {
         AppError::builder(app::ErrorCode::from_static("app.io"))
             .source(error)
@@ -333,7 +346,7 @@ async fn prepare_project(
         .await?;
     handle.refresh_semantic_snapshot().await?;
     let path = WorkspacePath::parse("canvases/main.json")?;
-    let zoom = resolve_zoom(nodes, requested_zoom);
+    let zoom = resolve_zoom(nodes, requested_zoom, spread);
     let viewport = Viewport::new(0.0, 0.0, zoom)?;
     handle
         .set_semantic_canvas_viewport(path.clone(), viewport)
@@ -342,12 +355,85 @@ async fn prepare_project(
     Ok((view, zoom))
 }
 
-fn grid_zoom(nodes: usize) -> f64 {
+fn grid_zoom(nodes: usize, spread: bool) -> f64 {
     let rows = nodes.div_ceil(DENSE_GRID_COLUMNS).max(1);
+    let spacing = if spread { 2.0 } else { 1.0 };
     fit_zoom(
-        DENSE_GRID_COLUMNS as f64 * DENSE_COLUMN_SPACING,
-        rows as f64 * DENSE_ROW_SPACING,
+        DENSE_GRID_COLUMNS as f64 * DENSE_COLUMN_SPACING * spacing,
+        rows as f64 * DENSE_ROW_SPACING * spacing,
     )
+}
+
+const BENCH_CARD_WIDTH: f64 = 272.0;
+const BENCH_CARD_HEIGHT: f64 = 140.0;
+const BENCH_GROUP_PADDING: f64 = 40.0;
+const BENCH_GROUP_SIZE: usize = DENSE_GRID_COLUMNS;
+
+fn grouped_canvas(canvas: &CanvasDocumentV2) -> Result<CanvasDocumentV2, AppError> {
+    let mut nodes = Vec::with_capacity(canvas.nodes().len() + canvas.nodes().len() / 10 + 1);
+    for (group_index, chunk) in canvas.nodes().chunks(BENCH_GROUP_SIZE).enumerate() {
+        let Some(first) = chunk.first() else {
+            continue;
+        };
+        let mut min_x = first.position().x();
+        let mut min_y = first.position().y();
+        let mut max_x = min_x;
+        let mut max_y = min_y;
+        for node in chunk {
+            let position = node.position();
+            min_x = min_x.min(position.x());
+            min_y = min_y.min(position.y());
+            max_x = max_x.max(position.x());
+            max_y = max_y.max(position.y());
+        }
+        let position = Point::new(
+            min_x - BENCH_GROUP_PADDING,
+            min_y - BENCH_GROUP_PADDING,
+        )
+        .map_err(AppError::from)?;
+        let size = app::Size::new(
+            max_x - min_x + BENCH_CARD_WIDTH + BENCH_GROUP_PADDING * 2.0,
+            max_y - min_y + BENCH_CARD_HEIGHT + BENCH_GROUP_PADDING * 2.0,
+        )
+        .map_err(AppError::from)?;
+        let group_id =
+            NodeId::parse(&format!("bench-group-{group_index}")).map_err(AppError::from)?;
+        let name = GroupContent::new()
+            .with_name(format!("Group {}", group_index + 1))
+            .map_err(AppError::from)?;
+        nodes.push(
+            CanvasNode::new(group_id.clone(), CanvasNodeData::Group(name), position)
+                .with_size(size),
+        );
+        for child in chunk {
+            let child_position = Point::new(
+                child.position().x() - position.x(),
+                child.position().y() - position.y(),
+            )
+            .map_err(AppError::from)?;
+            nodes.push(
+                child
+                    .clone()
+                    .with_position(child_position)
+                    .with_parent(group_id.clone()),
+            );
+        }
+    }
+    canvas.clone().with_nodes(nodes).map_err(AppError::from)
+}
+
+fn spread_canvas(canvas: &CanvasDocumentV2) -> Result<CanvasDocumentV2, AppError> {
+    let nodes = canvas
+        .nodes()
+        .iter()
+        .map(|node| {
+            let position = node.position();
+            Point::new(position.x() * 2.0, position.y() * 2.0)
+                .map(|position| node.clone().with_position(position))
+                .map_err(AppError::from)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    canvas.clone().with_nodes(nodes).map_err(AppError::from)
 }
 
 fn main() {
@@ -359,6 +445,8 @@ fn main() {
     let mut bench = false;
     let mut check = false;
     let mut perf_logs = false;
+    let mut spread = false;
+    let mut groups = false;
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
@@ -412,6 +500,8 @@ fn main() {
             }
             "--bench" => bench = true,
             "--perf-logs" => perf_logs = true,
+            "--spread" => spread = true,
+            "--groups" => groups = true,
             "--check-budget" => {
                 bench = true;
                 check = true;
@@ -455,6 +545,8 @@ fn main() {
         nodes,
         edges,
         requested_zoom,
+        spread,
+        groups,
     )) {
         Ok(prepared) => prepared,
         Err(error) => {
@@ -492,7 +584,7 @@ fn main() {
                 };
                 if bench {
                     println!(
-                        "canvas-bench mode={} nodes={nodes} edges={edges} zoom={zoom:.3} frames={frames} perf_logs={perf_logs}",
+                        "canvas-bench mode={} nodes={nodes} edges={edges} zoom={zoom:.3} frames={frames} perf_logs={perf_logs} spread={spread} groups={groups}",
                         mode.slug()
                     );
                 }
@@ -573,9 +665,10 @@ mod tests {
         assert_eq!(BenchMode::parse("fit"), Some(BenchMode::Fit));
         assert_eq!(BenchMode::parse("select-all"), Some(BenchMode::SelectAll));
         assert_eq!(BenchMode::parse("unknown"), None);
-        assert!((resolve_zoom(1000, Some(1.0)) - 1.0).abs() < 1e-9);
-        assert!((resolve_zoom(1000, Some(0.05)) - 0.2).abs() < 1e-9);
-        assert!((resolve_zoom(1000, Some(12.0)) - 8.0).abs() < 1e-9);
-        assert!((resolve_zoom(1000, None) - 0.2).abs() < 1e-9);
+        assert!((resolve_zoom(1000, Some(1.0), false) - 1.0).abs() < 1e-9);
+        assert!((resolve_zoom(1000, Some(0.05), false) - 0.2).abs() < 1e-9);
+        assert!((resolve_zoom(1000, Some(12.0), false) - 8.0).abs() < 1e-9);
+        assert!((resolve_zoom(1000, None, false) - 0.2).abs() < 1e-9);
+        assert!((resolve_zoom(1000, None, true) - 0.2).abs() < 1e-9);
     }
 }
