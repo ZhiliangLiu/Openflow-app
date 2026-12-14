@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -473,8 +473,12 @@ pub fn reference_catalog_for(
     sources: &[String],
 ) -> ReferenceCatalog {
     let mut spans = Vec::new();
+    let mut seen = HashSet::new();
     for row in snapshot.symbols() {
         let source = format!("@{{{}}}", row.address());
+        if !seen.insert(source.clone()) {
+            continue;
+        }
         let display = resolved_display(snapshot, &source).unwrap_or_else(|| {
             ReferenceDisplay::new(row.display_name())
                 .category(reference_category(row.category()))
@@ -484,6 +488,9 @@ pub fn reference_catalog_for(
         spans.push(ReferenceSpan::new(source, display));
     }
     for source in sources {
+        if !seen.insert(source.clone()) {
+            continue;
+        }
         let display = resolved_display(snapshot, source).unwrap_or_else(|| {
             let address = reference_source_address(source).unwrap_or(source);
             ReferenceDisplay::new(address)
@@ -1237,7 +1244,7 @@ mod tests {
     use super::{
         MentionAcceptance, MentionCandidate, MentionCandidateKind, MentionPicker, MentionState,
         candidate_badge, candidate_group_label, diagnostic_key, diagnostic_message,
-        reference_addresses, reference_at_offset, reference_display_name,
+        reference_addresses, reference_at_offset, reference_catalog_for, reference_display_name,
     };
 
     const LINXIAO: &str = r#"<entity id="linxiao" kind="character" name="林霄">
@@ -1581,5 +1588,20 @@ mod tests {
         assert!(preview.right() <= popover.right());
         assert!(preview_name.right() <= popover.right());
         assert!(preview_text.right() <= popover.right());
+    }
+
+    #[test]
+    fn reference_catalog_deduplicates_repeated_sources() {
+        let snapshot = reference_snapshot();
+        let sources = vec![
+            "@{entity/linxiao}".to_string(),
+            "@{entity/linxiao}".to_string(),
+            "@{entity/missing}".to_string(),
+            "@{entity/missing}".to_string(),
+        ];
+        let catalog = reference_catalog_for(&snapshot, &sources);
+        assert_eq!(catalog.len(), 2);
+        assert!(catalog.display("@{entity/linxiao}").is_some());
+        assert!(catalog.display("@{entity/missing}").is_some());
     }
 }

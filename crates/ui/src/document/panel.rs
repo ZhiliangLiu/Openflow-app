@@ -10,7 +10,9 @@ use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use rich_text::{CaretSource, EditorEvent, ReferenceBounds, RichTextEditor};
+use rich_text::{
+    CaretSource, EditError, EditorEvent, ReferenceBounds, RichTextEditor, RichTextSession,
+};
 use rust_i18n::t;
 use theme::{AppTheme, StyleTokens, TypographyRole};
 
@@ -175,6 +177,7 @@ pub struct DocumentPanel {
     pending_reveal: Option<Range<usize>>,
     autosave_task: Option<Task<()>>,
     editor_subscription: Option<Subscription>,
+    load_generation: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -228,6 +231,7 @@ impl DocumentPanel {
             pending_reveal: None,
             autosave_task: None,
             editor_subscription: None,
+            load_generation: 0,
             _subscriptions: Vec::new(),
         };
         let state_subscription = cx.subscribe(
@@ -301,8 +305,46 @@ impl DocumentPanel {
         cx: &mut Context<Self>,
     ) {
         let text = document.text().to_string();
-        let editor = match RichTextEditor::open(&text, window, cx) {
-            Ok(editor) => editor,
+        let (references, project_id) = self.reference_catalog(&text, cx);
+        self.saved_text = document.text().clone();
+        self.path = document.path().clone();
+        self.document = Some(document);
+        self.conflict = false;
+        self.mention.clear();
+        self.mention_target = None;
+        self.close_reference_details(cx);
+        self.editor = None;
+        self.error = None;
+        self.load_generation = self.load_generation.wrapping_add(1);
+        let generation = self.load_generation;
+        cx.spawn_in(window, async move |this, cx| {
+            let prepared = cx
+                .background_spawn(
+                    async move { RichTextSession::prepare(&text, references, project_id) },
+                )
+                .await;
+            if let Some(this) = this.upgrade()
+                && let Err(error) = this.update_in(cx, |panel, window, cx| {
+                    if panel.load_generation == generation {
+                        panel.install_prepared(prepared, window, cx);
+                        cx.notify();
+                    }
+                })
+            {
+                logging::warn!(reason = ?error, "document panel closed before open completed");
+            }
+        })
+        .detach();
+    }
+
+    fn install_prepared(
+        &mut self,
+        prepared: Result<RichTextSession, EditError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let session = match prepared {
+            Ok(session) => session,
             Err(error) => {
                 self.error = Some(app::AppError::new(app::ErrorCode::from_static(
                     "doc.unsupported",
@@ -311,6 +353,7 @@ impl DocumentPanel {
                 return;
             }
         };
+        let editor = RichTextEditor::open_session(session, window, cx);
         self.editor_subscription = Some(cx.subscribe_in(
             &editor,
             window,
@@ -357,15 +400,7 @@ impl DocumentPanel {
         });
         self.caret_bounds = Some(caret_bounds);
         self.editor = Some(editor);
-        self.saved_text = document.text().clone();
-        self.path = document.path().clone();
-        self.document = Some(document);
-        self.conflict = false;
-        self.mention.clear();
-        self.mention_target = None;
-        self.close_reference_details(cx);
         self.apply_mode(window, cx);
-        self.refresh_references(cx);
         self.refresh_dirty(cx);
         self.sync_preview(cx);
         if let Some(range) = self.pending_reveal.take()
@@ -539,17 +574,18 @@ impl DocumentPanel {
             .update(cx, |details, cx| details.close(cx));
     }
 
-    fn refresh_references(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = self.editor.clone() else {
-            return;
-        };
+    fn reference_catalog(
+        &self,
+        source: &str,
+        cx: &App,
+    ) -> (rich_text::ReferenceCatalog, Option<String>) {
         let catalog = self
             .app_state
             .read(cx)
             .semantic_snapshot()
             .cloned()
             .map(|snapshot| {
-                let sources = reference_addresses(editor.read(cx).source_text());
+                let sources = reference_addresses(source);
                 reference_catalog_for(snapshot.core(), &sources)
             })
             .unwrap_or_default();
@@ -558,6 +594,17 @@ impl DocumentPanel {
             .read(cx)
             .project()
             .and_then(|project| project.project_id().map(str::to_owned));
+        (catalog, project_id)
+    }
+
+    fn refresh_references(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let (catalog, project_id) = {
+            let source = editor.read(cx);
+            self.reference_catalog(source.source_text(), cx)
+        };
         editor.update(cx, |editor, cx| {
             editor.set_reference_project(project_id);
             editor.set_references(catalog, cx);
@@ -736,9 +783,10 @@ impl DocumentPanel {
     }
 
     fn refresh_dirty(&mut self, cx: &mut Context<Self>) {
-        let text = self.editor_text(cx);
-        let dirty =
-            text.len() != self.saved_text.len() || !text.chars().eq(self.saved_text.chars());
+        let dirty = self.editor.as_ref().is_some_and(|editor| {
+            let source = editor.read(cx).source_text();
+            source != &*self.saved_text
+        });
         if self.dirty != dirty {
             self.dirty = dirty;
             cx.emit(DocumentDirtyChanged);
@@ -1042,7 +1090,7 @@ impl DocumentPanel {
     }
 
     pub fn is_loaded(&self) -> bool {
-        self.document.is_some()
+        self.document.is_some() && self.editor.is_some()
     }
 
     pub fn caret_source(&self, cx: &App) -> Option<CaretSource> {
@@ -1260,8 +1308,12 @@ impl Render for DocumentPanel {
         let loaded = self.document.is_some();
         let handle = self.app_state.read(cx).handle().clone();
         let size = style.default_size;
+        let waiting_for_editor = matches!(
+            self.mode,
+            DocumentViewMode::RichText | DocumentViewMode::Source
+        ) && self.editor.is_none();
         let content = {
-            if !loaded && self.error.is_none() {
+            if (!loaded || waiting_for_editor) && self.error.is_none() {
                 v_flex()
                     .flex_1()
                     .min_h_0()
@@ -1460,10 +1512,12 @@ mod tests {
         let handle = harness.handle();
         let directory = tempfile::tempdir().expect("project directory");
         runtime
-            .block_on(handle.create_semantic_project(
-                app::NewSemanticProject::new(directory.path().to_path_buf(), "Preview")
-                    .with_creative_defaults(app::CreativeDefaults::default()),
-            ))
+            .block_on(
+                handle.create_semantic_project(
+                    app::NewSemanticProject::new(directory.path().to_path_buf(), "Preview")
+                        .with_creative_defaults(app::CreativeDefaults::default()),
+                ),
+            )
             .expect("project");
         let path = app::WorkspacePath::parse("docs/scene.md").expect("document path");
         let source = "Meet @{hero} and `@{hero}`.";
@@ -1490,7 +1544,12 @@ mod tests {
                 window.run_until_parked();
                 if window.update(|_, cx| {
                     let panel = panel.read(cx);
-                    panel.preview.read(cx).rendered_text().source().contains(expected)
+                    panel
+                        .preview
+                        .read(cx)
+                        .rendered_text()
+                        .source()
+                        .contains(expected)
                 }) {
                     return true;
                 }
@@ -1505,8 +1564,12 @@ mod tests {
         let hero = r#"<entity id="hero" kind="character" name="Rae">
   <variant id="default" name="Default"><desc>Hero</desc></variant>
 </entity>"#;
-        runtime.block_on(handle.write_project_file(&entity, hero, None)).expect("hero");
-        runtime.block_on(handle.refresh_semantic_snapshot()).expect("snapshot");
+        runtime
+            .block_on(handle.write_project_file(&entity, hero, None))
+            .expect("hero");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot");
         window.update(|_, cx| state.update(cx, |state, cx| state.resync(cx)));
         assert!(wait_for_preview(window, "Meet Rae and `@{hero}`."));
         window.update(|_, cx| assert_eq!(panel.read(cx).editor_text(cx), source));

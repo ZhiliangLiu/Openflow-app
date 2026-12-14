@@ -65,13 +65,14 @@ pub(crate) fn parse_document(source: &str) -> Result<SourceDocument, EditError> 
         if matches!(content, BlockContent::Opaque(_)) {
             opaque_blocks += 1;
         }
-        if content.leaves().len() > LEAF_INDEX_LIMIT as usize {
+        if content.leaf_count() > LEAF_INDEX_LIMIT as usize {
             return Err(refuse("leaf_limit"));
         }
-        let baseline = Arc::new(content.clone());
+        let content = Arc::new(content);
+        let baseline = content.clone();
         blocks.push(Block {
             id: BlockId::next(),
-            gap_before: gap.to_string(),
+            gap_before: std::sync::Arc::from(gap),
             source: Some(start..end),
             baseline: Some(baseline),
             content,
@@ -84,12 +85,7 @@ pub(crate) fn parse_document(source: &str) -> Result<SourceDocument, EditError> 
     } else {
         LineEnding::Lf
     };
-    let document = SourceDocument {
-        original: source.to_string(),
-        blocks,
-        trailing,
-        line_ending,
-    };
+    let document = SourceDocument::new(source.to_string(), blocks, trailing, line_ending);
     tracing::debug!(
         blocks = document.blocks.len(),
         opaque_blocks,
@@ -105,7 +101,7 @@ pub(crate) fn parse_fragment(text: &str) -> Result<Vec<BlockContent>, EditError>
     Ok(document
         .blocks
         .into_iter()
-        .map(|block| block.content)
+        .map(|block| std::sync::Arc::unwrap_or_clone(block.content))
         .collect())
 }
 
@@ -498,7 +494,7 @@ mod tests {
         let document = parse_document(README).expect("fixture parses");
         let opaque = document.blocks.iter().any(|block| {
             matches!(
-                &block.content,
+                block.content(),
                 BlockContent::Opaque(Opaque {
                     reason: OpaqueReason::RawHtml,
                     ..
@@ -508,7 +504,7 @@ mod tests {
         assert!(opaque);
         let centered = document.blocks.iter().any(|block| {
             matches!(
-                &block.content,
+                block.content(),
                 BlockContent::Opaque(Opaque {
                     reason: OpaqueReason::RawHtml,
                     raw,
@@ -524,17 +520,17 @@ mod tests {
         let table = &document.blocks[2];
         assert!(
             matches!(
-                &table.content,
+                table.content(),
                 BlockContent::Opaque(Opaque {
                     reason: OpaqueReason::LegacyTable,
                     ..
                 }) | BlockContent::Table(_)
             ),
             "unexpected content {:?}",
-            table.content
+            table.content().clone()
         );
         let image = &document.blocks[3];
-        let BlockContent::Paragraph(leaf) = &image.content else {
+        let BlockContent::Paragraph(leaf) = image.content() else {
             panic!("image block is a paragraph");
         };
         assert_eq!(
@@ -549,7 +545,7 @@ mod tests {
         let table = document
             .blocks
             .iter()
-            .find_map(|block| match &block.content {
+            .find_map(|block| match block.content() {
                 BlockContent::Table(grid) => Some(grid),
                 _ => None,
             })
@@ -569,7 +565,7 @@ mod tests {
         let checked = document
             .blocks
             .iter()
-            .find_map(|block| match &block.content {
+            .find_map(|block| match block.content() {
                 BlockContent::List(list) => list
                     .items
                     .iter()
@@ -588,7 +584,7 @@ mod tests {
         let reasons: Vec<OpaqueReason> = document
             .blocks
             .iter()
-            .filter_map(|block| match &block.content {
+            .filter_map(|block| match block.content() {
                 BlockContent::Opaque(opaque) => Some(opaque.reason),
                 _ => None,
             })

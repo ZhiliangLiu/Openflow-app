@@ -176,7 +176,7 @@ pub(crate) fn plan_replace_at(
             inserted.push(block.clone());
             continue;
         }
-        let mut content = block.content.clone();
+        let mut content = block.content().clone();
         let mut by_leaf: Vec<(u32, Vec<&SearchMatch>)> = Vec::new();
         for candidate in block_matches {
             match by_leaf.last_mut() {
@@ -307,7 +307,7 @@ mod tests {
             .blocks
             .iter()
             .find(|block| {
-                matches!(&block.content, BlockContent::Paragraph(_))
+                matches!(block.content(), BlockContent::Paragraph(_))
                     && block.content.leaves()[0].text == "alpha"
             })
             .expect("paragraph exists");

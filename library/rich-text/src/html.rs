@@ -746,7 +746,7 @@ mod tests {
     #[test]
     fn legacy_paragraph_html_is_editable() {
         let content = parse_document(LEGACY).expect("fixture parses").blocks[2]
-            .content
+            .content()
             .clone();
         let BlockContent::Paragraph(leaf) = content else {
             panic!("expected paragraph");
@@ -761,7 +761,7 @@ mod tests {
     #[test]
     fn centered_paragraph_keeps_alignment() {
         let content = parse_document(LEGACY).expect("fixture parses").blocks[1]
-            .content
+            .content()
             .clone();
         let BlockContent::Paragraph(leaf) = content else {
             panic!("expected paragraph");
@@ -772,7 +772,7 @@ mod tests {
     #[test]
     fn legacy_task_list_html_is_editable() {
         let content = parse_document(LEGACY).expect("fixture parses").blocks[3]
-            .content
+            .content()
             .clone();
         let BlockContent::List(list) = content else {
             panic!("expected list");
@@ -808,9 +808,9 @@ mod tests {
     fn written_html_reparses_to_same_content() {
         let document = parse_document(LEGACY).expect("fixture parses");
         for block in &document.blocks[1..=3] {
-            let html = write_html_block(&block.content).expect("block writes");
+            let html = write_html_block(block.content()).expect("block writes");
             let reparsed = parse_legacy_block(&html).expect("html reparses");
-            assert_eq!(reparsed, block.content);
+            assert_eq!(&reparsed, block.content());
         }
         let paragraph = BlockContent::Paragraph(Leaf {
             text: "a\nb".to_string(),

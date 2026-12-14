@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-pub use crate::editor::{CaretSource, ReferenceBounds, RichTextEditor};
+pub use crate::editor::{CaretSource, ReferenceBounds, RichTextEditor, RichTextSession};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -138,6 +138,10 @@ impl ReferenceCatalog {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
     }
 }
 
