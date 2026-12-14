@@ -3,9 +3,10 @@ use project_model::{
     FileDelta, Freshness, FreshnessInput, InputRole, MarkdownAnchor, MarkdownField,
     MarkdownFrontMatter, MarkdownHeading, MarkdownSourceView, MediaFactEntry, MediaFacts,
     ModelSchema, NodeCompileState, OutputVerification, ParameterRule, ParameterValueType,
-    PromptPart, ResolvedTarget, SemanticSnapshot, SemanticUpdate, SourceFile, SymbolId, Target,
-    TextPromptPolicy, compile, complete, definition, hover, parse_source, plan_reference_repair,
-    plan_rename, plan_run, reference_effect, resolve, update_snapshot,
+    PromptPart, ResolvedTarget, SemanticSnapshot, SemanticUpdate, Severity, SlotSource,
+    SourceFile, SymbolId, Target, TextPromptPolicy, compile, compile_for_preview, complete,
+    definition, hover, parse_source, plan_reference_repair, plan_rename, plan_run,
+    reference_effect, resolve, update_snapshot,
 };
 use std::sync::Arc;
 
@@ -1008,7 +1009,242 @@ fn compile_deduplicates_references_and_falls_back_on_capacity() {
         &MediaFacts::new(),
     );
     let text = plan_text(&plan);
-    assert!(text.contains("required_slot_unavailable"));
+    assert!(text.contains("no_variant_media"));
+}
+
+#[test]
+fn preview_binds_pending_upstream_slots_while_execution_reports_them() {
+    let upstream = r#"<image-gen id="su-bai-village" name="苏白 阳墓村时期 面部主视图">
+  <params provider="studio" model="image-preview" />
+  <prompt>studio portrait</prompt>
+</image-gen>
+"#;
+    let image_downstream = r#"<image-gen id="same-face" name="同一个人">
+  <params provider="studio" model="image-preview" />
+  <prompt>与阳墓村时期@{su-bai-village}是同一个人。</prompt>
+</image-gen>
+"#;
+    let video_downstream = r#"<video-gen id="turn" name="转身">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>与阳墓村时期@{su-bai-village}是同一个人。</prompt>
+</video-gen>
+"#;
+    let explicit_downstream = r#"<image-gen id="explicit" name="显式输入">
+  <params provider="studio" model="image-preview" />
+  <inputs>
+    <ref role="reference-image" target="su-bai-village" />
+  </inputs>
+  <prompt>继续</prompt>
+</image-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/su-bai-village.xml", upstream))
+        .with_file(file_delta("nodes/same-face.xml", image_downstream))
+        .with_file(file_delta("nodes/turn.xml", video_downstream))
+        .with_file(file_delta("nodes/explicit.xml", explicit_downstream));
+    let snapshot = update_snapshot(None, update);
+    let image = match compile_for_preview(
+        &snapshot,
+        &symbol("same-face"),
+        &image_schema(),
+        &MediaFacts::new(),
+    ) {
+        CompileResult::Ready(plan) => plan,
+        other => panic!("image preview should be ready: {}", plan_text(&other)),
+    };
+    assert!(
+        image
+            .prompt()
+            .iter()
+            .all(|part| match part {
+                PromptPart::Text(text) => !text.contains("苏白 阳墓村时期 面部主视图"),
+                PromptPart::Slot(_) | PromptPart::Language(_) => true,
+                _ => true,
+            })
+    );
+    assert!(image.prompt().iter().any(|part| matches!(part, PromptPart::Slot(0))));
+    assert_eq!(image.slots().len(), 1);
+    assert_eq!(image.slots()[0].role(), InputRole::ReferenceImage);
+    assert!(matches!(
+        image.slots()[0].source(),
+        SlotSource::PendingUpstream { node, display_name }
+            if node.as_str() == "su-bai-village"
+                && display_name.as_str() == "苏白 阳墓村时期 面部主视图"
+    ));
+    assert!(image.diagnostics().iter().any(|diagnostic| {
+        diagnostic.code() == DiagnosticCode::UPSTREAM_OUTPUT_PENDING
+            && diagnostic.severity() == Severity::Warning
+            && diagnostic.field() == Some("苏白 阳墓村时期 面部主视图")
+            && diagnostic.expected() == Some("reference-image")
+    }));
+    let invalid = compile(
+        &snapshot,
+        &symbol("same-face"),
+        &image_schema(),
+        &MediaFacts::new(),
+    );
+    assert!(matches!(invalid, CompileResult::Invalid(diagnostics) if diagnostics.iter().any(|diagnostic| {
+        diagnostic.code() == DiagnosticCode::UPSTREAM_OUTPUT_PENDING
+            && diagnostic.severity() == Severity::Error
+    })));
+    let video = match compile_for_preview(
+        &snapshot,
+        &symbol("turn"),
+        &video_schema(),
+        &MediaFacts::new(),
+    ) {
+        CompileResult::Ready(plan) => plan,
+        other => panic!("video preview should be ready: {}", plan_text(&other)),
+    };
+    assert_eq!(video.slots().len(), 1);
+    assert_eq!(video.slots()[0].role(), InputRole::ReferenceVideo);
+    assert!(matches!(
+        video.slots()[0].source(),
+        SlotSource::PendingUpstream { node, .. } if node.as_str() == "su-bai-village"
+    ));
+    assert!(
+        video
+            .prompt()
+            .iter()
+            .all(|part| match part {
+                PromptPart::Text(text) => !text.contains("苏白 阳墓村时期 面部主视图"),
+                PromptPart::Slot(_) | PromptPart::Language(_) => true,
+                _ => true,
+            })
+    );
+    let explicit = match compile_for_preview(
+        &snapshot,
+        &symbol("explicit"),
+        &image_schema(),
+        &MediaFacts::new(),
+    ) {
+        CompileResult::Ready(plan) => plan,
+        other => panic!("explicit preview should be ready: {}", plan_text(&other)),
+    };
+    assert_eq!(explicit.slots().len(), 1);
+    assert!(explicit.slots()[0].required());
+    assert!(matches!(
+        explicit.slots()[0].source(),
+        SlotSource::PendingUpstream { node, .. } if node.as_str() == "su-bai-village"
+    ));
+}
+
+#[test]
+fn explicit_inputs_report_distinct_role_media_and_output_diagnostics() {
+    let unsupported = r#"<video-gen id="unsupported" name="不支持角色">
+  <params provider="studio" model="video-preview" duration="5" />
+  <inputs>
+    <ref role="style-reference" target="linxiao/default/front" />
+  </inputs>
+  <prompt>镜头</prompt>
+</video-gen>
+"#;
+    let mismatch = r#"<video-gen id="mismatch" name="媒体不符">
+  <params provider="studio" model="video-preview" duration="5" />
+  <inputs>
+    <ref role="reference-video" target="linxiao/default/front" />
+  </inputs>
+  <prompt>镜头</prompt>
+</video-gen>
+"#;
+    let frame_mismatch = r#"<video-gen id="frame-mismatch" name="选择器不符">
+  <params provider="studio" model="video-preview" duration="5" />
+  <inputs>
+    <ref role="reference-video" target="media:imports/young.mp4#first" />
+  </inputs>
+  <prompt>镜头</prompt>
+</video-gen>
+"#;
+    let source = r#"<video-gen id="source" name="来源">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>片段</prompt>
+  <markers>
+    <marker id="end" name="结尾" t="1s" />
+  </markers>
+</video-gen>
+"#;
+    let missing = r#"<video-gen id="missing" name="缺少输出">
+  <params provider="studio" model="video-preview" duration="5" />
+  <inputs>
+    <ref role="reference-image" target="source/end" />
+  </inputs>
+  <prompt>镜头</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("entities/linxiao.xml", entity_xml()))
+        .with_file(file_delta("nodes/source.xml", source))
+        .with_file(file_delta("nodes/unsupported.xml", unsupported))
+        .with_file(file_delta("nodes/mismatch.xml", mismatch))
+        .with_file(file_delta("nodes/frame-mismatch.xml", frame_mismatch))
+        .with_file(file_delta("nodes/missing.xml", missing));
+    let snapshot = update_snapshot(None, update);
+    let diagnostic = |node: &str| match compile(
+        &snapshot,
+        &symbol(node),
+        &video_schema(),
+        &MediaFacts::new(),
+    ) {
+        CompileResult::Invalid(diagnostics) => diagnostics
+            .into_iter()
+            .find(|diagnostic| diagnostic.has_error())
+            .expect("an error diagnostic"),
+        other => panic!("expected invalid diagnostics: {}", plan_text(&other)),
+    };
+    let role = diagnostic("unsupported");
+    assert_eq!(role.code(), DiagnosticCode::UNSUPPORTED_INPUT_ROLE);
+    assert_eq!(role.field(), Some("style-reference"));
+    let media = diagnostic("mismatch");
+    assert_eq!(media.code(), DiagnosticCode::INCOMPATIBLE_INPUT_MEDIA);
+    assert_eq!(media.field(), Some("reference-video"));
+    assert_eq!(media.expected(), Some("video"));
+    let selector = diagnostic("frame-mismatch");
+    assert_eq!(selector.code(), DiagnosticCode::INCOMPATIBLE_INPUT_MEDIA);
+    assert_eq!(selector.field(), Some("reference-video"));
+    assert_eq!(selector.expected(), Some("video"));
+    let output = diagnostic("missing");
+    assert_eq!(output.code(), DiagnosticCode::MISSING_OUTPUT);
+    assert_eq!(output.field(), Some("结尾"));
+    assert_eq!(output.expected(), Some("reference-image"));
+}
+
+#[test]
+fn pending_upstream_with_incompatible_generation_kind_reports_incompatible_media() {
+    let image_source = r#"<image-gen id="still" name="静帧">
+  <params provider="studio" model="image-preview" />
+  <prompt>still</prompt>
+</image-gen>
+"#;
+    let consumer = r#"<video-gen id="clip" name="视频">
+  <params provider="studio" model="video-preview" duration="5" />
+  <inputs>
+    <ref role="reference-video" target="still" />
+  </inputs>
+  <prompt>镜头</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/still.xml", image_source))
+        .with_file(file_delta("nodes/clip.xml", consumer));
+    let snapshot = update_snapshot(None, update);
+    let schema = video_schema();
+    let facts = MediaFacts::new();
+    for result in [
+        compile(&snapshot, &symbol("clip"), &schema, &facts),
+        compile_for_preview(&snapshot, &symbol("clip"), &schema, &facts),
+    ] {
+        let diagnostics = match result {
+            CompileResult::Invalid(diagnostics) => diagnostics,
+            other => panic!("expected invalid diagnostics: {}", plan_text(&other)),
+        };
+        let diagnostic = diagnostics
+            .into_iter()
+            .find(|diagnostic| diagnostic.has_error())
+            .expect("an error diagnostic");
+        assert_eq!(diagnostic.code(), DiagnosticCode::INCOMPATIBLE_INPUT_MEDIA);
+        assert_eq!(diagnostic.field(), Some("reference-video"));
+        assert_eq!(diagnostic.expected(), Some("video"));
+    }
 }
 
 #[test]

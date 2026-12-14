@@ -74,6 +74,24 @@ semantic_diagnostics.project_model.invalid_parameter:
 semantic_diagnostics.project_model.required_slot_unavailable:
   en: 'A required input has no reference'
   zh-CN: '必填输入缺少引用'
+semantic_diagnostics.project_model.unsupported_input_role:
+  en: 'The selected model does not accept input role "%{field}"'
+  zh-CN: '所选模型不接受输入角色“%{field}”'
+semantic_diagnostics.project_model.unsupported_input_role_generic:
+  en: 'The selected model does not accept this input role'
+  zh-CN: '所选模型不接受该输入角色'
+semantic_diagnostics.project_model.incompatible_input_media:
+  en: 'Input "%{field}" cannot use this media; expected %{expected}'
+  zh-CN: '输入“%{field}”无法使用此媒体，应为 %{expected}'
+semantic_diagnostics.project_model.incompatible_input_media_generic:
+  en: 'The media type or frame selector does not match this input'
+  zh-CN: '媒体类型或帧选择器与该输入不匹配'
+semantic_diagnostics.project_model.upstream_output_pending:
+  en: 'Upstream "%{field}" has no output for %{expected} yet; generate it first'
+  zh-CN: '上游“%{field}”尚未生成 %{expected} 所需的输出，请先生成上游节点'
+semantic_diagnostics.project_model.upstream_output_pending_generic:
+  en: 'An upstream generation node has no output yet; generate it first'
+  zh-CN: '上游生成节点尚未生成输出，请先生成上游节点'
 semantic_diagnostics.project_model.limit_exceeded:
   en: 'The source exceeds a size limit'
   zh-CN: '源文件超出大小限制'

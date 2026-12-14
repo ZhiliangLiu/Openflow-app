@@ -108,6 +108,26 @@ Openflow does not maintain fragile manual-only wiring that drifts out of sync wi
 | `System context` | `system-context` | System-level instructions or document context for text generation |
 | `Attachment` | `attachment` | General file or media attachment passed to a model |
 
+### Prompt Reference Compilation and Pending Upstream Slots
+
+Inside a generation node's `<prompt>`, `@{...}` references are resolved and compiled into model-native reference markers:
+
+- Image models receive `Image N` markers; video models receive `{{ref N}}` markers. `N` is 1-based and matches the order of attached reference media. Do not hand-write `{{ref 1}}`, `Image 1`, or `图1` in the prompt.
+- Narrative references to entities or upstream image, video, or audio generation nodes belong inline in `<prompt>` (for example `Same face as @{su-bai-village}`). Do not duplicate the same narrative reference in `<inputs>`, and do not append `#output` to it. Entity references keep their name and description followed by the marker, such as `Lin Xiao: ... Image 1`.
+- Reserve `<inputs>` for structural slots such as `first-frame`, `last-frame`, `control-pose`, `inpaint-mask`, `control-depth`, `style-reference`, `background-audio`, and `lip-sync-audio`.
+
+When an inline or `<inputs>` reference points to an upstream generation node that has not generated or adopted an output yet, `Preview compile` still succeeds: it shows the compiled prompt text, lists pending slots with `Pending upstream`, and displays an `upstream_output_pending` warning whose `Jump to definition` action locates the upstream node. A single-node generation run does not silently drop the pending reference; it stops with the `upstream_output_pending` error and asks you to generate the upstream node first. Cascade runs build the dependency edge automatically and execute the upstream layer first.
+
+Explicit `<inputs>` diagnostics distinguish the cause instead of reporting a generic missing-reference error:
+
+| Diagnostic code | Meaning |
+| :--- | :--- |
+| `unsupported_input_role` | The selected model does not accept the input role (`field` is the role). |
+| `incompatible_input_media` | The referenced media type or frame/range selector does not match the input role (`field` is the role, `expected` is the required media type). |
+| `upstream_output_pending` | The referenced upstream generation node has no adopted output yet (`field` is the node display name, `expected` is the role). |
+| `no_variant_media` | The referenced entity or variant has no media for the role. |
+| `missing_output` | Another referenced object has no adopted output for the input. |
+
 ## Generation Recipe Editor (`Inspector`)
 
 Selecting a generation node opens the focused **Generation recipe** editor in the right-panel `Inspector`. The sticky header holds the editable `Name`, the generation kind tag, the freshness badge, `Locate on Canvas`, and `Send to Assistant`. The scrollable body keeps the prompt and model selection first; identity and advanced controls stay collapsed under **Identity & Advanced**.
@@ -115,7 +135,7 @@ Selecting a generation node opens the focused **Generation recipe** editor in th
 - **`Prompt`**: Comes first and stays comfortably sized (about eight lines, scrollable). It supports live `@` autocomplete for project entities, variants, nodes, documents, and `#selectors`. The helper row shows `@ reference · ⌘↵ save`; `Save recipe` writes pending edits immediately, and `Preview compile` compiles without spending credits.
 - **`Provider` and `Model`**: Two cascading dropdowns list only the configured providers and models for this node's kind (image, video, audio, or text). Choosing a provider immediately selects its first available model, and changing the model reloads **Model parameters** right away. A provider or model ID stored in the recipe but missing from the configured list stays selectable and is marked `(unavailable)` instead of being dropped. Providers contributed by plugins appear after the plugin is installed and its media provider is added in **Settings > Media models**. Audio results from plugin providers are WAV only; Openflow does not transcode audio.
 - **`Model parameters`**: A disclosure, expanded by default when the model schema has fields, generated dynamically from the selected model's schema with `required` markers, `default` values, allowed enums (`one of`), numeric `range`, and character limits (`up to N characters`). Unsupported fields appear as `Not accepted by this model` with a one-click `Remove incompatible parameters` fix. When the schema is unavailable, existing parameters are shown as compact key/value rows.
-- **`Preview compile`**: Compiles the recipe without spending credits, showing the deterministic recipe fingerprint, number of bound slots, and whether media inputs are `content bound`, `content not yet bound`, or `Waiting for media facts`.
+- **`Preview compile`**: Compiles the recipe without spending credits, showing the compiled prompt text, deterministic recipe fingerprint, number of bound slots, whether media inputs are `content bound`, `content not yet bound`, or `Waiting for media facts`, and any pending upstream slots marked `Pending upstream` with an `upstream_output_pending` warning.
 - **`Save recipe` (`Cmd/Ctrl+Enter`)**: Writes the updated recipe file atomically to `nodes/*.xml`. The footer's **`Generate Image`**, **`Generate Video`**, **`Generate Audio`**, or **`Generate Text`** button saves pending prompt, provider, model, and parameter edits first, then plans and starts this single node.
 - **Missing or unavailable models**: An unconfigured recipe shows one warning, `No model configured`, with a hint to choose a provider and model or configure a default in Settings. Choosing a provider and model that the provider no longer serves shows only the single unavailable-model warning, never both at once. The footer button stays disabled with an explanatory tooltip until a provider and model are selected.
 - **Running**: While this node is queued or generating, the footer swaps the button for a running indicator and `Cancel`. If the plan needs cost confirmation or a stale-upstream choice, Openflow opens the canvas Run Bar with this node already targeted instead of bypassing the confirmation.

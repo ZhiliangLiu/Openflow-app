@@ -41,6 +41,9 @@ impl DiagnosticCode {
     pub const MODEL_UNAVAILABLE: Self = Self::new("model_unavailable");
     pub const INVALID_PARAMETER: Self = Self::new("invalid_parameter");
     pub const REQUIRED_SLOT_UNAVAILABLE: Self = Self::new("required_slot_unavailable");
+    pub const UNSUPPORTED_INPUT_ROLE: Self = Self::new("unsupported_input_role");
+    pub const INCOMPATIBLE_INPUT_MEDIA: Self = Self::new("incompatible_input_media");
+    pub const UPSTREAM_OUTPUT_PENDING: Self = Self::new("upstream_output_pending");
     pub const LIMIT_EXCEEDED: Self = Self::new("limit_exceeded");
     pub const IMPLICIT_SLOT_DROPPED: Self = Self::new("implicit_slot_dropped");
     pub const NO_VARIANT_MEDIA: Self = Self::new("no_variant_media");

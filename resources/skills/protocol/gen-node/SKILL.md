@@ -20,13 +20,22 @@ metadata:
      - `provider` and `model` must be paired if either is present.
      - Common attributes: `aspect-ratio`, `resolution`, `duration`, `fps`, `language`, `mode` (required on `<audio-gen>`: `tts`, `music`, or `sfx`), `vision` and `doc-glossary` (text).
   3. Optional `<inputs>` containing `<ref role="<role>" target="<target>" />`.
+     - Reserve `<inputs>` for structural or non-narrative slots: `first-frame`, `last-frame`, `control-pose`, `inpaint-mask`, `control-depth`, `style-reference`, `background-audio`, `lip-sync-audio`, `voice-reference`, `audio-reference`, `system-context`, `attachment`, and `reference-video`.
      - Valid `role` values: `first-frame`, `last-frame`, `reference-image`, `style-reference`, `inpaint-mask`, `control-depth`, `control-pose`, `reference-video`, `voice-reference`, `audio-reference`, `background-audio`, `lip-sync-audio`, `system-context`, `attachment`.
      - `target` uses semantic address syntax without `@{}` wrappers (e.g. `shot01#first`, `linxiao/default`, `media:imports/a.mp4#first`).
   4. Required `<prompt>...</prompt>`. Escape `&` as `&amp;` and `<` as `&lt;`.
   5. Optional `<markers>` — valid only on `<video-gen>` and `<audio-gen>`.
      - Point marker: `<marker id="<id>" name="<label>" t="3800ms" />` (`ms` or `s`).
      - Range marker: `<marker id="<id>" name="<label>" start="500ms" end="2000ms" />` (`start` and `end` must be paired).
-- `<inputs>` binds explicit model slots; `<prompt>` holds text and inline `@{...}` references.
+- `<inputs>` binds explicit structural slots; `<prompt>` holds story text and inline `@{...}` references.
+
+## Prompt References and Model-Native Markers
+
+1. Never hand-write `{{ref 1}}`, `Image 1`, or `图1` inside `<prompt>`. Always write semantic references: `@{node-id}`, `@{entity-id}`, or `@{entity/variant}`.
+2. The compiler renders model-native reference markers automatically and numbers them 1-based in attachment order: `Image N` for image models and `{{ref N}}` for video models. Audio references are attached without a text marker.
+3. When an upstream image, video, or audio generation node or an entity is part of the narrative, write its reference inline in `<prompt>`, for example `Same face as @{su-bai-village}, now older with white hair`. Do not duplicate that narrative reference in `<inputs>` and do not add `#output` to inline prompt references.
+4. Entity references keep their name and description followed by the reference marker when a visual slot binds, for example `@{linxiao}` compiles to `Lin Xiao: ... Image 1` for an image model.
+5. A referenced upstream generation node does not need an adopted output yet. Openflow creates the dependency edge automatically, cascade runs execute upstream layers first, and Preview Compilation shows pending upstream slots with a warning instead of failing compilation. A single-node generation run that still has a pending upstream reference stops with `upstream_output_pending` instead of generating without the reference.
 
 ## Minimal Valid Examples
 
@@ -34,7 +43,7 @@ metadata:
 <image-gen id="shot01-keyframe" name="Shot 01 Keyframe">
   <params provider="studio" model="image-preview" aspect-ratio="16:9" />
   <inputs>
-    <ref role="reference-image" target="linxiao/default" />
+    <ref role="style-reference" target="ink/default" />
   </inputs>
   <prompt>@{linxiao} standing under rain outside the inn.</prompt>
 </image-gen>
@@ -45,7 +54,7 @@ metadata:
   <alias>Turn</alias>
   <params aspect-ratio="16:9" duration="5" fps="24" model="video-preview" provider="studio" />
   <inputs>
-    <ref role="first-frame" target="shot01-keyframe#output" />
+    <ref role="first-frame" target="shot01-keyframe" />
   </inputs>
   <prompt>Follow @{script/s02}; @{linxiao/elder} turns slowly &amp; looks back.</prompt>
   <markers>
@@ -53,6 +62,13 @@ metadata:
     <marker id="turn-clip" name="Turn span" start="500ms" end="2000ms" />
   </markers>
 </video-gen>
+```
+
+```xml
+<image-gen id="su-bai-older" name="Su Bai Older Portrait">
+  <params provider="studio" model="image-preview" aspect-ratio="16:9" />
+  <prompt>Same face as @{su-bai-village}, now older with white hair.</prompt>
+</image-gen>
 ```
 
 ### Entity Reference Image Node (Reusing `#desc`)
@@ -74,4 +90,6 @@ metadata:
 - Omitting `<params />` or `<prompt>`.
 - Setting `provider` without `model` (or vice versa).
 - Adding `<markers>` to `<text-gen>` or `<image-gen>`.
+- Hand-writing `{{ref 1}}`, `Image 1`, or `图1` in `<prompt>` instead of semantic `@{...}` references.
+- Duplicating a narrative prompt reference in `<inputs>` or appending `#output` to it.
 - Writing unescaped `&` or `<` inside `<prompt>`.

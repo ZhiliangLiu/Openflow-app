@@ -3321,6 +3321,13 @@ impl SlotTransform {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CompileMode {
+    Execution,
+    Preview,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SlotSource {
@@ -3333,6 +3340,10 @@ pub enum SlotSource {
     },
     Marker {
         address: String,
+    },
+    PendingUpstream {
+        node: SymbolId,
+        display_name: String,
     },
 }
 
@@ -3350,6 +3361,14 @@ impl SlotSource {
             }
             Self::TextOutput { node } => format!("output:{node}"),
             Self::Marker { address } => format!("marker:{address}"),
+            Self::PendingUpstream { node, .. } => format!("pending:{node}"),
+        }
+    }
+
+    pub fn pending_upstream(&self) -> Option<(&SymbolId, &str)> {
+        match self {
+            Self::PendingUpstream { node, display_name } => Some((node, display_name.as_str())),
+            Self::Media { .. } | Self::TextOutput { .. } | Self::Marker { .. } => None,
         }
     }
 }
@@ -3502,9 +3521,24 @@ impl ReferenceEffect {
     }
 
     fn push_diagnostic(&mut self, code: DiagnosticCode, severity: Severity, expected: &str) {
-        self.diagnostics.push(
-            Diagnostic::new(code, severity, 0..0, String::new()).with_expected(expected.to_owned()),
-        );
+        self.push_diagnostic_detail(code, severity, None, Some(expected));
+    }
+
+    fn push_diagnostic_detail(
+        &mut self,
+        code: DiagnosticCode,
+        severity: Severity,
+        field: Option<&str>,
+        expected: Option<&str>,
+    ) {
+        let mut diagnostic = Diagnostic::new(code, severity, 0..0, String::new());
+        if let Some(field) = field {
+            diagnostic = diagnostic.with_field(field.to_owned());
+        }
+        if let Some(expected) = expected {
+            diagnostic = diagnostic.with_expected(expected.to_owned());
+        }
+        self.diagnostics.push(diagnostic);
     }
 }
 
@@ -3513,7 +3547,15 @@ fn media_transform(
     selector: Option<SelectorValue>,
     media: &ResolvedMedia,
 ) -> SlotTransform {
-    match (role, selector, media.media_type()) {
+    media_transform_for(role, selector, media.media_type())
+}
+
+fn media_transform_for(
+    role: InputRole,
+    selector: Option<SelectorValue>,
+    media_type: MediaType,
+) -> SlotTransform {
+    match (role, selector, media_type) {
         (InputRole::FirstFrame, None, MediaType::Video) => SlotTransform::FirstFrame,
         (InputRole::LastFrame, None, MediaType::Video) => SlotTransform::LastFrame,
         (
@@ -3526,7 +3568,7 @@ fn media_transform(
             None,
             MediaType::Video,
         ) => SlotTransform::FirstFrame,
-        _ => transform_for(selector, media),
+        _ => transform_for_type(selector, media_type),
     }
 }
 
@@ -3572,6 +3614,10 @@ fn marker_candidate(
 }
 
 fn transform_for(selector: Option<SelectorValue>, media: &ResolvedMedia) -> SlotTransform {
+    transform_for_type(selector, media.media_type())
+}
+
+fn transform_for_type(selector: Option<SelectorValue>, media_type: MediaType) -> SlotTransform {
     match selector {
         Some(SelectorValue::First) => SlotTransform::FirstFrame,
         Some(SelectorValue::Last) => SlotTransform::LastFrame,
@@ -3579,7 +3625,7 @@ fn transform_for(selector: Option<SelectorValue>, media: &ResolvedMedia) -> Slot
         Some(SelectorValue::Frame(_)) => SlotTransform::Frame,
         Some(SelectorValue::Ratio(_)) => SlotTransform::Ratio,
         Some(SelectorValue::Image) => {
-            if media.media_type().is_video() {
+            if media_type.is_video() {
                 SlotTransform::FirstFrame
             } else {
                 SlotTransform::Whole
@@ -3602,9 +3648,23 @@ fn role_for_media(
     selector: Option<SelectorValue>,
     model: &ModelSchema,
 ) -> Option<InputRole> {
+    role_for_media_type(
+        consumer,
+        media.media_type(),
+        selector.or_else(|| media.selector()),
+        model,
+    )
+}
+
+fn role_for_media_type(
+    consumer: &Consumer,
+    media_type: MediaType,
+    selector: Option<SelectorValue>,
+    model: &ModelSchema,
+) -> Option<InputRole> {
     match consumer {
         Consumer::ImagePrompt => {
-            if media.media_type().is_image() || media.media_type().is_video() {
+            if media_type.is_image() || media_type.is_video() {
                 Some(InputRole::ReferenceImage)
             } else {
                 None
@@ -3612,32 +3672,29 @@ fn role_for_media(
         }
         Consumer::VideoPrompt => {
             let frame_selected = selector
-                .or_else(|| media.selector())
-                .is_some_and(|selector| {
-                    selector == SelectorValue::Image || selector_is_frame(selector)
-                });
-            if media.media_type().is_video() {
+                .is_some_and(|selector| selector == SelectorValue::Image || selector_is_frame(selector));
+            if media_type.is_video() {
                 if frame_selected {
                     Some(InputRole::ReferenceImage)
                 } else {
                     Some(InputRole::ReferenceVideo)
                 }
-            } else if media.media_type().is_audio() {
+            } else if media_type.is_audio() {
                 Some(InputRole::LipSyncAudio)
-            } else if media.media_type().is_image() {
+            } else if media_type.is_image() {
                 Some(InputRole::ReferenceImage)
             } else {
                 None
             }
         }
-        Consumer::AudioPrompt(_) => match media.media_type() {
+        Consumer::AudioPrompt(_) => match media_type {
             MediaType::Audio => Some(InputRole::AudioReference),
             MediaType::Image | MediaType::Video | MediaType::Other => None,
         },
         Consumer::TextPrompt(policy) => {
             if policy.vision()
                 && model.vision()
-                && (media.media_type().is_image() || media.media_type().is_video())
+                && (media_type.is_image() || media_type.is_video())
             {
                 Some(InputRole::ReferenceImage)
             } else {
@@ -3663,6 +3720,287 @@ fn implicit_media_allowed(consumer: &Consumer, model: &ModelSchema) -> bool {
         | Consumer::EntityDescription
         | Consumer::Chat
         | Consumer::Display => true,
+    }
+}
+
+fn media_type_name(media_type: MediaType) -> &'static str {
+    match media_type {
+        MediaType::Image => "image",
+        MediaType::Video => "video",
+        MediaType::Audio => "audio",
+        MediaType::Other => "file",
+    }
+}
+
+fn generation_media_type(kind: GenerationKind) -> Option<MediaType> {
+    match kind {
+        GenerationKind::Image => Some(MediaType::Image),
+        GenerationKind::Video => Some(MediaType::Video),
+        GenerationKind::Audio => Some(MediaType::Audio),
+        GenerationKind::Text => None,
+    }
+}
+
+fn pending_severity(mode: CompileMode) -> Severity {
+    match mode {
+        CompileMode::Execution => Severity::Error,
+        CompileMode::Preview => Severity::Warning,
+    }
+}
+
+fn role_capacity(model: &ModelSchema, role: InputRole) -> bool {
+    role_fits(&SlotCounts::default(), model, role)
+}
+
+fn pending_transform(
+    role: InputRole,
+    selector: Option<SelectorValue>,
+    media_type: Option<MediaType>,
+) -> SlotTransform {
+    match media_type {
+        Some(media_type) => media_transform_for(role, selector, media_type),
+        None => transform_for_type(selector, MediaType::Other),
+    }
+}
+
+fn pending_candidate(
+    role: InputRole,
+    target: &ResolvedTarget,
+    transform: SlotTransform,
+    required: bool,
+    implicit: bool,
+    priority: u32,
+) -> Option<CandidateSlot> {
+    let node = target.source_symbol()?.clone();
+    Some(CandidateSlot {
+        role,
+        source: SlotSource::PendingUpstream {
+            node,
+            display_name: target.display_name().to_owned(),
+        },
+        transform,
+        required,
+        implicit,
+        priority,
+        group: 0,
+    })
+}
+
+fn pending_generation_candidates(
+    target: &ResolvedTarget,
+    consumer: &Consumer,
+    model: &ModelSchema,
+    kind: GenerationKind,
+) -> Vec<CandidateSlot> {
+    let Some(media_type) = generation_media_type(kind) else {
+        return Vec::new();
+    };
+    let candidate = |role: InputRole, transform: SlotTransform, priority: u32| {
+        pending_candidate(role, target, transform, false, true, priority)
+    };
+    match kind {
+        GenerationKind::Image => {
+            if !implicit_media_allowed(consumer, model) {
+                return Vec::new();
+            }
+            role_for_media_type(consumer, media_type, None, model)
+                .and_then(|role| candidate(role, media_transform_for(role, None, media_type), 2))
+                .into_iter()
+                .collect()
+        }
+        GenerationKind::Video => {
+            if !implicit_media_allowed(consumer, model) {
+                return Vec::new();
+            }
+            if matches!(consumer, Consumer::VideoPrompt) {
+                [
+                    candidate(InputRole::ReferenceVideo, SlotTransform::Whole, 0),
+                    candidate(InputRole::ReferenceImage, SlotTransform::FirstFrame, 1),
+                ]
+                .into_iter()
+                .flatten()
+                .collect()
+            } else {
+                role_for_media_type(consumer, media_type, None, model)
+                    .and_then(|role| candidate(role, SlotTransform::FirstFrame, 2))
+                    .into_iter()
+                    .collect()
+            }
+        }
+        GenerationKind::Audio => match consumer {
+            Consumer::VideoPrompt => candidate(InputRole::LipSyncAudio, SlotTransform::Whole, 0)
+                .into_iter()
+                .collect(),
+            Consumer::AudioPrompt(_) => {
+                candidate(InputRole::AudioReference, SlotTransform::Whole, 0)
+                    .into_iter()
+                    .collect()
+            }
+            Consumer::ImagePrompt
+            | Consumer::TextPrompt(_)
+            | Consumer::Input(_)
+            | Consumer::ExpandedDocument
+            | Consumer::EntityDescription
+            | Consumer::Chat
+            | Consumer::Display => Vec::new(),
+        },
+        GenerationKind::Text => Vec::new(),
+    }
+}
+
+fn pending_media_effect(
+    effect: &mut ReferenceEffect,
+    target: &ResolvedTarget,
+    consumer: &Consumer,
+    model: &ModelSchema,
+    mode: CompileMode,
+    kind: GenerationKind,
+) -> bool {
+    let candidates = pending_generation_candidates(target, consumer, model, kind);
+    let Some(expected) = candidates
+        .iter()
+        .find(|candidate| role_capacity(model, candidate.role))
+    else {
+        effect.push_diagnostic(
+            DiagnosticCode::IMPLICIT_SLOT_DROPPED,
+            Severity::Warning,
+            "an available output",
+        );
+        return false;
+    };
+    effect.push_diagnostic_detail(
+        DiagnosticCode::UPSTREAM_OUTPUT_PENDING,
+        pending_severity(mode),
+        Some(target.display_name()),
+        Some(expected.role.as_str()),
+    );
+    let accepted = candidates
+        .into_iter()
+        .filter(|candidate| role_capacity(model, candidate.role))
+        .collect::<Vec<_>>();
+    if mode == CompileMode::Preview && !accepted.is_empty() {
+        effect.push_group(accepted);
+        true
+    } else {
+        false
+    }
+}
+
+fn media_generation_effect(
+    effect: &mut ReferenceEffect,
+    target: &ResolvedTarget,
+    consumer: &Consumer,
+    model: &ModelSchema,
+    mode: CompileMode,
+    kind: GenerationKind,
+) -> bool {
+    match kind {
+        GenerationKind::Image => {
+            if !implicit_media_allowed(consumer, model) {
+                return false;
+            }
+            match target.media() {
+                Some(media) => match role_for_media(consumer, media, None, model) {
+                    Some(role) => {
+                        let accepted = role_capacity(model, role);
+                        effect.push_slot(media_candidate(
+                            role,
+                            media,
+                            media_transform(role, None, media),
+                            false,
+                            true,
+                            2,
+                        ));
+                        accepted
+                    }
+                    None => {
+                        effect.push_diagnostic(
+                            DiagnosticCode::IMPLICIT_SLOT_DROPPED,
+                            Severity::Warning,
+                            "a slot that accepts an image",
+                        );
+                        false
+                    }
+                },
+                None => pending_media_effect(effect, target, consumer, model, mode, kind),
+            }
+        }
+        GenerationKind::Video => {
+            if !implicit_media_allowed(consumer, model) {
+                return false;
+            }
+            match target.media() {
+                Some(media) => {
+                    let mut candidates = Vec::new();
+                    let image_fallback = macos_first_frame(media);
+                    if matches!(consumer, Consumer::VideoPrompt) {
+                        candidates.push(media_candidate(
+                            InputRole::ReferenceVideo,
+                            media,
+                            SlotTransform::Whole,
+                            false,
+                            true,
+                            0,
+                        ));
+                        candidates.push(media_candidate(
+                            InputRole::ReferenceImage,
+                            &image_fallback,
+                            SlotTransform::FirstFrame,
+                            false,
+                            true,
+                            1,
+                        ));
+                    } else if let Some(role) = role_for_media(consumer, media, None, model) {
+                        candidates.push(media_candidate(
+                            role,
+                            &image_fallback,
+                            SlotTransform::FirstFrame,
+                            false,
+                            true,
+                            2,
+                        ));
+                    }
+                    let accepted = candidates
+                        .iter()
+                        .any(|candidate| role_capacity(model, candidate.role));
+                    effect.push_group(candidates);
+                    accepted
+                }
+                None => pending_media_effect(effect, target, consumer, model, mode, kind),
+            }
+        }
+        GenerationKind::Audio => {
+            let role = match consumer {
+                Consumer::VideoPrompt => Some(InputRole::LipSyncAudio),
+                Consumer::AudioPrompt(_) => Some(InputRole::AudioReference),
+                Consumer::ImagePrompt
+                | Consumer::TextPrompt(_)
+                | Consumer::Input(_)
+                | Consumer::ExpandedDocument
+                | Consumer::EntityDescription
+                | Consumer::Chat
+                | Consumer::Display => None,
+            };
+            let Some(role) = role else {
+                return false;
+            };
+            match target.media() {
+                Some(media) => {
+                    let accepted = role_capacity(model, role);
+                    effect.push_slot(media_candidate(
+                        role,
+                        media,
+                        SlotTransform::Whole,
+                        false,
+                        true,
+                        0,
+                    ));
+                    accepted
+                }
+                None => pending_media_effect(effect, target, consumer, model, mode, kind),
+            }
+        }
+        GenerationKind::Text => false,
     }
 }
 
@@ -3744,6 +4082,7 @@ fn input_effect(
     selector: Option<SelectorValue>,
     role: InputRole,
     model: &ModelSchema,
+    mode: CompileMode,
 ) -> ReferenceEffect {
     let mut effect = ReferenceEffect::default();
     if role == InputRole::SystemContext {
@@ -3770,20 +4109,68 @@ fn input_effect(
         return effect;
     }
     if !model.accepts(role) {
-        effect.push_diagnostic(
-            DiagnosticCode::REQUIRED_SLOT_UNAVAILABLE,
+        effect.push_diagnostic_detail(
+            DiagnosticCode::UNSUPPORTED_INPUT_ROLE,
             Severity::Error,
-            role.as_str(),
+            Some(role.as_str()),
+            None,
         );
         return effect;
     }
     let required_type = role.media_type();
     let Some(media) = target.media() else {
-        effect.push_diagnostic(
-            DiagnosticCode::REQUIRED_SLOT_UNAVAILABLE,
-            Severity::Error,
-            role.as_str(),
-        );
+        match target.category() {
+            SymbolCategory::GenerationNode => {
+                let media_type = target.generation_kind().and_then(generation_media_type);
+                let compatible = match required_type {
+                    None => true,
+                    Some(MediaType::Image) => media_type
+                        .is_some_and(|value| value.is_image() || value.is_video()),
+                    Some(MediaType::Video) => media_type.is_some_and(MediaType::is_video),
+                    Some(MediaType::Audio) => media_type.is_some_and(MediaType::is_audio),
+                    Some(MediaType::Other) => false,
+                };
+                if compatible {
+                    effect.push_diagnostic_detail(
+                        DiagnosticCode::UPSTREAM_OUTPUT_PENDING,
+                        pending_severity(mode),
+                        Some(target.display_name()),
+                        Some(role.as_str()),
+                    );
+                    if mode == CompileMode::Preview {
+                        let transform = pending_transform(role, selector, media_type);
+                        if let Some(candidate) =
+                            pending_candidate(role, target, transform, true, false, 0)
+                        {
+                            effect.push_slot(candidate);
+                        }
+                    }
+                } else {
+                    effect.push_diagnostic_detail(
+                        DiagnosticCode::INCOMPATIBLE_INPUT_MEDIA,
+                        Severity::Error,
+                        Some(role.as_str()),
+                        required_type.map(media_type_name),
+                    );
+                }
+            }
+            SymbolCategory::Entity | SymbolCategory::Variant => effect.push_diagnostic_detail(
+                DiagnosticCode::NO_VARIANT_MEDIA,
+                Severity::Error,
+                Some(target.display_name()),
+                Some(role.as_str()),
+            ),
+            SymbolCategory::Project
+            | SymbolCategory::Media
+            | SymbolCategory::Document
+            | SymbolCategory::Section
+            | SymbolCategory::TimeMarker => effect.push_diagnostic_detail(
+                DiagnosticCode::MISSING_OUTPUT,
+                Severity::Error,
+                Some(target.display_name()),
+                Some(role.as_str()),
+            ),
+        }
         return effect;
     };
     if let Some(required_type) = required_type {
@@ -3794,10 +4181,11 @@ fn input_effect(
             MediaType::Other => false,
         };
         if !matches {
-            effect.push_diagnostic(
-                DiagnosticCode::REQUIRED_SLOT_UNAVAILABLE,
+            effect.push_diagnostic_detail(
+                DiagnosticCode::INCOMPATIBLE_INPUT_MEDIA,
                 Severity::Error,
-                role.as_str(),
+                Some(role.as_str()),
+                Some(media_type_name(required_type)),
             );
             return effect;
         }
@@ -3812,18 +4200,20 @@ fn input_effect(
             | SlotTransform::Ratio
     );
     if required_type == Some(MediaType::Video) && frame_transform {
-        effect.push_diagnostic(
-            DiagnosticCode::REQUIRED_SLOT_UNAVAILABLE,
+        effect.push_diagnostic_detail(
+            DiagnosticCode::INCOMPATIBLE_INPUT_MEDIA,
             Severity::Error,
-            role.as_str(),
+            Some(role.as_str()),
+            Some(media_type_name(MediaType::Video)),
         );
         return effect;
     }
     if required_type == Some(MediaType::Image) && transform == SlotTransform::Range {
-        effect.push_diagnostic(
-            DiagnosticCode::REQUIRED_SLOT_UNAVAILABLE,
+        effect.push_diagnostic_detail(
+            DiagnosticCode::INCOMPATIBLE_INPUT_MEDIA,
             Severity::Error,
-            role.as_str(),
+            Some(role.as_str()),
+            Some(media_type_name(MediaType::Image)),
         );
         return effect;
     }
@@ -3839,6 +4229,16 @@ pub fn reference_effect(
     form: &Target,
     consumer: Consumer,
     model: &ModelSchema,
+) -> ReferenceEffect {
+    reference_effect_with_mode(target, form, consumer, model, CompileMode::Execution)
+}
+
+fn reference_effect_with_mode(
+    target: &ResolvedTarget,
+    form: &Target,
+    consumer: Consumer,
+    model: &ModelSchema,
+    mode: CompileMode,
 ) -> ReferenceEffect {
     let selector = form.selector().or_else(|| target.target().selector());
     let mut effect = ReferenceEffect::default();
@@ -3901,7 +4301,7 @@ pub fn reference_effect(
             }
             return effect;
         }
-        Consumer::Input(role) => return input_effect(target, selector, role, model),
+        Consumer::Input(role) => return input_effect(target, selector, role, model, mode),
         Consumer::ImagePrompt
         | Consumer::VideoPrompt
         | Consumer::AudioPrompt(_)
@@ -4064,9 +4464,9 @@ pub fn reference_effect(
             effect
         }
         SymbolCategory::GenerationNode => {
-            effect.push_text(target.display_name());
             match target.generation_kind() {
                 Some(GenerationKind::Text) => {
+                    effect.push_text(target.display_name());
                     match target.output_text() {
                         Some(output) => effect.push_text(output.to_owned()),
                         None => effect.push_diagnostic(
@@ -4078,110 +4478,51 @@ pub fn reference_effect(
                     effect
                 }
                 Some(GenerationKind::Image) => {
-                    if implicit_media_allowed(&consumer, model) {
-                        match target.media() {
-                            Some(media) => match role_for_media(&consumer, media, None, model) {
-                                Some(role) => effect.push_slot(media_candidate(
-                                    role,
-                                    media,
-                                    media_transform(role, None, media),
-                                    false,
-                                    true,
-                                    2,
-                                )),
-                                None => effect.push_diagnostic(
-                                    DiagnosticCode::IMPLICIT_SLOT_DROPPED,
-                                    Severity::Warning,
-                                    "a slot that accepts an image",
-                                ),
-                            },
-                            None => effect.push_diagnostic(
-                                DiagnosticCode::IMPLICIT_SLOT_DROPPED,
-                                Severity::Warning,
-                                "an available output",
-                            ),
-                        }
+                    let slot_bound = media_generation_effect(
+                        &mut effect,
+                        target,
+                        &consumer,
+                        model,
+                        mode,
+                        GenerationKind::Image,
+                    );
+                    if !slot_bound {
+                        effect.push_text(target.display_name());
                     }
                     effect
                 }
                 Some(GenerationKind::Video) => {
-                    if implicit_media_allowed(&consumer, model) {
-                        match target.media() {
-                            Some(media) => {
-                                let mut candidates = Vec::new();
-                                let image_fallback = macos_first_frame(media);
-                                if matches!(consumer, Consumer::VideoPrompt) {
-                                    candidates.push(media_candidate(
-                                        InputRole::ReferenceVideo,
-                                        media,
-                                        SlotTransform::Whole,
-                                        false,
-                                        true,
-                                        0,
-                                    ));
-                                    candidates.push(media_candidate(
-                                        InputRole::ReferenceImage,
-                                        &image_fallback,
-                                        SlotTransform::FirstFrame,
-                                        false,
-                                        true,
-                                        1,
-                                    ));
-                                } else if let Some(role) =
-                                    role_for_media(&consumer, media, None, model)
-                                {
-                                    candidates.push(media_candidate(
-                                        role,
-                                        &image_fallback,
-                                        SlotTransform::FirstFrame,
-                                        false,
-                                        true,
-                                        2,
-                                    ));
-                                }
-                                effect.push_group(candidates);
-                            }
-                            None => effect.push_diagnostic(
-                                DiagnosticCode::IMPLICIT_SLOT_DROPPED,
-                                Severity::Warning,
-                                "an available output",
-                            ),
-                        }
+                    let slot_bound = media_generation_effect(
+                        &mut effect,
+                        target,
+                        &consumer,
+                        model,
+                        mode,
+                        GenerationKind::Video,
+                    );
+                    if !slot_bound {
+                        effect.push_text(target.display_name());
                     }
                     effect
                 }
                 Some(GenerationKind::Audio) => {
-                    let role = match consumer {
-                        Consumer::VideoPrompt => Some(InputRole::LipSyncAudio),
-                        Consumer::AudioPrompt(_) => Some(InputRole::AudioReference),
-                        Consumer::ImagePrompt
-                        | Consumer::TextPrompt(_)
-                        | Consumer::Input(_)
-                        | Consumer::ExpandedDocument
-                        | Consumer::EntityDescription
-                        | Consumer::Chat
-                        | Consumer::Display => None,
-                    };
-                    if let Some(role) = role {
-                        match target.media() {
-                            Some(media) => effect.push_slot(media_candidate(
-                                role,
-                                media,
-                                SlotTransform::Whole,
-                                false,
-                                true,
-                                0,
-                            )),
-                            None => effect.push_diagnostic(
-                                DiagnosticCode::IMPLICIT_SLOT_DROPPED,
-                                Severity::Warning,
-                                "an available output",
-                            ),
-                        }
+                    let slot_bound = media_generation_effect(
+                        &mut effect,
+                        target,
+                        &consumer,
+                        model,
+                        mode,
+                        GenerationKind::Audio,
+                    );
+                    if !slot_bound {
+                        effect.push_text(target.display_name());
                     }
                     effect
                 }
-                None => effect,
+                None => {
+                    effect.push_text(target.display_name());
+                    effect
+                }
             }
         }
         SymbolCategory::TimeMarker => {
@@ -4847,6 +5188,11 @@ fn update_fingerprint_source(
                 hasher.update(&[0]);
             }
         }
+        SlotSource::PendingUpstream { node, display_name } => {
+            hasher.update(b"pending-upstream");
+            update_hash(hasher, node.as_str());
+            update_hash(hasher, display_name);
+        }
     }
 }
 
@@ -4872,7 +5218,7 @@ fn slot_media_path(snapshot: &SemanticSnapshot, source: &SlotSource) -> Option<S
             let resolved = resolve_internal(snapshot, &target).ok()?;
             resolved.media().map(|media| media.path().to_owned())
         }
-        SlotSource::TextOutput { .. } => None,
+        SlotSource::TextOutput { .. } | SlotSource::PendingUpstream { .. } => None,
     }
 }
 
@@ -5206,6 +5552,25 @@ pub fn compile(
     schema: &ModelSchema,
     facts: &MediaFacts,
 ) -> CompileResult {
+    compile_with_mode(snapshot, node, schema, facts, CompileMode::Execution)
+}
+
+pub fn compile_for_preview(
+    snapshot: &SemanticSnapshot,
+    node: &SymbolId,
+    schema: &ModelSchema,
+    facts: &MediaFacts,
+) -> CompileResult {
+    compile_with_mode(snapshot, node, schema, facts, CompileMode::Preview)
+}
+
+pub fn compile_with_mode(
+    snapshot: &SemanticSnapshot,
+    node: &SymbolId,
+    schema: &ModelSchema,
+    facts: &MediaFacts,
+    compile_mode: CompileMode,
+) -> CompileResult {
     let Some(row) = snapshot.row(node.as_str()) else {
         return CompileResult::Invalid(vec![
             Diagnostic::new(
@@ -5472,7 +5837,13 @@ pub fn compile(
                 &revision,
             );
         }
-        let effect = reference_effect(&resolved, &usage.target, Consumer::Input(role), schema);
+        let effect = reference_effect_with_mode(
+            &resolved,
+            &usage.target,
+            Consumer::Input(role),
+            schema,
+            compile_mode,
+        );
         for diagnostic in &effect.diagnostics {
             diagnostics.push(diagnostic.clone().with_range(usage.range.clone()));
         }
@@ -5565,7 +5936,13 @@ pub fn compile(
                 &revision,
             );
         }
-        let effect = reference_effect(&resolved, &usage.target, consumer.clone(), schema);
+        let effect = reference_effect_with_mode(
+            &resolved,
+            &usage.target,
+            consumer.clone(),
+            schema,
+            compile_mode,
+        );
         for diagnostic in &effect.diagnostics {
             diagnostics.push(diagnostic.clone().with_range(usage.range.clone()));
         }
@@ -5685,6 +6062,7 @@ pub fn compile(
     let content_bound = slots.iter().all(|slot| match &slot.source {
         SlotSource::Media { .. } | SlotSource::Marker { .. } => slot.digest.is_some(),
         SlotSource::TextOutput { node } => snapshot.text_outputs.contains_key(node),
+        SlotSource::PendingUpstream { .. } => false,
     });
     let fingerprint = compile_fingerprint(snapshot, node, schema, mode, &params, &parts, &slots);
     let consumed_references = collect_consumed_references(snapshot, node, &slots);
@@ -5833,6 +6211,23 @@ fn collect_consumed_references(
                             content_digest: digest,
                         });
                     }
+                }
+            }
+            SlotSource::PendingUpstream { node: upstream, .. } => {
+                let root_symbol = upstream.as_str().to_owned();
+                let key = (
+                    root_symbol.clone(),
+                    root_symbol.clone(),
+                    crate::staleness::ConsumedFieldKind::NodeOutput,
+                );
+                if seen_keys.insert(key) {
+                    consumed.push(crate::staleness::ConsumedReferenceDigest {
+                        root_symbol: root_symbol.clone(),
+                        canonical_address: root_symbol,
+                        field_kind: crate::staleness::ConsumedFieldKind::NodeOutput,
+                        media_path: None,
+                        content_digest: String::new(),
+                    });
                 }
             }
         }
