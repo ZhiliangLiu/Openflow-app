@@ -13,6 +13,8 @@ use crate::*;
 const REGISTRY_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const PACKAGE_MAX_BYTES: u64 = 20 * 1024 * 1024;
 const CONFIG_MAX_BYTES: u64 = 64 * 1024;
+const BUSY_RETRY_LIMIT: usize = 12;
+const BUSY_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(20);
 const STAGING_DIRECTORY: &str = ".openflow/tasks/staging";
 const STAGED_FILE_MAX_BYTES: u64 = 100 * 1024 * 1024;
 
@@ -189,9 +191,16 @@ impl DataPluginStorage {
     }
 
     async fn ensure_directory(&self, path: &WorkspacePath) -> Result<(), plugins::PluginError> {
-        match self.workspace.create_directory(path).await {
-            Ok(()) | Err(WorkspaceError::AlreadyExists) => Ok(()),
-            Err(error) => Err(storage_error(error)),
+        let mut attempts = 0;
+        loop {
+            match self.workspace.create_directory(path).await {
+                Ok(()) | Err(WorkspaceError::AlreadyExists) => return Ok(()),
+                Err(WorkspaceError::Busy) if attempts < BUSY_RETRY_LIMIT => {
+                    attempts += 1;
+                    tokio::time::sleep(BUSY_RETRY_DELAY).await;
+                }
+                Err(error) => return Err(storage_error(error)),
+            }
         }
     }
 
