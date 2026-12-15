@@ -8,7 +8,7 @@ use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::{AnyElement, App, Context, ElementId, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, Styled as _, Subscription, Window, div, rems};
+use gpui_kit::{AnyElement, App, Context, ElementId, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, rems};
 use project_model::{SemanticSnapshot, SymbolId, completion_context};
 use rich_text::{EditorEvent, RichTextEditor, SourceHighlight, SourceHighlightTone};
 use rust_i18n::t;
@@ -643,7 +643,7 @@ impl PromptHelpBar {
             }
         };
         let input_subscription = input.as_ref().map(|input| {
-            cx.subscribe_in(input, window, |bar, editor, event: &EditorEvent, window, cx| match event {
+            cx.subscribe_in(input, window, |_bar, editor, event: &EditorEvent, window, cx| match event {
                 EditorEvent::Changed => {
                     let bar_weak = cx.weak_entity();
                     cx.defer(move |cx| {
@@ -1693,7 +1693,7 @@ impl PromptHelpBar {
             &mut self.mention,
             &mut self.pending_mentions,
             &input,
-            snapshot.as_deref().map(|snapshot| snapshot.as_ref()),
+            snapshot.as_deref().map(|snapshot| snapshot.core()),
             index,
             true,
             window,
@@ -1947,15 +1947,19 @@ impl PromptHelpBar {
         let node = self.node.clone();
         let live_prompt = self.live_prompt.clone();
         let generation = self.generation;
-        if let Some(proposal) = self.active_proposal()
-            && matches!(
-                proposal.status(),
-                app::PromptProposalStatus::Valid
-                    | app::PromptProposalStatus::Invalid
-                    | app::PromptProposalStatus::Pending
-            )
-        {
-            self.superseded_call_id = Some(proposal.call_id().to_owned());
+        let superseded = self
+            .active_proposal()
+            .filter(|proposal| {
+                matches!(
+                    proposal.status(),
+                    app::PromptProposalStatus::Valid
+                        | app::PromptProposalStatus::Invalid
+                        | app::PromptProposalStatus::Pending
+                )
+            })
+            .map(|proposal| proposal.call_id().to_owned());
+        if let Some(call_id) = superseded {
+            self.superseded_call_id = Some(call_id);
             self.emit_diff(cx, false);
         }
         self.sending = true;
