@@ -423,3 +423,72 @@ node.candidate.save_only:
 node.candidate.adopt_and_save_menu:
   en: 'Adopt and save to entity'
   zh-CN: '采纳并保存到实体'
+canvas.semantic.media.menu:
+  en: 'Media'
+  zh-CN: '媒体节点'
+canvas.semantic.media.create_image:
+  en: 'Image node'
+  zh-CN: '图像节点'
+canvas.semantic.media.create_video:
+  en: 'Video node'
+  zh-CN: '视频节点'
+canvas.semantic.media.create_audio:
+  en: 'Audio node'
+  zh-CN: '音频节点'
+canvas.semantic.media.import:
+  en: 'Import media file…'
+  zh-CN: '导入媒体文件…'
+canvas.semantic.media.kind.image:
+  en: 'Image'
+  zh-CN: '图像'
+canvas.semantic.media.kind.video:
+  en: 'Video'
+  zh-CN: '视频'
+canvas.semantic.media.kind.audio:
+  en: 'Audio'
+  zh-CN: '音频'
+canvas.semantic.media.drop_prompt:
+  en: 'Drop file or click to upload'
+  zh-CN: '拖入文件或点击上传'
+canvas.semantic.media.choose_file:
+  en: 'Choose file…'
+  zh-CN: '选择文件…'
+canvas.semantic.media.replace_file:
+  en: 'Replace file…'
+  zh-CN: '替换文件…'
+canvas.semantic.media.kind_mismatch:
+  en: 'Choose a file that matches this media node type.'
+  zh-CN: '请选择与此媒体节点类型匹配的文件。'
+canvas.semantic.media.unsupported:
+  en: 'Only image, video, or audio files can be dropped on the canvas. Nothing was written.'
+  zh-CN: '只能把图像、视频或音频文件拖到画布上，未写入任何内容。'
+canvas.semantic.media.node_menu.preview:
+  en: 'Preview'
+  zh-CN: '预览'
+canvas.semantic.media.rename.menu:
+  en: 'Rename…'
+  zh-CN: '重命名…'
+canvas.semantic.media.rename.title:
+  en: 'Rename media node'
+  zh-CN: '重命名媒体节点'
+canvas.semantic.media.rename.label:
+  en: 'Name'
+  zh-CN: '名称'
+canvas.semantic.media.rename.confirm:
+  en: 'Rename'
+  zh-CN: '重命名'
+canvas.semantic.node_menu.delete_from_library:
+  en: 'Delete from library…'
+  zh-CN: '从库中彻底删除…'
+canvas.semantic.library_delete.title:
+  en: 'Delete “%{name}” from the library?'
+  zh-CN: '从库中彻底删除“%{name}”？'
+canvas.semantic.library_delete.body:
+  en: 'This permanently deletes “%{name}” from the library. It has %{references} references and appears on %{cards} canvas cards, which will be removed.'
+  zh-CN: '将“%{name}”从库中彻底删除。它共有 %{references} 处引用，并出现在 %{cards} 个画布卡片上，这些卡片会被一并移除。'
+canvas.semantic.library_delete.confirm:
+  en: 'Delete permanently'
+  zh-CN: '彻底删除'
+canvas.semantic.library_delete.done:
+  en: 'Deleted “%{name}” from the library'
+  zh-CN: '已从库中彻底删除“%{name}”'
