@@ -87,7 +87,7 @@ impl DialogActions {
     }
 
     fn element(self, id: &ElementId, destructive: bool, window: &mut Window, cx: &mut App) -> Div {
-        let theme = cx.global::<AppTheme>();
+        let theme = cx.global::<AppTheme>().clone();
         let metrics = theme.style.size_metrics(theme.style.default_size);
         let primary_disabled = self.primary_disabled;
         let cancel_anchor = window
@@ -106,13 +106,7 @@ impl DialogActions {
                     .track_focus(&cancel_anchor),
             )
             .on_click(move |_, window, cx| {
-                if cancel_anchor.is_focused(window)
-                    || cancel_anchor.contains(&cancel_anchor, window)
-                {
-                    cancel_anchor.dispatch_action(&Cancel, window, cx);
-                } else {
-                    window.dispatch_action(Box::new(Cancel), cx);
-                }
+                cancel_anchor.dispatch_action(&Cancel, window, cx);
             });
         let disabled_reason = self
             .primary_disabled_reason
@@ -133,14 +127,7 @@ impl DialogActions {
                         .track_focus(&primary_anchor),
                 )
                 .on_click(move |_, window, cx| {
-                    let action = Confirm { secondary: false };
-                    if primary_anchor.is_focused(window)
-                        || primary_anchor.contains(&primary_anchor, window)
-                    {
-                        primary_anchor.dispatch_action(&action, window, cx);
-                    } else {
-                        window.dispatch_action(Box::new(action), cx);
-                    }
+                    primary_anchor.dispatch_action(&Confirm { secondary: false }, window, cx);
                 });
             let button = if destructive {
                 button.danger()
