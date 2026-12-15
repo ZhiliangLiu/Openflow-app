@@ -86,22 +86,61 @@ impl DialogActions {
             .unwrap_or_else(|| SharedString::from(t!("shell.action.cancel").into_owned()))
     }
 
-    fn element(self, id: &ElementId, destructive: bool, cx: &App) -> Div {
+    fn element(self, id: &ElementId, destructive: bool, window: &mut Window, cx: &mut App) -> Div {
         let theme = cx.global::<AppTheme>();
         let metrics = theme.style.size_metrics(theme.style.default_size);
         let primary_disabled = self.primary_disabled;
+        let cancel_anchor = window
+            .use_keyed_state((id.clone(), "cancel-anchor"), cx, |_, cx| {
+                cx.focus_handle()
+            })
+            .read(cx)
+            .clone();
         let cancel = super::action_button(format!("{id}-cancel"), true, cx)
             .outline()
             .label(self.cancel_label())
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx));
+            .child(
+                div()
+                    .absolute()
+                    .size_0()
+                    .track_focus(&cancel_anchor),
+            )
+            .on_click(move |_, window, cx| {
+                if cancel_anchor.is_focused(window)
+                    || cancel_anchor.contains(&cancel_anchor, window)
+                {
+                    cancel_anchor.dispatch_action(&Cancel, window, cx);
+                } else {
+                    window.dispatch_action(Box::new(Cancel), cx);
+                }
+            });
         let disabled_reason = self
             .primary_disabled_reason
             .filter(|_| primary_disabled && self.primary.is_some());
         let primary = self.primary.map(|label| {
+            let primary_anchor = window
+                .use_keyed_state((id.clone(), "primary-anchor"), cx, |_, cx| {
+                    cx.focus_handle()
+                })
+                .read(cx)
+                .clone();
             let button = super::action_button(format!("{id}-primary"), !primary_disabled, cx)
                 .label(label.clone())
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(Confirm { secondary: false }), cx)
+                .child(
+                    div()
+                        .absolute()
+                        .size_0()
+                        .track_focus(&primary_anchor),
+                )
+                .on_click(move |_, window, cx| {
+                    let action = Confirm { secondary: false };
+                    if primary_anchor.is_focused(window)
+                        || primary_anchor.contains(&primary_anchor, window)
+                    {
+                        primary_anchor.dispatch_action(&action, window, cx);
+                    } else {
+                        window.dispatch_action(Box::new(action), cx);
+                    }
                 });
             let button = if destructive {
                 button.danger()
@@ -299,7 +338,7 @@ impl AppDialog {
             on_cancel,
         } = self;
         let primary_enabled = actions.primary_enabled();
-        let footer = actions.element(&id, false, cx);
+        let footer = actions.element(&id, false, window, cx);
         let viewport = window.viewport_size();
         let has_body = subtitle.is_some() || hint.is_some() || !children.is_empty();
         let body = has_body.then(|| {
@@ -419,7 +458,7 @@ impl AppDialog {
         } = self;
         let destructive = variant == DialogVariant::Destructive;
         let primary_enabled = actions.primary_enabled();
-        let footer = actions.element(&id, destructive, cx);
+        let footer = actions.element(&id, destructive, window, cx);
         let viewport = window.viewport_size();
         let icon = destructive.then(|| {
             let size = theme.style.size_metrics(Size::Medium).button_height;
@@ -491,6 +530,7 @@ impl AppDialogWindowExt for Window {
         cx: &mut App,
         build: impl Fn(&mut Window, &mut App) -> AppDialog + 'static,
     ) {
+        self.prevent_default();
         let first = build(self, cx);
         let variant = first.variant;
         let id = first.id.clone();
@@ -655,9 +695,9 @@ mod tests {
     use gpui_kit::component::{Root, WindowExt as _};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        App, AppContext as _, Context, ElementId, InteractiveElement as _, IntoElement, Modifiers,
-        ParentElement as _, Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext,
-        TestSupportExt as _, Window, div, point, px,
+        App, AppContext as _, Context, ElementId, FocusHandle, InteractiveElement as _,
+        IntoElement, Modifiers, ParentElement as _, Render, ScrollDelta, ScrollEvent, Styled as _,
+        TestAppContext, TestSupportExt as _, Window, div, point, px,
     };
     use std::cell::Cell;
     use std::rc::Rc;
@@ -678,6 +718,19 @@ mod tests {
     impl Render for DialogHost {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().size_full()
+        }
+    }
+
+    struct FocusableDialogHost {
+        focus: FocusHandle,
+    }
+
+    impl Render for FocusableDialogHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("dialog-focus-host")
+                .size_full()
+                .track_focus(&self.focus)
         }
     }
 
@@ -926,6 +979,97 @@ mod tests {
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
             window.press("enter", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        window.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+        assert_eq!(confirmed.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn cancel_button_closes_dialog_when_focus_is_outside(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let external = cx.update(|cx| cx.focus_handle());
+        let (_, window) = cx.add_window_view({
+            let external = external.clone();
+            move |window, cx| {
+                let host = cx.new(|_| FocusableDialogHost {
+                    focus: external.clone(),
+                });
+                Root::new(host, window, cx)
+            }
+        });
+        let cancelled = Rc::new(Cell::new(0));
+        let cancelled_build = cancelled.clone();
+        window.update(|window, cx| {
+            window.open_app_dialog(cx, move |_, _| {
+                AppDialog::new("outside-focus-cancel")
+                    .title("Edit")
+                    .actions(DialogActions::new().cancel("Cancel"))
+                    .on_cancel({
+                        let cancelled = cancelled_build.clone();
+                        move |_, _, _| cancelled.set(cancelled.get() + 1)
+                    })
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            external.focus(window, cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(external.is_focused(window));
+            window.click("outside-focus-cancel-cancel", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        window.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+        assert_eq!(cancelled.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn primary_button_confirms_dialog_when_focus_is_outside(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let external = cx.update(|cx| cx.focus_handle());
+        let (_, window) = cx.add_window_view({
+            let external = external.clone();
+            move |window, cx| {
+                let host = cx.new(|_| FocusableDialogHost {
+                    focus: external.clone(),
+                });
+                Root::new(host, window, cx)
+            }
+        });
+        let confirmed = Rc::new(Cell::new(0));
+        let confirmed_build = confirmed.clone();
+        window.update(|window, cx| {
+            window.open_app_dialog(cx, move |_, _| {
+                AppDialog::new("outside-focus-confirm")
+                    .title("Edit")
+                    .actions(DialogActions::new().cancel("Cancel").primary("Save"))
+                    .on_confirm({
+                        let confirmed = confirmed_build.clone();
+                        move |_, _, _| {
+                            confirmed.set(confirmed.get() + 1);
+                            true
+                        }
+                    })
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            external.focus(window, cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(external.is_focused(window));
+            window.click("outside-focus-confirm-primary", cx);
         });
         window.run_until_parked();
         window.update(|window, cx| window.draw(cx).clear(cx));

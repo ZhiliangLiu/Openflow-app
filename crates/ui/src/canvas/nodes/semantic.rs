@@ -6743,12 +6743,14 @@ mod tests {
         WorkspacePath,
     };
     use gpui_kit::component::WindowExt as _;
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Entity, TestAppContext};
     use project_model::EntityKind;
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::rc::Rc;
     use std::sync::Arc;
+    use std::time::Duration;
     use theme::Category;
 
     fn reference_card(
@@ -8329,6 +8331,102 @@ mod tests {
         });
         assert!(events.borrow().is_empty());
         drop(probe);
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn double_clicking_a_media_card_keeps_focus_in_its_preview_dialog(
+        cx: &mut TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Canvas")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+            .expect("canvas")
+            .with_nodes(vec![CanvasNode::new(
+                NodeId::parse("media-card").expect("media id"),
+                CanvasNodeData::Media(
+                    MediaContent::new("media/imports/portrait.png".to_owned())
+                        .expect("media content"),
+                ),
+                Point::new(40.0, 40.0).expect("point"),
+            )])
+            .expect("nodes");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let panel = cx.update(|cx| {
+            cx.new(|cx| {
+                SemanticCanvasPanel::build(
+                    state,
+                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    document,
+                    None,
+                    cx,
+                )
+            })
+        });
+        let (_root, window) = cx.add_window_view(|window, cx| {
+            gpui_kit::component::Root::new(panel.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.double_click("semantic-card-media-card", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            assert!(!panel.read(cx).focus_handle.is_focused(window));
+            window.click("canvas-image-preview-media-card-cancel", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!window.has_active_dialog(cx));
+            assert!(panel.read(cx).focus_handle.is_focused(window));
+        });
+        window.cx.background_executor.advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.double_click("semantic-card-media-card", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            assert!(!panel.read(cx).focus_handle.is_focused(window));
+            window.press("escape", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!window.has_active_dialog(cx));
+            assert!(panel.read(cx).focus_handle.is_focused(window));
+        });
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
