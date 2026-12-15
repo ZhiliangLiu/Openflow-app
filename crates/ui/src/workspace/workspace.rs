@@ -3374,6 +3374,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             .size_full()
             .min_w_0()
             .min_h_0()
+            .overflow_hidden()
             .pr(drawer_inset)
             .bg(canvas_surface)
             .id("workspace-center")
