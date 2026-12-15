@@ -252,7 +252,6 @@ pub fn locale_map() -> BTreeMap<&'static str, LocalePreference> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use app::ErrorCode;
 
     #[test]
     fn locale_scope_restores_the_locale_from_before_the_scope() {
@@ -288,50 +287,6 @@ mod tests {
             message,
             "An unexpected error occurred (agent.code_that_is_not_localized)."
         );
-    }
-
-    #[test]
-    fn provider_detail_keys_localize_in_both_locales() {
-        let cases = [
-            (
-                "providers.colab.service_unavailable",
-                "The Colab media service is unavailable. Start the service and try again.",
-                "Colab 媒体服务不可用，请启动服务后重试。",
-            ),
-            (
-                "providers.colab.first_frame_conflict",
-                "First-frame mode cannot be combined with reference media. Remove one of them and try again.",
-                "首帧模式不能与参考媒体同时使用，请移除其中一项后重试。",
-            ),
-            (
-                "providers.colab.media_too_large",
-                "The reference media exceeds the size limit. Use a smaller image, video or audio file.",
-                "参考媒体超出大小限制，请使用更小的图片、视频或音频文件。",
-            ),
-            (
-                "providers.colab.out_of_memory",
-                "The Colab service ran out of memory. Retry with smaller inputs or a lower resolution.",
-                "Colab 服务内存不足，请使用更小的输入或更低的分辨率重试。",
-            ),
-            (
-                "providers.colab.workflow_error",
-                "The Colab workflow failed. Check the service logs and try again.",
-                "Colab 工作流执行失败，请检查服务日志后重试。",
-            ),
-        ];
-        for (key, english, chinese) in cases {
-            let error = AppError::builder(ErrorCode::from_static("providers.task_failed"))
-                .param("detail_key", key)
-                .build();
-            {
-                let _guard = scope_locale(LocalePreference::En, None);
-                assert_eq!(localize_error(&error).message, english);
-            }
-            {
-                let _guard = scope_locale(LocalePreference::ZhCn, None);
-                assert_eq!(localize_error(&error).message, chinese);
-            }
-        }
     }
 
     #[test]

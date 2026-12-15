@@ -72,6 +72,29 @@ fn abort_session_listener(state: &PluginBrowserSessionState) {
     }
 }
 
+fn discard_staged_downloads(
+    state: &PluginBrowserSessionState,
+    capture_id: &str,
+) {
+    let discarded: Vec<PathBuf> = {
+        let mut downloads = state
+            .staged_downloads
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut paths = Vec::new();
+        downloads.retain(|_, record| {
+            if record.capture_id().as_str() == capture_id {
+                paths.push(record.staged_path().to_path_buf());
+                false
+            } else {
+                true
+            }
+        });
+        paths
+    };
+    discard_staged_captures(&discarded);
+}
+
 fn discard_session_files(state: &PluginBrowserSessionState) {
     let upload_paths: Vec<PathBuf> = state
         .staged_uploads
@@ -235,6 +258,7 @@ struct PendingInstall {
 
 struct NodeActionEntry {
     lease: plugins::NodeLease,
+    node: plugins::NodeBinding,
     plugin: plugins::PluginId,
     app_generation: PluginGeneration,
     runtime_generation: plugins::PluginGeneration,
@@ -575,8 +599,26 @@ impl PluginCoordinator {
             .values()
             .filter_map(|record| record.handle.clone())
             .collect();
+        let mut browser_captures = Vec::new();
         for record in records {
+            let captures = record.scope().take_captures();
+            if !captures.is_empty() {
+                browser_captures.push((record.id().clone(), record.generation(), captures));
+            }
             record.scope().set_project(None);
+        }
+        if !browser_captures.is_empty()
+            && let Some(runtime) = self.runtime.get()
+            && let Ok(app) = self.handle()
+        {
+            runtime.spawn(async move {
+                for (plugin, generation, captures) in browser_captures {
+                    app.0
+                        .plugins
+                        .disarm_session_captures(&plugin, generation, &captures)
+                        .await;
+                }
+            });
         }
     }
 
@@ -603,7 +645,7 @@ impl PluginCoordinator {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => {
                     let dropped_store = plugin_call_dropped_store(error.code());
-                    let error = AppError::from(error);
+                    let error = plugin_error_to_app_error(&handle, error);
                     logging::warn!(
                         error.code = %error.code().as_str(),
                         "app.plugin_node_cancellation_failed"
@@ -726,7 +768,7 @@ impl PluginCoordinator {
         plugin_handle: &plugins::PluginHandle,
         error: plugins::PluginError,
     ) -> AppError {
-        let error = AppError::from(error);
+        let error = plugin_error_to_app_error(plugin_handle, error);
         self.mark_runtime_fault(handle, plugin_handle, &error);
         error
     }
@@ -1400,6 +1442,12 @@ impl PluginCoordinator {
             ));
         }
         validate_node_binding(handle, node)?;
+        let plugin_handle = self
+            .state()
+            .plugins
+            .get(call.plugin())
+            .and_then(|record| record.handle.clone())
+            .ok_or_else(stale_error)?;
         let session_state = self.existing_browser_session(call).await?;
         let context = connectors::RequestContext::new(call.deadline(), call.cancellation().clone());
         let capture_id = session_state
@@ -1407,6 +1455,20 @@ impl PluginCoordinator {
             .arm_capture(&connectors::ManagedTabId::new(tab.tab_id()), &context)
             .await
             .map_err(map_connector_error)?;
+        for (_, previous) in plugin_handle.scope().take_captures() {
+            if previous.node() != node {
+                self.clear_waiting_actions(
+                    handle,
+                    call.plugin(),
+                    call.generation(),
+                    Some(previous.node()),
+                    true,
+                );
+            }
+            // The new arm already superseded the previous active capture; disarming the
+            // old ID here would drop begun downloads while the new capture is active.
+            discard_staged_downloads(&session_state, previous.capture_id());
+        }
         Ok(plugins::CaptureBinding::new(
             capture_id.as_str().to_owned(),
             tab.tab_id().to_owned(),
@@ -1423,30 +1485,50 @@ impl PluginCoordinator {
         ensure_available(handle)?;
         call.check()?;
         self.binding_for_call(call)?;
-        let session_state = self.existing_browser_session(call).await?;
+        let result = self.existing_browser_session(call).await;
+        if let Ok(session_state) = &result {
+            session_state
+                .session
+                .disarm_capture(&connectors::ManagedCaptureId::new(capture.capture_id()));
+            discard_staged_downloads(session_state, capture.capture_id());
+        }
+        self.clear_waiting_actions(
+            handle,
+            call.plugin(),
+            call.generation(),
+            Some(capture.node()),
+            call.purpose() != plugins::CallPurpose::NodeAction,
+        );
+        result.map(|_| ())
+    }
+
+    fn finish_adopted_capture(
+        &self,
+        handle: &AppHandle,
+        call: &plugins::CallContext,
+        session_state: &PluginBrowserSessionState,
+        capture: &plugins::CaptureBinding,
+        node: &plugins::NodeBinding,
+    ) {
         session_state
             .session
             .disarm_capture(&connectors::ManagedCaptureId::new(capture.capture_id()));
-        let discarded: Vec<PathBuf> = {
-            let mut downloads = session_state
-                .staged_downloads
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            let mut paths = Vec::new();
-            downloads.retain(|_, record| {
-                if record.capture_id().as_str() == capture.capture_id() {
-                    paths.push(record.staged_path().to_path_buf());
-                    false
-                } else {
-                    true
-                }
-            });
-            paths
-        };
-        for path in discarded {
-            discard_staged_capture(&path);
+        discard_staged_downloads(session_state, capture.capture_id());
+        if let Some(plugin_handle) = self
+            .state()
+            .plugins
+            .get(call.plugin())
+            .and_then(|record| record.handle.clone())
+        {
+            plugin_handle.scope().take_captures_for_node(node);
         }
-        Ok(())
+        self.clear_waiting_actions(
+            handle,
+            call.plugin(),
+            call.generation(),
+            Some(node),
+            call.purpose() != plugins::CallPurpose::NodeAction,
+        );
     }
 
     pub(crate) async fn browser_adopt_download(
@@ -1558,6 +1640,7 @@ impl PluginCoordinator {
             handle
                 .state()
                 .emit(AppEvent::PluginCaptureConfirmationChanged { project: epoch });
+            self.finish_adopted_capture(handle, call, &session_state, capture, node);
             return Ok(());
         }
         match handle
@@ -1581,6 +1664,7 @@ impl PluginCoordinator {
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .remove(download.download_id());
+                self.finish_adopted_capture(handle, call, &session_state, capture, node);
                 Ok(())
             }
             Err(error) if error.code().as_str() == "app.conflict" => {
@@ -1632,6 +1716,7 @@ impl PluginCoordinator {
                 handle
                     .state()
                     .emit(AppEvent::PluginCaptureConfirmationChanged { project: epoch });
+                self.finish_adopted_capture(handle, call, &session_state, capture, node);
                 Ok(())
             }
             Err(_) => Err(unavailable_error()),
@@ -1893,20 +1978,26 @@ impl PluginCoordinator {
             remove_staging_dir(&staging_root);
             return Err(stale_error());
         };
-        let Some(scope_project) = plugin_handle.scope().project() else {
-            session.close().await;
-            remove_staging_dir(&staging_root);
-            return Err(stale_error());
-        };
-        let Ok(current_epoch) = handle.project_epoch() else {
-            session.close().await;
-            remove_staging_dir(&staging_root);
-            return Err(stale_error());
-        };
-        if scope_project.epoch() != current_epoch.session() {
-            session.close().await;
-            remove_staging_dir(&staging_root);
-            return Err(stale_error());
+        let settings_call = matches!(
+            call.purpose(),
+            plugins::CallPurpose::RenderSettings | plugins::CallPurpose::SettingsEvent
+        );
+        if !settings_call {
+            let Some(scope_project) = plugin_handle.scope().project() else {
+                session.close().await;
+                remove_staging_dir(&staging_root);
+                return Err(stale_error());
+            };
+            let Ok(current_epoch) = handle.project_epoch() else {
+                session.close().await;
+                remove_staging_dir(&staging_root);
+                return Err(stale_error());
+            };
+            if scope_project.epoch() != current_epoch.session() {
+                session.close().await;
+                remove_staging_dir(&staging_root);
+                return Err(stale_error());
+            }
         }
         let state = Arc::new(PluginBrowserSessionState {
             session: Arc::clone(&session),
@@ -1919,6 +2010,9 @@ impl PluginCoordinator {
         {
             let mut receiver = session.subscribe();
             let listener_state = Arc::clone(&state);
+            let weak_shared = Arc::downgrade(&handle.0);
+            let listener_plugin = call.plugin().clone();
+            let listener_generation = plugin_handle.generation();
             let listener = handle.0.runtime.spawn(async move {
                 let mut notified = HashSet::new();
                 loop {
@@ -1927,6 +2021,11 @@ impl PluginCoordinator {
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(dropped)) => {
                             logging::warn!(dropped, "app.browser_plugin_events_lagged");
                             if listener_state.session.is_closed() {
+                                clear_waiting_on_browser_close(
+                                    weak_shared.upgrade(),
+                                    &listener_plugin,
+                                    listener_generation,
+                                );
                                 plugin_handle.scope().revoke_browser_handles();
                                 if plugin_handle
                                     .notify_host_event(plugins::HostEvent::BrowserClosed)
@@ -1997,6 +2096,11 @@ impl PluginCoordinator {
                             }
                         }
                         connectors::ManagedBrowserEvent::BrowserClosed => {
+                            clear_waiting_on_browser_close(
+                                weak_shared.upgrade(),
+                                &listener_plugin,
+                                listener_generation,
+                            );
                             plugin_handle.scope().revoke_browser_handles();
                             if plugin_handle
                                 .notify_host_event(plugins::HostEvent::BrowserClosed)
@@ -2055,6 +2159,75 @@ impl PluginCoordinator {
             }
         }
         Ok(state)
+    }
+
+    fn clear_waiting_actions(
+        &self,
+        handle: &AppHandle,
+        plugin: &plugins::PluginId,
+        runtime_generation: plugins::PluginGeneration,
+        node: Option<&plugins::NodeBinding>,
+        cancel_actions: bool,
+    ) {
+        let (removed, statuses) = {
+            let mut state = self.state_mut();
+            let leases: Vec<PluginNodeLease> = state
+                .actions
+                .iter()
+                .filter(|(_, entry)| {
+                    &entry.plugin == plugin
+                        && entry.runtime_generation == runtime_generation
+                        && node.is_none_or(|node| &entry.node == node)
+                })
+                .map(|(lease, _)| lease.clone())
+                .collect();
+            let mut removed = Vec::new();
+            let mut statuses = Vec::new();
+            for lease in leases {
+                if let Some(status) = state.statuses.remove(&lease) {
+                    statuses.push(status_event(&status, false));
+                }
+                // A NodeAction that disarms or adopts its own capture is still running;
+                // its entry and lease are cleaned up when the invocation returns.
+                if cancel_actions
+                    && let Some(entry) = state.actions.remove(&lease)
+                {
+                    entry.cancel.cancel();
+                    removed.push(entry);
+                }
+            }
+            (removed, statuses)
+        };
+        emit_status_events(handle, statuses);
+        for entry in removed {
+            entry.handle.scope().revoke_node(&entry.lease);
+        }
+    }
+
+    async fn disarm_session_captures(
+        &self,
+        plugin: &plugins::PluginId,
+        runtime_generation: plugins::PluginGeneration,
+        captures: &[(plugins::CaptureLease, plugins::CaptureBinding)],
+    ) {
+        if captures.is_empty() {
+            return;
+        }
+        let session_state = {
+            let sessions = self.browser_sessions.lock().await;
+            sessions
+                .get(&(plugin.clone(), runtime_generation))
+                .cloned()
+        };
+        let Some(session_state) = session_state else {
+            return;
+        };
+        for (_, capture) in captures {
+            session_state
+                .session
+                .disarm_capture(&connectors::ManagedCaptureId::new(capture.capture_id()));
+            discard_staged_downloads(&session_state, capture.capture_id());
+        }
     }
 
     pub(crate) async fn clear_node_status(
@@ -3233,7 +3406,7 @@ impl PluginCoordinator {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 let dropped_store = plugin_call_dropped_store(error.code());
-                let error = AppError::from(error);
+                let error = plugin_error_to_app_error(&plugin_handle, error);
                 if dropped_store {
                     state.loaded = false;
                     state.tree = None;
@@ -3290,7 +3463,7 @@ impl PluginCoordinator {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 let dropped_store = plugin_call_dropped_store(error.code());
-                let error = AppError::from(error);
+                let error = plugin_error_to_app_error(&plugin_handle, error);
                 if dropped_store {
                     state.loaded = false;
                     state.tree = None;
@@ -3472,23 +3645,22 @@ impl PluginCoordinator {
             scope.read_token().snapshot_version(),
         );
         plugin_handle.scope().set_project(Some(project_scope));
-        let plugin_lease = match plugin_handle.scope().issue_node(
-            plugins::NodeBinding::new(
-                project_scope,
-                request.canvas().as_str(),
-                revision_hash(request.canvas_revision()),
-                view.snapshot_version(),
-                request.node().as_str(),
-                node_revision,
-                media,
-            )
-            .with_action(request.action()),
-        ) {
+        let node_binding = plugins::NodeBinding::new(
+            project_scope,
+            request.canvas().as_str(),
+            revision_hash(request.canvas_revision()),
+            view.snapshot_version(),
+            request.node().as_str(),
+            node_revision,
+            media,
+        )
+        .with_action(request.action());
+        let plugin_lease = match plugin_handle.scope().issue_node(node_binding.clone()) {
             Ok(lease) => lease,
             Err(error) => return Err(error.into()),
         };
         let app_lease = PluginNodeLease::new(plugin_lease.token().to_owned());
-        let previous_statuses = {
+        let (previous_statuses, previous_captures) = {
             let mut state = self.state_mut();
             if state
                 .plugins
@@ -3511,12 +3683,16 @@ impl PluginCoordinator {
                 .map(|(lease, _)| lease.clone())
                 .collect();
             let mut previous_statuses = Vec::new();
+            let mut previous_captures = Vec::new();
             for lease in previous {
                 if let Some(status) = state.statuses.remove(&lease) {
                     previous_statuses.push(status_event(&status, false));
                 }
                 if let Some(entry) = state.actions.remove(&lease) {
                     entry.cancel.cancel();
+                    previous_captures.extend(
+                        entry.handle.scope().take_captures_for_node(&entry.node),
+                    );
                     plugin_handle.scope().revoke_node(&entry.lease);
                 }
             }
@@ -3524,6 +3700,7 @@ impl PluginCoordinator {
                 app_lease.clone(),
                 NodeActionEntry {
                     lease: plugin_lease.clone(),
+                    node: node_binding.clone(),
                     plugin: request.plugin().clone(),
                     app_generation,
                     runtime_generation,
@@ -3535,9 +3712,15 @@ impl PluginCoordinator {
                     handle: plugin_handle.clone(),
                 },
             );
-            previous_statuses
+            (previous_statuses, previous_captures)
         };
         emit_status_events(handle, previous_statuses);
+        self.disarm_session_captures(
+            request.plugin(),
+            runtime_generation,
+            &previous_captures,
+        )
+        .await;
         let still_current = handle
             .project_epoch()
             .map(|epoch| epoch == before)
@@ -3561,6 +3744,31 @@ impl PluginCoordinator {
         let outcome = plugin_handle
             .invoke_node_action(request.action(), input, cancel.clone())
             .await;
+        let has_status = self.state().statuses.contains_key(&app_lease);
+        let keep_capture = match &outcome {
+            Ok(()) => {
+                has_status || plugin_handle.scope().has_capture_for_node(&node_binding)
+            }
+            Err(error) => {
+                !cancel.is_cancelled()
+                    && !plugin_call_dropped_store(error.code())
+                    && (has_status || plugin_handle.scope().has_capture_for_node(&node_binding))
+            }
+        };
+        *lease_cell.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        if keep_capture {
+            return match outcome {
+                Ok(()) => Ok(()),
+                Err(error) => {
+                    let dropped_store = plugin_call_dropped_store(error.code());
+                    let error = self.plugin_call_error(handle, &plugin_handle, error);
+                    if dropped_store {
+                        self.invalidate_settings_cache(plugin_handle.id()).await;
+                    }
+                    Err(error)
+                }
+            };
+        }
         let statuses = {
             let mut state = self.state_mut();
             let statuses: Vec<StatusEvent> = state
@@ -3573,7 +3781,13 @@ impl PluginCoordinator {
             statuses
         };
         emit_status_events(handle, statuses);
-        *lease_cell.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        let captures = plugin_handle.scope().take_captures_for_node(&node_binding);
+        self.disarm_session_captures(
+            request.plugin(),
+            runtime_generation,
+            &captures,
+        )
+        .await;
         match outcome {
             Ok(()) => Ok(()),
             Err(error) => {
@@ -3603,13 +3817,28 @@ impl PluginCoordinator {
             return Ok(());
         };
         entry.cancel.cancel();
+        let captures = entry.handle.scope().take_captures_for_node(&entry.node);
         entry.handle.scope().revoke_node(&entry.lease);
         if let Some(runtime) = self.runtime.get() {
             let handle_clone = entry.handle.clone();
             let plugin_lease = entry.lease.clone();
+            let plugin = entry.plugin.clone();
+            let runtime_generation = entry.runtime_generation;
+            let app_handle = self.handle().ok();
             runtime.spawn(async move {
+                let deadline = Instant::now() + CANCELLATION_BUDGET;
+                if let Some(app) = app_handle {
+                    app.0
+                        .plugins
+                        .disarm_session_captures(&plugin, runtime_generation, &captures)
+                        .await;
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return;
+                }
                 match tokio::time::timeout(
-                    CANCELLATION_BUDGET,
+                    remaining,
                     handle_clone.notify_host_event(plugins::HostEvent::NodeCancelled(plugin_lease)),
                 )
                 .await
@@ -3861,6 +4090,16 @@ fn plugin_call_dropped_store(error: plugins::PluginErrorCode) -> bool {
             | plugins::PluginErrorCode::Cancelled
             | plugins::PluginErrorCode::StaleHandle
     )
+}
+
+fn plugin_error_to_app_error(
+    plugin_handle: &plugins::PluginHandle,
+    error: plugins::PluginError,
+) -> AppError {
+    let detail = error
+        .detail_key()
+        .and_then(|key| plugin_handle.translate(rust_i18n::locale().as_ref(), key));
+    error.into_app_error(detail.as_deref())
 }
 
 fn validate_node_binding(
@@ -4507,6 +4746,20 @@ fn slot_role_name(role: project_model::InputRole) -> &'static str {
         project_model::InputRole::LipSyncAudio => "lip-sync-audio",
         _ => "reference",
     }
+}
+
+fn clear_waiting_on_browser_close(
+    shared: Option<Arc<Shared>>,
+    plugin: &plugins::PluginId,
+    runtime_generation: plugins::PluginGeneration,
+) {
+    let Some(shared) = shared else {
+        return;
+    };
+    let app = AppHandle(shared);
+    app.0
+        .plugins
+        .clear_waiting_actions(&app, plugin, runtime_generation, None, true);
 }
 
 fn build_origin_policy(

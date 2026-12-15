@@ -233,6 +233,7 @@ Plugins that declare browser capabilities request explicit per-origin permission
 
 - **Isolated browser profile**: Each browser plugin uses its own dedicated profile directory inside Openflow's data directory rather than your everyday system browser profile. Browser network access is confined to the exact HTTPS origins approved at installation.
 - **Download capture confirmation**: When a plugin captures a downloaded file for a canvas node and either the node already has an output or the active capture target changed while the download was in flight, Openflow pauses adoption and shows a confirmation bar at the top of the canvas so you can choose **Adopt output** or **Discard**.
+- **Sign-in and manual submission**: A browser bridge plugin's settings page can open the managed browser window and check the sign-in status without an open project. A node action can fill the node's prompt and attach reference media, then stops before submission so you review and submit in the visible window. The node card then shows a waiting status with **Cancel**; when the page download completes, Openflow adopts the file as the node's output. If a page anchor is missing, the action reports which step failed and keeps the waiting capture active so you can finish that step by hand.
 
 Legacy JavaScript plugins appear in a read-only **Legacy plugins** group with an **Incompatible** badge and an **Open migration guide** action. They cannot run in this version.
 

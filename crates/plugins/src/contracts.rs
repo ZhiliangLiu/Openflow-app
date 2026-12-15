@@ -281,6 +281,24 @@ impl PluginError {
     pub fn domain_code(&self) -> Option<&str> {
         self.domain_code.as_deref()
     }
+
+    pub fn into_app_error(self, detail_message: Option<&str>) -> AppError {
+        let code = self.code.error_code();
+        let retryable = self.retryable;
+        let detail_key = self.detail_key.clone();
+        let domain_code = self.domain_code.clone();
+        let mut builder = AppError::builder(code).retryable(retryable);
+        if let Some(detail_key) = detail_key {
+            builder = builder.param("detail_key", detail_key);
+        }
+        if let Some(domain_code) = domain_code {
+            builder = builder.param("domain_code", domain_code);
+        }
+        if let Some(message) = detail_message {
+            builder = builder.external_message(message);
+        }
+        builder.source(self).build()
+    }
 }
 
 impl fmt::Display for PluginError {
@@ -293,18 +311,7 @@ impl std::error::Error for PluginError {}
 
 impl From<PluginError> for AppError {
     fn from(error: PluginError) -> Self {
-        let code = error.code().error_code();
-        let retryable = error.is_retryable();
-        let detail_key = error.detail_key().map(ToOwned::to_owned);
-        let domain_code = error.domain_code().map(ToOwned::to_owned);
-        let mut builder = AppError::builder(code).retryable(retryable);
-        if let Some(detail_key) = detail_key {
-            builder = builder.param("detail_key", detail_key);
-        }
-        if let Some(domain_code) = domain_code {
-            builder = builder.param("domain_code", domain_code);
-        }
-        builder.source(error).build()
+        error.into_app_error(None)
     }
 }
 

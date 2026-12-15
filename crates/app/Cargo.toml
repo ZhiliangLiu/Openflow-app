@@ -32,6 +32,7 @@ futures = "0.3.34"
 image.workspace = true
 keyring = { workspace = true }
 cargo-packager-updater = { workspace = true }
+rust-i18n.workspace = true
 semver = "1"
 trash = { workspace = true }
 url = { workspace = true }
