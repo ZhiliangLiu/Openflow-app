@@ -2126,6 +2126,48 @@ mod tests {
     }
 
     #[test]
+    fn thinking_duration_round_trips_and_legacy_missing_is_none() {
+        let mut document = document();
+        document
+            .append_message(
+                "assistant",
+                json!([
+                    {"type": "thinking", "thinking": "fast", "durationMs": 350},
+                    {"type": "thinking", "thinking": "legacy"}
+                ]),
+                TS1,
+            )
+            .unwrap();
+        let parsed = SessionDocument::parse(&document.encode().unwrap()).unwrap();
+        let entry = parsed.branch().into_iter().next().expect("assistant entry");
+        let parts = entry
+            .content()
+            .and_then(Value::as_array)
+            .expect("content parts");
+        let recorded: crate::contracts::PersistedThinking =
+            serde_json::from_value(parts[0].clone()).unwrap();
+        assert_eq!(recorded.thinking, "fast");
+        assert_eq!(recorded.duration_ms, Some(350));
+        let legacy: crate::contracts::PersistedThinking =
+            serde_json::from_value(parts[1].clone()).unwrap();
+        assert_eq!(legacy.thinking, "legacy");
+        assert_eq!(legacy.duration_ms, None);
+
+        let absent = serde_json::to_value(crate::contracts::PersistedThinking {
+            thinking: "plain".to_owned(),
+            duration_ms: None,
+        })
+        .unwrap();
+        assert!(absent.get("durationMs").is_none());
+        let present = serde_json::to_value(crate::contracts::PersistedThinking {
+            thinking: "timed".to_owned(),
+            duration_ms: Some(1_200),
+        })
+        .unwrap();
+        assert_eq!(present["durationMs"], json!(1_200));
+    }
+
+    #[test]
     fn thinking_level_preserves_unset_default_and_explicit_off() {
         let unset = document();
         assert_eq!(unset.thinking_level(), None);

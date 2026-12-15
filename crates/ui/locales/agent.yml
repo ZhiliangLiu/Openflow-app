@@ -27,11 +27,17 @@ agent.subagent.back:
   en: 'Back to parent Assistant'
   zh-CN: '返回上级 AI 助手'
 agent.thinking.active:
-  en: 'Thinking · %{seconds} s'
-  zh-CN: '正在思考 · %{seconds} 秒'
+  en: 'Thinking…'
+  zh-CN: '正在思考…'
+agent.thinking.active_duration:
+  en: 'Thinking for %{duration}'
+  zh-CN: '正在思考 %{duration}'
 agent.thinking.done:
-  en: 'Thought for %{seconds} s'
-  zh-CN: '思考了 %{seconds} 秒'
+  en: 'Thought for %{duration}'
+  zh-CN: '已思考 %{duration}'
+agent.thinking.done_unknown:
+  en: 'Thought'
+  zh-CN: '已思考'
 agent.empty.description:
   en: 'Ask about the current scene, rewrite a shot, or check the story for gaps.'
   zh-CN: '问问当前场景、改写一个镜头，或检查故事里的漏洞。'

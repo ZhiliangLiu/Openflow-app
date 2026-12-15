@@ -138,6 +138,7 @@ impl BenchView {
                     delta: None,
                     content: Some(thinking),
                     done: true,
+                    duration_ms: None,
                 },
                 cx,
             );
@@ -272,13 +273,17 @@ fn transcript_row(
         }
         TranscriptRow::ThinkingCard {
             entry_id,
-            elapsed_seconds,
+            duration,
             expanded,
             ..
         } => {
-            let summary = div().child(SharedString::from(format!(
-                "Thought for {elapsed_seconds} s"
-            )));
+            let summary = div().child(SharedString::from(match duration {
+                Some(duration) => format!(
+                    "Thought for {}",
+                    ui::format::thinking_duration(*duration)
+                ),
+                None => "Thought".to_owned(),
+            }));
             Disclosure::new(ElementId::Name(format!("bench-thinking-{entry_id}").into()))
                 .with_size(Size::Small)
                 .expanded(*expanded)
@@ -480,12 +485,14 @@ fn stream_events(chars: usize, rate: usize) -> Vec<AgentEvent> {
                 )),
                 content: None,
                 done: false,
+                duration_ms: None,
             });
             events.push(AgentEvent::Thinking {
                 block_id: thinking_id,
                 delta: None,
                 content: None,
                 done: true,
+                duration_ms: None,
             });
             let tool_block_id = format!("bench-tool-block-{turn}");
             let tool_id = format!("bench-tool-{turn}");

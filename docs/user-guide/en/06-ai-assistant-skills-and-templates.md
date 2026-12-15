@@ -27,7 +27,7 @@ For models that support extended reasoning (`Long thinking`), choose a reasoning
 | Extra High | `Extra high reasoning` |
 | Maximum | `Maximum reasoning` |
 
-Active reasoning blocks show a live elapsed time (`Thinking · N s` / `Thought for N s`) and collapse to one compact line. Expanding one renders the reasoning as muted Markdown. The first part of a long block renders immediately; `Show more` reveals the rest without blocking the transcript.
+Reasoning blocks show a live elapsed time (`Thinking…` under one second, then `Thinking for N s`) and collapse to one compact line when complete, such as `Thought for 350 ms`, `Thought for 12 s`, `Thought for 2m 5s`, or `Thought for 1h 2m 5s`. Legacy history without a recorded duration shows `Thought` instead of a fake zero. Expanding one renders the reasoning as muted Markdown. The first part of a long block renders immediately; `Show more` reveals the rest without blocking the transcript.
 
 ### Thinking and Tool Rows
 

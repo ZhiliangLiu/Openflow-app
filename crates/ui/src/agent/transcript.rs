@@ -60,7 +60,7 @@ pub enum TranscriptRow {
     },
     ThinkingCard {
         entry_id: SharedString,
-        elapsed_seconds: u32,
+        duration: Option<Duration>,
         streaming: bool,
         expanded: bool,
         preview: Arc<str>,
@@ -210,7 +210,10 @@ enum PreparedContent {
         from_automation: bool,
     },
     Text(String),
-    Thinking(String),
+    Thinking {
+        content: String,
+        duration_ms: Option<u64>,
+    },
     Tool(app::ToolCallView),
     References {
         message_id: String,
@@ -271,6 +274,13 @@ impl TextStream {
         self.block_id = None;
         self.received_delta = false;
     }
+}
+
+#[derive(Default)]
+struct LiveThinkingBlock {
+    entry_id: Option<SharedString>,
+    received_delta: bool,
+    done: bool,
 }
 
 pub fn split_markdown_chunks(source: &str, max_bytes: usize) -> Vec<String> {
@@ -583,13 +593,20 @@ fn prepare_rows(messages: Vec<SessionMessage>) -> Vec<PreparedRow> {
                                 chunk_ix += 1;
                             }
                         }
-                        MessagePart::Thinking { content, .. } => {
+                        MessagePart::Thinking {
+                            content,
+                            duration_ms,
+                            ..
+                        } => {
                             prepared.push(PreparedRow {
                                 entry_id: SharedString::from(format!(
                                     "{entry_id}#thinking-{chunk_ix}"
                                 )),
                                 chunk_ix,
-                                content: PreparedContent::Thinking(content),
+                                content: PreparedContent::Thinking {
+                                    content,
+                                    duration_ms,
+                                },
                             });
                             chunk_ix += 1;
                         }
@@ -646,11 +663,14 @@ fn build_prepared_row(
                 entered_at: None,
             }
         }
-        PreparedContent::Thinking(content) => {
+        PreparedContent::Thinking {
+            content,
+            duration_ms,
+        } => {
             let (preview, truncated) = tool_details::markdown_preview(&content);
             TranscriptRow::ThinkingCard {
                 entry_id: row.entry_id,
-                elapsed_seconds: 0,
+                duration: duration_ms.map(Duration::from_millis),
                 streaming: false,
                 expanded: false,
                 preview: Arc::from(preview),
@@ -700,9 +720,10 @@ pub struct TranscriptModel {
     pending_text: String,
     flush_gate: FlushGate,
     active_thinking_row: Option<usize>,
+    active_thinking_block: Option<String>,
+    thinking_blocks: HashMap<String, LiveThinkingBlock>,
     thinking_started: Option<Instant>,
     thinking_text: String,
-    thinking_stream: TextStream,
     pending_thinking: String,
     thinking_ticker: u64,
     skills: Vec<app::SkillEntry>,
@@ -751,9 +772,10 @@ impl TranscriptModel {
             pending_text: String::new(),
             flush_gate: FlushGate::default(),
             active_thinking_row: None,
+            active_thinking_block: None,
+            thinking_blocks: HashMap::new(),
             thinking_started: None,
             thinking_text: String::new(),
-            thinking_stream: TextStream::default(),
             pending_thinking: String::new(),
             thinking_ticker: 0,
             skills: Vec::new(),
@@ -1211,7 +1233,10 @@ impl TranscriptModel {
             PreparedRow {
                 entry_id: SharedString::from("snapshot-think-1"),
                 chunk_ix: 0,
-                content: PreparedContent::Thinking(thinking_text.to_owned()),
+                content: PreparedContent::Thinking {
+                    content: thinking_text.to_owned(),
+                    duration_ms: Some(3_200),
+                },
             },
             PreparedRow {
                 entry_id: SharedString::from("snapshot-tool-row-1"),
@@ -1436,9 +1461,10 @@ impl TranscriptModel {
         self.pending_text.clear();
         self.flush_gate.take();
         self.active_thinking_row = None;
+        self.active_thinking_block = None;
+        self.thinking_blocks.clear();
         self.thinking_started = None;
         self.thinking_text.clear();
-        self.thinking_stream.reset();
         self.pending_thinking.clear();
         self.thinking_ticker = self.thinking_ticker.wrapping_add(1);
     }
@@ -1489,7 +1515,8 @@ impl TranscriptModel {
                 delta,
                 content,
                 done,
-            } => self.apply_thinking(block_id, delta, content, done, cx),
+                duration_ms,
+            } => self.apply_thinking(block_id, delta, content, done, duration_ms, cx),
             AgentEvent::Tool { call, .. } => self.apply_tool(call, cx),
             AgentEvent::UserMessage(view) => self.apply_user_message(view, cx),
             AgentEvent::SessionInfoUpdated { name } => {
@@ -1542,30 +1569,67 @@ impl TranscriptModel {
         delta: Option<String>,
         content: Option<String>,
         done: bool,
+        duration_ms: Option<u64>,
         cx: &mut Context<Self>,
     ) {
-        if self.thinking_stream.starts_block(&block_id) {
-            self.flush_frame(cx);
-            self.finish_thinking(cx);
-            self.thinking_started = Some(cx.background_executor().now());
-        }
-        if let Some(delta) = delta
-            && !delta.is_empty()
-        {
-            self.thinking_stream.record_delta();
-            self.pending_thinking.push_str(&delta);
-        }
-        if done {
-            if let Some(content) = content
-                && self.thinking_stream.accepts_full_content()
-                && !content.is_empty()
-            {
-                self.pending_thinking.push_str(&content);
+        let reported = duration_ms.map(Duration::from_millis);
+        if self.active_thinking_block.as_deref() != Some(block_id.as_str()) {
+            if done {
+                if self.thinking_blocks.contains_key(&block_id) {
+                    if let Some(block) = self.thinking_blocks.get(&block_id)
+                        && block.done
+                    {
+                        return;
+                    }
+                    let entry_id = self
+                        .thinking_blocks
+                        .get_mut(&block_id)
+                        .and_then(|block| {
+                            block.done = true;
+                            block.entry_id.clone()
+                        });
+                    if let Some(entry_id) = entry_id {
+                        self.update_thinking_duration(&entry_id, reported, cx);
+                    }
+                    return;
+                }
+                let has_content = content.as_deref().is_some_and(|text| !text.is_empty())
+                    || delta.as_deref().is_some_and(|text| !text.is_empty());
+                if !has_content {
+                    return;
+                }
             }
             self.flush_frame(cx);
             self.finish_thinking(cx);
-            self.thinking_stream.reset();
+            self.active_thinking_block = Some(block_id.clone());
+            self.thinking_blocks
+                .insert(block_id.clone(), LiveThinkingBlock::default());
+            self.thinking_started = Some(cx.background_executor().now());
         }
+        if let Some(delta) = delta.as_deref().filter(|text| !text.is_empty()) {
+            if let Some(block) = self.thinking_blocks.get_mut(&block_id) {
+                if block.done {
+                    return;
+                }
+                block.received_delta = true;
+            }
+            self.pending_thinking.push_str(delta);
+        }
+        if !done {
+            return;
+        }
+        let accepts_full = self
+            .thinking_blocks
+            .get(&block_id)
+            .is_some_and(|block| !block.received_delta);
+        if accepts_full
+            && let Some(content) = content.as_deref().filter(|text| !text.is_empty())
+        {
+            self.pending_thinking.push_str(content);
+        }
+        self.flush_frame(cx);
+        self.finish_thinking_with(reported, cx);
+        self.finish_thinking_block(&block_id, reported, cx);
     }
 
     fn apply_user_message(&mut self, view: app::UserMessageView, cx: &mut Context<Self>) {
@@ -1894,10 +1958,15 @@ impl TranscriptModel {
             let entry_id =
                 SharedString::from(format!("{LIVE_ENTRY_ID}-thinking-{}", self.stream_chunk_ix));
             self.stream_chunk_ix = self.stream_chunk_ix.saturating_add(1);
+            if let Some(block_id) = self.active_thinking_block.as_ref()
+                && let Some(block) = self.thinking_blocks.get_mut(block_id)
+            {
+                block.entry_id = Some(entry_id.clone());
+            }
             self.note_new_row(cx);
             self.rows.push(TranscriptRow::ThinkingCard {
                 entry_id: entry_id.clone(),
-                elapsed_seconds: 0,
+                duration: None,
                 streaming: true,
                 expanded: false,
                 preview: Arc::from(""),
@@ -1916,16 +1985,16 @@ impl TranscriptModel {
         let Some(index) = self.active_thinking_row else {
             return;
         };
-        let elapsed_seconds = self.thinking_elapsed_seconds(cx.background_executor().now());
+        let duration = self.thinking_elapsed_duration(cx.background_executor().now());
         if let Some(TranscriptRow::ThinkingCard {
-            elapsed_seconds: row_elapsed,
+            duration: row_duration,
             expanded,
             full,
             truncated,
             ..
         }) = self.rows.get_mut(index)
         {
-            *row_elapsed = elapsed_seconds;
+            *row_duration = duration;
             if *expanded && (*full || !*truncated) {
                 self.refresh_thinking_details(index, cx);
             }
@@ -1936,14 +2005,9 @@ impl TranscriptModel {
         });
     }
 
-    fn thinking_elapsed_seconds(&self, now: Instant) -> u32 {
+    fn thinking_elapsed_duration(&self, now: Instant) -> Option<Duration> {
         self.thinking_started
-            .map(|started| {
-                now.saturating_duration_since(started)
-                    .as_secs()
-                    .min(u64::from(u32::MAX)) as u32
-            })
-            .unwrap_or(0)
+            .map(|started| now.saturating_duration_since(started))
     }
 
     fn ensure_thinking_ticker(&mut self, cx: &mut Context<Self>) {
@@ -1975,26 +2039,34 @@ impl TranscriptModel {
     }
 
     fn refresh_thinking_elapsed(&mut self, index: usize, cx: &mut Context<Self>) {
-        let elapsed_seconds = self.thinking_elapsed_seconds(cx.background_executor().now());
+        let duration = self.thinking_elapsed_duration(cx.background_executor().now());
         if let Some(TranscriptRow::ThinkingCard {
-            elapsed_seconds: row_elapsed,
+            duration: row_duration,
             ..
         }) = self.rows.get_mut(index)
         {
-            if *row_elapsed == elapsed_seconds {
+            if *row_duration == duration {
                 return;
             }
-            *row_elapsed = elapsed_seconds;
+            *row_duration = duration;
             cx.notify();
         }
     }
 
     fn finish_thinking(&mut self, cx: &mut Context<Self>) {
+        self.finish_thinking_with(None, cx);
+    }
+
+    fn finish_thinking_with(&mut self, reported: Option<Duration>, cx: &mut Context<Self>) {
+        self.active_thinking_block = None;
         let Some(index) = self.active_thinking_row.take() else {
+            self.thinking_started = None;
+            self.thinking_text.clear();
             return;
         };
         self.thinking_ticker = self.thinking_ticker.wrapping_add(1);
-        let elapsed_seconds = self.thinking_elapsed_seconds(cx.background_executor().now());
+        let now = cx.background_executor().now();
+        let duration = reported.or_else(|| self.thinking_elapsed_duration(now));
         self.thinking_started = None;
         let text = std::mem::take(&mut self.thinking_text);
         let (preview, truncated) = tool_details::markdown_preview(&text);
@@ -2002,7 +2074,7 @@ impl TranscriptModel {
         let preview = Arc::<str>::from(preview);
         if let Some(TranscriptRow::ThinkingCard {
             streaming,
-            elapsed_seconds: row_elapsed,
+            duration: row_duration,
             preview: row_preview,
             full_text: row_text,
             truncated: row_truncated,
@@ -2010,7 +2082,7 @@ impl TranscriptModel {
         }) = self.rows.get_mut(index)
         {
             *streaming = false;
-            *row_elapsed = elapsed_seconds;
+            *row_duration = duration;
             *row_preview = preview;
             *row_text = full_text;
             *row_truncated = truncated;
@@ -2022,6 +2094,59 @@ impl TranscriptModel {
                 scroller.remeasure_items(index..index + 1, cx);
             });
         }
+        cx.notify();
+    }
+
+    fn finish_thinking_block(
+        &mut self,
+        block_id: &str,
+        reported: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) {
+        let entry_id = self
+            .thinking_blocks
+            .get_mut(block_id)
+            .and_then(|block| {
+                block.done = true;
+                block.entry_id.clone()
+            });
+        if let Some(entry_id) = entry_id {
+            self.update_thinking_duration(&entry_id, reported, cx);
+        }
+    }
+
+    fn update_thinking_duration(
+        &mut self,
+        entry_id: &SharedString,
+        reported: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(reported) = reported else {
+            return;
+        };
+        let Some(&index) = self.index.thinking_index.get(entry_id) else {
+            return;
+        };
+        let changed = if let Some(TranscriptRow::ThinkingCard {
+            duration: row_duration,
+            ..
+        }) = self.rows.get_mut(index)
+        {
+            if *row_duration == Some(reported) {
+                false
+            } else {
+                *row_duration = Some(reported);
+                true
+            }
+        } else {
+            false
+        };
+        if !changed {
+            return;
+        }
+        self.scroller.update(cx, |scroller, cx| {
+            scroller.remeasure_items(index..index + 1, cx);
+        });
         cx.notify();
     }
 
@@ -2589,6 +2714,7 @@ mod tests {
                         delta: Some("first thought".to_owned()),
                         content: None,
                         done: false,
+                        duration_ms: None,
                     },
                     cx,
                 );
@@ -2604,6 +2730,7 @@ mod tests {
                         delta: None,
                         content: Some("first thought".to_owned()),
                         done: true,
+                        duration_ms: None,
                     },
                     cx,
                 );
@@ -2611,13 +2738,259 @@ mod tests {
         });
         let elapsed = cx.update(|cx| {
             model.read(cx).rows().iter().find_map(|row| match row {
-                TranscriptRow::ThinkingCard {
-                    elapsed_seconds, ..
-                } => Some(*elapsed_seconds),
+                TranscriptRow::ThinkingCard { duration, .. } => Some(*duration),
                 _ => None,
             })
         });
-        assert_eq!(elapsed, Some(3));
+        assert_eq!(elapsed, Some(Duration::from_secs(3)));
+    }
+
+    #[gpui_kit::test]
+    fn active_thinking_keeps_millisecond_duration_and_uses_reported_finish(
+        cx: &mut TestAppContext,
+    ) {
+        let model = cx
+            .update(|cx| cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx)));
+        cx.update(|cx| {
+            model.update(cx, |model, cx| {
+                model.push_stream_event(
+                    AgentEvent::Thinking {
+                        block_id: "think-1".to_owned(),
+                        delta: Some("short thought".to_owned()),
+                        content: None,
+                        done: false,
+                        duration_ms: None,
+                    },
+                    cx,
+                );
+                model.flush_frame(cx);
+            });
+        });
+        cx.update(|cx| {
+            let rows = model.read(cx).rows();
+            let card = rows.iter().find_map(|row| match row {
+                TranscriptRow::ThinkingCard {
+                    duration, streaming, ..
+                } => Some((*duration, *streaming)),
+                _ => None,
+            });
+            let (duration, streaming) = card.expect("active thinking card");
+            assert!(streaming);
+            assert!(duration.is_some_and(|duration| duration < Duration::from_secs(1)));
+        });
+        cx.update(|cx| {
+            model.update(cx, |model, cx| {
+                model.push_stream_event(
+                    AgentEvent::Thinking {
+                        block_id: "think-1".to_owned(),
+                        delta: None,
+                        content: Some("short thought".to_owned()),
+                        done: true,
+                        duration_ms: Some(350),
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.update(|cx| {
+            let rows = model.read(cx).rows();
+            let card = rows.iter().find_map(|row| match row {
+                TranscriptRow::ThinkingCard {
+                    duration, streaming, ..
+                } => Some((*duration, *streaming)),
+                _ => None,
+            });
+            assert_eq!(card, Some((Some(Duration::from_millis(350)), false)));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn reported_thinking_duration_updates_a_card_closed_by_text(cx: &mut TestAppContext) {
+        let model = cx
+            .update(|cx| cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx)));
+        cx.update(|cx| {
+            model.update(cx, |model, cx| {
+                model.push_stream_event(
+                    AgentEvent::Thinking {
+                        block_id: "0:think".to_owned(),
+                        delta: Some("short thought".to_owned()),
+                        content: None,
+                        done: false,
+                        duration_ms: None,
+                    },
+                    cx,
+                );
+                model.push_stream_event(
+                    AgentEvent::Text {
+                        block_id: "0:text".to_owned(),
+                        delta: Some("answer".to_owned()),
+                        content: None,
+                        done: false,
+                    },
+                    cx,
+                );
+                model.flush_frame(cx);
+                model.push_stream_event(
+                    AgentEvent::Thinking {
+                        block_id: "0:think".to_owned(),
+                        delta: None,
+                        content: Some("short thought".to_owned()),
+                        done: true,
+                        duration_ms: Some(350),
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.update(|cx| {
+            let cards = model
+                .read(cx)
+                .rows()
+                .iter()
+                .filter_map(|row| match row {
+                    TranscriptRow::ThinkingCard {
+                        duration, streaming, ..
+                    } => Some((*duration, *streaming)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(cards, vec![(Some(Duration::from_millis(350)), false)]);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn reported_durations_attach_to_their_own_thinking_blocks(cx: &mut TestAppContext) {
+        let model = cx
+            .update(|cx| cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx)));
+        cx.update(|cx| {
+            model.update(cx, |model, cx| {
+                model.push_stream_event(
+                    AgentEvent::Thinking {
+                        block_id: "0:first".to_owned(),
+                        delta: Some("first thought".to_owned()),
+                        content: None,
+                        done: false,
+                        duration_ms: None,
+                    },
+                    cx,
+                );
+                model.push_stream_event(
+                    AgentEvent::Text {
+                        block_id: "0:text".to_owned(),
+                        delta: Some("answer".to_owned()),
+                        content: None,
+                        done: false,
+                    },
+                    cx,
+                );
+                model.push_stream_event(
+                    AgentEvent::Thinking {
+                        block_id: "0:second".to_owned(),
+                        delta: Some("second thought".to_owned()),
+                        content: None,
+                        done: false,
+                        duration_ms: None,
+                    },
+                    cx,
+                );
+                model.flush_frame(cx);
+                model.push_stream_event(
+                    AgentEvent::Thinking {
+                        block_id: "0:first".to_owned(),
+                        delta: None,
+                        content: Some("first thought".to_owned()),
+                        done: true,
+                        duration_ms: Some(1_200),
+                    },
+                    cx,
+                );
+                model.push_stream_event(
+                    AgentEvent::Thinking {
+                        block_id: "0:second".to_owned(),
+                        delta: None,
+                        content: Some("second thought".to_owned()),
+                        done: true,
+                        duration_ms: Some(3_500),
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.update(|cx| {
+            let cards = model
+                .read(cx)
+                .rows()
+                .iter()
+                .filter_map(|row| match row {
+                    TranscriptRow::ThinkingCard {
+                        duration, streaming, ..
+                    } => Some((*duration, *streaming)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                cards,
+                vec![
+                    (Some(Duration::from_millis(1_200)), false),
+                    (Some(Duration::from_millis(3_500)), false),
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn hydration_preserves_recorded_thinking_durations_and_legacy_none() {
+        let message = SessionMessage {
+            id: "assistant-1".to_owned(),
+            entry_id: "assistant-1".to_owned(),
+            role: SessionMessageRole::Assistant,
+            content: String::new(),
+            parts: vec![
+                app::MessagePart::Thinking {
+                    id: "thinking-0".to_owned(),
+                    content: "fast".to_owned(),
+                    collapsed: true,
+                    duration_ms: Some(350),
+                },
+                app::MessagePart::Thinking {
+                    id: "thinking-1".to_owned(),
+                    content: "minutes".to_owned(),
+                    collapsed: true,
+                    duration_ms: Some(125_000),
+                },
+                app::MessagePart::Thinking {
+                    id: "thinking-2".to_owned(),
+                    content: "legacy".to_owned(),
+                    collapsed: true,
+                    duration_ms: None,
+                },
+            ],
+            reply_to: None,
+            error: None,
+            streaming: false,
+            attachments: Vec::new(),
+            mentions: Vec::new(),
+            automation: None,
+            queue_id: None,
+            delivery: None,
+            report: None,
+            peer_message: None,
+        };
+        let durations = prepare_rows(vec![message])
+            .into_iter()
+            .map(|row| match build_prepared_row(row, None, &[]) {
+                TranscriptRow::ThinkingCard { duration, .. } => duration,
+                _ => panic!("thinking row should hydrate as a thinking card"),
+            })
+            .collect::<Vec<Option<Duration>>>();
+        assert_eq!(
+            durations,
+            vec![
+                Some(Duration::from_millis(350)),
+                Some(Duration::from_secs(125)),
+                None,
+            ]
+        );
     }
 
     #[gpui_kit::test]
@@ -2685,6 +3058,7 @@ mod tests {
                         id: format!("thinking-{index}"),
                         collapsed: true,
                         content: "推理步骤分析与镜头校验记录\n".repeat(300),
+                        duration_ms: None,
                     },
                     app::MessagePart::Text {
                         id: format!("text-{index}"),
