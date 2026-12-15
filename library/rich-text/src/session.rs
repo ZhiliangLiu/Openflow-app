@@ -226,10 +226,15 @@ impl EditSession {
         };
         let mut occurrences = Vec::new();
         let mut search_from = 0;
-        while let Some(found) = raw[search_from..].find(&leaf.text) {
+        while search_from < raw.len() && let Some(found) = raw[search_from..].find(&leaf.text) {
             let start = search_from + found;
             occurrences.push(start..start + leaf.text.len());
-            search_from = start + 1;
+            let step = raw[start..]
+                .chars()
+                .next()
+                .map(char::len_utf8)
+                .unwrap_or(1);
+            search_from = start + step;
         }
         if occurrences.is_empty() {
             occurrences.push(0..raw.len().min(leaf.text.len()));
@@ -1654,6 +1659,7 @@ fn table_before_caret(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contracts::{SourceHighlight, SourceHighlightTone};
     use crate::document::{Align, TableCell, TableGrid, TableRow};
     use crate::editing::{BlockType, Granularity};
     use crate::parse::parse_document;

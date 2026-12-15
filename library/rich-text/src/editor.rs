@@ -5380,7 +5380,7 @@ mod tests {
         );
     }
 
-    use crate::contracts::{ReferenceDisplay, ReferenceSpan};
+    use crate::contracts::{ReferenceDisplay, ReferenceSpan, SourceHighlight, SourceHighlightTone};
     use crate::document::SourceDocument;
     use gpui_kit::base::test_support::{snapshots, texts};
     use gpui_kit::test::TestWindowExt as _;
