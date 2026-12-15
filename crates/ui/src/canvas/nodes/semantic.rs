@@ -3265,9 +3265,16 @@ impl SemanticCanvasPanel {
             nodes.push(node);
         }
         self.node_sizes.retain(|id, _| present.contains(id));
+        let mut source_out_degree: HashMap<&NodeId, usize> = HashMap::new();
+        for line in self.projection.lines() {
+            *source_out_degree.entry(line.source()).or_insert(0) += 1;
+        }
         let mut edges = Vec::with_capacity(self.projection.lines().len());
         for line in self.projection.lines() {
-            edges.push(projection_graph_edge(line));
+            let mut edge = projection_graph_edge(line);
+            edge.dim_when_inactive = line.purpose() != ProjectionPurpose::Sequence
+                && source_out_degree.get(line.source()).copied().unwrap_or(0) >= 4;
+            edges.push(edge);
         }
         let node_count = nodes.len();
         let edge_count = edges.len();

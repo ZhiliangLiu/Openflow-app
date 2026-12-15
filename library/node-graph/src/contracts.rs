@@ -275,6 +275,7 @@ pub struct GraphEdge {
     pub to: PortRef,
     pub style: EdgeStyle,
     pub label: Option<String>,
+    pub dim_when_inactive: bool,
 }
 
 impl GraphEdge {

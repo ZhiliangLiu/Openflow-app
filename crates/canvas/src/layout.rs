@@ -10,6 +10,14 @@ use crate::error::CanvasError;
 use crate::session::ViewPatch;
 use crate::structure::selection_roots_v2;
 
+const SEQUENCE_WRAP_COLUMNS: usize = 6;
+const SEQUENCE_WRAP_MIN_RANKS: usize = 7;
+const SEQUENCE_WRAP_MIN_EDGES: usize = 4;
+const HUB_MIN_OUT_DEGREE: usize = 4;
+const DUMMY_LANE_HEIGHT: f64 = 12.0;
+const DUMMY_LANE_GAP: f64 = 12.0;
+const DUMMY_CARD_CLEARANCE: f64 = 32.0;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum SemanticNodeRole {
@@ -209,6 +217,35 @@ struct SmartBucket {
     nodes: Vec<(usize, f64, f64)>,
     width: f64,
     height: f64,
+}
+
+#[derive(Clone, Debug)]
+enum LayerSlotKind {
+    Real(SmartEntry),
+    Dummy { source: usize, target: usize },
+}
+
+#[derive(Clone, Debug)]
+struct LayerSlot {
+    id: usize,
+    kind: LayerSlotKind,
+}
+
+impl LayerSlot {
+    fn is_dummy(&self) -> bool {
+        matches!(self.kind, LayerSlotKind::Dummy { .. })
+    }
+
+    fn height(&self) -> f64 {
+        match &self.kind {
+            LayerSlotKind::Real(entry) => entry.height,
+            LayerSlotKind::Dummy { .. } => DUMMY_LANE_HEIGHT,
+        }
+    }
+
+    fn key_id(&self) -> usize {
+        self.id
+    }
 }
 
 impl ArrangementInput {
@@ -601,6 +638,206 @@ fn compute_selection(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
     })
 }
 
+fn identify_hub_roots(
+    connected_roots: &[usize],
+    lifted: &HashMap<(usize, usize), LiftedEdge>,
+    root_count: usize,
+) -> HashSet<usize> {
+    let mut out_degree = vec![0usize; root_count];
+    let mut in_degree = vec![0usize; root_count];
+    let mut has_sequence = vec![false; root_count];
+    for edge in lifted.values() {
+        if let Some(slot) = out_degree.get_mut(edge.source) {
+            *slot += 1;
+        }
+        if let Some(slot) = in_degree.get_mut(edge.target) {
+            *slot += 1;
+        }
+        if edge.sequence > 0 {
+            if let Some(slot) = has_sequence.get_mut(edge.source) {
+                *slot = true;
+            }
+            if let Some(slot) = has_sequence.get_mut(edge.target) {
+                *slot = true;
+            }
+        }
+    }
+    let mut hubs = HashSet::new();
+    for &root in connected_roots {
+        let outgoing = out_degree.get(root).copied().unwrap_or(0);
+        let incoming = in_degree.get(root).copied().unwrap_or(0);
+        let sequence = has_sequence.get(root).copied().unwrap_or(false);
+        if outgoing >= HUB_MIN_OUT_DEGREE && !sequence && (incoming == 0 || outgoing >= incoming * 3)
+        {
+            hubs.insert(root);
+        }
+    }
+    if hubs.len() == connected_roots.len() {
+        hubs.clear();
+    }
+    hubs
+}
+
+fn attach_hub_header_to_components(
+    components: &mut [SmartComponent],
+    hub_roots: &HashSet<usize>,
+    lifted: &HashMap<(usize, usize), LiftedEdge>,
+    widths: &[f64],
+    heights: &[f64],
+    roles: &[SemanticNodeRole],
+    sort_keys: &[String],
+    node_gap: f64,
+) -> Result<Vec<usize>, CanvasError> {
+    if hub_roots.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut node_component: HashMap<usize, usize> = HashMap::new();
+    for (component_index, component) in components.iter().enumerate() {
+        for &(root, _, _) in &component.nodes {
+            node_component.insert(root, component_index);
+        }
+    }
+    let mut component_hubs: HashMap<usize, Vec<(usize, f64)>> = HashMap::new();
+    let mut global_hubs = Vec::new();
+    let mut sorted_hubs: Vec<usize> = hub_roots.iter().copied().collect();
+    sorted_hubs.sort_by(|left, right| {
+        roles
+            .get(*left)
+            .cmp(&roles.get(*right))
+            .then_with(|| sort_keys.get(*left).cmp(&sort_keys.get(*right)))
+            .then_with(|| left.cmp(right))
+    });
+
+    for hub in sorted_hubs {
+        let mut target_components = HashSet::new();
+        let mut target_xs = Vec::new();
+        for edge in lifted.values() {
+            if edge.source != hub {
+                continue;
+            }
+            if let Some(&component_index) = node_component.get(&edge.target) {
+                target_components.insert(component_index);
+                if let Some(component) = components.get(component_index)
+                    && let Some((_, node_x, _)) = component
+                        .nodes
+                        .iter()
+                        .find(|(node, _, _)| *node == edge.target)
+                {
+                    target_xs.push(*node_x);
+                }
+            }
+        }
+        if target_components.len() == 1
+            && let Some(&component_index) = target_components.iter().next()
+        {
+            let anchor_x = average(&target_xs).unwrap_or(0.0);
+            component_hubs
+                .entry(component_index)
+                .or_default()
+                .push((hub, anchor_x));
+        } else {
+            global_hubs.push(hub);
+        }
+    }
+
+    for (component_index, mut hubs) in component_hubs {
+        let Some(component) = components.get_mut(component_index) else {
+            continue;
+        };
+        hubs.sort_by(|left, right| {
+            roles
+                .get(left.0)
+                .cmp(&roles.get(right.0))
+                .then_with(|| left.1.total_cmp(&right.1))
+                .then_with(|| sort_keys.get(left.0).cmp(&sort_keys.get(right.0)))
+                .then_with(|| left.0.cmp(&right.0))
+        });
+        let mut max_hub_height = 0.0_f64;
+        let mut total_hub_width = 0.0_f64;
+        for (index, (hub, _)) in hubs.iter().enumerate() {
+            let width = widths.get(*hub).copied().ok_or(CanvasError::InvalidCommand)?;
+            let height = heights
+                .get(*hub)
+                .copied()
+                .ok_or(CanvasError::InvalidCommand)?;
+            if index > 0 {
+                total_hub_width += node_gap;
+            }
+            total_hub_width += width;
+            max_hub_height = max_hub_height.max(height);
+        }
+        let edge_count: usize = lifted
+            .values()
+            .filter(|edge| hubs.iter().any(|(hub, _)| *hub == edge.source))
+            .count();
+        let corridor = (node_gap * 0.5 + (edge_count as f64) * 10.0).clamp(48.0, 140.0);
+        let shift_y = max_hub_height + corridor;
+        for (_, _, node_y) in &mut component.nodes {
+            *node_y += shift_y;
+        }
+        component.height += shift_y;
+        let mut hub_x = 0.0_f64;
+        for (hub, _) in &hubs {
+            let width = widths.get(*hub).copied().ok_or(CanvasError::InvalidCommand)?;
+            let height = heights
+                .get(*hub)
+                .copied()
+                .ok_or(CanvasError::InvalidCommand)?;
+            let hub_y = max_hub_height - height;
+            component.nodes.push((*hub, hub_x, hub_y));
+            component.min_root = component.min_root.min(*hub);
+            component.node_count += 1;
+            hub_x += width + node_gap;
+        }
+        component.width = component.width.max(total_hub_width);
+    }
+
+    Ok(global_hubs)
+}
+
+fn build_hub_component(
+    hubs: &[usize],
+    widths: &[f64],
+    heights: &[f64],
+    roles: &[SemanticNodeRole],
+    sort_keys: &[String],
+    node_gap: f64,
+) -> Result<Option<SmartComponent>, CanvasError> {
+    if hubs.is_empty() {
+        return Ok(None);
+    }
+    let mut ordered = hubs.to_vec();
+    ordered.sort_by(|left, right| {
+        roles
+            .get(*left)
+            .cmp(&roles.get(*right))
+            .then_with(|| sort_keys.get(*left).cmp(&sort_keys.get(*right)))
+            .then_with(|| left.cmp(right))
+    });
+    let mut nodes = Vec::with_capacity(ordered.len());
+    let mut x = 0.0_f64;
+    let mut max_height = 0.0_f64;
+    let mut min_root = usize::MAX;
+    for root in ordered {
+        let width = widths.get(root).copied().ok_or(CanvasError::InvalidCommand)?;
+        let height = heights
+            .get(root)
+            .copied()
+            .ok_or(CanvasError::InvalidCommand)?;
+        nodes.push((root, x, 0.0));
+        x += width + node_gap;
+        max_height = max_height.max(height);
+        min_root = min_root.min(root);
+    }
+    Ok(Some(SmartComponent {
+        node_count: nodes.len(),
+        nodes,
+        width: (x - node_gap).max(0.0),
+        height: max_height,
+        min_root,
+    }))
+}
+
 fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
     if input.roots.is_empty() {
         return Ok(Arrangement::default());
@@ -687,11 +924,30 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
         .filter(|index| !connected[*index])
         .collect();
 
+    let hub_roots = identify_hub_roots(&connected_roots, &lifted, input.roots.len());
+    let mut core_connected_flag = vec![false; input.roots.len()];
+    for edge in lifted.values() {
+        if !hub_roots.contains(&edge.source) && !hub_roots.contains(&edge.target) {
+            core_connected_flag[edge.source] = true;
+            core_connected_flag[edge.target] = true;
+        }
+    }
+    let core_roots: Vec<usize> = connected_roots
+        .iter()
+        .copied()
+        .filter(|root| !hub_roots.contains(root) && core_connected_flag[*root])
+        .collect();
+    let hub_only_targets: Vec<usize> = connected_roots
+        .iter()
+        .copied()
+        .filter(|root| !hub_roots.contains(root) && !core_connected_flag[*root])
+        .collect();
+
     let mut components = Vec::new();
-    if !connected_roots.is_empty() {
-        let mut vertex_of = HashMap::with_capacity(connected_roots.len());
-        let mut vertices = Vec::with_capacity(connected_roots.len());
-        for (local, root) in connected_roots.iter().enumerate() {
+    if !core_roots.is_empty() {
+        let mut vertex_of = HashMap::with_capacity(core_roots.len());
+        let mut vertices = Vec::with_capacity(core_roots.len());
+        for (local, root) in core_roots.iter().enumerate() {
             let width = widths.get(*root).copied().ok_or(CanvasError::InvalidCommand)?;
             let height = heights
                 .get(*root)
@@ -702,13 +958,11 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
         }
         let mut edges = Vec::with_capacity(lifted.len());
         for edge in lifted.values() {
-            let source = *vertex_of
-                .get(&edge.source)
-                .ok_or(CanvasError::InvalidCommand)?;
-            let target = *vertex_of
-                .get(&edge.target)
-                .ok_or(CanvasError::InvalidCommand)?;
-            edges.push((source, target));
+            if let (Some(&source), Some(&target)) =
+                (vertex_of.get(&edge.source), vertex_of.get(&edge.target))
+            {
+                edges.push((source, target));
+            }
         }
         edges.sort_unstable();
         edges.dedup();
@@ -724,7 +978,7 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
         let layouts = from_vertices_and_edges(&vertices, &edges, &config);
         for (layout, _, _) in layouts {
             if let Some(component) = build_flow_component(
-                &connected_roots,
+                &core_roots,
                 &widths,
                 &heights,
                 &roles,
@@ -738,6 +992,43 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
             }
         }
     }
+
+    if !hub_only_targets.is_empty() {
+        let target_buckets = build_isolated_buckets(
+            &hub_only_targets,
+            &widths,
+            &heights,
+            &roles,
+            &sort_keys,
+            &world,
+            node_gap,
+        )?;
+        for bucket in target_buckets {
+            if let Some(min_root) = bucket.nodes.iter().map(|(root, _, _)| *root).min() {
+                components.push(SmartComponent {
+                    node_count: bucket.nodes.len(),
+                    nodes: bucket.nodes,
+                    width: bucket.width,
+                    height: bucket.height,
+                    min_root,
+                });
+            }
+        }
+    }
+
+    let global_hubs = attach_hub_header_to_components(
+        &mut components,
+        &hub_roots,
+        &lifted,
+        &widths,
+        &heights,
+        &roles,
+        &sort_keys,
+        node_gap,
+    )?;
+
+    let global_hub_component =
+        build_hub_component(&global_hubs, &widths, &heights, &roles, &sort_keys, node_gap)?;
 
     let buckets = build_isolated_buckets(
         &isolated_roots,
@@ -765,6 +1056,7 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
         .iter()
         .map(|component| component.width)
         .chain(buckets.iter().map(|bucket| bucket.width))
+        .chain(global_hub_component.iter().map(|hub| hub.width))
         .fold(0.0_f64, f64::max);
     let row_width = widest.max(((flow_area + isolated_area) * aspect).sqrt());
 
@@ -776,8 +1068,15 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
     });
 
     let mut layout: HashMap<usize, (f64, f64)> = HashMap::with_capacity(input.roots.len());
-    let mut x = 0.0;
     let mut y = 0.0;
+    if let Some(hub_component) = &global_hub_component {
+        for (root, node_x, node_y) in &hub_component.nodes {
+            layout.insert(*root, (*node_x, *node_y));
+        }
+        y = hub_component.height + group_gap;
+    }
+
+    let mut x = 0.0;
     let mut row_height = 0.0;
     for component in &components {
         if x > 0.0 && x + component.width > row_width {
@@ -791,14 +1090,16 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
         x += component.width + group_gap;
         row_height = row_height.max(component.height);
     }
-    let flow_bottom = if components.is_empty() {
+    let flow_bottom = if components.is_empty() && global_hub_component.is_none() {
         0.0
+    } else if components.is_empty() {
+        y
     } else {
         y + row_height
     };
 
     let mut isolated_x = 0.0;
-    let mut isolated_y = if components.is_empty() {
+    let mut isolated_y = if components.is_empty() && global_hub_component.is_none() {
         0.0
     } else {
         flow_bottom + group_gap
@@ -901,105 +1202,164 @@ fn build_flow_component(
         });
     }
 
+    let sequence_edge_count = lifted
+        .values()
+        .filter(|edge| {
+            edge.sequence > 0 && member.contains(&edge.source) && member.contains(&edge.target)
+        })
+        .count();
+
+    if ranks.len() >= SEQUENCE_WRAP_MIN_RANKS && sequence_edge_count >= SEQUENCE_WRAP_MIN_EDGES {
+        return layout_wrapped_ranks(&ranks, node_gap, rank_gap);
+    }
+
+    let mut rank_of_root: HashMap<usize, usize> = HashMap::with_capacity(member.len());
+    for (rank_index, (_, entries)) in ranks.iter().enumerate() {
+        for entry in entries {
+            rank_of_root.insert(entry.root, rank_index);
+        }
+    }
+
+    let mut next_slot_id = 0usize;
+    let mut root_to_slot: HashMap<usize, usize> = HashMap::with_capacity(member.len());
+    let mut layered: Vec<Vec<LayerSlot>> = Vec::with_capacity(ranks.len());
+    for (_, entries) in ranks {
+        let mut layer = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let id = next_slot_id;
+            next_slot_id += 1;
+            root_to_slot.insert(entry.root, id);
+            layer.push(LayerSlot {
+                id,
+                kind: LayerSlotKind::Real(entry),
+            });
+        }
+        layered.push(layer);
+    }
+
+    let mut layer_edges: Vec<(usize, usize, f64)> = Vec::new();
+    let mut sorted_lifted: Vec<&LiftedEdge> = lifted
+        .values()
+        .filter(|edge| member.contains(&edge.source) && member.contains(&edge.target))
+        .collect();
+    sorted_lifted.sort_by_key(|edge| (edge.source, edge.target));
+
+    for edge in sorted_lifted {
+        let Some(&source_rank) = rank_of_root.get(&edge.source) else {
+            continue;
+        };
+        let Some(&target_rank) = rank_of_root.get(&edge.target) else {
+            continue;
+        };
+        let Some(&source_slot) = root_to_slot.get(&edge.source) else {
+            continue;
+        };
+        let Some(&target_slot) = root_to_slot.get(&edge.target) else {
+            continue;
+        };
+        if target_rank <= source_rank {
+            continue;
+        }
+        let bias = edge.bias();
+        if target_rank == source_rank + 1 {
+            layer_edges.push((source_slot, target_slot, bias));
+            continue;
+        }
+        let mut previous_slot = source_slot;
+        for intermediate_rank in (source_rank + 1)..target_rank {
+            let dummy_id = next_slot_id;
+            next_slot_id += 1;
+            if let Some(layer) = layered.get_mut(intermediate_rank) {
+                layer.push(LayerSlot {
+                    id: dummy_id,
+                    kind: LayerSlotKind::Dummy {
+                        source: edge.source,
+                        target: edge.target,
+                    },
+                });
+            }
+            layer_edges.push((previous_slot, dummy_id, 0.0));
+            previous_slot = dummy_id;
+        }
+        layer_edges.push((previous_slot, target_slot, bias));
+    }
+
     let mut successors: HashMap<usize, Vec<(usize, f64)>> = HashMap::new();
     let mut predecessors: HashMap<usize, Vec<usize>> = HashMap::new();
-    for edge in lifted.values() {
-        if member.contains(&edge.source) && member.contains(&edge.target) {
-            successors
-                .entry(edge.source)
-                .or_default()
-                .push((edge.target, edge.bias()));
-            predecessors
-                .entry(edge.target)
-                .or_default()
-                .push(edge.source);
-        }
+    for &(source, target, bias) in &layer_edges {
+        successors.entry(source).or_default().push((target, bias));
+        predecessors.entry(target).or_default().push(source);
     }
-    let sizes: HashMap<usize, f64> = ranks
-        .iter()
-        .flat_map(|(_, entries)| entries.iter())
-        .map(|entry| (entry.root, entry.height))
-        .collect();
 
-    for rank_index in (0..ranks.len()).rev() {
-        let centers = rank_centers(&ranks, node_gap);
-        let Some((_, entries)) = ranks.get(rank_index) else {
-            return Err(CanvasError::InvalidCommand);
-        };
-        let mut keys = HashMap::with_capacity(entries.len());
-        for entry in entries {
-            let mut values = Vec::new();
-            if let Some(neighbors) = successors.get(&entry.root) {
-                for (neighbor, bias) in neighbors {
-                    if let (Some(center), Some(height)) =
-                        (centers.get(neighbor).copied(), sizes.get(neighbor).copied())
-                    {
-                        values.push(center + bias * height);
+    let heights_map = layer_heights_map(&layered);
+    let mut centers = layer_centers(&layered, node_gap);
+    for _pass in 0..2 {
+        for rank_index in (0..layered.len()).rev() {
+            let Some(layer) = layered.get(rank_index) else {
+                continue;
+            };
+            let mut keys = HashMap::with_capacity(layer.len());
+            for slot in layer {
+                let mut values = Vec::new();
+                if let Some(neighbors) = successors.get(&slot.id) {
+                    for (neighbor, bias) in neighbors {
+                        if let (Some(center), Some(height)) =
+                            (centers.get(neighbor).copied(), heights_map.get(neighbor).copied())
+                        {
+                            values.push(center + bias * height);
+                        }
                     }
                 }
+                keys.insert(slot.id, average(&values));
             }
-            keys.insert(entry.root, average(&values));
+            if let Some(layer_mut) = layered.get_mut(rank_index) {
+                sort_layer_slots(layer_mut, &keys);
+                update_layer_centers(layer_mut, node_gap, &mut centers);
+            }
         }
-        let Some((_, entries)) = ranks.get_mut(rank_index) else {
-            return Err(CanvasError::InvalidCommand);
-        };
-        sort_rank(entries, &keys);
-    }
-
-    for rank_index in 0..ranks.len() {
-        let centers = rank_centers(&ranks, node_gap);
-        let Some((_, entries)) = ranks.get(rank_index) else {
-            return Err(CanvasError::InvalidCommand);
-        };
-        let mut keys = HashMap::with_capacity(entries.len());
-        for entry in entries {
-            let mut values = Vec::new();
-            if let Some(neighbors) = predecessors.get(&entry.root) {
-                for neighbor in neighbors {
-                    if let Some(center) = centers.get(neighbor).copied() {
-                        values.push(center);
+        for rank_index in 0..layered.len() {
+            let Some(layer) = layered.get(rank_index) else {
+                continue;
+            };
+            let mut keys = HashMap::with_capacity(layer.len());
+            for slot in layer {
+                let mut values = Vec::new();
+                if let Some(neighbors) = predecessors.get(&slot.id) {
+                    for neighbor in neighbors {
+                        if let Some(center) = centers.get(neighbor).copied() {
+                            values.push(center);
+                        }
                     }
                 }
+                keys.insert(slot.id, average(&values));
             }
-            keys.insert(entry.root, average(&values));
+            if let Some(layer_mut) = layered.get_mut(rank_index) {
+                sort_layer_slots(layer_mut, &keys);
+                update_layer_centers(layer_mut, node_gap, &mut centers);
+            }
         }
-        let Some((_, entries)) = ranks.get_mut(rank_index) else {
-            return Err(CanvasError::InvalidCommand);
-        };
-        sort_rank(entries, &keys);
     }
 
-    let rank_heights: Vec<f64> = ranks
-        .iter()
-        .map(|(_, entries)| {
-            let mut height = 0.0;
-            for (index, entry) in entries.iter().enumerate() {
-                if index > 0 {
-                    height += node_gap;
-                }
-                height += entry.height;
-            }
-            height
-        })
-        .collect();
-    let tallest = rank_heights.iter().copied().fold(0.0_f64, f64::max);
+    let y_coordinates = assign_brandes_kopf_y(&layered, &predecessors, &successors, node_gap);
+
     let mut nodes = Vec::new();
     let mut rank_x = 0.0;
+    let mut max_bottom = 0.0_f64;
     let mut min_root = usize::MAX;
-    for (rank_index, (_, entries)) in ranks.iter().enumerate() {
-        let rank_height = rank_heights
-            .get(rank_index)
-            .copied()
-            .ok_or(CanvasError::InvalidCommand)?;
+    for layer in &layered {
         let mut max_width = 0.0_f64;
-        let mut top = (tallest - rank_height) / 2.0;
-        for entry in entries {
-            nodes.push((entry.root, rank_x, top));
-            top += entry.height + node_gap;
-            max_width = max_width.max(entry.width);
-            min_root = min_root.min(entry.root);
+        for slot in layer {
+            if let LayerSlotKind::Real(entry) = &slot.kind {
+                let y = y_coordinates.get(&slot.id).copied().unwrap_or(0.0);
+                nodes.push((entry.root, rank_x, y));
+                max_width = max_width.max(entry.width);
+                max_bottom = max_bottom.max(y + entry.height);
+                min_root = min_root.min(entry.root);
+            }
         }
-        rank_x += max_width + rank_gap;
+        if max_width > 0.0 {
+            rank_x += max_width + rank_gap;
+        }
     }
     if nodes.is_empty() {
         return Ok(None);
@@ -1008,9 +1368,562 @@ fn build_flow_component(
         node_count: nodes.len(),
         nodes,
         width: (rank_x - rank_gap).max(0.0),
-        height: tallest,
+        height: max_bottom,
         min_root,
     }))
+}
+
+fn layout_wrapped_ranks(
+    ranks: &[(f64, Vec<SmartEntry>)],
+    node_gap: f64,
+    rank_gap: f64,
+) -> Result<Option<SmartComponent>, CanvasError> {
+    let columns = SEQUENCE_WRAP_COLUMNS.min(ranks.len());
+    let mut column_widths = vec![0.0_f64; columns];
+    for (rank_index, (_, entries)) in ranks.iter().enumerate() {
+        let column = rank_index % columns;
+        for entry in entries {
+            if let Some(slot) = column_widths.get_mut(column) {
+                *slot = slot.max(entry.width);
+            }
+        }
+    }
+    let mut column_xs = Vec::with_capacity(columns);
+    let mut cursor_x = 0.0_f64;
+    for width in &column_widths {
+        column_xs.push(cursor_x);
+        cursor_x += width + rank_gap;
+    }
+    let total_width = (cursor_x - rank_gap).max(0.0);
+    let row_count = ranks.len().div_ceil(columns);
+    let mut row_heights = vec![0.0_f64; row_count];
+    for (rank_index, (_, entries)) in ranks.iter().enumerate() {
+        let row = rank_index / columns;
+        let mut rank_height = 0.0_f64;
+        for (index, entry) in entries.iter().enumerate() {
+            if index > 0 {
+                rank_height += node_gap;
+            }
+            rank_height += entry.height;
+        }
+        if let Some(slot) = row_heights.get_mut(row) {
+            *slot = slot.max(rank_height);
+        }
+    }
+    let band_gap = node_gap + 64.0;
+    let mut row_ys = Vec::with_capacity(row_count);
+    let mut cursor_y = 0.0_f64;
+    for height in &row_heights {
+        row_ys.push(cursor_y);
+        cursor_y += height + band_gap;
+    }
+    let total_height = (cursor_y - band_gap).max(0.0);
+    let mut nodes = Vec::new();
+    let mut min_root = usize::MAX;
+    for (rank_index, (_, entries)) in ranks.iter().enumerate() {
+        let row = rank_index / columns;
+        let column = rank_index % columns;
+        let rank_x = column_xs.get(column).copied().unwrap_or(0.0);
+        let mut node_y = row_ys.get(row).copied().unwrap_or(0.0);
+        for entry in entries {
+            nodes.push((entry.root, rank_x, node_y));
+            node_y += entry.height + node_gap;
+            min_root = min_root.min(entry.root);
+        }
+    }
+    if nodes.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(SmartComponent {
+        node_count: nodes.len(),
+        nodes,
+        width: total_width,
+        height: total_height,
+        min_root,
+    }))
+}
+
+fn slot_gap(upper: &LayerSlot, lower: &LayerSlot, node_gap: f64) -> f64 {
+    match (upper.is_dummy(), lower.is_dummy()) {
+        (false, false) => node_gap,
+        (true, true) => DUMMY_LANE_GAP,
+        (false, true) | (true, false) => DUMMY_CARD_CLEARANCE,
+    }
+}
+
+fn assign_brandes_kopf_y(
+    layered: &[Vec<LayerSlot>],
+    predecessors: &HashMap<usize, Vec<usize>>,
+    successors: &HashMap<usize, Vec<(usize, f64)>>,
+    node_gap: f64,
+) -> HashMap<usize, f64> {
+    let mut pos_in_layer: HashMap<usize, (usize, usize)> = HashMap::new();
+    let mut slot_by_id: HashMap<usize, &LayerSlot> = HashMap::new();
+    for (rank_index, layer) in layered.iter().enumerate() {
+        for (position, slot) in layer.iter().enumerate() {
+            pos_in_layer.insert(slot.id, (rank_index, position));
+            slot_by_id.insert(slot.id, slot);
+        }
+    }
+    if slot_by_id.is_empty() {
+        return HashMap::new();
+    }
+
+    let mut preds_sorted: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut succs_sorted: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (&id, list) in predecessors {
+        let mut sorted = list.clone();
+        sorted.sort_by_key(|neighbor| {
+            pos_in_layer
+                .get(neighbor)
+                .map_or(usize::MAX, |(_, pos)| *pos)
+        });
+        preds_sorted.insert(id, sorted);
+    }
+    for (&id, list) in successors {
+        let mut sorted: Vec<usize> = list.iter().map(|(neighbor, _)| *neighbor).collect();
+        sorted.sort_by_key(|neighbor| {
+            pos_in_layer
+                .get(neighbor)
+                .map_or(usize::MAX, |(_, pos)| *pos)
+        });
+        succs_sorted.insert(id, sorted);
+    }
+
+    let layouts = [
+        brandes_kopf_pass(
+            layered,
+            &preds_sorted,
+            &pos_in_layer,
+            &slot_by_id,
+            node_gap,
+            true,
+            true,
+        ),
+        brandes_kopf_pass(
+            layered,
+            &preds_sorted,
+            &pos_in_layer,
+            &slot_by_id,
+            node_gap,
+            true,
+            false,
+        ),
+        brandes_kopf_pass(
+            layered,
+            &succs_sorted,
+            &pos_in_layer,
+            &slot_by_id,
+            node_gap,
+            false,
+            true,
+        ),
+        brandes_kopf_pass(
+            layered,
+            &succs_sorted,
+            &pos_in_layer,
+            &slot_by_id,
+            node_gap,
+            false,
+            false,
+        ),
+    ];
+
+    let mut widths_span = [0.0_f64; 4];
+    for (index, pass) in layouts.iter().enumerate() {
+        let min_y = pass.values().copied().fold(f64::INFINITY, f64::min);
+        let max_y = pass
+            .iter()
+            .map(|(id, y)| y + slot_by_id.get(id).map_or(0.0, |slot| slot.height()))
+            .fold(f64::NEG_INFINITY, f64::max);
+        if min_y.is_finite() && max_y.is_finite() {
+            widths_span[index] = max_y - min_y;
+        }
+    }
+    let min_span_index = widths_span
+        .iter()
+        .enumerate()
+        .min_by(|left, right| left.1.total_cmp(right.1))
+        .map_or(0, |(index, _)| index);
+    let anchor_min = layouts[min_span_index]
+        .values()
+        .copied()
+        .fold(0.0_f64, f64::min);
+    let anchor_max = layouts[min_span_index]
+        .values()
+        .copied()
+        .fold(0.0_f64, f64::max);
+
+    let mut normalized = Vec::with_capacity(4);
+    for (index, pass) in layouts.iter().enumerate() {
+        let pass_min = pass.values().copied().fold(f64::INFINITY, f64::min);
+        let pass_max = pass.values().copied().fold(f64::NEG_INFINITY, f64::max);
+        let shift = if !pass_min.is_finite() || !pass_max.is_finite() {
+            0.0
+        } else if index % 2 == 0 {
+            anchor_min - pass_min
+        } else {
+            anchor_max - pass_max
+        };
+        let mut shifted = HashMap::with_capacity(pass.len());
+        for (&id, &y) in pass {
+            shifted.insert(id, y + shift);
+        }
+        normalized.push(shifted);
+    }
+
+    let mut ordered_ids: Vec<usize> = slot_by_id.keys().copied().collect();
+    ordered_ids.sort_unstable();
+    let mut combined: HashMap<usize, f64> = HashMap::with_capacity(slot_by_id.len());
+    for &id in &ordered_ids {
+        let mut ys = [
+            normalized[0].get(&id).copied().unwrap_or(0.0),
+            normalized[1].get(&id).copied().unwrap_or(0.0),
+            normalized[2].get(&id).copied().unwrap_or(0.0),
+            normalized[3].get(&id).copied().unwrap_or(0.0),
+        ];
+        ys.sort_by(f64::total_cmp);
+        combined.insert(id, (ys[1] + ys[2]) * 0.5);
+    }
+
+    for layer in layered {
+        let mut cursor = f64::NEG_INFINITY;
+        for (index, slot) in layer.iter().enumerate() {
+            let current = combined.get(&slot.id).copied().unwrap_or(0.0);
+            let clamped = if index == 0 {
+                current
+            } else if let Some(prev) = layer.get(index - 1) {
+                let min_allowed = cursor + prev.height() + slot_gap(prev, slot, node_gap);
+                current.max(min_allowed)
+            } else {
+                current
+            };
+            combined.insert(slot.id, clamped);
+            cursor = clamped;
+        }
+    }
+
+    let global_min = combined
+        .values()
+        .copied()
+        .fold(f64::INFINITY, f64::min);
+    if global_min.is_finite() {
+        for y in combined.values_mut() {
+            *y -= global_min;
+        }
+    }
+    combined
+}
+
+fn brandes_kopf_pass(
+    layered: &[Vec<LayerSlot>],
+    neighbors: &HashMap<usize, Vec<usize>>,
+    pos_in_layer: &HashMap<usize, (usize, usize)>,
+    slot_by_id: &HashMap<usize, &LayerSlot>,
+    node_gap: f64,
+    forward_ranks: bool,
+    top_to_bottom: bool,
+) -> HashMap<usize, f64> {
+    let mut ordered_ids: Vec<usize> = slot_by_id.keys().copied().collect();
+    ordered_ids.sort_unstable();
+    let mut root: HashMap<usize, usize> = HashMap::with_capacity(slot_by_id.len());
+    let mut align: HashMap<usize, usize> = HashMap::with_capacity(slot_by_id.len());
+    for &id in &ordered_ids {
+        root.insert(id, id);
+        align.insert(id, id);
+    }
+
+    let rank_indices: Vec<usize> = if forward_ranks {
+        (0..layered.len()).collect()
+    } else {
+        (0..layered.len()).rev().collect()
+    };
+
+    for &rank_index in &rank_indices {
+        let Some(layer) = layered.get(rank_index) else {
+            continue;
+        };
+        let mut bound = if top_to_bottom {
+            -1_isize
+        } else {
+            isize::MAX
+        };
+        let slot_indices: Vec<usize> = if top_to_bottom {
+            (0..layer.len()).collect()
+        } else {
+            (0..layer.len()).rev().collect()
+        };
+        for slot_index in slot_indices {
+            let Some(slot) = layer.get(slot_index) else {
+                continue;
+            };
+            let Some(adj) = neighbors.get(&slot.id) else {
+                continue;
+            };
+            if adj.is_empty() {
+                continue;
+            }
+            let lower_mid = (adj.len() - 1) / 2;
+            let upper_mid = adj.len() / 2;
+            let candidates = if top_to_bottom {
+                if lower_mid == upper_mid {
+                    vec![adj[lower_mid]]
+                } else {
+                    vec![adj[lower_mid], adj[upper_mid]]
+                }
+            } else if lower_mid == upper_mid {
+                vec![adj[upper_mid]]
+            } else {
+                vec![adj[upper_mid], adj[lower_mid]]
+            };
+            for candidate in candidates {
+                if align.get(&slot.id).copied() != Some(slot.id) {
+                    break;
+                }
+                let Some(&(_, candidate_pos)) = pos_in_layer.get(&candidate) else {
+                    continue;
+                };
+                let candidate_pos_signed = candidate_pos as isize;
+                let can_align = if top_to_bottom {
+                    bound < candidate_pos_signed
+                } else {
+                    bound > candidate_pos_signed
+                };
+                if can_align {
+                    let candidate_root = root.get(&candidate).copied().unwrap_or(candidate);
+                    align.insert(candidate, slot.id);
+                    root.insert(slot.id, candidate_root);
+                    align.insert(slot.id, candidate_root);
+                    bound = candidate_pos_signed;
+                }
+            }
+        }
+    }
+
+    let mut sink: HashMap<usize, usize> = HashMap::with_capacity(slot_by_id.len());
+    let mut shift: HashMap<usize, f64> = HashMap::with_capacity(slot_by_id.len());
+    let mut y: HashMap<usize, f64> = HashMap::with_capacity(slot_by_id.len());
+    for &id in &ordered_ids {
+        sink.insert(id, id);
+        shift.insert(id, f64::INFINITY);
+    }
+
+    let mut pred_in_layer: HashMap<usize, usize> = HashMap::new();
+    for layer in layered {
+        let mut previous = None;
+        let ordered: Vec<usize> = if top_to_bottom {
+            (0..layer.len()).collect()
+        } else {
+            (0..layer.len()).rev().collect()
+        };
+        for idx in ordered {
+            if let Some(slot) = layer.get(idx) {
+                if let Some(prev_id) = previous {
+                    pred_in_layer.insert(slot.id, prev_id);
+                }
+                previous = Some(slot.id);
+            }
+        }
+    }
+
+    for &id in &ordered_ids {
+        if root.get(&id).copied() == Some(id) {
+            place_block(
+                id,
+                &root,
+                &align,
+                &pred_in_layer,
+                slot_by_id,
+                node_gap,
+                top_to_bottom,
+                &mut sink,
+                &mut shift,
+                &mut y,
+                0,
+            );
+        }
+    }
+
+    let mut result = HashMap::with_capacity(slot_by_id.len());
+    for &id in &ordered_ids {
+        let block_root = root.get(&id).copied().unwrap_or(id);
+        let mut coord = y.get(&block_root).copied().unwrap_or(0.0);
+        let block_sink = sink.get(&block_root).copied().unwrap_or(block_root);
+        let sink_shift = shift.get(&block_sink).copied().unwrap_or(f64::INFINITY);
+        if sink_shift.is_finite() {
+            coord += sink_shift;
+        }
+        result.insert(id, coord);
+    }
+    result
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "block placement updates several alignment and coordinate maps in one traversal"
+)]
+fn place_block(
+    vertex: usize,
+    root: &HashMap<usize, usize>,
+    align: &HashMap<usize, usize>,
+    pred_in_layer: &HashMap<usize, usize>,
+    slot_by_id: &HashMap<usize, &LayerSlot>,
+    node_gap: f64,
+    top_to_bottom: bool,
+    sink: &mut HashMap<usize, usize>,
+    shift: &mut HashMap<usize, f64>,
+    y: &mut HashMap<usize, f64>,
+    depth: usize,
+) {
+    if y.contains_key(&vertex) || depth > slot_by_id.len() {
+        return;
+    }
+    y.insert(vertex, 0.0);
+    let mut current = vertex;
+    let mut steps = 0usize;
+    loop {
+        if let Some(&pred) = pred_in_layer.get(&current) {
+            let pred_root = root.get(&pred).copied().unwrap_or(pred);
+            place_block(
+                pred_root,
+                root,
+                align,
+                pred_in_layer,
+                slot_by_id,
+                node_gap,
+                top_to_bottom,
+                sink,
+                shift,
+                y,
+                depth + 1,
+            );
+            if sink.get(&vertex).copied() == Some(vertex) {
+                let pred_sink = sink.get(&pred_root).copied().unwrap_or(pred_root);
+                sink.insert(vertex, pred_sink);
+            }
+            let current_slot = slot_by_id.get(&current).copied();
+            let pred_slot = slot_by_id.get(&pred).copied();
+            let delta = match (current_slot, pred_slot) {
+                (Some(curr), Some(prev)) => {
+                    let gap = if top_to_bottom {
+                        slot_gap(prev, curr, node_gap)
+                    } else {
+                        slot_gap(curr, prev, node_gap)
+                    };
+                    if top_to_bottom {
+                        prev.height() + gap
+                    } else {
+                        curr.height() + gap
+                    }
+                }
+                _ => node_gap,
+            };
+            let vertex_y = y.get(&vertex).copied().unwrap_or(0.0);
+            let pred_y = y.get(&pred_root).copied().unwrap_or(0.0);
+            let vertex_sink = sink.get(&vertex).copied().unwrap_or(vertex);
+            let pred_sink = sink.get(&pred_root).copied().unwrap_or(pred_root);
+            if vertex_sink != pred_sink {
+                let existing = shift.get(&pred_sink).copied().unwrap_or(f64::INFINITY);
+                let candidate = if top_to_bottom {
+                    vertex_y - pred_y - delta
+                } else {
+                    vertex_y - pred_y + delta
+                };
+                if top_to_bottom {
+                    shift.insert(pred_sink, existing.min(candidate));
+                } else if existing.is_infinite() {
+                    shift.insert(pred_sink, candidate);
+                } else {
+                    shift.insert(pred_sink, existing.max(candidate));
+                }
+            } else {
+                let next_y = if top_to_bottom {
+                    vertex_y.max(pred_y + delta)
+                } else {
+                    vertex_y.min(pred_y - delta)
+                };
+                y.insert(vertex, next_y);
+            }
+        }
+        current = align.get(&current).copied().unwrap_or(vertex);
+        steps += 1;
+        if current == vertex || steps > slot_by_id.len() {
+            break;
+        }
+    }
+}
+
+fn update_layer_centers(layer: &[LayerSlot], node_gap: f64, centers: &mut HashMap<usize, f64>) {
+    let mut top = 0.0;
+    for (index, slot) in layer.iter().enumerate() {
+        if index > 0
+            && let Some(prev) = layer.get(index - 1)
+        {
+            top += slot_gap(prev, slot, node_gap);
+        }
+        let height = slot.height();
+        centers.insert(slot.id, top + height / 2.0);
+        top += height;
+    }
+}
+
+fn layer_centers(layered: &[Vec<LayerSlot>], node_gap: f64) -> HashMap<usize, f64> {
+    let mut centers = HashMap::new();
+    for layer in layered {
+        update_layer_centers(layer, node_gap, &mut centers);
+    }
+    centers
+}
+
+fn layer_heights_map(layered: &[Vec<LayerSlot>]) -> HashMap<usize, f64> {
+    let mut map = HashMap::new();
+    for layer in layered {
+        for slot in layer {
+            map.insert(slot.id, slot.height());
+        }
+    }
+    map
+}
+
+fn sort_layer_slots(layer: &mut [LayerSlot], keys: &HashMap<usize, Option<f64>>) {
+    layer.sort_by(|left, right| {
+        let left_key = quantized(keys.get(&left.id).copied().flatten());
+        let right_key = quantized(keys.get(&right.id).copied().flatten());
+        match (left_key, right_key) {
+            (Some(left_key), Some(right_key)) => left_key
+                .cmp(&right_key)
+                .then_with(|| compare_slot_tie(left, right)),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        }
+    });
+}
+
+fn compare_slot_tie(left: &LayerSlot, right: &LayerSlot) -> Ordering {
+    match (&left.kind, &right.kind) {
+        (LayerSlotKind::Real(left_entry), LayerSlotKind::Real(right_entry)) => left_entry
+            .role
+            .cmp(&right_entry.role)
+            .then_with(|| left_entry.sort_key.cmp(&right_entry.sort_key))
+            .then_with(|| left_entry.vertical.total_cmp(&right_entry.vertical))
+            .then(left_entry.root.cmp(&right_entry.root)),
+        (LayerSlotKind::Dummy { .. }, LayerSlotKind::Real(_)) => Ordering::Less,
+        (LayerSlotKind::Real(_), LayerSlotKind::Dummy { .. }) => Ordering::Greater,
+        (
+            LayerSlotKind::Dummy {
+                source: left_source,
+                target: left_target,
+            },
+            LayerSlotKind::Dummy {
+                source: right_source,
+                target: right_target,
+            },
+        ) => left_source
+            .cmp(right_source)
+            .then(left_target.cmp(right_target))
+            .then(left.key_id().cmp(&right.key_id())),
+    }
 }
 
 fn build_isolated_buckets(
@@ -1147,42 +2060,12 @@ fn lift_to_root(
     }
 }
 
-fn rank_centers(ranks: &[(f64, Vec<SmartEntry>)], node_gap: f64) -> HashMap<usize, f64> {
-    let mut centers = HashMap::new();
-    for (_, entries) in ranks {
-        let mut top = 0.0;
-        for entry in entries {
-            centers.insert(entry.root, top + entry.height / 2.0);
-            top += entry.height + node_gap;
-        }
-    }
-    centers
-}
-
 fn average(values: &[f64]) -> Option<f64> {
     if values.is_empty() {
         return None;
     }
     let sum: f64 = values.iter().sum();
     Some(sum / values.len() as f64)
-}
-
-fn sort_rank(entries: &mut [SmartEntry], keys: &HashMap<usize, Option<f64>>) {
-    entries.sort_by(|left, right| {
-        let left_key = quantized(keys.get(&left.root).copied().flatten());
-        let right_key = quantized(keys.get(&right.root).copied().flatten());
-        match (left_key, right_key) {
-            (Some(left_key), Some(right_key)) => left_key
-                .cmp(&right_key)
-                .then_with(|| left.role.cmp(&right.role))
-                .then_with(|| left.sort_key.cmp(&right.sort_key))
-                .then_with(|| left.vertical.total_cmp(&right.vertical))
-                .then(left.root.cmp(&right.root)),
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => Ordering::Equal,
-        }
-    });
 }
 
 fn quantized(value: Option<f64>) -> Option<i64> {

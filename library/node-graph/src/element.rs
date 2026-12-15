@@ -123,6 +123,7 @@ type NodeCategoryResolver = Rc<dyn Fn(&NodeId, &App) -> Option<Category>>;
 type VisibleNodesHandler = Rc<dyn Fn(&[NodeId], &[NodeId], f32, &mut Window, &mut App)>;
 
 const PADDING_TOLERANCE: f32 = 1.5;
+const HIGH_FANOUT_EDGE_OPACITY: f32 = 0.32;
 pub(crate) const FULL_DETAIL_MIN_ZOOM: f32 = 0.5;
 
 type PixelPoint = gpui_kit::Point<Pixels>;
@@ -1490,10 +1491,7 @@ impl GraphCanvas {
                 "run dot frame requested"
             );
         }
-        let focus_active = !self.selection.is_empty()
-            || !preview.moved.is_empty()
-            || preview.resized.is_some()
-            || !self.edge_presentation.highlighted_edges().is_empty();
+        let focus_active = edge_focus_active(&self.selection, &preview, &self.edge_presentation);
         let (inactive_edge_color, active_edge_color) =
             resolve_edge_colors(&self.edge_presentation, focus_active, &theme);
 
@@ -1819,6 +1817,17 @@ pub(crate) fn resolve_edge_colors(
     (inactive_color, active_color)
 }
 
+fn edge_focus_active(
+    selection: &Selection,
+    preview: &Preview,
+    presentation: &EdgePresentation,
+) -> bool {
+    !selection.is_empty()
+        || !preview.moved.is_empty()
+        || preview.resized.is_some()
+        || !presentation.highlighted_edges().is_empty()
+}
+
 fn issue_reason(issue: ConfigIssue) -> &'static str {
     match issue {
         ConfigIssue::ZoomRange => "zoom_range",
@@ -1959,20 +1968,7 @@ fn preview_edge_geometry(
     let to_size = to_resized.or(to_node.size)?;
     let from_position = from_moved.copied().unwrap_or(from_node.position);
     let to_position = to_moved.copied().unwrap_or(to_node.position);
-    let from_port = from_node
-        .ports
-        .iter()
-        .find(|port| port.id == edge.from.port)?;
-    let to_port = to_node.ports.iter().find(|port| port.id == edge.to.port)?;
-    Some(Arc::new(EdgeGeometry::compute_between(
-        edge.style,
-        port_anchor(from_position, from_size, from_port),
-        from_port.side,
-        port_anchor(to_position, to_size, to_port),
-        to_port.side,
-        Some(Rect::new(from_position, from_size)),
-        Some(Rect::new(to_position, to_size)),
-    )))
+    data.preview_edge_geometry(edge, from_position, from_size, to_position, to_size)
 }
 
 fn port_screen(
@@ -2556,6 +2552,7 @@ fn rebuild_retained_scene(
 
     let mut running_geometries: Vec<Arc<EdgeGeometry>> = Vec::new();
     let mut active_geometries: Vec<(Arc<EdgeGeometry>, Option<f32>)> = Vec::new();
+    let focus_active = edge_focus_active(selection, preview, edge_presentation);
 
     for (edge, cached_geometry) in data.edges() {
         let is_running = running_edges.contains(&edge.id);
@@ -2579,7 +2576,11 @@ fn rebuild_retained_scene(
         };
 
         if !active {
-            push_world_edge_instances(edge_instances, &geometry, inactive_rgba, base_edge_width);
+            let mut color = inactive_rgba;
+            if edge.dim_when_inactive && !focus_active {
+                color[3] *= HIGH_FANOUT_EDGE_OPACITY;
+            }
+            push_world_edge_instances(edge_instances, &geometry, color, base_edge_width);
         } else {
             if is_running {
                 running_geometries.push(geometry.clone());
@@ -3241,6 +3242,34 @@ mod tests {
         assert_ne!(before.points, after.points);
         assert_eq!(preview_geometry.from, after.from);
         assert_eq!(preview_geometry.to, after.to);
+    }
+
+    #[test]
+    fn preview_edge_routes_around_intermediate_cards() {
+        let (mut nodes, edges) = edge_fixture();
+        nodes[1].position = Point::new(600.0, 0.0);
+        let mut blocker = GraphNode::default();
+        blocker.id = NodeId::new("blocker");
+        blocker.position = Point::new(300.0, 0.0);
+        blocker.size = Some(Size::new(100.0, 50.0));
+        nodes.push(blocker);
+        let data = GraphData::new(nodes.clone(), edges.clone());
+        let moved_position = Point::new(0.0, 10.0);
+        let preview = Preview {
+            moved: HashMap::from([(NodeId::new("a"), moved_position)]),
+            ..Preview::default()
+        };
+        let preview_geometry =
+            preview_edge_geometry(&data, &edges[0], &preview).expect("preview geometry");
+        let mut moved_nodes = nodes;
+        moved_nodes[0].position = moved_position;
+        let committed = GraphData::new(moved_nodes, edges);
+        let after = committed
+            .edge_geometry(&EdgeId::new("e"))
+            .expect("committed geometry");
+        assert!(preview_geometry.points.len() > 4);
+        assert_eq!(preview_geometry.points, after.points);
+        assert_eq!(preview_geometry.samples, after.samples);
     }
 
     #[test]

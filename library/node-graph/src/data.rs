@@ -7,9 +7,13 @@ use tracing::trace;
 use tracing::warn;
 
 use crate::contracts::{
-    EdgeId, GraphEdge, GraphNode, NodeId, Point, PortId, PortRef, Rect, Selection, Size,
+    EdgeId, EdgeStyle, GraphEdge, GraphNode, NodeId, Point, PortId, PortRef, PortSide, Rect,
+    Selection, Size,
 };
 use crate::edge_path::EdgeGeometry;
+use crate::edge_path::FORWARD_SPAN_MIN_FOR_ARCH;
+use crate::edge_path::OBSTACLE_BAND_PADDING;
+use crate::edge_path::OBSTACLE_SPAN_INSET;
 use crate::edge_path::port_anchor;
 use crate::spatial::MarqueeRule;
 use crate::spatial::PortGrid;
@@ -54,6 +58,7 @@ struct EdgeRecord {
     edge: GraphEdge,
     sequence: u32,
     geometry: Option<Arc<EdgeGeometry>>,
+    outgoing_slot: usize,
 }
 
 struct FilteredInput {
@@ -100,9 +105,12 @@ impl GraphData {
             data.node_indices.insert(id.clone(), index);
             data.record_inserted_overlaps(&id, rect);
         }
+        let mut outgoing_slots: HashMap<NodeId, usize> = HashMap::with_capacity(data.nodes.len());
         for (sequence, edge) in filtered.edges.into_iter().enumerate() {
             let sequence = sequence as u32;
-            let geometry = data.compute_geometry(&edge);
+            let outgoing_slot = outgoing_slots.get(&edge.from.node).copied().unwrap_or(0);
+            outgoing_slots.insert(edge.from.node.clone(), outgoing_slot + 1);
+            let geometry = data.compute_geometry_with_slot(&edge, outgoing_slot);
             if geometry.is_some() {
                 trace!("edge geometry computed");
             }
@@ -123,6 +131,7 @@ impl GraphData {
                 edge,
                 sequence,
                 geometry,
+                outgoing_slot,
             });
         }
         trace!(
@@ -153,6 +162,7 @@ impl GraphData {
             .map(|record| (record.node.id.clone(), record))
             .collect();
         let mut dirty_nodes = HashSet::new();
+        let mut dirty_rects: Vec<Rect> = Vec::new();
         let mut changed_nodes = 0;
         let mut overlap_changes = Vec::new();
         let mut removed_neighbors = HashSet::new();
@@ -169,11 +179,16 @@ impl GraphData {
                         let geometry_changed = old.node.position != node.position
                             || old.node.size != node.size
                             || old.node.ports != node.ports;
+                        let layer_changed = old.node.layer != node.layer;
                         let overlap_changed = geometry_changed
                             || old.node.content_size != node.content_size
-                            || old.node.layer != node.layer;
+                            || layer_changed;
                         if geometry_changed {
                             dirty_nodes.insert(node.id.clone());
+                        }
+                        if geometry_changed || layer_changed {
+                            dirty_rects.push(old.rect);
+                            dirty_rects.push(rect);
                         }
                         if geometry_changed || old.sequence != sequence {
                             self.node_index.update(&node.id, rect, sequence);
@@ -194,6 +209,7 @@ impl GraphData {
                     Self::set_ports(&mut self.port_grid, &node, sequence);
                     overlap_changes.push((node.id.clone(), rect, rect));
                     dirty_nodes.insert(node.id.clone());
+                    dirty_rects.push(rect);
                     changed_nodes += 1;
                     NodeRecord {
                         node,
@@ -208,6 +224,7 @@ impl GraphData {
         }
         let removed_nodes = old_nodes.len();
         for (id, record) in &old_nodes {
+            dirty_rects.push(record.rect);
             removed_neighbors.extend(self.rect_neighbors(record.rect, id));
             self.node_index.remove(id);
             self.port_grid.remove_node(id);
@@ -232,16 +249,50 @@ impl GraphData {
         let mut new_edges = Vec::with_capacity(filtered.edges.len());
         let mut edge_indices = HashMap::with_capacity(filtered.edges.len());
         let mut edges_of_node: HashMap<NodeId, Vec<EdgeId>> = HashMap::new();
+        let dirty_union = dirty_rects
+            .iter()
+            .copied()
+            .reduce(|acc, rect| acc.union(&rect));
+        let mut outgoing_slots: HashMap<NodeId, usize> = HashMap::with_capacity(self.nodes.len());
         for (sequence, edge) in filtered.edges.into_iter().enumerate() {
             let sequence = sequence as u32;
+            let outgoing_slot = outgoing_slots.get(&edge.from.node).copied().unwrap_or(0);
+            outgoing_slots.insert(edge.from.node.clone(), outgoing_slot + 1);
             let endpoint_dirty =
                 dirty_nodes.contains(&edge.from.node) || dirty_nodes.contains(&edge.to.node);
             let (geometry, sequence_changed, rebuilt) = match old_edges.remove(&edge.id) {
-                Some(old) if old.edge == edge && !endpoint_dirty => {
+                Some(old)
+                    if old.edge == edge
+                        && !endpoint_dirty
+                        && dirty_union.is_none()
+                        && old.outgoing_slot == outgoing_slot =>
+                {
                     (old.geometry, old.sequence != sequence, false)
                 }
+                Some(old) if old.edge == edge && !endpoint_dirty => {
+                    let spans_dirty = old.geometry.as_ref().is_some_and(|geom| {
+                        edge.style != EdgeStyle::Polyline
+                            && geom.from_side == PortSide::Right
+                            && geom.to_side == PortSide::Left
+                            && corridor_band(geom.from, geom.to).is_some_and(|band| {
+                                dirty_union.is_some_and(|union| union.intersects(&band))
+                                    && (dirty_rects.len() > 16
+                                        || dirty_rects.iter().any(|rect| rect.intersects(&band)))
+                            })
+                    });
+                    if old.outgoing_slot != outgoing_slot || spans_dirty {
+                        let geometry = self.compute_geometry_with_slot(&edge, outgoing_slot);
+                        if geometry.is_some() {
+                            trace!("edge geometry computed");
+                        }
+                        let changed = geometry != old.geometry;
+                        (geometry, old.sequence != sequence || changed, changed)
+                    } else {
+                        (old.geometry, old.sequence != sequence, false)
+                    }
+                }
                 _ => {
-                    let geometry = self.compute_geometry(&edge);
+                    let geometry = self.compute_geometry_with_slot(&edge, outgoing_slot);
                     if geometry.is_some() {
                         trace!("edge geometry computed");
                     }
@@ -252,6 +303,7 @@ impl GraphData {
                 edge,
                 sequence,
                 geometry,
+                outgoing_slot,
             };
             if rebuilt || sequence_changed {
                 match &record.geometry {
@@ -344,16 +396,64 @@ impl GraphData {
             let Some(&edge_index) = self.edge_indices.get(edge_id) else {
                 continue;
             };
+            let Some(outgoing_slot) = self
+                .edges
+                .get(edge_index)
+                .map(|record| record.outgoing_slot)
+            else {
+                continue;
+            };
             let Some(geometry) = self
                 .edges
                 .get(edge_index)
-                .and_then(|record| self.compute_geometry(&record.edge))
+                .and_then(|record| self.compute_geometry_with_slot(&record.edge, outgoing_slot))
             else {
                 continue;
             };
             if let Some(record) = self.edges.get_mut(edge_index) {
                 self.edge_index
                     .update(edge_id, geometry.bounds, record.sequence);
+                record.geometry = Some(geometry);
+            }
+        }
+        let mut crossing = Vec::new();
+        for (edge_index, record) in self.edges.iter().enumerate() {
+            if record.edge.from.node == *id || record.edge.to.node == *id {
+                continue;
+            }
+            if let Some(geometry) = &record.geometry
+                && record.edge.style != EdgeStyle::Polyline
+                && geometry.from_side == PortSide::Right
+                && geometry.to_side == PortSide::Left
+                && corridor_band(geometry.from, geometry.to).is_some_and(|band| {
+                    band.intersects(&previous) || band.intersects(&current)
+                })
+            {
+                crossing.push(edge_index);
+            }
+        }
+        for edge_index in crossing {
+            let Some(outgoing_slot) = self
+                .edges
+                .get(edge_index)
+                .map(|record| record.outgoing_slot)
+            else {
+                continue;
+            };
+            let Some((edge_id, sequence)) = self.edges.get(edge_index).map(|record| {
+                (record.edge.id.clone(), record.sequence)
+            }) else {
+                continue;
+            };
+            let Some(geometry) = self
+                .edges
+                .get(edge_index)
+                .and_then(|record| self.compute_geometry_with_slot(&record.edge, outgoing_slot))
+            else {
+                continue;
+            };
+            self.edge_index.update(&edge_id, geometry.bounds, sequence);
+            if let Some(record) = self.edges.get_mut(edge_index) {
                 record.geometry = Some(geometry);
             }
         }
@@ -393,8 +493,6 @@ impl GraphData {
 
     pub fn raise_nodes(&mut self, nodes: &[NodeId]) -> bool {
         let mut raised = false;
-        // A batch must give every node a fresh counter so the last one stays on top; only a
-        // single already-top node can keep its place.
         let skip_top = nodes.len() == 1;
         for id in nodes {
             let Some(&index) = self.node_indices.get(id) else {
@@ -753,7 +851,11 @@ impl GraphData {
         port_grid.set_node_ports(&node.id, ports);
     }
 
-    fn compute_geometry(&self, edge: &GraphEdge) -> Option<Arc<EdgeGeometry>> {
+    fn compute_geometry_with_slot(
+        &self,
+        edge: &GraphEdge,
+        outgoing_slot: usize,
+    ) -> Option<Arc<EdgeGeometry>> {
         let from_record = self.node_record(&edge.from.node)?;
         let from_port = from_record
             .node
@@ -768,15 +870,106 @@ impl GraphData {
             .iter()
             .find(|port| port.id == edge.to.port)?;
         let to_size = to_record.node.size?;
-        Some(Arc::new(EdgeGeometry::compute_between(
-            edge.style,
+        Some(Arc::new(self.route_geometry(
+            edge,
             port_anchor(from_record.node.position, from_size, from_port),
             from_port.side,
             port_anchor(to_record.node.position, to_size, to_port),
             to_port.side,
-            Some(from_record.rect),
-            Some(to_record.rect),
+            from_record.rect,
+            to_record.rect,
+            outgoing_slot,
         )))
+    }
+
+    pub(crate) fn preview_edge_geometry(
+        &self,
+        edge: &GraphEdge,
+        from_position: Point,
+        from_size: Size,
+        to_position: Point,
+        to_size: Size,
+    ) -> Option<Arc<EdgeGeometry>> {
+        let from_record = self.node_record(&edge.from.node)?;
+        let from_port = from_record
+            .node
+            .ports
+            .iter()
+            .find(|port| port.id == edge.from.port)?;
+        let to_record = self.node_record(&edge.to.node)?;
+        let to_port = to_record
+            .node
+            .ports
+            .iter()
+            .find(|port| port.id == edge.to.port)?;
+        let outgoing_slot = self
+            .edge_record(&edge.id)
+            .map_or(0, |record| record.outgoing_slot);
+        Some(Arc::new(self.route_geometry(
+            edge,
+            port_anchor(from_position, from_size, from_port),
+            from_port.side,
+            port_anchor(to_position, to_size, to_port),
+            to_port.side,
+            Rect::new(from_position, from_size),
+            Rect::new(to_position, to_size),
+            outgoing_slot,
+        )))
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "routed geometry combines endpoint anchors, sides, rectangles, and a lane slot"
+    )]
+    fn route_geometry(
+        &self,
+        edge: &GraphEdge,
+        from_anchor: Point,
+        from_side: PortSide,
+        to_anchor: Point,
+        to_side: PortSide,
+        from_rect: Rect,
+        to_rect: Rect,
+        outgoing_slot: usize,
+    ) -> EdgeGeometry {
+        if edge.style != EdgeStyle::Polyline
+            && from_side == PortSide::Right
+            && to_side == PortSide::Left
+            && let Some(band) = corridor_band(from_anchor, to_anchor)
+        {
+            let mut obstacles = Vec::new();
+            for candidate_id in self.node_index.query(band) {
+                if candidate_id == edge.from.node || candidate_id == edge.to.node {
+                    continue;
+                }
+                if let Some(candidate) = self.node_record(&candidate_id)
+                    && candidate.node.layer >= 0
+                {
+                    obstacles.push(candidate.rect);
+                }
+            }
+            let lane_offset = ((outgoing_slot % 6) as f32) * 8.0;
+            return EdgeGeometry::compute_routed(
+                edge.style,
+                from_anchor,
+                from_side,
+                to_anchor,
+                to_side,
+                Some(from_rect),
+                Some(to_rect),
+                &obstacles,
+                lane_offset,
+            );
+        }
+        EdgeGeometry::compute_between(
+            edge.style,
+            from_anchor,
+            from_side,
+            to_anchor,
+            to_side,
+            Some(from_rect),
+            Some(to_rect),
+        )
     }
 
     fn node_record(&self, id: &NodeId) -> Option<&NodeRecord> {
@@ -790,6 +983,22 @@ impl GraphData {
             .get(id)
             .and_then(|index| self.edges.get(*index))
     }
+}
+
+fn corridor_band(from: Point, to: Point) -> Option<Rect> {
+    if to.x - from.x <= FORWARD_SPAN_MIN_FOR_ARCH {
+        return None;
+    }
+    Some(Rect::from_corners(
+        Point::new(
+            from.x + OBSTACLE_SPAN_INSET,
+            from.y.min(to.y) - OBSTACLE_BAND_PADDING,
+        ),
+        Point::new(
+            to.x - OBSTACLE_SPAN_INSET,
+            from.y.max(to.y) + OBSTACLE_BAND_PADDING,
+        ),
+    ))
 }
 
 fn filter_input(nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> FilteredInput {
@@ -1187,6 +1396,94 @@ mod tests {
     }
 
     #[test]
+    fn moving_obstacle_out_of_corridor_restores_direct_edge() {
+        let mut a = node("a", 0.0, 0.0, 100.0, 60.0);
+        a.ports = vec![port("out", PortSide::Right)];
+        let mut b = node("b", 600.0, 0.0, 100.0, 60.0);
+        b.ports = vec![port("in", PortSide::Left)];
+        let blocker = node("blocker", 300.0, 0.0, 100.0, 60.0);
+        let graph_edge = edge("e", ("a", "out"), ("b", "in"));
+        let edge_id = graph_edge.id.clone();
+        let mut data = GraphData::new(
+            vec![a.clone(), b.clone(), blocker.clone()],
+            vec![graph_edge.clone()],
+        );
+        let routed = data.edge_geometry(&edge_id).expect("routed geometry");
+        assert!(routed.points.len() > 4);
+        let mut moved_blocker = blocker;
+        moved_blocker.position = Point::new(300.0, 800.0);
+        data.replace(vec![a, b, moved_blocker], vec![graph_edge]);
+        let direct = data.edge_geometry(&edge_id).expect("direct geometry");
+        assert_eq!(direct.points.len(), 4);
+    }
+
+    #[test]
+    fn layer_change_reroutes_crossing_edges() {
+        let mut a = node("a", 0.0, 0.0, 100.0, 60.0);
+        a.ports = vec![port("out", PortSide::Right)];
+        let mut b = node("b", 600.0, 0.0, 100.0, 60.0);
+        b.ports = vec![port("in", PortSide::Left)];
+        let mut group = node("group", 300.0, 0.0, 100.0, 60.0);
+        group.layer = -1;
+        let graph_edge = edge("e", ("a", "out"), ("b", "in"));
+        let edge_id = graph_edge.id.clone();
+        let mut data = GraphData::new(
+            vec![a.clone(), b.clone(), group.clone()],
+            vec![graph_edge.clone()],
+        );
+        let direct = data.edge_geometry(&edge_id).expect("direct geometry");
+        assert_eq!(direct.points.len(), 4);
+        let mut card = group;
+        card.layer = 0;
+        data.replace(vec![a, b, card], vec![graph_edge]);
+        let routed = data.edge_geometry(&edge_id).expect("routed geometry");
+        assert!(routed.points.len() > 4);
+    }
+
+    #[test]
+    fn measured_size_reroutes_crossing_obstacle_edges() {
+        let mut a = node("a", 0.0, 0.0, 100.0, 60.0);
+        a.ports = vec![port("out", PortSide::Right)];
+        let mut b = node("b", 600.0, 0.0, 100.0, 60.0);
+        b.ports = vec![port("in", PortSide::Left)];
+        let mut blocker = node("blocker", 300.0, -100.0, 100.0, 80.0);
+        blocker.size_is_provisional = true;
+        let graph_edge = edge("e", ("a", "out"), ("b", "in"));
+        let edge_id = graph_edge.id.clone();
+        let blocker_id = blocker.id.clone();
+        let mut data = GraphData::new(vec![a, b, blocker], vec![graph_edge]);
+        let direct = data.edge_geometry(&edge_id).expect("direct geometry");
+        assert_eq!(direct.points.len(), 4);
+        assert!(data.set_node_measured_size(&blocker_id, Size::new(100.0, 240.0)));
+        let routed = data.edge_geometry(&edge_id).expect("routed geometry");
+        assert!(routed.points.len() > 4);
+    }
+
+    #[test]
+    fn measured_size_preserves_source_lane_slot() {
+        let mut incoming = node("incoming", -400.0, 0.0, 100.0, 50.0);
+        incoming.ports = vec![port("out", PortSide::Right)];
+        let mut source = node("source", 0.0, 0.0, 100.0, 50.0);
+        source.ports = vec![port("in", PortSide::Left), port("out", PortSide::Right)];
+        let mut target = node("target", 600.0, 0.0, 100.0, 50.0);
+        target.ports = vec![port("in", PortSide::Left)];
+        let incoming_edge = edge("incoming", ("incoming", "out"), ("source", "in"));
+        let outgoing_edge = edge("outgoing", ("source", "out"), ("target", "in"));
+        let outgoing_id = outgoing_edge.id.clone();
+        let target_id = target.id.clone();
+        let mut data = GraphData::new(
+            vec![incoming, source, target],
+            vec![incoming_edge, outgoing_edge],
+        );
+        assert!(data.set_node_measured_size(&target_id, Size::new(140.0, 80.0)));
+        let geometry = data
+            .edge_geometry(&outgoing_id)
+            .expect("outgoing geometry");
+        assert_eq!(geometry.points.first().map(|point| point.y), Some(25.0));
+        assert_eq!(geometry.points.get(1).map(|point| point.y), Some(25.0));
+    }
+
+    #[test]
     fn edge_geometry_shares_arc_and_tracks_version() {
         let mut a = node("a", 0.0, 0.0, 100.0, 50.0);
         a.ports = vec![port("out", PortSide::Right)];
@@ -1204,7 +1501,17 @@ mod tests {
         assert_eq!(data.version(), 0);
 
         a.position = Point::new(0.0, 100.0);
-        data.replace(vec![a, b], vec![graph_edge]);
+        data.replace(vec![a.clone(), b.clone()], vec![graph_edge.clone()]);
         assert_eq!(data.version(), 1);
+
+        let far = node("far", 0.0, 2000.0, 100.0, 50.0);
+        let mut data2 =
+            GraphData::new(vec![a.clone(), b.clone(), far.clone()], vec![graph_edge.clone()]);
+        let initial_arc = data2.edge_geometry(&edge_id).expect("initial far geometry");
+        let mut far_moved = far;
+        far_moved.position = Point::new(50.0, 2200.0);
+        data2.replace(vec![a, b, far_moved], vec![graph_edge]);
+        let after_far_arc = data2.edge_geometry(&edge_id).expect("after far geometry");
+        assert!(Arc::ptr_eq(&initial_arc, &after_far_arc));
     }
 }

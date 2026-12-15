@@ -964,3 +964,162 @@ fn smart_selection_arranges_selected_nodes_and_resizes_the_parent_group() {
     };
     assert!(!first.overlaps(second));
 }
+
+#[test]
+fn smart_layout_separates_fan_out_hub_and_wraps_long_sequence_chain() {
+    let mut nodes = vec![node("hub-character", 0.0, 0.0), node("hub-style", 0.0, 120.0)];
+    let mut measured_items = vec![("hub-character", 200.0, 100.0), ("hub-style", 200.0, 100.0)];
+    let mut lines = Vec::new();
+    let mut shot_names = Vec::new();
+    for index in 1..=12 {
+        let name = format!("shot-{index:02}");
+        nodes.push(node(&name, (index as f64) * 300.0, 0.0));
+        measured_items.push((Box::leak(name.clone().into_boxed_str()), 240.0, 140.0));
+        lines.push(ProjectionLine::new(
+            id("hub-character"),
+            id(&name),
+            ProjectionPurpose::StructuralInput,
+        ));
+        if index % 2 == 0 {
+            lines.push(ProjectionLine::new(
+                id("hub-style"),
+                id(&name),
+                ProjectionPurpose::Prompt,
+            ));
+        }
+        shot_names.push(name);
+    }
+    for pair in shot_names.windows(2) {
+        lines.push(ProjectionLine::new(
+            id(&pair[0]),
+            id(&pair[1]),
+            ProjectionPurpose::Sequence,
+        ));
+    }
+    let document = parse_document(json!({
+        "openflowCanvas": true,
+        "version": 2,
+        "id": "layout",
+        "name": "Layout",
+        "nodes": nodes,
+    }));
+    let measured_vec = measured(&measured_items);
+    let hints = [
+        (
+            id("hub-character"),
+            NodeLayoutHint::new(SemanticNodeRole::Character),
+        ),
+        (
+            id("hub-style"),
+            NodeLayoutHint::new(SemanticNodeRole::Style),
+        ),
+    ];
+    let arrangement = document
+        .arrangement_input(ArrangeScope::All, &measured_vec, Some(size(1600.0, 900.0)), &lines)
+        .unwrap()
+        .with_node_hints(&hints)
+        .compute()
+        .unwrap();
+    let positions = arrangement_points(&arrangement);
+    let sizes: HashMap<_, _> = measured_vec.into_iter().collect();
+    let mut rects = Vec::new();
+    for (node_id, pos) in &positions {
+        let node_size = sizes[node_id];
+        rects.push(Rectangle {
+            left: pos.x(),
+            top: pos.y(),
+            width: node_size.width(),
+            height: node_size.height(),
+        });
+    }
+    for (index, first) in rects.iter().enumerate() {
+        for second in &rects[index + 1..] {
+            assert!(!first.overlaps(*second));
+        }
+    }
+    let hub_bottom = positions[&id("hub-character")].y() + 100.0;
+    let first_shot_top = positions[&id("shot-01")].y();
+    assert!(hub_bottom < first_shot_top);
+    let mut unique_rows = shot_names
+        .iter()
+        .map(|name| positions[&id(name)].y().round() as i64)
+        .collect::<Vec<_>>();
+    unique_rows.sort();
+    unique_rows.dedup();
+    assert!(unique_rows.len() >= 2);
+}
+
+#[test]
+fn smart_layout_scales_to_300_nodes_without_overlaps() {
+    let mut nodes = Vec::with_capacity(300);
+    let mut measured_items: Vec<(String, f64, f64)> = Vec::with_capacity(300);
+    let mut lines = Vec::new();
+    for hub_index in 0..6 {
+        let hub_name = format!("hub-{hub_index}");
+        nodes.push(node(&hub_name, 0.0, (hub_index as f64) * 50.0));
+        measured_items.push((hub_name, 200.0, 100.0));
+    }
+    for scene in 0..10 {
+        let mut prev: Option<String> = None;
+        for shot in 0..24 {
+            let shot_name = format!("scene-{scene}-shot-{shot:02}");
+            nodes.push(node(&shot_name, (shot as f64) * 200.0, (scene as f64) * 200.0));
+            measured_items.push((shot_name.clone(), 220.0, 120.0));
+            let hub_name = format!("hub-{}", scene % 6);
+            lines.push(ProjectionLine::new(
+                id(&hub_name),
+                id(&shot_name),
+                ProjectionPurpose::StructuralInput,
+            ));
+            if let Some(prev_name) = prev {
+                lines.push(ProjectionLine::new(
+                    id(&prev_name),
+                    id(&shot_name),
+                    ProjectionPurpose::Sequence,
+                ));
+            }
+            prev = Some(shot_name);
+        }
+    }
+    for iso in 0..54 {
+        let iso_name = format!("iso-{iso:02}");
+        nodes.push(node(&iso_name, (iso as f64) * 30.0, 2000.0));
+        measured_items.push((iso_name, 160.0, 90.0));
+    }
+    let document = parse_document(json!({
+        "openflowCanvas": true,
+        "version": 2,
+        "id": "layout-300",
+        "name": "Layout 300",
+        "nodes": nodes,
+    }));
+    let measured_vec: Vec<(NodeId, Size)> = measured_items
+        .iter()
+        .map(|(name, w, h)| (id(name), size(*w, *h)))
+        .collect();
+    let arrangement = document
+        .arrangement_input(ArrangeScope::All, &measured_vec, Some(size(1920.0, 1080.0)), &lines)
+        .unwrap()
+        .compute()
+        .unwrap();
+    let positions = arrangement_points(&arrangement);
+    assert_eq!(positions.len(), 300);
+    let sizes: HashMap<_, _> = measured_vec.into_iter().collect();
+    let rects: Vec<Rectangle> = positions
+        .iter()
+        .map(|(node_id, pos)| {
+            let node_size = sizes[node_id];
+            Rectangle {
+                left: pos.x(),
+                top: pos.y(),
+                width: node_size.width(),
+                height: node_size.height(),
+            }
+        })
+        .collect();
+    for (index, first) in rects.iter().enumerate() {
+        for second in &rects[index + 1..] {
+            assert!(!first.overlaps(*second));
+        }
+    }
+}

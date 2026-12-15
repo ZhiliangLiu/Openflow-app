@@ -8,6 +8,10 @@ const CORNER_KAPPA: f32 = 0.5522848;
 const CORRIDOR_INSET: f32 = 12.0;
 const LEVEL_CLEARANCE: f32 = 0.5;
 const MIN_PIECE_LENGTH: f32 = 0.01;
+const OBSTACLE_CLEARANCE: f32 = 20.0;
+pub(crate) const OBSTACLE_BAND_PADDING: f32 = 18.0;
+pub(crate) const OBSTACLE_SPAN_INSET: f32 = 4.0;
+pub(crate) const FORWARD_SPAN_MIN_FOR_ARCH: f32 = 120.0;
 
 pub(crate) fn port_anchor(node_position: Point, node_size: Size, port: &GraphPort) -> Point {
     let along = match port.side {
@@ -63,10 +67,45 @@ impl EdgeGeometry {
         from_rect: Option<Rect>,
         to_rect: Option<Rect>,
     ) -> EdgeGeometry {
+        Self::compute_routed(
+            style,
+            from,
+            from_side,
+            to,
+            to_side,
+            from_rect,
+            to_rect,
+            &[],
+            0.0,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "routed geometry accepts endpoint anchors and sides plus endpoint rects and obstacles"
+    )]
+    pub(crate) fn compute_routed(
+        style: EdgeStyle,
+        from: Point,
+        from_side: PortSide,
+        to: Point,
+        to_side: PortSide,
+        from_rect: Option<Rect>,
+        to_rect: Option<Rect>,
+        obstacles: &[Rect],
+        lane_offset: f32,
+    ) -> EdgeGeometry {
         let points = match style {
-            EdgeStyle::Bezier | EdgeStyle::Dashed => {
-                bezier_points(from, from_side, to, to_side, from_rect, to_rect)
-            }
+            EdgeStyle::Bezier | EdgeStyle::Dashed => bezier_points_routed(
+                from,
+                from_side,
+                to,
+                to_side,
+                from_rect,
+                to_rect,
+                obstacles,
+                lane_offset,
+            ),
             EdgeStyle::Polyline => polyline_points(from, from_side, to),
         };
         let samples = match style {
@@ -149,21 +188,38 @@ impl EdgeGeometry {
     }
 }
 
-fn bezier_points(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "routed bezier construction accepts endpoint anchors and sides plus obstacle context"
+)]
+fn bezier_points_routed(
     from: Point,
     from_side: PortSide,
     to: Point,
     to_side: PortSide,
     from_rect: Option<Rect>,
     to_rect: Option<Rect>,
+    obstacles: &[Rect],
+    lane_offset: f32,
 ) -> Vec<Point> {
     if from_side == PortSide::Right && to_side == PortSide::Left {
         let extent = control_extent(from, to);
         if to.x > from.x && extent <= to.x - from.x {
+            if let Some(arch) = forward_corridor_arch(from, to, obstacles, lane_offset) {
+                return arch;
+            }
+            let bow = if to.x - from.x > 260.0
+                && (to.y - from.y).abs() < 36.0
+                && lane_offset != 0.0
+            {
+                lane_offset * 0.5
+            } else {
+                0.0
+            };
             return vec![
                 from,
-                Point::new(from.x + extent, from.y),
-                Point::new(to.x - extent, to.y),
+                Point::new(from.x + extent, from.y + bow),
+                Point::new(to.x - extent, to.y + bow),
                 to,
             ];
         }
@@ -175,6 +231,83 @@ fn bezier_points(
         control_point(to, to_side, from),
         to,
     ]
+}
+
+fn forward_corridor_arch(
+    from: Point,
+    to: Point,
+    obstacles: &[Rect],
+    lane_offset: f32,
+) -> Option<Vec<Point>> {
+    if obstacles.is_empty() || to.x - from.x <= FORWARD_SPAN_MIN_FOR_ARCH {
+        return None;
+    }
+    let band_top = from.y.min(to.y) - OBSTACLE_BAND_PADDING;
+    let band_bottom = from.y.max(to.y) + OBSTACLE_BAND_PADDING;
+    let span_left = from.x + OBSTACLE_SPAN_INSET;
+    let span_right = to.x - OBSTACLE_SPAN_INSET;
+    let mut union_top = f32::INFINITY;
+    let mut union_bottom = f32::NEG_INFINITY;
+    let mut union_left = f32::INFINITY;
+    let mut union_right = f32::NEG_INFINITY;
+    let mut found = false;
+    for rect in obstacles {
+        if rect.right() > span_left
+            && rect.origin.x < span_right
+            && rect.bottom() > band_top
+            && rect.origin.y < band_bottom
+        {
+            union_top = union_top.min(rect.origin.y);
+            union_bottom = union_bottom.max(rect.bottom());
+            union_left = union_left.min(rect.origin.x);
+            union_right = union_right.max(rect.right());
+            found = true;
+        }
+    }
+    if !found {
+        return None;
+    }
+    let top_corridor = union_top - OBSTACLE_CLEARANCE - lane_offset.abs();
+    let bottom_corridor = union_bottom + OBSTACLE_CLEARANCE + lane_offset.abs();
+    let top_cost = (from.y - top_corridor).abs() + (to.y - top_corridor).abs();
+    let bottom_cost = (from.y - bottom_corridor).abs() + (to.y - bottom_corridor).abs();
+    let corridor_y = if top_cost <= bottom_cost {
+        top_corridor
+    } else {
+        bottom_corridor
+    };
+    let entry_x = (union_left - 16.0).clamp(from.x + 24.0, to.x - 24.0);
+    let exit_x = (union_right + 16.0).clamp(from.x + 24.0, to.x - 24.0);
+    if exit_x > entry_x + 24.0 {
+        let entry_dx = ((entry_x - from.x) * 0.5).clamp(12.0, 96.0);
+        let exit_dx = ((to.x - exit_x) * 0.5).clamp(12.0, 96.0);
+        let flat_third = (exit_x - entry_x) / 3.0;
+        return Some(vec![
+            from,
+            Point::new(from.x + entry_dx, from.y),
+            Point::new(entry_x - entry_dx, corridor_y),
+            Point::new(entry_x, corridor_y),
+            Point::new(entry_x + flat_third, corridor_y),
+            Point::new(exit_x - flat_third, corridor_y),
+            Point::new(exit_x, corridor_y),
+            Point::new(exit_x + exit_dx, corridor_y),
+            Point::new(to.x - exit_dx, to.y),
+            to,
+        ]);
+    }
+    let mid_x = (from.x + to.x) * 0.5;
+    let half_span = (to.x - from.x) * 0.5;
+    let lead = (half_span * 0.45).clamp(24.0, 140.0);
+    let arch_lead = (half_span * 0.42).clamp(24.0, 140.0);
+    Some(vec![
+        from,
+        Point::new(from.x + lead, from.y),
+        Point::new(mid_x - arch_lead, corridor_y),
+        Point::new(mid_x, corridor_y),
+        Point::new(mid_x + arch_lead, corridor_y),
+        Point::new(to.x - lead, to.y),
+        to,
+    ])
 }
 
 fn control_extent(from: Point, to: Point) -> f32 {
@@ -869,5 +1002,80 @@ mod tests {
         let midpoint = zero_length.midpoint().expect("zero length midpoint");
         assert_eq!(midpoint, Point::new(5.0, 6.0));
         assert!(midpoint.x.is_finite() && midpoint.y.is_finite());
+    }
+
+    #[test]
+    fn forward_corridor_arch_avoids_blocking_intermediate_nodes() {
+        let source = Rect::new(Point::new(0.0, 100.0), Size::new(100.0, 80.0));
+        let blocker = Rect::new(Point::new(250.0, 100.0), Size::new(100.0, 80.0));
+        let target = Rect::new(Point::new(500.0, 100.0), Size::new(100.0, 80.0));
+        let geometry = EdgeGeometry::compute_routed(
+            EdgeStyle::Bezier,
+            Point::new(100.0, 140.0),
+            PortSide::Right,
+            Point::new(500.0, 140.0),
+            PortSide::Left,
+            Some(source),
+            Some(target),
+            &[blocker],
+            0.0,
+        );
+        assert!(geometry.points.len() >= 7);
+        assert_eq!(inner_samples(&geometry, blocker), 0);
+    }
+
+    #[test]
+    fn forward_corridor_arch_avoids_multiple_wide_blockers() {
+        let source = Rect::new(Point::new(0.0, 100.0), Size::new(100.0, 80.0));
+        let blocker_a = Rect::new(Point::new(180.0, 100.0), Size::new(180.0, 80.0));
+        let blocker_b = Rect::new(Point::new(720.0, 100.0), Size::new(180.0, 80.0));
+        let target = Rect::new(Point::new(1020.0, 100.0), Size::new(100.0, 80.0));
+        let geometry = EdgeGeometry::compute_routed(
+            EdgeStyle::Bezier,
+            Point::new(100.0, 140.0),
+            PortSide::Right,
+            Point::new(1020.0, 140.0),
+            PortSide::Left,
+            Some(source),
+            Some(target),
+            &[blocker_a, blocker_b],
+            0.0,
+        );
+        assert_eq!(geometry.points.len(), 10);
+        assert_eq!(geometry.points[2].y, geometry.points[3].y);
+        assert_eq!(geometry.points[4].y, geometry.points[3].y);
+        assert_eq!(geometry.points[6].y, geometry.points[7].y);
+        assert_eq!(inner_samples(&geometry, blocker_a), 0);
+        assert_eq!(inner_samples(&geometry, blocker_b), 0);
+    }
+
+    #[test]
+    fn forward_corridor_arch_staggers_parallel_lanes() {
+        let source = Rect::new(Point::new(0.0, 100.0), Size::new(100.0, 80.0));
+        let blocker = Rect::new(Point::new(250.0, 100.0), Size::new(100.0, 80.0));
+        let target = Rect::new(Point::new(500.0, 100.0), Size::new(100.0, 80.0));
+        let lane_zero = EdgeGeometry::compute_routed(
+            EdgeStyle::Bezier,
+            Point::new(100.0, 140.0),
+            PortSide::Right,
+            Point::new(500.0, 140.0),
+            PortSide::Left,
+            Some(source),
+            Some(target),
+            &[blocker],
+            0.0,
+        );
+        let lane_one = EdgeGeometry::compute_routed(
+            EdgeStyle::Bezier,
+            Point::new(100.0, 140.0),
+            PortSide::Right,
+            Point::new(500.0, 140.0),
+            PortSide::Left,
+            Some(source),
+            Some(target),
+            &[blocker],
+            8.0,
+        );
+        assert_ne!(lane_zero.points[3].y, lane_one.points[3].y);
     }
 }
