@@ -1270,31 +1270,34 @@ impl GraphCanvas {
                     hovered_node.as_ref(),
                 );
                 node_ids = per_node;
-                data.draw_order(&mut batched, &self.selection);
-                let collect_ports = viewport.zoom >= render::FAR_ZOOM_PORT_THRESHOLD;
-                batched_frames =
-                    render::group_frames_by_color(batched.iter().filter_map(|id| {
-                        let node = data.node(id)?;
-                        let frame = node_bounds(bounds.origin, viewport, node.position, node.size);
-                        if collect_ports {
-                            batched_ports.extend(node.ports.iter().map(|port| PortPaint {
-                                position: port_screen(
-                                    node.position,
-                                    node.size,
-                                    port,
-                                    bounds.origin,
-                                    viewport,
-                                ),
-                                port: PortRef {
-                                    node: node.id.clone(),
-                                    port: port.id.clone(),
-                                },
-                                category: port.category(),
-                                emphasis: PortEmphasis::Idle,
-                            }));
-                        }
-                        Some((color_of(id, cx), frame))
-                    }));
+                if !uses_offscreen_canvas || edge_label_visible(viewport.zoom) {
+                    data.draw_order(&mut batched, &self.selection);
+                    let collect_ports = viewport.zoom >= render::FAR_ZOOM_PORT_THRESHOLD;
+                    batched_frames =
+                        render::group_frames_by_color(batched.iter().filter_map(|id| {
+                            let node = data.node(id)?;
+                            let frame =
+                                node_bounds(bounds.origin, viewport, node.position, node.size);
+                            if collect_ports {
+                                batched_ports.extend(node.ports.iter().map(|port| PortPaint {
+                                    position: port_screen(
+                                        node.position,
+                                        node.size,
+                                        port,
+                                        bounds.origin,
+                                        viewport,
+                                    ),
+                                    port: PortRef {
+                                        node: node.id.clone(),
+                                        port: port.id.clone(),
+                                    },
+                                    category: port.category(),
+                                    emphasis: PortEmphasis::Idle,
+                                }));
+                            }
+                            Some((color_of(id, cx), frame))
+                        }));
+                }
             }
             data.draw_order(&mut node_ids, &self.selection);
             raise_preview_nodes(&mut node_ids, &preview);
@@ -1400,14 +1403,18 @@ impl GraphCanvas {
                 let count = edges.len();
                 (edges, count)
             };
-            let edge_labels = collect_edge_labels(
-                data,
-                visible,
-                &preview,
-                &self.selection,
-                &self.edge_presentation,
-                hovered_edge.as_ref(),
-            );
+            let edge_labels = if edge_label_visible(viewport.zoom) {
+                collect_edge_labels(
+                    data,
+                    visible,
+                    &preview,
+                    &self.selection,
+                    &self.edge_presentation,
+                    hovered_edge.as_ref(),
+                )
+            } else {
+                Vec::new()
+            };
             (
                 nodes,
                 overlapping,
@@ -3503,5 +3510,33 @@ mod tests {
         assert!(edge_label_occluded(label, &clear_nodes, &batched));
         let clear_batched = vec![(color, vec![frame(300.0, 300.0, 20.0, 20.0)])];
         assert!(!edge_label_occluded(label, &clear_nodes, &clear_batched));
+    }
+
+    #[test]
+    fn edge_labels_normalize_text_and_follow_edge_visibility() {
+        let (nodes, mut edges) = edge_fixture();
+        edges[0].label = Some("  first\nsecond  ".to_owned());
+        let data = GraphData::new(nodes, edges);
+        let visible = Rect::new(Point::new(-10.0, -10.0), Size::new(500.0, 100.0));
+        let preview = Preview::default();
+        let selection = Selection::default();
+        let labels = collect_edge_labels(
+            &data,
+            visible,
+            &preview,
+            &selection,
+            &EdgePresentation::new(),
+            None,
+        );
+        assert_eq!(labels.len(), 1);
+        assert_eq!(labels[0].text.as_str(), "first second");
+
+        let hidden = EdgePresentation::new().with_visible(false);
+        let labels = collect_edge_labels(&data, visible, &preview, &selection, &hidden, None);
+        assert!(labels.is_empty());
+
+        let selected_edge = Selection::new(Vec::<NodeId>::new(), [EdgeId::new("e")]);
+        let labels = collect_edge_labels(&data, visible, &preview, &selected_edge, &hidden, None);
+        assert_eq!(labels.len(), 1);
     }
 }

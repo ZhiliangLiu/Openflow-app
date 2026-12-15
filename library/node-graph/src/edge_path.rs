@@ -853,4 +853,21 @@ mod tests {
         assert_close(single_midpoint.x, 20.0, 1e-4);
         assert_close(single_midpoint.y, 40.0, 1e-4);
     }
+
+    #[test]
+    fn midpoint_handles_zero_length_samples_without_nan() {
+        let zero_length = EdgeGeometry {
+            style: EdgeStyle::Polyline,
+            from: Point::new(5.0, 6.0),
+            from_side: PortSide::Right,
+            to: Point::new(5.0, 6.0),
+            to_side: PortSide::Left,
+            points: Vec::new(),
+            samples: vec![Point::new(5.0, 6.0), Point::new(5.0, 6.0)],
+            bounds: Rect::default(),
+        };
+        let midpoint = zero_length.midpoint().expect("zero length midpoint");
+        assert_eq!(midpoint, Point::new(5.0, 6.0));
+        assert!(midpoint.x.is_finite() && midpoint.y.is_finite());
+    }
 }
