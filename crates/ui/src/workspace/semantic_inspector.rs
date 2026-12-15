@@ -5167,15 +5167,11 @@ impl Render for SemanticInspector {
                 .into_any_element()
         });
         let title_drag = self.selected_drag(cx);
+        let editable_name = is_generation || is_entity;
         let generation_state = is_generation.then(|| generation_status_label(&row, &snapshot));
         let generation_kind = row.generation_kind();
         let generation_output = snapshot.core().output_media(row.root()).is_some();
         let name_focused = self.name_input.read(cx).focus_handle(cx).is_focused(window);
-        let type_tag = Tag::new()
-            .outline()
-            .with_size(Size::Small)
-            .flex_shrink_0()
-            .child(category.clone());
         let header_actions = h_flex()
             .items_center()
             .gap_1()
@@ -5205,6 +5201,106 @@ impl Render for SemanticInspector {
                     this.send_to_assistant(cx);
                 })),
             );
+        let header_group = if editable_name {
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .id("semantic-inspector-drag-handle")
+                        .test_support()
+                        .flex_shrink_0()
+                        .when_some(title_drag.clone(), |handle, payload| {
+                            handle.on_drag(payload, |value: &SemanticLibraryDrag, _, _, cx| {
+                                cx.new(|_| {
+                                    SemanticLibraryDragPreview::new(value.name().to_owned())
+                                })
+                            })
+                        })
+                        .child(
+                            Icon::new(concept(category_concept(&row)))
+                                .with_size(Size::Small)
+                                .text_color(theme.colors.text.secondary)
+                                .flex_shrink_0(),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(input_style(
+                            Input::new(&self.name_input)
+                                .id("semantic-inspector-name")
+                                .w_full()
+                                .aria_label(t!("workspace.inspector.name").into_owned()),
+                            size,
+                            !self.saving,
+                            name_focused,
+                            false,
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .id("semantic-inspector-type-drag-handle")
+                        .test_support()
+                        .flex_shrink_0()
+                        .when_some(title_drag.clone(), |tag, payload| {
+                            tag.on_drag(payload, |value: &SemanticLibraryDrag, _, _, cx| {
+                                cx.new(|_| {
+                                    SemanticLibraryDragPreview::new(value.name().to_owned())
+                                })
+                            })
+                        })
+                        .child(
+                            Tag::new()
+                                .outline()
+                                .with_size(Size::Small)
+                                .flex_shrink_0()
+                                .child(category.clone()),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            h_flex()
+                .id("semantic-inspector-drag-handle")
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_2()
+                .when_some(title_drag.clone(), |group, payload| {
+                    group.on_drag(payload, |value: &SemanticLibraryDrag, _, _, cx| {
+                        cx.new(|_| SemanticLibraryDragPreview::new(value.name().to_owned()))
+                    })
+                })
+                .child(
+                    Icon::new(concept(category_concept(&row)))
+                        .with_size(Size::Small)
+                        .text_color(theme.colors.text.secondary)
+                        .flex_shrink_0(),
+                )
+                .child(
+                    typography(
+                        div().flex_1().min_w_0().truncate(),
+                        TypographyRole::SectionTitle,
+                        size,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.primary)
+                    .child(row.display_name().to_owned()),
+                )
+                .child(
+                    Tag::new()
+                        .outline()
+                        .with_size(Size::Small)
+                        .flex_shrink_0()
+                        .child(category.clone()),
+                )
+                .into_any_element()
+        };
         let header = h_flex()
             .id("semantic-inspector-header")
             .test_support()
@@ -5217,39 +5313,7 @@ impl Render for SemanticInspector {
             .py(theme.style.space.control_gap)
             .border_b(theme.style.border.divider_width)
             .border_color(theme.border_hairline())
-            .child(
-                Icon::new(concept(category_concept(&row)))
-                    .with_size(Size::Small)
-                    .text_color(theme.colors.text.secondary)
-                    .flex_shrink_0(),
-            )
-            .child(if is_generation || is_entity {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(input_style(
-                        Input::new(&self.name_input)
-                            .w_full()
-                            .aria_label(t!("workspace.inspector.name").into_owned()),
-                        size,
-                        !self.saving,
-                        name_focused,
-                        false,
-                        cx,
-                    ))
-                    .into_any_element()
-            } else {
-                typography(
-                    div().flex_1().min_w_0().truncate(),
-                    TypographyRole::SectionTitle,
-                    size,
-                    cx,
-                )
-                .text_color(theme.colors.text.primary)
-                .child(row.display_name().to_owned())
-                .into_any_element()
-            })
-            .child(type_tag)
+            .child(header_group)
             .when_some(generation_state, |row, (tone, label)| {
                 row.child(StatusBadge::new(tone, t!(label)))
             })
@@ -5261,12 +5325,7 @@ impl Render for SemanticInspector {
                         .child(label),
                 )
             })
-            .child(header_actions)
-            .when_some(title_drag, |header, payload| {
-                header.on_drag(payload, |value: &SemanticLibraryDrag, _, _, cx| {
-                    cx.new(|_| SemanticLibraryDragPreview::new(value.name().to_owned()))
-                })
-            });
+            .child(header_actions);
         let id_details = Disclosure::new("semantic-inspector-id-details")
             .with_size(Size::Small)
             .expanded(self.project_id_expanded)
@@ -10892,7 +10951,8 @@ mod tests {
     use crate::design::EmptyStateVariant;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Focusable as _, Modifiers, ScrollDelta, ScrollEvent, point, px, size,
+        AppContext as _, Focusable as _, Modifiers, MouseButton, ScrollDelta, ScrollEvent, point,
+        px, size,
     };
     use std::collections::BTreeSet;
     use std::path::Path;
@@ -11231,6 +11291,18 @@ mod tests {
   <params provider="studio" model="image-preview" />
   <prompt>paint a doorway</prompt>
 </image-gen>
+"#;
+
+    const SCRIPT_DOCUMENT: &str = r#"---
+id: script
+kind: script
+name: Script
+summary: First episode
+---
+
+## Scene {#s01}
+
+@{hero} enters.
 "#;
 
     struct InspectorProject {
@@ -11657,6 +11729,129 @@ mod tests {
             });
         });
         window.update(|_, cx| assert!(inspector.read(cx).save_state(cx).is_none()));
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn dragging_the_name_input_selects_text_without_starting_a_library_drag(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let document_path = WorkspacePath::parse("docs/script.md").expect("document path");
+        project
+            .runtime
+            .block_on(project.harness.handle().write_project_file(
+                &document_path,
+                SCRIPT_DOCUMENT,
+                None,
+            ))
+            .expect("document written");
+        project
+            .runtime
+            .block_on(project.harness.handle().refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| project.state.update(cx, |state, cx| state.resync(cx)));
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("hero", window, cx));
+            window.draw(cx).clear(cx);
+        });
+        let input = window.update(|window, _| window.find("semantic-inspector-name").bounds());
+        let header = window.update(|window, _| window.find("semantic-inspector-header").bounds());
+        assert!(
+            header.left() <= input.left() && header.right() >= input.right(),
+            "the header selector must cover the full header row"
+        );
+        let start = point(input.left() + px(8.), input.center().y);
+        let end = point(input.right() - px(8.), input.center().y);
+        window.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let (active_drag, selected) = window.update(|_, cx| {
+            (
+                cx.has_active_drag(),
+                inspector.read(cx).name_input.read(cx).selected_range(),
+            )
+        });
+        assert!(
+            !active_drag,
+            "dragging inside the name input must not start a library drag"
+        );
+        assert!(
+            !selected.is_empty(),
+            "dragging across the name input must select text"
+        );
+        window.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(!window.update(|_, cx| cx.has_active_drag()));
+
+        for handle_id in [
+            "semantic-inspector-drag-handle",
+            "semantic-inspector-type-drag-handle",
+        ] {
+            let handle = window.update(|window, _| window.find(handle_id).bounds());
+            let from = handle.center();
+            let to = point(from.x + px(20.), from.y + px(20.));
+            window.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+            window.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            window.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
+            window.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            assert!(
+                window.update(|_, cx| cx.has_active_drag()),
+                "dragging {handle_id} must start a library drag"
+            );
+            window.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+            window.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            assert!(!window.update(|_, cx| cx.has_active_drag()));
+        }
+
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("script", window, cx));
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            window.update(|window, _| window.try_find("semantic-inspector-name").is_none()),
+            "a document has no editable name input"
+        );
+        let read_only =
+            window.update(|window, _| window.find("semantic-inspector-drag-handle").bounds());
+        let from = read_only.center();
+        let to = point(from.x + px(20.), from.y + px(20.));
+        window.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            window.update(|_, cx| cx.has_active_drag()),
+            "dragging the read-only title must start a library drag"
+        );
+        window.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(!window.update(|_, cx| cx.has_active_drag()));
         project
             .runtime
             .block_on(project.harness.shutdown())
