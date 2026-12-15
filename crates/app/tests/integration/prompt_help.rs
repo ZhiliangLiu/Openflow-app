@@ -311,12 +311,13 @@ async fn write_node(handle: &app::AppHandle, id: &str, name: &str, locked: bool,
     let xml = format!(
         "<image-gen id=\"{id}\" name=\"{name}\"{locked_attr}>\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>{prompt}</prompt>\n</image-gen>\n"
     );
+    let path = WorkspacePath::parse(&format!("nodes/{id}.xml")).expect("node path");
+    let expected = handle
+        .project_file_revision(&path)
+        .await
+        .expect("node revision");
     handle
-        .write_project_file(
-            &WorkspacePath::parse(&format!("nodes/{id}.xml")).expect("node path"),
-            &xml,
-            None,
-        )
+        .write_project_file(&path, &xml, expected)
         .await
         .expect("write node");
 }

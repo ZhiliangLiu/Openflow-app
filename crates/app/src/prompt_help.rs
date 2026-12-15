@@ -1916,7 +1916,16 @@ pub(crate) async fn build_turn_context(
         }
     }
     if !templates.is_empty() {
-        let catalog = handle.list_templates_in_runtime().await.unwrap_or_default();
+        let catalog = match handle.list_templates_in_runtime().await {
+            Ok(catalog) => catalog,
+            Err(error) => {
+                logging::debug!(
+                    error.code = %error.code(),
+                    "app.template_read_unavailable"
+                );
+                Vec::new()
+            }
+        };
         let scopes = catalog
             .into_iter()
             .map(|entry| (entry.id().to_owned(), entry.scope().as_str().to_owned()))
@@ -2032,7 +2041,14 @@ pub(crate) async fn build_turn_context(
                 let stored_path = WorkspacePath::parse(&stored.path)?;
                 let bytes = match workspace.stat(&stored_path).await {
                     Ok(Some(info)) => info.size(),
-                    Ok(None) | Err(_) => 0,
+                    Ok(None) => 0,
+                    Err(error) => {
+                        logging::debug!(
+                            error.code = %AppError::from(error).code(),
+                            "app.prompt_help_attachment_stat_failed"
+                        );
+                        0
+                    }
                 };
                 let id = image_id_from_path(&stored.path);
                 image_ids_by_path.insert(candidate.source_path.clone(), id.clone());
@@ -2048,10 +2064,16 @@ pub(crate) async fn build_turn_context(
                 }
             }
             Err(AgentError::Cancelled) => return Err(AgentError::Cancelled.into()),
-            Err(_) => image_omissions.push(format!(
-                "<image_omitted path=\"{}\" reason=\"unavailable\"/>",
-                escape_attr(&candidate.source_path)
-            )),
+            Err(error) => {
+                logging::debug!(
+                    error.code = %error.code(),
+                    "app.prompt_help_image_unavailable"
+                );
+                image_omissions.push(format!(
+                    "<image_omitted path=\"{}\" reason=\"unavailable\"/>",
+                    escape_attr(&candidate.source_path)
+                ));
+            }
         }
     }
     for reference in &mut references {
