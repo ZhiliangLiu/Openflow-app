@@ -329,6 +329,15 @@ workspace.inspector.generation.apply:
 workspace.inspector.generation.preview:
   en: 'Preview compile'
   zh-CN: '预览编译'
+workspace.inspector.generation.hide_preview:
+  en: 'Hide preview'
+  zh-CN: '收起预览'
+workspace.inspector.generation.refresh_preview:
+  en: 'Refresh preview'
+  zh-CN: '刷新预览'
+workspace.inspector.generation.close_preview:
+  en: 'Close preview'
+  zh-CN: '关闭预览'
 workspace.inspector.generation.generate_image:
   en: 'Generate Image'
   zh-CN: '生成图片'
@@ -371,6 +380,9 @@ workspace.inspector.generation.preview_pending:
 workspace.inspector.generation.preview_invalid:
   en: 'The recipe does not compile'
   zh-CN: '配方无法编译'
+workspace.inspector.generation.preview_invalid_count:
+  en: 'Does not compile · %{count} problems'
+  zh-CN: '配方无法编译 · %{count} 个问题'
 workspace.inspector.generation.preview_ready:
   en: 'Fingerprint %{fingerprint} · %{slots} bound slots · %{bound}'
   zh-CN: '指纹 %{fingerprint} · %{slots} 个已绑定槽位 · %{bound}'

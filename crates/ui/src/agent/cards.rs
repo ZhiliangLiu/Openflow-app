@@ -491,12 +491,15 @@ pub(crate) fn render_thinking_detail_chunk(
     chunk_ix: usize,
     content: &Arc<str>,
     show_more: bool,
+    show_less: bool,
     transcript: &WeakEntity<TranscriptModel>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
     let more_transcript = transcript.clone();
     let more_entry = parent_entry_id.clone();
+    let less_transcript = transcript.clone();
+    let less_entry = parent_entry_id.clone();
     let body = render_markdown_block(
         ElementId::Name(format!("agent-thinking-md-{parent_entry_id}-{chunk_ix}").into()),
         content,
@@ -528,6 +531,28 @@ pub(crate) fn render_thinking_detail_chunk(
                         logging::warn!(
                             reason = ?error,
                             "transcript released before thinking expand"
+                        );
+                    }
+                }),
+            )
+        })
+        .when(show_less, |column| {
+            column.child(
+                action_button(
+                    ElementId::Name(format!("agent-thinking-less-{parent_entry_id}").into()),
+                    true,
+                    cx,
+                )
+                .ghost()
+                .xsmall()
+                .label(t!("agent.tool.show_less").into_owned())
+                .on_click(move |_, _, cx| {
+                    if let Err(error) = less_transcript.update(cx, |model, cx| {
+                        model.show_less_thinking(less_entry.as_ref(), cx);
+                    }) {
+                        logging::warn!(
+                            reason = ?error,
+                            "transcript released before thinking collapse"
                         );
                     }
                 }),
@@ -785,12 +810,15 @@ pub(crate) fn render_tool_detail_chunk(
     chunk_ix: usize,
     content: &Arc<str>,
     show_more: bool,
+    show_less: bool,
     transcript: &WeakEntity<TranscriptModel>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
     let more_id = parent_tool_id.clone();
     let more_transcript = transcript.clone();
+    let less_id = parent_tool_id.clone();
+    let less_transcript = transcript.clone();
     let body = render_markdown_block(
         ElementId::Name(format!("agent-tool-md-{parent_tool_id}-{chunk_ix}").into()),
         content,
@@ -820,6 +848,25 @@ pub(crate) fn render_tool_detail_chunk(
                         model.show_more_tool(more_id.as_ref(), cx);
                     }) {
                         logging::warn!(reason = ?error, "transcript released before tool expand");
+                    }
+                }),
+            )
+        })
+        .when(show_less, |column| {
+            column.child(
+                action_button(
+                    ElementId::Name(format!("agent-tool-less-{parent_tool_id}").into()),
+                    true,
+                    cx,
+                )
+                .ghost()
+                .xsmall()
+                .label(t!("agent.tool.show_less").into_owned())
+                .on_click(move |_, _, cx| {
+                    if let Err(error) = less_transcript.update(cx, |model, cx| {
+                        model.show_less_tool(less_id.as_ref(), cx);
+                    }) {
+                        logging::warn!(reason = ?error, "transcript released before tool collapse");
                     }
                 }),
             )

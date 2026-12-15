@@ -329,6 +329,9 @@ agent.tool.truncated:
 agent.tool.show_more:
   en: 'Show more'
   zh-CN: '显示更多'
+agent.tool.show_less:
+  en: 'Show less'
+  zh-CN: '收起部分'
 agent.tool.files:
   en: 'Files'
   zh-CN: '文件'
