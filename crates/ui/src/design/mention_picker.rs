@@ -2205,7 +2205,7 @@ fn error_param(error: &app::AppError, key: &str) -> Option<String> {
     }
 }
 
-fn format_diagnostic_parts(code: &str, field: Option<&str>, expected: Option<&str>) -> String {
+pub(crate) fn format_diagnostic_parts(code: &str, field: Option<&str>, expected: Option<&str>) -> String {
     let key = diagnostic_key(code);
     let field = field.filter(|value| !value.is_empty());
     let expected = expected.filter(|value| !value.is_empty());

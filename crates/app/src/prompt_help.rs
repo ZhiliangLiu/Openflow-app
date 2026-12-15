@@ -325,6 +325,149 @@ fn render_compile_preview_text(preview: &CompilePreviewSection) -> String {
     output
 }
 
+fn allocate_compile_preview(
+    preview: &CompilePreviewSection,
+    budget: &mut usize,
+    notes: &mut Vec<String>,
+) -> String {
+    let full = render_compile_preview_text(preview);
+    if full.is_empty() {
+        return String::new();
+    }
+    if full.len() <= *budget {
+        *budget -= full.len();
+        return full;
+    }
+    let open = "<compile_preview_text>\n";
+    let close = "</compile_preview_text>\n";
+    let marker = "[truncated]";
+    if *budget <= open.len() + close.len() + marker.len() + 8 {
+        notes.push("<omitted section=\"compile_preview_text\" reason=\"budget\"/>".to_owned());
+        return String::new();
+    }
+    let available = *budget - open.len() - close.len();
+    let compiled_open = "<compiled_prompt>";
+    let compiled_close = "</compiled_prompt>\n";
+    let slots_open = "<slots>\n";
+    let slots_close = "</slots>\n";
+    let compiled_escaped = escape_text(&preview.compiled_text);
+    let slots_full = if preview.slots.is_empty() {
+        String::new()
+    } else {
+        let mut block = String::from(slots_open);
+        for slot in &preview.slots {
+            block.push_str("  ");
+            block.push_str(slot);
+            block.push('\n');
+        }
+        block.push_str(slots_close);
+        block
+    };
+    let mut compiled_block = String::new();
+    let mut slots_block = String::new();
+    let mut truncated = false;
+    let compiled_wrapper = compiled_open.len() + compiled_close.len();
+    if !slots_full.is_empty() && slots_full.len() <= available {
+        slots_block = slots_full;
+        if !preview.compiled_text.is_empty() {
+            let room = available - slots_block.len();
+            if room > compiled_wrapper + marker.len() + 8 {
+                let text_room = room - compiled_wrapper;
+                if compiled_escaped.len() <= text_room {
+                    compiled_block = format!("{compiled_open}{compiled_escaped}{compiled_close}");
+                } else {
+                    let keep = text_room.saturating_sub(marker.len());
+                    compiled_block = format!(
+                        "{compiled_open}{}{marker}{compiled_close}",
+                        truncate_utf8(&compiled_escaped, keep)
+                    );
+                    truncated = true;
+                }
+            } else {
+                notes.push(
+                    "<omitted section=\"compile_preview_text\" field=\"compiled_prompt\" reason=\"budget\"/>"
+                        .to_owned(),
+                );
+            }
+        }
+    } else if !preview.slots.is_empty() {
+        if !preview.compiled_text.is_empty() {
+            notes.push(
+                "<omitted section=\"compile_preview_text\" field=\"compiled_prompt\" reason=\"budget\"/>"
+                    .to_owned(),
+            );
+        }
+        let wrapper = slots_open.len() + slots_close.len();
+        if available > wrapper + marker.len() + 8 {
+            let mut remaining = available - wrapper;
+            let mut block = String::from(slots_open);
+            let mut omitted = false;
+            let mut used_slot = false;
+            for (index, slot) in preview.slots.iter().enumerate() {
+                if omitted {
+                    notes.push(format!("<omitted slot=\"{index}\" reason=\"budget\"/>"));
+                    continue;
+                }
+                let line = format!("  {slot}\n");
+                if line.len() <= remaining {
+                    block.push_str(&line);
+                    remaining -= line.len();
+                    used_slot = true;
+                    continue;
+                }
+                if remaining > marker.len() + 16 {
+                    let keep = remaining.saturating_sub(marker.len() + 1);
+                    let truncated_line = truncate_utf8(&line, keep);
+                    block.push_str(truncated_line);
+                    block.push_str(marker);
+                    block.push('\n');
+                    notes.push(format!(
+                        "<truncated section=\"compile_preview_text\" slot=\"{index}\"/>"
+                    ));
+                    truncated = true;
+                    used_slot = true;
+                    omitted = true;
+                    continue;
+                }
+                notes.push(format!("<omitted slot=\"{index}\" reason=\"budget\"/>"));
+                omitted = true;
+            }
+            block.push_str(slots_close);
+            if used_slot && block.len() <= available {
+                slots_block = block;
+            }
+        }
+    } else if !preview.compiled_text.is_empty() {
+        if available > compiled_wrapper + marker.len() + 8 {
+            let text_room = available - compiled_wrapper;
+            if compiled_escaped.len() <= text_room {
+                compiled_block = format!("{compiled_open}{compiled_escaped}{compiled_close}");
+            } else {
+                let keep = text_room.saturating_sub(marker.len());
+                compiled_block = format!(
+                    "{compiled_open}{}{marker}{compiled_close}",
+                    truncate_utf8(&compiled_escaped, keep)
+                );
+                truncated = true;
+            }
+        }
+    }
+    if compiled_block.is_empty() && slots_block.is_empty() {
+        notes.push("<omitted section=\"compile_preview_text\" reason=\"budget\"/>".to_owned());
+        return String::new();
+    }
+    let output = format!("{open}{compiled_block}{slots_block}{close}");
+    if output.len() > *budget {
+        notes.push("<omitted section=\"compile_preview_text\" reason=\"budget\"/>".to_owned());
+        return String::new();
+    }
+    *budget -= output.len();
+    if truncated {
+        notes.push("<truncated section=\"compile_preview_text\"/>".to_owned());
+    }
+    output
+}
+
 fn render_reference_primary_item(reference: &ReferenceSection) -> String {
     let mut item = format!(
         "<reference address=\"{}\" name=\"{}\" entity=\"{}\" variant=\"{}\" bare=\"{}\" binds_primary_image_slot=\"{}\">",
@@ -441,32 +584,6 @@ fn render_template_line(
     }
     line.push_str("/>");
     line
-}
-
-fn allocate_single(
-    section: &str,
-    full: String,
-    budget: &mut usize,
-    notes: &mut Vec<String>,
-) -> String {
-    if full.is_empty() {
-        return String::new();
-    }
-    if full.len() <= *budget {
-        *budget -= full.len();
-        return full;
-    }
-    let marker = "[truncated]\n";
-    if *budget > marker.len() + 16 {
-        let keep = (*budget).saturating_sub(marker.len());
-        let mut truncated = truncate_utf8(&full, keep).to_owned();
-        truncated.push_str(marker);
-        notes.push(format!("<truncated section=\"{section}\"/>"));
-        *budget = (*budget).saturating_sub(truncated.len());
-        return truncated;
-    }
-    notes.push(format!("<omitted section=\"{section}\" reason=\"budget\"/>"));
-    String::new()
 }
 
 fn allocate_wrapped_items(
@@ -759,9 +876,8 @@ fn build_prompt_help_pack(input: &PromptHelpPackInput) -> BuiltPack {
     let mut notes = Vec::new();
     let mut outputs = OptionalOutputs::default();
 
-    outputs.compile_preview = allocate_single(
-        "compile_preview_text",
-        render_compile_preview_text(&input.compile_preview),
+    outputs.compile_preview = allocate_compile_preview(
+        &input.compile_preview,
         &mut budget,
         &mut notes,
     );
@@ -1609,6 +1725,68 @@ fn collect_references_from_text(
     }
 }
 
+fn collect_media_references_from_text(
+    core: &project_model::SemanticSnapshot,
+    text: &str,
+    candidates: &mut Vec<ImageCandidate>,
+    order_counter: &mut usize,
+    mentions: &mut Vec<MentionSeed>,
+    seen: &mut BTreeSet<String>,
+) {
+    if text.is_empty() {
+        return;
+    }
+    let range = 0..text.len();
+    for reference in scan_references(text, std::slice::from_ref(&range)) {
+        if reference.error().is_some() {
+            continue;
+        }
+        let Ok(target) = parse_target(reference.text()) else {
+            continue;
+        };
+        if target.media_path().is_none() {
+            continue;
+        }
+        let Ok(resolved) = resolve(core, &target) else {
+            continue;
+        };
+        if resolved.category() != SymbolCategory::Media {
+            continue;
+        }
+        let Some(media) = resolved.media() else {
+            continue;
+        };
+        let path = media.path().to_owned();
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let Some(mime_type) = image_mime_type(&path) else {
+            continue;
+        };
+        add_image_candidate(
+            candidates,
+            path.clone(),
+            mime_type.to_owned(),
+            ImagePriority::MentionCanvas,
+            order_counter,
+        );
+        mentions.push(MentionSeed {
+            kind: "media",
+            label: resolved.display_name().to_owned(),
+            canvas_path: None,
+            canvas_name: None,
+            node_id: None,
+            node_name: None,
+            output_id: None,
+            output_name: None,
+            path: Some(target.as_braced()),
+            data_type: "IMAGE".to_owned(),
+            media_path: Some(path),
+            mime_type: Some(mime_type.to_owned()),
+        });
+    }
+}
+
 fn collect_decision_excerpts(snapshot: &SessionSnapshot) -> Vec<String> {
     let mut excerpts = Vec::new();
     for message in &snapshot.messages {
@@ -1807,6 +1985,15 @@ pub(crate) async fn build_turn_context(
     let mut templates = Vec::new();
     let mut template_ids = Vec::new();
     let mut mention_seeds = Vec::new();
+    let mut seen_media_mentions = BTreeSet::new();
+    collect_media_references_from_text(
+        core,
+        &turn_text,
+        &mut candidates,
+        &mut order_counter,
+        &mut mention_seeds,
+        &mut seen_media_mentions,
+    );
     let mut mention_addresses = Vec::new();
     for (index, mention) in message.mentions.iter().enumerate() {
         match &mention.source {
@@ -2145,6 +2332,7 @@ fn kind_name(kind: GenerationKind) -> &'static str {
         GenerationKind::Image => "image",
         GenerationKind::Video => "video",
         GenerationKind::Audio => "audio",
+        _ => "text",
     }
 }
 
@@ -2378,6 +2566,24 @@ pub(crate) async fn validate_proposed_prompt(
     Ok(PromptValidation { blocking, warnings })
 }
 
+fn ensure_prompt_help_node(
+    handle: &AppHandle,
+    node: &SymbolId,
+    reject_locked: bool,
+) -> Result<(), AppError> {
+    let snapshot = handle.semantic_snapshot()?;
+    let Some(row) = snapshot.core().row(node.as_str()) else {
+        return Err(app_error("app.prompt_help_target_missing"));
+    };
+    if row.category() != SymbolCategory::GenerationNode {
+        return Err(app_error("app.prompt_help_target_missing"));
+    }
+    if reject_locked && row.generation_locked() {
+        return Err(app_error("app.prompt_help_target_locked"));
+    }
+    Ok(())
+}
+
 fn validate_target(
     handle: &AppHandle,
     session: Option<&SessionHandle>,
@@ -2506,6 +2712,7 @@ impl AppHandle {
             if session.file().prompt_help_node() != Some(node.as_str()) {
                 return Err(app_error("app.prompt_help_target_missing"));
             }
+            ensure_prompt_help_node(&handle, &node, false)?;
             let (snapshot, _) = manager
                 .runtime()
                 .subscribe(&session)
@@ -2531,6 +2738,7 @@ impl AppHandle {
             if session.file().prompt_help_node() != Some(node.as_str()) {
                 return Err(app_error("app.prompt_help_target_missing"));
             }
+            ensure_prompt_help_node(&handle, &node, true)?;
             let (snapshot, _) = manager
                 .runtime()
                 .subscribe(&session)
@@ -2630,6 +2838,7 @@ impl AppHandle {
             if session.file().prompt_help_node() != Some(node.as_str()) {
                 return Err(app_error("app.prompt_help_target_missing"));
             }
+            ensure_prompt_help_node(&handle, &node, false)?;
             let (snapshot, _) = manager
                 .runtime()
                 .subscribe(&session)
@@ -3306,7 +3515,7 @@ mod tests {
             ],
         );
         let user = session_message(SessionMessageRole::User, Vec::new());
-        let messages = vec![older, latest, user.clone()];
+        let messages = vec![older, latest, user];
         let proposals = prompt_proposals_from_messages(&messages, &[], &node);
         assert_eq!(proposals.len(), 4);
         assert_eq!(proposals[0].status(), PromptProposalStatus::Superseded);
@@ -3334,7 +3543,6 @@ mod tests {
         assert_eq!(proposals[2].proposed_prompt(), "new proposal");
         assert_eq!(proposals[2].summary(), Some("new"));
         assert_eq!(proposals[3].status(), PromptProposalStatus::Superseded);
-        let _ = user;
     }
 
     #[test]
@@ -3400,5 +3608,40 @@ mod tests {
         assert_eq!(proposals.len(), 1);
         assert_eq!(proposals[0].status(), PromptProposalStatus::Invalid);
         assert!(!proposals[0].diagnostics().is_empty());
+    }
+
+    #[test]
+    fn compile_preview_trims_compiled_text_before_slots() {
+        let mut input = pack_input();
+        input.compile_preview.compiled_text = "c".repeat(70_000);
+        input.compile_preview.slots = vec![
+            "<slot role=\"reference-image\" source=\"media/a.png\" transform=\"whole\" pending=\"false\" required=\"false\"/>".to_owned(),
+            "<slot role=\"style-reference\" source=\"media/b.png\" transform=\"whole\" pending=\"false\" required=\"false\"/>".to_owned(),
+        ];
+        let built = build_prompt_help_pack(&input);
+        assert!(built.text.len() <= PROMPT_HELP_CONTEXT_BYTE_LIMIT);
+        assert!(built.text.contains("<compiled_prompt>"));
+        assert!(built.text.contains("[truncated]"));
+        assert!(built.text.contains("role=\"reference-image\""));
+        assert!(built.text.contains("role=\"style-reference\""));
+        assert!(built.text.contains("<truncated section=\"compile_preview_text\"/>"));
+    }
+
+    #[test]
+    fn compile_preview_trims_slot_tail_when_slots_exceed_budget() {
+        let mut input = pack_input();
+        input.compile_preview.compiled_text = "c".repeat(70_000);
+        input.compile_preview.slots = (0..12)
+            .map(|index| format!(
+                "<slot role=\"reference-image\" source=\"media/{index:02}.png\" payload=\"{}\"/>",
+                "s".repeat(8_000)
+            ))
+            .collect();
+        let built = build_prompt_help_pack(&input);
+        assert!(built.text.len() <= PROMPT_HELP_CONTEXT_BYTE_LIMIT);
+        assert!(!built.text.contains("<compiled_prompt>"));
+        assert!(built.text.contains("<slots>"));
+        assert!(built.text.contains("<omitted slot=") || built.text.contains("[truncated]"));
+        assert!(built.text.contains("media/00.png"));
     }
 }

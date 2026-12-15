@@ -1912,6 +1912,7 @@ pub enum AgentEvent {
     SessionInfoUpdated {
         name: String,
     },
+    PromptDecision(PromptDecisionView),
     UserMessage(UserMessageView),
     SubAgent(SubAgentView),
     SubAgentEvent {

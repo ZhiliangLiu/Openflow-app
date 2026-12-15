@@ -8,7 +8,7 @@ use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::{AnyElement, App, Context, ElementId, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, rems};
+use gpui_kit::{AnyElement, App, Context, ElementId, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div, rems};
 use project_model::{SemanticSnapshot, SymbolId, completion_context};
 use rich_text::{EditorEvent, RichTextEditor, SourceHighlight, SourceHighlightTone};
 use rust_i18n::t;
@@ -18,20 +18,21 @@ use crate::agent::cards::render_thinking_pulse;
 use crate::agent::composer::{
     AtTrigger, AtTriggerKind, MentionKeyAction, MentionPickOutcome, MentionSurface, PendingMention,
     active_mention_key_action, apply_mention_candidate, has_real_input, matches_template,
-    outgoing_text, parse_at_trigger, pending_mention_for_template, push_pending_mention,
-    render_pending_mention_tray, scope_breadcrumb, unified_candidates,
+    outgoing_text, parse_at_trigger, render_pending_mention_tray, scope_breadcrumb,
+    unified_candidates,
 };
 use crate::agent::markdown_block::render_markdown_block;
 use crate::design::icons::{Concept, concept};
 use crate::design::mention_picker::{
     MentionCandidateKind, MentionPicker, MentionState, canvas_image_candidates,
-    completion_with_recency, mention_refinement_marker, reference_addresses,
-    reference_catalog_for, reopen_closed_chip_for_refinement, with_description_only,
+    completion_with_recency, format_diagnostic_parts, mention_refinement_marker,
+    reference_addresses, reference_catalog_for, reopen_closed_chip_for_refinement,
+    with_description_only,
 };
 use crate::design::toast::Toast;
 use crate::design::{
     ActionState, InlineAlert, MultiStateButton, StatusTone, Surface, SurfaceVariant,
-    action_button, apply_mention, diagnostic_key, diagnostic_message, icon_button, text_scale,
+    action_button, apply_mention, diagnostic_key, icon_button, text_scale,
     typography,
 };
 use crate::i18n::localize_error;
@@ -251,17 +252,6 @@ pub(crate) fn diff_change_summary(display: &ProposalDiffDisplay) -> SharedString
     )
 }
 
-pub(crate) fn intent_key(intent: &app::PromptHelpIntent) -> &'static str {
-    match intent {
-        app::PromptHelpIntent::Refine => "refine",
-        app::PromptHelpIntent::WriteFully => "write_fully",
-        app::PromptHelpIntent::AddDetail => "add_detail",
-        app::PromptHelpIntent::MoreCinematic => "more_cinematic",
-        app::PromptHelpIntent::Shorter => "shorter",
-        app::PromptHelpIntent::ChangeScene => "change_scene",
-    }
-}
-
 pub(crate) fn intent_from_key(key: &str) -> app::PromptHelpIntent {
     match key {
         "write_fully" => app::PromptHelpIntent::WriteFully,
@@ -296,29 +286,26 @@ pub(crate) fn proposal_status_label(status: app::PromptProposalStatus) -> Shared
     })
 }
 
-pub(crate) fn proposal_status_tone(status: app::PromptProposalStatus) -> StatusTone {
-    match status {
-        app::PromptProposalStatus::Pending => StatusTone::Info,
-        app::PromptProposalStatus::Valid | app::PromptProposalStatus::Accepted => {
-            StatusTone::Success
-        }
-        app::PromptProposalStatus::Invalid => StatusTone::Danger,
-        app::PromptProposalStatus::Discarded | app::PromptProposalStatus::Superseded => {
-            StatusTone::Neutral
-        }
-    }
-}
-
 fn localized_proposal_diagnostic(diagnostic: &app::PromptProposalDiagnostic) -> SharedString {
-    let code = format!("{}", diagnostic.code());
-    let key = diagnostic_key(&code);
-    let probe = rust_i18n::t!(&key).into_owned();
-    let message = if probe == key || probe.contains("translation missing") {
-        diagnostic.message().to_owned()
-    } else {
-        diagnostic_message(&code)
-    };
-    SharedString::from(message)
+    let code = diagnostic.code().to_owned();
+    let semantic_key = diagnostic_key(&code);
+    let semantic_probe = t!(&semantic_key).into_owned();
+    if semantic_probe != semantic_key && !semantic_probe.contains("translation missing") {
+        return SharedString::from(format_diagnostic_parts(
+            &code,
+            diagnostic.field(),
+            diagnostic.expected(),
+        ));
+    }
+    let error_key = format!("error.{code}");
+    let error_probe = t!(&error_key).into_owned();
+    if error_probe != error_key && !error_probe.contains("translation missing") {
+        return SharedString::from(crate::i18n::localize_code(
+            &code,
+            &serde_json::Map::new(),
+        ));
+    }
+    SharedString::from(diagnostic.message().to_owned())
 }
 
 pub(crate) fn proposal_diagnostics(
@@ -489,7 +476,6 @@ fn render_compact_diff(display: &ProposalDiffDisplay, max_lines: usize, cx: &App
                         .whitespace_normal()
                         .child(SharedString::from(text.to_owned())),
                 );
-                cursor = range.end;
                 break;
             };
             let highlight_start = highlight.range.start.max(range.start);
@@ -508,6 +494,7 @@ fn render_compact_diff(display: &ProposalDiffDisplay, max_lines: usize, cx: &App
                 let color = match highlight.tone {
                     SourceHighlightTone::Added => added_bg,
                     SourceHighlightTone::Removed => removed_bg,
+                    _ => added_bg,
                 };
                 line = line.child(
                     typography(div(), TypographyRole::Code, size, cx)
@@ -565,6 +552,14 @@ struct LastPromptTurn {
     intent_key: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActionRetry {
+    Connect,
+    Accept,
+    Discard,
+    Send,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum BarMentionContext {
     Trigger(AtTrigger),
@@ -601,6 +596,7 @@ pub(crate) struct PromptHelpBar {
     run_task: Option<app::TaskHandle<app::AgentOutput>>,
     run_error: Option<app::AppError>,
     action_error: Option<SharedString>,
+    action_retry: Option<ActionRetry>,
     last_turn: Option<LastPromptTurn>,
     superseded_call_id: Option<String>,
     model_available: Option<bool>,
@@ -612,12 +608,16 @@ pub(crate) struct PromptHelpBar {
     generation: u64,
     _input_subscription: Option<Subscription>,
     _input_observation: Option<Subscription>,
+    _app_state_observation: Subscription,
 }
 
 impl EventEmitter<PromptHelpBarEvent> for PromptHelpBar {}
 
 impl PromptHelpBar {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the inline bar receives its node, live state and canvas explicitly"
+    )]
     pub(crate) fn new(
         app_state: Entity<AppState>,
         prefs: Option<Entity<UiPreferences>>,
@@ -676,6 +676,7 @@ impl PromptHelpBar {
             })
         });
         let input_observation = input.as_ref().map(|input| cx.observe(input, |_, _, cx| cx.notify()));
+        let app_state_observation = cx.observe(&app_state, |_, _, cx| cx.notify());
         let mut bar = Self {
             app_state,
             prefs,
@@ -706,6 +707,7 @@ impl PromptHelpBar {
             run_task: None,
             run_error: None,
             action_error: None,
+            action_retry: None,
             last_turn: None,
             superseded_call_id: None,
             model_available: None,
@@ -717,6 +719,7 @@ impl PromptHelpBar {
             generation: 1,
             _input_subscription: input_subscription,
             _input_observation: input_observation,
+            _app_state_observation: app_state_observation,
         };
         bar.refresh_references(cx);
         bar
@@ -736,12 +739,17 @@ impl PromptHelpBar {
                 Ok(session) => session,
                 Err(error) => {
                     let message = crate::i18n::localize_error(&error).message;
+                    let retryable = !matches!(
+                        error.code().as_str(),
+                        "app.prompt_help_target_locked" | "app.prompt_help_target_missing"
+                    );
                     if let Err(update) = this.update(cx, |bar, cx| {
                         if bar.generation != generation {
                             return;
                         }
                         bar.opening = false;
                         bar.action_error = Some(SharedString::from(message));
+                        bar.action_retry = retryable.then_some(ActionRetry::Connect);
                         cx.notify();
                     }) {
                         logging::warn!(reason = ?update, "prompt help bar released before open error");
@@ -755,12 +763,17 @@ impl PromptHelpBar {
                 Ok(value) => value,
                 Err(error) => {
                     let message = crate::i18n::localize_error(&error).message;
+                    let retryable = !matches!(
+                        error.code().as_str(),
+                        "app.prompt_help_target_locked" | "app.prompt_help_target_missing"
+                    );
                     if let Err(update) = this.update(cx, |bar, cx| {
                         if bar.generation != generation {
                             return;
                         }
                         bar.opening = false;
                         bar.action_error = Some(SharedString::from(message));
+                        bar.action_retry = retryable.then_some(ActionRetry::Connect);
                         cx.notify();
                     }) {
                         logging::warn!(reason = ?update, "prompt help bar released before subscribe error");
@@ -781,10 +794,10 @@ impl PromptHelpBar {
                 return;
             }
             while let Some(delivery) = events.next().await {
+                let mut resync = false;
                 match delivery {
                     app::SessionDelivery::Event { event, .. } => {
                         let mut done = false;
-                        let mut resync = false;
                         let mut refresh_proposals = false;
                         let update = this.update(cx, |bar, cx| {
                             if bar.generation != generation {
@@ -860,6 +873,9 @@ impl PromptHelpBar {
                                 app::AgentEvent::Error { error } => {
                                     bar.run_error = Some(error);
                                 }
+                                app::AgentEvent::PromptDecision(_) => {
+                                    refresh_proposals = true;
+                                }
                                 app::AgentEvent::Done { outcome, .. } => {
                                     bar.running = false;
                                     bar.stopping = false;
@@ -873,7 +889,7 @@ impl PromptHelpBar {
                                         app::RunOutcome::Failed(error)
                                         | app::RunOutcome::Limited(error)
                                         | app::RunOutcome::ResultUnknown(error) => {
-                                            bar.run_error = Some(error);
+                                            bar.run_error = Some(error.into());
                                         }
                                         app::RunOutcome::Completed
                                         | app::RunOutcome::Interrupted => {}
@@ -995,6 +1011,8 @@ impl PromptHelpBar {
     }
 
     fn apply_snapshot(&mut self, snapshot: app::SessionSnapshot, cx: &mut Context<Self>) {
+        self.action_error = None;
+        self.action_retry = None;
         self.running = snapshot.running;
         if !snapshot.running {
             self.stopping = false;
@@ -1118,14 +1136,6 @@ impl PromptHelpBar {
         self.canvas = canvas;
         self.refresh_mention(cx);
         cx.notify();
-    }
-
-    pub(crate) fn node(&self) -> &SymbolId {
-        &self.node
-    }
-
-    pub(crate) fn session_file(&self) -> Option<&app::SessionFile> {
-        self.session_file.as_ref()
     }
 
     pub(crate) fn effective_proposal_status(&self) -> Option<app::PromptProposalStatus> {
@@ -1300,6 +1310,7 @@ impl PromptHelpBar {
         let generation = self.generation;
         self.accept_busy = true;
         self.action_error = None;
+        self.action_retry = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = handle
@@ -1341,6 +1352,16 @@ impl PromptHelpBar {
                         bar.action_error = Some(SharedString::from(
                             crate::i18n::localize_error(&error).message,
                         ));
+                        let retryable = !matches!(
+                            error.code().as_str(),
+                            "app.prompt_help_stale"
+                                | "app.prompt_help_proposal_invalid"
+                                | "app.prompt_help_proposal_decided"
+                                | "app.prompt_help_target_locked"
+                                | "app.prompt_help_target_missing"
+                                | "project_model.revision_conflict"
+                        );
+                        bar.action_retry = retryable.then_some(ActionRetry::Accept);
                     }
                 }
                 cx.notify();
@@ -1376,6 +1397,7 @@ impl PromptHelpBar {
         let generation = self.generation;
         self.discard_busy = true;
         self.action_error = None;
+        self.action_retry = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = handle
@@ -1394,6 +1416,12 @@ impl PromptHelpBar {
                         bar.action_error = Some(SharedString::from(
                             crate::i18n::localize_error(&error).message,
                         ));
+                        let retryable = !matches!(
+                            error.code().as_str(),
+                            "app.prompt_help_proposal_decided"
+                                | "app.prompt_help_target_missing"
+                        );
+                        bar.action_retry = retryable.then_some(ActionRetry::Discard);
                     }
                 }
                 cx.notify();
@@ -1694,7 +1722,7 @@ impl PromptHelpBar {
             &mut self.mention,
             &mut self.pending_mentions,
             &input,
-            snapshot.as_deref().map(|snapshot| snapshot.core()),
+            snapshot.as_deref(),
             index,
             true,
             window,
@@ -1747,14 +1775,6 @@ impl PromptHelpBar {
         if let Some(acceptance) = self.mention.step_back() {
             self.apply_mention_acceptance(&acceptance, window, cx);
         }
-    }
-
-    fn attach_template(&mut self, entry: &app::TemplateEntry, cx: &mut Context<Self>) {
-        push_pending_mention(
-            &mut self.pending_mentions,
-            pending_mention_for_template(entry),
-        );
-        cx.notify();
     }
 
     fn handle_key(
@@ -1855,6 +1875,7 @@ impl PromptHelpBar {
         }
         if let Some(reason) = self.node_block_reason(cx) {
             self.action_error = Some(reason);
+            self.action_retry = None;
             cx.notify();
             return;
         }
@@ -1862,6 +1883,7 @@ impl PromptHelpBar {
             self.action_error = Some(SharedString::from(
                 t!("prompt_help.error.no_model_action").into_owned(),
             ));
+            self.action_retry = None;
             cx.notify();
             return;
         }
@@ -1912,7 +1934,26 @@ impl PromptHelpBar {
         };
         self.run_error = None;
         self.action_error = None;
+        self.action_retry = None;
         self.dispatch_turn(turn, false, window, cx);
+    }
+
+    fn retry_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(action) = self.action_retry.take() else {
+            return;
+        };
+        self.action_error = None;
+        match action {
+            ActionRetry::Connect => {
+                self.opening = false;
+                self.session = None;
+                self.connect(cx);
+            }
+            ActionRetry::Accept => self.accept(window, cx),
+            ActionRetry::Discard => self.discard(cx),
+            ActionRetry::Send => self.retry_last_turn(window, cx),
+        }
+        cx.notify();
     }
 
     fn dispatch_turn(
@@ -1927,6 +1968,7 @@ impl PromptHelpBar {
         }
         if let Some(reason) = self.node_block_reason(cx) {
             self.action_error = Some(reason);
+            self.action_retry = None;
             cx.notify();
             return;
         }
@@ -1934,6 +1976,7 @@ impl PromptHelpBar {
             self.action_error = Some(SharedString::from(
                 t!("prompt_help.error.session_unavailable").into_owned(),
             ));
+            self.action_retry = Some(ActionRetry::Connect);
             cx.notify();
             return;
         };
@@ -1965,8 +2008,10 @@ impl PromptHelpBar {
         }
         self.sending = true;
         self.action_error = None;
+        self.action_retry = None;
         self.run_error = None;
         self.stopped = false;
+        self.last_turn = Some(turn.clone());
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let selection = match resolve_agent_selection(&handle, preferred, thinking).await {
@@ -1980,6 +2025,7 @@ impl PromptHelpBar {
                         bar.sending = false;
                         bar.superseded_call_id = None;
                         bar.action_error = Some(SharedString::from(message.clone()));
+                        bar.action_retry = Some(ActionRetry::Send);
                         bar.emit_diff(cx, false);
                         cx.notify();
                     }) {
@@ -1999,6 +2045,7 @@ impl PromptHelpBar {
                     bar.action_error = Some(SharedString::from(
                         t!("prompt_help.error.no_model_action").into_owned(),
                     ));
+                    bar.action_retry = None;
                     bar.emit_diff(cx, false);
                     cx.notify();
                 }) {
@@ -2026,6 +2073,7 @@ impl PromptHelpBar {
                             bar.sending = false;
                             bar.superseded_call_id = None;
                             bar.action_error = Some(SharedString::from(message.clone()));
+                            bar.action_retry = Some(ActionRetry::Send);
                             bar.emit_diff(cx, false);
                             cx.notify();
                         }) {
@@ -2084,13 +2132,15 @@ impl PromptHelpBar {
                     }
                     Err(error) => {
                         bar.superseded_call_id = None;
-                        if error.code().as_str() == "agent.run_active" {
+                        let run_active = error.code().as_str() == "agent.run_active";
+                        if run_active {
                             bar.running = true;
                             bar.stopping = false;
                         }
                         bar.action_error = Some(SharedString::from(
                             crate::i18n::localize_error(&error).message,
                         ));
+                        bar.action_retry = (!run_active).then_some(ActionRetry::Send);
                         bar.emit_diff(cx, false);
                     }
                 }
@@ -2230,10 +2280,22 @@ impl PromptHelpBar {
             );
         }
         if let Some(error) = self.action_error.clone() {
+            let retry = self.action_retry.is_some();
             column = column.child(
                 InlineAlert::new("prompt-help-action-error", error)
                     .tone(StatusTone::Danger)
-                    .when(self.active_proposal().is_some(), |alert| {
+                    .when(retry, |alert| {
+                        alert.action(
+                            action_button("prompt-help-action-retry", true, cx)
+                                .xsmall()
+                                .outline()
+                                .label(t!("prompt_help.retry").into_owned())
+                                .on_click(cx.listener(|bar, _, window, cx| {
+                                    bar.retry_action(window, cx);
+                                })),
+                        )
+                    })
+                    .when(!retry && self.active_proposal().is_some(), |alert| {
                         alert.action(
                             action_button("prompt-help-error-refine", true, cx)
                                 .xsmall()
@@ -2384,8 +2446,6 @@ impl PromptHelpBar {
     }
 
     fn render_action(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.global::<AppTheme>();
-        let size = theme.style.default_size;
         if self.running || self.stopping {
             let stopping = self.stopping;
             return action_button("prompt-help-stop", !stopping, cx)
@@ -2401,9 +2461,11 @@ impl PromptHelpBar {
         }
         let has_text = has_real_input(&self.input_text(cx), &self.pending_mentions);
         let node_block = self.node_block_reason(cx);
+        let session_ready = self.session.is_some();
         let enabled = !self.sending
             && !self.opening
             && has_text
+            && session_ready
             && self.model_available != Some(false)
             && node_block.is_none();
         let label = if self.sending {
@@ -2428,6 +2490,10 @@ impl PromptHelpBar {
         } else if self.model_available == Some(false) {
             Some(SharedString::from(
                 t!("prompt_help.error.no_model_action").into_owned(),
+            ))
+        } else if !session_ready && !self.opening {
+            Some(SharedString::from(
+                t!("prompt_help.error.session_unavailable").into_owned(),
             ))
         } else {
             None
@@ -2552,6 +2618,7 @@ impl Render for PromptHelpBar {
                 || self.stopping
                 || self.sending
                 || self.opening
+                || self.session.is_none()
                 || self.model_available == Some(false)
                 || node_block_reason.is_some();
             let button = action_button(
@@ -2635,6 +2702,7 @@ pub(crate) fn render_prompt_proposal_actions(
     let theme = cx.global::<AppTheme>().clone();
     let size = theme.style.default_size;
     let weak = bar.downgrade();
+    let shortcut_weak = weak.clone();
     let stale = bar.read(cx).proposal_stale();
     let diff_visible = bar.read(cx).diff_visible();
     let accept_enabled = bar.read(cx).accept_enabled(cx);
@@ -2650,13 +2718,20 @@ pub(crate) fn render_prompt_proposal_actions(
         .min_w_0()
         .gap_1()
         .capture_key_down(move |event: &KeyDownEvent, window, cx: &mut App| {
+            if event.keystroke.key == "escape" {
+                if let Some(bar) = shortcut_weak.upgrade() {
+                    bar.update(cx, |bar, cx| bar.close(cx));
+                }
+                cx.stop_propagation();
+                return;
+            }
             let secondary = if cfg!(target_os = "macos") {
                 event.keystroke.modifiers.platform
             } else {
                 event.keystroke.modifiers.control
             };
             if secondary && event.keystroke.key == "enter" && !event.keystroke.modifiers.shift {
-                if let Some(bar) = weak.upgrade() {
+                if let Some(bar) = shortcut_weak.upgrade() {
                     bar.update(cx, |bar, cx| bar.accept(window, cx));
                 }
                 cx.stop_propagation();
@@ -2805,7 +2880,10 @@ pub(crate) struct PromptProposalCardActions {
     pub(crate) on_discard: Rc<dyn Fn(&mut Window, &mut App)>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the card renders proposal state, target state and actions explicitly"
+)]
 pub(crate) fn render_prompt_proposal_card(
     call_id: &str,
     proposal: &app::PromptProposal,
@@ -2822,7 +2900,8 @@ pub(crate) fn render_prompt_proposal_card(
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
     let status = proposal.status();
-    let stale = live_prompt.is_some_and(|live| proposal_stale(live, proposal));
+    let valid = matches!(status, app::PromptProposalStatus::Valid);
+    let stale = valid && live_prompt.is_some_and(|live| proposal_stale(live, proposal));
     let summary = proposal_summary(proposal);
     let diagnostics = proposal_diagnostics(proposal.diagnostics());
     let diff_before = if stale {
@@ -2831,7 +2910,6 @@ pub(crate) fn render_prompt_proposal_card(
         proposal.base_prompt()
     };
     let display = build_proposal_diff(diff_before, proposal.proposed_prompt());
-    let valid = matches!(status, app::PromptProposalStatus::Valid);
     let can_decide = valid || matches!(status, app::PromptProposalStatus::Invalid);
     let apply_enabled = valid && !stale && !locked && !missing && !running && !busy;
     let apply_reason = if missing {

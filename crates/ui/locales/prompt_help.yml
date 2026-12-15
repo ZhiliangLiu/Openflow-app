@@ -4,7 +4,7 @@ workspace.inspector.prompt_help.action:
   zh-CN: 'AI 帮写'
 workspace.inspector.prompt_help.locked_reason:
   en: 'Unlock this node to use AI help'
-  zh-CN: '请先解锁该节点再使用 AI 帮写'
+  zh-CN: '解锁此节点后可使用 AI 帮写'
 workspace.inspector.prompt_help.busy_reason:
   en: 'Finish saving first'
   zh-CN: '请先完成保存'
@@ -58,13 +58,13 @@ prompt_help.chip.more_cinematic:
   zh-CN: '更具电影感'
 prompt_help.chip.shorter:
   en: 'Shorter'
-  zh-CN: '更简短'
+  zh-CN: '精简'
 prompt_help.chip.change_scene:
   en: 'Change scene…'
   zh-CN: '更换场景…'
 prompt_help.chip.refine:
   en: 'Refine'
-  zh-CN: '润色'
+  zh-CN: '继续修改'
 prompt_help.accept:
   en: 'Accept'
   zh-CN: '采纳'
@@ -76,7 +76,7 @@ prompt_help.discard:
   zh-CN: '丢弃'
 prompt_help.refine:
   en: 'Refine'
-  zh-CN: '继续润色'
+  zh-CN: '继续修改'
 prompt_help.edit_prompt:
   en: 'Edit prompt'
   zh-CN: '编辑提示词'
@@ -100,7 +100,7 @@ prompt_help.diff.summary:
   zh-CN: '新增 %{added} 字 · 删除 %{removed} 字'
 prompt_help.stale:
   en: 'The prompt changed since this proposal. Refine to update it.'
-  zh-CN: '此建议生成后提示词已更改，请继续润色以更新。'
+  zh-CN: '提示词在此建议之后已更改。请继续修改以更新。'
 prompt_help.accepted:
   en: 'Prompt updated'
   zh-CN: '提示词已更新'
@@ -114,8 +114,8 @@ prompt_help.status.proposed:
   en: 'Proposed'
   zh-CN: '已建议'
 prompt_help.status.invalid:
-  en: 'Needs fixes'
-  zh-CN: '需要修正'
+  en: 'Invalid'
+  zh-CN: '无效'
 prompt_help.status.accepted:
   en: 'Accepted'
   zh-CN: '已采纳'
@@ -139,7 +139,7 @@ prompt_help.disabled.invalid:
   zh-CN: '请先修正建议中的问题再采纳'
 prompt_help.disabled.stale:
   en: 'Edit the prompt back to the proposal base or refine the proposal'
-  zh-CN: '请将提示词改回建议基准或继续润色'
+  zh-CN: '请将提示词改回建议基准或继续修改'
 prompt_help.disabled.locked:
   en: 'This node is locked'
   zh-CN: '该节点已锁定'

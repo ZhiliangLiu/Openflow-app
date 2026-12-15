@@ -46,7 +46,7 @@ use crate::design::toast::Toast;
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, Disclosure,
     EmptyState, EmptyStateVariant, Field, FieldRow, HoldToConfirmButton, IconButton, InlineAlert,
-    MentionAcceptance, MentionCandidate, MentionPicker, MentionState, ReferenceAnchor,
+    MentionAcceptance, MentionPicker, MentionState, ReferenceAnchor,
     ReferenceDetails, ReferenceDetailsEvent, ScrollRegion, SearchField, SegmentedControl,
     SegmentedItem, StatusBadge, StatusDot, StatusTone, Surface, SurfaceVariant, action_button,
     apply_mention, apply_reference_edit, check_menu_item, completion_with_recency,
@@ -9023,7 +9023,15 @@ impl SemanticInspector {
         } else {
             event.keystroke.modifiers.control
         };
-        if self.proposal_diff_visible && command && key == "enter" && !shift {
+        let diff_focused = self.proposal_diff_visible
+            && self.proposal_diff_editor.as_ref().is_some_and(|editor| {
+                editor.read(cx).focus_handle(cx).is_focused(window)
+            });
+        if diff_focused && key == "escape" {
+            self.close_prompt_help(Some(window), cx);
+            return true;
+        }
+        if diff_focused && command && key == "enter" && !shift {
             if let Some(bar) = self.prompt_help_bar.clone() {
                 bar.update(cx, |bar, cx| bar.accept(window, cx));
             }

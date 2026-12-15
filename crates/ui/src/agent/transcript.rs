@@ -1493,7 +1493,7 @@ impl TranscriptModel {
         self.reply_diagnostics.clear();
         self.clear_entrances(cx);
         self.reset_streaming_state();
-        self.set_session_name(snapshot.name.map(SharedString::from), cx);
+        self.set_session_name(snapshot.name.clone().map(SharedString::from), cx);
         self.prompt_proposal_busy.clear();
         let prompt_help_node = snapshot
             .file

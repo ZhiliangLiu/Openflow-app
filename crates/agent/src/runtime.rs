@@ -1423,6 +1423,11 @@ impl AgentRuntime {
                     return Err(AgentError::InvalidCommand("prompt_decision".to_owned()));
                 }
                 let timestamp = now_iso(self.inner.dependencies.clock.as_ref());
+                let view = crate::contracts::PromptDecisionView {
+                    call_id: call_id.clone(),
+                    node: node.clone(),
+                    decision,
+                };
                 let data = serde_json::json!({
                     "callId": call_id,
                     "node": node,
@@ -1433,6 +1438,7 @@ impl AgentRuntime {
                         document.append_custom("openflowPromptDecision", data, &timestamp)
                     })
                     .await?;
+                state.publish(AgentEvent::PromptDecision(view));
                 Ok(CommandOutcome::SessionChanged(build_snapshot(&state)))
             }
             AgentCommand::Rename { name, expected } => {

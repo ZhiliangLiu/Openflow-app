@@ -1228,6 +1228,10 @@ impl AgentPanel {
                             app::AgentEvent::SessionInfoUpdated { name } => Some(name.clone()),
                             _ => None,
                         };
+                        let prompt_decision = matches!(
+                            &event,
+                            app::AgentEvent::PromptDecision(_)
+                        );
                         let current = this.update(cx, |panel, cx| {
                             if !panel.is_current_generation(generation, project_generation) {
                                 return false;
@@ -1278,6 +1282,9 @@ impl AgentPanel {
                                 panel.finish_run(outcome, cx);
                             }
                             if done && panel.prompt_help_node().is_some() {
+                                panel.refresh_prompt_help_session(cx);
+                            }
+                            if prompt_decision && panel.prompt_help_node().is_some() {
                                 panel.refresh_prompt_help_session(cx);
                             }
                             true
@@ -3861,7 +3868,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             let prompt_snapshot = transcript.read(cx).semantic_snapshot().cloned();
             let live_prompt = live_prompt_for_node(
                 &state,
-                prompt_snapshot.as_deref().map(|snapshot| snapshot.core()),
+                prompt_snapshot.as_ref().map(|snapshot| snapshot.core()),
                 proposal.node(),
             );
             let locked = node_locked(state, proposal.node());
@@ -3987,6 +3994,7 @@ impl Render for TranscriptViewportView {
         let transcript = self.transcript.clone();
         let composer = self.composer.clone();
         let thumbnails = self.thumbnails.clone();
+        let app_state = self.app_state.clone();
         let handle = self.app_state.read(cx).handle().clone();
         let unread = self.transcript.read(cx).unread_while_scrolled_up();
         let panel = self.panel.clone();
@@ -4011,6 +4019,7 @@ impl Render for TranscriptViewportView {
                 let thumbnails = thumbnails.clone();
                 let handle = handle.clone();
                 let panel = panel.clone();
+                let app_state = app_state.clone();
                 move |index, window, cx| {
                     let (element_id, horizontal, top, bottom, entrance_spec, rendered) = {
                         let model = transcript.read(cx);
@@ -4058,7 +4067,7 @@ impl Render for TranscriptViewportView {
                         let rendered = render_row(
                             row,
                             &RowRenderContext {
-                                app_state: &self.app_state,
+                                app_state: &app_state,
                                 transcript: &transcript,
                                 composer: &composer,
                                 thumbnails: &thumbnails,

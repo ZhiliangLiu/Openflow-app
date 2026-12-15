@@ -1248,7 +1248,7 @@ impl Composer {
             &mut self.mention,
             &mut self.pending_mentions,
             &input,
-            snapshot.as_deref().map(|snapshot| snapshot.as_ref()),
+            snapshot.as_deref(),
             index,
             true,
             window,
@@ -1720,7 +1720,7 @@ impl Composer {
             &self.pending_mentions,
             cx,
             |composer, key, cx| composer.remove_pending_mention(key, cx),
-            Some(Rc::new(|composer: &mut Composer, id: &str, cx: &mut Context<Composer>| {
+            Some(Rc::new(|_composer: &mut Composer, id: &str, cx: &mut Context<Composer>| {
                 cx.emit(ComposerEvent::PreviewTemplate {
                     id: id.to_owned(),
                 });

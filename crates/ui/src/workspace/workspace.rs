@@ -685,9 +685,8 @@ impl WorkspaceShell {
                             .push(window, cx);
                     }
                 }
-                SemanticInspectorEvent::OpenInAssistant { session, node } => {
+                SemanticInspectorEvent::OpenInAssistant { session, .. } => {
                     let session = session.clone();
-                    let node = node.clone();
                     this.right_tab = WorkspaceRightTab::Assistant;
                     this.layout.right_collapsed = false;
                     this.library_overlay = false;

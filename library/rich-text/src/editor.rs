@@ -4686,7 +4686,7 @@ impl MarkdownPlugin for ReferenceChipPlugin {
             foreground = theme.colors.accent.text;
             border = theme.colors.accent.default;
         } else if let Some(highlight) = data.highlight {
-            background = source_highlight_color(highlight, theme);
+            background = source_highlight_color(highlight, &theme);
         }
         let role = if data.interactive {
             Role::Button

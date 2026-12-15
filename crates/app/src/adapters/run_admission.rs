@@ -469,6 +469,7 @@ impl RunAdmission for AppRunAdmission {
                             | ToolScope::Child
                             | ToolScope::Temporary
                             | ToolScope::PromptHelp => ToolScope::Child,
+                            _ => ToolScope::Child,
                         };
                         (
                             parent.project_id,
