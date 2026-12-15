@@ -1,21 +1,21 @@
 # Experience Review
 
-This document defines the opt-in experience review for Openflow screens and flows: how to gather evidence, assess whether a user can understand and complete the task on the rendered screens, and report findings. Rule conformance stays with [REVIEW_CHECKLIST.md](REVIEW_CHECKLIST.md), [`crates/ui/tests/integration/style_hygiene.rs`](../../crates/ui/tests/integration/style_hygiene.rs), the [i18n test](../../crates/ui/tests/integration/i18n.rs), and `ui_snapshot`; the experience review asks a different question: can a user understand and complete the task on the rendered screens?
+This document defines the opt-in experience review for Openflow screens and flows: how to gather evidence, assess whether a user can understand and complete the task on the rendered screens, and report findings. Rule conformance stays with [REVIEW_CHECKLIST.md](REVIEW_CHECKLIST.md), [`crates/ui/tests/integration/style_hygiene.rs`](../../crates/ui/tests/integration/style_hygiene.rs), the [i18n test](../../crates/ui/tests/integration/i18n.rs), and `ui_snapshot`.
 
-An experience review is opt-in and runs on one narrow target per run: one route or overlay slug, a small set of slugs, or a named user flow. It is not run for ordinary style tweaks or single-string copy changes. Suggested occasions are a new page or flow landing, a substantial change to a page's structure, or users reporting confusion. `docs/design/` remains the only rule source: findings link to the owning section and never restate rule values.
+A review runs on one narrow target per run: one route or overlay slug, a small set of slugs, or a named user flow. It is not run for style tweaks or single-string copy changes; occasions include a new page or flow landing, a substantial change to a page's structure, or users reporting confusion. `docs/design/` is the only rule source: findings link to the owning section instead of restating rule values.
 
 ## Workflow
 
 1. **Scope and goals.** Take the target's row in [SCREENS.md](SCREENS.md) for its goal, archetype, and expressiveness tier, and the [user guide](../user-guide/en/README.md) chapter covering the flow.
-2. **Evidence.** Capture the target with `ui_snapshot` at Light and Dark, in both `en` and `zh-CN`, at 1280x800, plus 960x700; capture 1920x1080 or 2560x1080 only when wide layout is in question. Run once per locale and size; each size needs its own `--out`, because the size is not part of the output path ([ui snapshot flags](../../crates/ui/README.md#flags)). Also read the target's `crates/ui` source.
+2. **Evidence.** Capture the target with `ui_snapshot` in Light and Dark, in both `en` and `zh-CN`, at 1280x800 and 960x700; add 1920x1080 or 2560x1080 only when wide layout is in question. Run once per locale and size, with a separate `--out` per size ([ui snapshot flags](../../crates/ui/README.md#flags)). Also read the target's `crates/ui` source.
 
    ```sh
-   cargo run -p ui --example ui_snapshot -- --routes ... --overlays ... --locale ... --size ... --out ...
+   cargo run -p ui --example ui_snapshot -- --routes <slugs> --overlays <slugs> --modes light,dark --locale <en|zh-CN> --size <WIDTHxHEIGHT> --out <dir>
    ```
 3. **Assessment.** Judge the screenshots, source, and product context against the dimensions below before reading any machine output, so observed layout and wording are not anchored by prior tool results. Use an isolated reviewer context where possible; a single-context run is marked as such in the report.
-4. **Machine facts.** Record only facts visible in the screenshots, such as overflow, truncation, or a missing or wrong state. Do not run tests as part of an experience review; the root `AGENTS.md` reserves tests for explicit requests.
-5. **Report.** Fill the template below and deliver it in the PR description or the session output. Reports are not committed to the repository.
-6. **Follow-up.** P0 and P1 findings enter the next UI change. A finding that is deliberately deferred becomes one file `issues/ui-<slug>.md` following [issues/AGENTS.md](../../issues/AGENTS.md), one gap per file, registered in [issues/README.md](../../issues/README.md).
+4. **Machine facts.** Record only facts visible in the screenshots, such as overflow, truncation, or a missing or wrong state. Do not run tests as part of an experience review.
+5. **Report.** Fill the template below and deliver it in the PR description or the session output; reports are not committed to the repository.
+6. **Follow-up.** P0 and P1 findings enter the next UI change. A finding that is deliberately deferred is recorded in `issues/ui-<slug>.md` following [issues/AGENTS.md](../../issues/AGENTS.md).
 
 ## Evidence Matrix
 
@@ -57,7 +57,7 @@ Use eight checks: single focus; chunking; grouping; visual hierarchy; one thing 
 
 ### Usability Heuristics
 
-Use Nielsen's ten heuristics as the checklist and as the tag on every finding. No numeric scores are given.
+Use Nielsen's ten heuristics as the checklist and as the tag on every finding; findings carry no numeric score.
 
 | Tag | Heuristic |
 | --- | --- |
@@ -74,7 +74,7 @@ Use Nielsen's ten heuristics as the checklist and as the tag on every finding. N
 
 ### Emotional Journey
 
-Assess peak-end, reassurance at high-stakes moments, and failure recovery. Expect this dimension for first-run ([Common Patterns · First Run and Empty Projects](PATTERNS.md#first-run-and-empty-projects)), generation, and export flows ([Common Patterns · Long Tasks and Queues](PATTERNS.md#long-tasks-and-queues)); treat it as optional for settings-style pages. Mark checks that need an interactive session as `interactive run`.
+Assess peak-end, reassurance at high-stakes moments, and failure recovery. Expect this dimension for first-run ([Common Patterns · First Run and Empty Projects](PATTERNS.md#first-run-and-empty-projects)), generation, and export flows ([Common Patterns · Long Tasks and Queues](PATTERNS.md#long-tasks-and-queues)); treat it as optional for settings-style pages.
 
 ### Persona Walkthrough
 
@@ -84,10 +84,10 @@ Each persona walks the target's primary action and reports concrete red flags on
 | --- | --- | --- |
 | Story creator | Brings a script or document and works through documents and scripts → semantic library and entities → canvas generation: [Documents and Scripts](../user-guide/en/05-documents-and-scripts.md), [Semantic Library and Entities](../user-guide/en/03-semantic-library-and-entities.md), [Canvas and Generation](../user-guide/en/04-canvas-and-generation.md) | No clear next step from a document to entities; entity consistency controls hidden; generation inputs hard to trace. |
 | Visual iterator | Generates on the canvas, compares, regenerates, and organizes assets, using keyboard shortcuts, the command palette, undo, and batch operations: [Canvas and Generation](../user-guide/en/04-canvas-and-generation.md), [Assets and Media Viewer](../user-guide/en/09-assets-and-media-viewer.md), [Projects and Workspace](../user-guide/en/02-projects-and-workspace.md), [Shortcuts and Troubleshooting](../user-guide/en/12-shortcuts-and-troubleshooting.md) | No keyboard path for a primary action; forced confirmation for a low-risk action; results hard to compare or roll back. |
-| First-time setup | Runs the welcome wizard and connects a model provider, plugins, or local models before the first generation: [Getting Started](../user-guide/en/01-getting-started.md), [Models, Connectors, and Plugins](../user-guide/en/10-models-connectors-and-plugins.md) | First step not clear within five seconds; unexplained jargon (provider, connector, token); icon-only controls without label or tooltip; no next step after a failure. |
-| Constrained operator | Works keyboard-only, with low vision, reduced motion, or a 960x700 window: [Getting Started](../user-guide/en/01-getting-started.md), [Settings and Customization](../user-guide/en/11-settings-and-customization.md), [Shortcuts and Troubleshooting](../user-guide/en/12-shortcuts-and-troubleshooting.md) | Focus invisible or lost; disabled control without a reason; overflow or truncated text. Mark keyboard and motion parts `interactive run`. |
+| First-time setup | Runs the welcome wizard and connects a model provider, plugins, or local models before the first generation: [Getting Started](../user-guide/en/01-getting-started.md), [Models, Connectors, and Plugins](../user-guide/en/10-models-connectors-and-plugins.md) | First step unclear; unexplained jargon (provider, connector, token); icon-only controls without label or tooltip; no next step after a failure. |
+| Constrained operator | Works keyboard-only, with low vision, reduced motion, or a 960x700 window: [Getting Started](../user-guide/en/01-getting-started.md), [Settings and Customization](../user-guide/en/11-settings-and-customization.md), [Shortcuts and Troubleshooting](../user-guide/en/12-shortcuts-and-troubleshooting.md) | Focus invisible or lost; disabled control without a reason; overflow or truncated text. |
 
-Bilingual coverage is not a persona: both `en` and `zh-CN` are always in the evidence matrix.
+Bilingual coverage is not a persona: every target is captured in both `en` and `zh-CN`.
 
 ## Severity
 
@@ -98,7 +98,7 @@ Bilingual coverage is not a persona: both `en` and `zh-CN` are always in the evi
 | P2 | Annoyance with a workaround; next pass. |
 | P3 | Polish. |
 
-A rule violation found along the way is reported against [REVIEW_CHECKLIST.md](REVIEW_CHECKLIST.md), not as an experience-review severity.
+Rule violations are reported against [REVIEW_CHECKLIST.md](REVIEW_CHECKLIST.md), not as a severity.
 
 ## Report Template
 
@@ -164,11 +164,11 @@ Web-only checks do not apply to this GPUI desktop app:
 | ARIA semantics | GPUI interfaces do not use web markup or ARIA attributes; real screen-reader behavior is excluded ([issue](../../issues/rich-text-screen-reader-verification.md)). |
 | CSS breakpoints | Layout uses GPUI window size classes and container queries, not CSS media queries ([Page Layout · Window Sizes](LAYOUT.md#window-sizes)). |
 | RTL directional properties | No CSS logical or directional properties; both supported locales are left-to-right. |
-| 44 px touch targets | Desktop pointer and keyboard interface; touch layouts do not apply ([Common Patterns · Patterns That Do Not Apply](PATTERNS.md#patterns-that-do-not-apply)). |
+| Touch target minimums | Desktop pointer and keyboard interface; touch layouts do not apply ([Common Patterns · Patterns That Do Not Apply](PATTERNS.md#patterns-that-do-not-apply)). |
 | Browser lazy loading | Native desktop app with no browser document or loading attribute. |
 | Bundle size | Native binary with no web bundle. |
 
-The `ui-ux-pro-max` skill's web-oriented guidance is not a rule source for this critique.
+The `ui-ux-pro-max` skill's web-oriented guidance is not a rule source for this review.
 
 ## Source Attribution
 
