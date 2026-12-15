@@ -459,7 +459,7 @@ mod tests {
         assert!(
             skill
                 .content
-                .contains("Write and minimally edit the prompt of one generation node.")
+                .contains("Write or minimally edit the prompt of one generation node.")
         );
         assert!(skill.content.contains("propose_prompt"));
         assert!(skill.content.contains("@{entity#desc}"));

@@ -28,10 +28,12 @@ Keep the neutral `@{...}` DSL in the source prompt. The compiler translates refe
 | `@{entity/variant}` | Variant breadcrumb followed by the variant description | Binds the referenced variant's primary media |
 | `@{entity#desc}`, `@{entity/variant#desc}` | Exact description only | Binds no image slot |
 | `@{entity#name}`, `@{entity#summary}` | Exact name or summary | Binds no media |
-| `@{node}` on an upstream generation node | Display name; a text node expands its adopted output | Binds the adopted output as the matching slot (image, video, audio or voice) when the model accepts it |
-| `@{node#output}`, `@{node#image}`, `@{node#first}`, `@{node#last}`, `@{node#t=...}`, `@{node#f=...}`, `@{node#at=...}` | Name with the requested output or frame | Binds the explicit output or frame |
+| `@{node}` on an upstream image, video or audio generation node | Display name | Binds the adopted output as the matching slot (image, video, audio or voice) when the model accepts it |
+| `@{text-node}` or `@{text-node#output}` | Expands the adopted text output | Binds no media |
+| `@{node#name}` | Exact display name only | Binds no media |
+| `@{node#output}` on an image, video or audio node, `@{node#image}`, `@{node#first}`, `@{node#last}`, `@{node#t=...}`, `@{node#f=...}`, `@{node#at=...}` | Replaces the reference with the neutral slot token for the explicit output or frame | Binds the explicit output or frame |
 | `@{doc}` or `@{doc/section}` | Expands the document or section body; references inside expand as names without binding slots | Binds no media |
-| `@{media:imports/...}`, `@{media:outputs/...}` | Reference name | Binds the media path; image and video frame selectors apply |
+| `@{media:imports/...}`, `@{media:outputs/...}` | Replaces the reference with the neutral slot token for the media | Binds the media path directly; image and video frame selectors apply |
 
 Rules that follow from the table:
 
@@ -77,7 +79,7 @@ The editing intent is in the turn block of the context pack.
 - **More cinematic**: strengthen lighting, lens, depth of field, framing, atmosphere and color language while preserving the subject, action and references.
 - **Shorter**: compress wording to its essentials without dropping references, subject identity, main action, setting or required style guidance.
 - **Change scene**: replace the environment while keeping the subject, references and any locked creative parameters; adjust lighting and spatial details to fit the new scene.
-- **Templates**: when the context includes template bodies, adapt their structure and phrasing to this node, model, aspect ratio and language. Fill `{placeholder}` and `{a/b}` choices with concrete values and real references from context; never leave placeholders or paste template boilerplate unfilled.
+- **Templates**: when the context includes template bodies, adapt their structure and phrasing to this node, model, aspect ratio and language. Fill `{placeholder}` slots and `{a／b}` inline choices with concrete values and real references from context; never leave placeholders or paste template boilerplate unfilled.
 - **Style guidance**: keep project style entities and style references in place; reflect their guidance through reference expansion and compatible wording.
 - **Validation**: if `propose_prompt` returns diagnostics, fix every listed diagnostic and call `propose_prompt` again in the same turn with the complete repaired prompt. Do not return only prose or a partial diff.
 
