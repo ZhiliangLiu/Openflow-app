@@ -41,6 +41,18 @@ node.candidate.duration:
 node.candidate.preview:
   en: '%{kind} · %{details}'
   zh-CN: '%{kind} · %{details}'
+node.candidate.compare:
+  en: 'Compare'
+  zh-CN: '对比'
+node.candidate.preview_media:
+  en: 'Preview'
+  zh-CN: '预览'
+node.candidate.open_preview:
+  en: 'Click to preview'
+  zh-CN: '点击预览'
+node.candidate.viewer_unavailable:
+  en: 'Preview is unavailable in this window'
+  zh-CN: '当前窗口无法打开预览'
 node.candidate.title:
   en: 'Candidate takes'
   zh-CN: '候选结果'

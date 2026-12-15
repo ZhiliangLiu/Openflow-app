@@ -191,10 +191,11 @@ When at least one node failed, was blocked, was cancelled, or needs checking, `R
 
 ### Adopting Takes (`Candidate takes`)
 
-Every generation run stores its outputs in the node's **Candidate takes** strip (`CandidateStrip`):
+Every generation run stores its outputs in the node's **Candidate takes** strip (`CandidateStrip`). Image takes appear as cards with a thumbnail at the top that shows the full composition without cropping; the spec, timestamp, cost, trash expiry, and action buttons sit below the image. Video and audio takes show a media type placeholder, and text takes keep the compact text card.
 
-- Preview image, video, or audio takes with resolution and duration metadata.
-- Click `Adopt` to promote a take to the node's active `#output` (undoable via `Undo`).
+- **Preview a take**: Click an image take's thumbnail, or its `Preview` button, to select the take and open the full-window media viewer. You can also select a take and press `Space` to open the viewer. The viewer supports zoom and pan, filmstrip or `←` / `→` navigation between takes, and side-by-side or slider comparison. Clicking the footer text below the thumbnail only selects the take and does not open the viewer.
+- **Compare image takes**: When at least two previewable image takes are available, the strip header shows a `Compare` button. It opens the viewer comparing the selected image take with the next image take (or the previous one when the last take is selected).
+- Click `Adopt` to promote a take to the node's active `#output` (undoable via `Undo`). When a target entity is configured, use the Adopt and save action or the `Save to entity…` dropdown to add the image to the entity's media list or set it as the primary image.
 - If the recipe or an upstream input changed after a take was generated, Openflow warns you and offers `Adopt anyway`, marking the result `Stale`.
 - Superseded and unadopted takes move to `Trash` with 7-day retention (`N days left in trash`).
 

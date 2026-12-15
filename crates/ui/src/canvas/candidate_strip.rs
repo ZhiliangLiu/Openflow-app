@@ -1,19 +1,30 @@
 use gpui_kit::base::{Selectable as _, h_flex, v_flex};
 use gpui_kit::component::menu::DropdownMenu;
-use gpui_kit::component::{Sizable as _, Size as ComponentSize};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Disableable as _, Sizable as _, Size as ComponentSize};
 use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::Size as GeometrySize;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, TypographyRole};
+use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
+use crate::design::icons::{Concept, concept};
+use crate::design::media::cache::{
+    DecodeTier, ThumbnailCache, ThumbnailPresentation, ThumbnailRequest,
+};
+use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
+use crate::design::media::viewer::{MediaViewer, ViewerOpenResult, ViewerOrigin};
 use crate::design::toast::Toast;
 use crate::design::{
-    HorizontalScroller, StatusBadge, StatusTone, Surface, SurfaceVariant, action_button,
-    check_menu_item, diagnostic_message, typography,
+    HorizontalScroller, IconButton, IconButtonVariant, StatusBadge, StatusTone, Surface,
+    SurfaceVariant, action_button, check_menu_item, diagnostic_message, typography,
 };
 use crate::state::{AppState, AppStateEvent};
 
 const DAY_MILLISECONDS: i64 = 86_400_000;
+const CANDIDATE_THUMBNAIL_CACHE_BYTES: usize = 48 << 20;
+const CANDIDATE_CARD_WIDTH: Rems = rems(15.);
+const CANDIDATE_THUMBNAIL_HEIGHT: Rems = rems(7.75);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CandidateStripPhase {
@@ -143,6 +154,295 @@ pub fn candidate_time(take: &app::CandidateTake, now: i64) -> SharedString {
     ))
 }
 
+fn candidate_spec_label(preview: &app::CandidateTakePreview) -> SharedString {
+    match preview {
+        app::CandidateTakePreview::Media {
+            mime_type,
+            size_bytes,
+            width,
+            height,
+            duration_milliseconds,
+            ..
+        } => {
+            let format = mime_type
+                .rsplit('/')
+                .next()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or(mime_type)
+                .to_uppercase();
+            let format = (!format.is_empty()).then_some(format);
+            let dimensions = width
+                .zip(*height)
+                .map(|(width, height)| crate::format::dimensions(width, height));
+            let length = duration_milliseconds.map(|milliseconds| {
+                let seconds = milliseconds / 1000;
+                let nanoseconds = ((milliseconds % 1000) * 1_000_000) as u32;
+                crate::format::media_duration(std::time::Duration::new(seconds, nanoseconds))
+            });
+            let parts = [
+                format,
+                dimensions,
+                length,
+                Some(crate::format::size(*size_bytes)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+            SharedString::from(parts.join(" · "))
+        }
+        _ => preview_label(preview),
+    }
+}
+
+#[derive(Clone, Debug)]
+struct CandidateMediaSource {
+    asset_type: app::AssetType,
+    source: MediaSource,
+}
+
+impl CandidateMediaSource {
+    fn is_previewable(&self) -> bool {
+        matches!(&self.source, MediaSource::ProjectFile(_))
+    }
+}
+
+fn candidate_asset_type(media_type: app::MediaType) -> app::AssetType {
+    match media_type {
+        app::MediaType::Image => app::AssetType::Image,
+        app::MediaType::Video => app::AssetType::Video,
+        app::MediaType::Audio => app::AssetType::Audio,
+        _ => app::AssetType::Other,
+    }
+}
+
+fn candidate_media_source(
+    preview: &app::CandidateTakePreview,
+    media_path: Option<&str>,
+) -> Option<CandidateMediaSource> {
+    let app::CandidateTakePreview::Media { media_type, .. } = preview else {
+        return None;
+    };
+    let source = media_path
+        .and_then(|path| app::WorkspacePath::parse(path).ok())
+        .map(MediaSource::ProjectFile)
+        .unwrap_or(MediaSource::Placeholder(MediaState::Missing));
+    Some(CandidateMediaSource {
+        asset_type: candidate_asset_type(*media_type),
+        source,
+    })
+}
+
+#[derive(Clone, Debug)]
+struct PreviewImage {
+    candidate_index: usize,
+    item: MediaItem,
+}
+
+struct PreviewTarget {
+    items: Vec<MediaItem>,
+    index: usize,
+    item_id: ElementId,
+}
+
+fn media_item_element_id(node: &app::SymbolId, take_id: &app::CandidateTakeId) -> ElementId {
+    ElementId::Name(format!("candidate-media-{}-{take_id}", node.as_str()).into())
+}
+
+fn preview_candidate_label(take: &app::CandidateTake, now: i64) -> SharedString {
+    SharedString::from(format!(
+        "{} · {}",
+        candidate_time(take, now),
+        candidate_spec_label(take.preview())
+    ))
+}
+
+fn preview_image(
+    node: &app::SymbolId,
+    candidate_index: usize,
+    take_id: &app::CandidateTakeId,
+    preview: &app::CandidateTakePreview,
+    media_path: Option<&str>,
+    label: SharedString,
+) -> Option<PreviewImage> {
+    let media = candidate_media_source(preview, media_path)?;
+    if media.asset_type != app::AssetType::Image || !media.is_previewable() {
+        return None;
+    }
+    let item = MediaItem::new(
+        media_item_element_id(node, take_id),
+        label,
+        media.asset_type,
+        media.source,
+    );
+    Some(PreviewImage {
+        candidate_index,
+        item,
+    })
+}
+
+fn preview_images(
+    candidates: &[app::CandidateTake],
+    node: &app::SymbolId,
+    now: i64,
+) -> Vec<PreviewImage> {
+    candidates
+        .iter()
+        .enumerate()
+        .filter_map(|(index, take)| {
+            preview_image(
+                node,
+                index,
+                take.id(),
+                take.preview(),
+                take.media_path(),
+                preview_candidate_label(take, now),
+            )
+        })
+        .collect()
+}
+
+fn preview_media_item(
+    node: &app::SymbolId,
+    take: &app::CandidateTake,
+    now: i64,
+) -> Option<MediaItem> {
+    let media = candidate_media_source(take.preview(), take.media_path())?;
+    if !media.is_previewable() {
+        return None;
+    }
+    Some(MediaItem::new(
+        media_item_element_id(node, take.id()),
+        preview_candidate_label(take, now),
+        media.asset_type,
+        media.source,
+    ))
+}
+
+fn selected_preview_index(
+    images: &[PreviewImage],
+    selected_candidate_index: usize,
+) -> Option<usize> {
+    images
+        .iter()
+        .position(|image| image.candidate_index == selected_candidate_index)
+}
+
+fn preview_target(
+    images: Vec<PreviewImage>,
+    selected_candidate_index: usize,
+) -> Option<PreviewTarget> {
+    let index = selected_preview_index(&images, selected_candidate_index)?;
+    let item_id = images.get(index)?.item.id().clone();
+    let items = images.into_iter().map(|image| image.item).collect();
+    Some(PreviewTarget {
+        items,
+        index,
+        item_id,
+    })
+}
+
+fn compare_pair_indices(
+    images: &[PreviewImage],
+    selected_candidate_index: usize,
+) -> Option<(usize, usize)> {
+    if images.len() < 2 {
+        return None;
+    }
+    let selected = selected_preview_index(images, selected_candidate_index).unwrap_or(0);
+    if selected + 1 < images.len() {
+        Some((selected, selected + 1))
+    } else if selected > 0 {
+        Some((selected, selected - 1))
+    } else {
+        None
+    }
+}
+
+fn candidate_metadata(
+    cost: Option<SharedString>,
+    days: Option<i64>,
+    theme: &AppTheme,
+    cx: &App,
+) -> AnyElement {
+    h_flex()
+        .min_w_0()
+        .items_center()
+        .flex_wrap()
+        .gap(theme.style.space.control_gap)
+        .when_some(cost, |row, cost| {
+            row.child(
+                typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                    .text_color(theme.colors.text.secondary)
+                    .child(cost),
+            )
+        })
+        .when_some(days, |row, days| {
+            row.child(
+                typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                    .text_color(theme.colors.text.muted)
+                    .child(t!(
+                        "node.candidate.trash_days",
+                        days = crate::format::integer(days)
+                    )),
+            )
+        })
+        .into_any_element()
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the thumbnail receives its candidate identity, media source, presentation, frame and interaction inputs"
+)]
+fn candidate_thumbnail(
+    node: &app::SymbolId,
+    take_id: &app::CandidateTakeId,
+    preview: &app::CandidateTakePreview,
+    media_path: Option<&str>,
+    presentation: Option<ThumbnailPresentation>,
+    frame_size: GeometrySize<Pixels>,
+    theme: &AppTheme,
+    previewable: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Option<AnyElement> {
+    let media = candidate_media_source(preview, media_path)?;
+    let frame_id = ElementId::Name(format!("candidate-frame-{}-{take_id}", node.as_str()).into());
+    let preview_id =
+        ElementId::Name(format!("candidate-preview-{}-{take_id}", node.as_str()).into());
+    let tooltip_label = SharedString::from(t!("node.candidate.open_preview").into_owned());
+    let focus_ring = theme.focus_ring(FocusRingPlacement::Outset, theme.colors.surface.sunken);
+    let frame = MediaFrame::new(frame_id, media.source)
+        .asset_type(media.asset_type)
+        .fit(MediaFit::Contain)
+        .corner_radius(theme.style.radius.sm)
+        .paint_size(Some(frame_size))
+        .fill_container()
+        .when_some(presentation, MediaFrame::presentation);
+    let trigger = div()
+        .id(preview_id)
+        .test_support()
+        .relative()
+        .w_full()
+        .h(frame_size.height)
+        .rounded(theme.style.radius.sm)
+        .role(Role::Button)
+        .tab_index(0)
+        .cursor_default()
+        .aria_label(tooltip_label.clone())
+        .focus_visible(move |style| style.shadow(focus_ring))
+        .on_click(on_click)
+        .child(frame);
+    Some(
+        trigger
+            .when(previewable, |trigger| {
+                trigger.tooltip(move |window, cx| {
+                    Tooltip::new(tooltip_label.clone()).build(window, cx)
+                })
+            })
+            .into_any_element(),
+    )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecommendedEntityTarget {
     pub entity: app::SymbolId,
@@ -186,8 +486,10 @@ pub struct CandidateStrip {
     last_adopted: Option<app::CandidateTakeId>,
     focus_handle: FocusHandle,
     error: Option<SharedString>,
+    thumbnail_cache: Entity<ThumbnailCache>,
     _subscription: Subscription,
     _observed: Subscription,
+    _thumbnail_observed: Subscription,
 }
 
 impl CandidateStrip {
@@ -200,6 +502,11 @@ impl CandidateStrip {
         let observed = cx.observe(&app_state, |this, _, cx| {
             this.sync_from_state(cx);
         });
+        let handle = app_state.read(cx).handle().clone();
+        let thumbnail_cache = cx.new(|cx| {
+            ThumbnailCache::new(handle, CANDIDATE_THUMBNAIL_CACHE_BYTES, cx)
+        });
+        let thumbnail_observed = cx.observe(&thumbnail_cache, |_, _, cx| cx.notify());
         let focus_handle = cx.focus_handle().tab_stop(true);
         let mut strip = Self {
             app_state,
@@ -215,8 +522,10 @@ impl CandidateStrip {
             last_adopted: None,
             focus_handle,
             error: None,
+            thumbnail_cache,
             _subscription: subscription,
             _observed: observed,
+            _thumbnail_observed: thumbnail_observed,
         };
         strip.refresh(cx);
         strip
@@ -761,6 +1070,271 @@ impl CandidateStrip {
         }
     }
 
+    fn preview_origin(
+        &self,
+        item_id: ElementId,
+        presentation: Option<ThumbnailPresentation>,
+    ) -> ViewerOrigin {
+        let origin = ViewerOrigin::new(item_id, Bounds::default(), self.focus_handle.clone());
+        match presentation {
+            Some(presentation) => origin.thumbnail(presentation),
+            None => origin,
+        }
+    }
+
+    fn thumbnail_presentation(
+        &self,
+        item: &MediaItem,
+        window: &Window,
+        cx: &App,
+    ) -> Option<ThumbnailPresentation> {
+        let theme = cx.global::<AppTheme>();
+        let frame_width = (CANDIDATE_CARD_WIDTH.to_pixels(window.rem_size())
+            - theme.style.space.panel_padding * 2.
+            - theme.style.border.width * 2.)
+            .max(Pixels::ZERO);
+        let frame_height = CANDIDATE_THUMBNAIL_HEIGHT.to_pixels(window.rem_size());
+        let request = ThumbnailRequest::new(
+            item.clone(),
+            GeometrySize {
+                width: frame_width,
+                height: frame_height,
+            },
+            window.scale_factor(),
+            MediaFit::Contain,
+            DecodeTier::Thumbnail,
+        );
+        let presentation = self.thumbnail_cache.read(cx).presentation(&request);
+        presentation.image().is_some().then_some(presentation)
+    }
+
+    fn handle_viewer_result(&mut self, result: ViewerOpenResult, cx: &mut Context<Self>) {
+        match result {
+            ViewerOpenResult::HostUnavailable => {
+                self.error = Some(t!("node.candidate.viewer_unavailable").into_owned().into());
+                cx.notify();
+            }
+            ViewerOpenResult::Opened | ViewerOpenResult::Empty | ViewerOpenResult::OverlayActive => {}
+        }
+    }
+
+    fn preview_clicked(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.select(index, cx);
+        self.open_preview(index, window, cx);
+    }
+
+    fn open_preview(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(take) = self.candidates.get(index).cloned() else {
+            return;
+        };
+        let Some(media) = candidate_media_source(take.preview(), take.media_path()) else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let now = now_milliseconds();
+        let result = if media.asset_type == app::AssetType::Image {
+            let images = preview_images(&self.candidates, &self.node, now);
+            let Some(target) = preview_target(images, index) else {
+                return;
+            };
+            let PreviewTarget {
+                items,
+                index: preview_index,
+                item_id,
+            } = target;
+            let presentation = items
+                .get(preview_index)
+                .and_then(|item| self.thumbnail_presentation(item, window, cx));
+            let origin = Some(self.preview_origin(item_id, presentation));
+            MediaViewer::open(handle, items, preview_index, origin, window, cx)
+        } else if media.is_previewable() {
+            let Some(item) = preview_media_item(&self.node, &take, now) else {
+                return;
+            };
+            let item_id = item.id().clone();
+            let origin = Some(self.preview_origin(item_id, None));
+            MediaViewer::open(handle, vec![item], 0, origin, window, cx)
+        } else {
+            return;
+        };
+        self.handle_viewer_result(result, cx);
+    }
+
+    fn compare_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = now_milliseconds();
+        let images = preview_images(&self.candidates, &self.node, now);
+        let Some((before_index, after_index)) = compare_pair_indices(&images, self.selected) else {
+            return;
+        };
+        let (Some(before), Some(after)) = (images.get(before_index), images.get(after_index)) else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let result = MediaViewer::open_compare(
+            handle,
+            before.item.clone(),
+            after.item.clone(),
+            None,
+            window,
+            cx,
+        );
+        self.handle_viewer_result(result, cx);
+    }
+
+    fn candidate_action_bar(
+        &self,
+        index: usize,
+        take: &app::CandidateTake,
+        recommended: Option<RecommendedEntityTarget>,
+        saves_to_entity: bool,
+        preview_enabled: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let targets_state = self.app_state.clone();
+        let strip_weak = cx.weak_entity();
+        let node_str = self.node.as_str().to_owned();
+        let take_id = take.id().to_string();
+        h_flex()
+            .min_w_0()
+            .items_center()
+            .flex_wrap()
+            .gap(theme.style.space.control_gap)
+            .when_some(recommended.clone(), |row, target| {
+                let label = t!(
+                    "node.candidate.adopt_and_save",
+                    target = target.display_label
+                );
+                row.child(
+                    action_button(
+                        SharedString::from(format!(
+                            "candidate-adopt-save-{}-{}",
+                            self.node.as_str(),
+                            take.id()
+                        )),
+                        !self.adopting,
+                        cx,
+                    )
+                    .xsmall()
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.adopt_and_save_clicked(index, target.clone(), window, cx);
+                    })),
+                )
+            })
+            .child(
+                action_button(
+                    SharedString::from(format!(
+                        "candidate-adopt-{}-{}",
+                        self.node.as_str(),
+                        take.id()
+                    )),
+                    !self.adopting,
+                    cx,
+                )
+                .xsmall()
+                .when(recommended.is_some(), |btn| btn.outline())
+                .label(if recommended.is_some() {
+                    t!("node.candidate.adopt_only")
+                } else {
+                    t!("node.candidate.adopt")
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.adopt_clicked(index, window, cx);
+                })),
+            )
+            .when(saves_to_entity, |row| {
+                row.child(
+                    action_button(
+                        SharedString::from(format!(
+                            "candidate-save-entity-{node_str}-{take_id}"
+                        )),
+                        !self.adopting,
+                        cx,
+                    )
+                    .xsmall()
+                    .outline()
+                    .dropdown_caret(true)
+                    .label(t!("node.candidate.save_to_entity"))
+                    .dropdown_menu(move |menu, _, cx| {
+                        entity_save_targets(&targets_state, cx).iter().fold(
+                            menu,
+                            |menu, target| {
+                                let save_strip = strip_weak.clone();
+                                let save_target = target.clone();
+                                let primary_strip = strip_weak.clone();
+                                let mut primary_target = target.clone();
+                                primary_target.placement = app::EntityMediaPlacement::SetPrimary;
+                                let append_label = format!(
+                                    "{} ({})",
+                                    target.display_label,
+                                    t!("node.candidate.placement.append")
+                                );
+                                let primary_label = format!(
+                                    "{} ({})",
+                                    target.display_label,
+                                    t!("node.candidate.placement.set_primary")
+                                );
+                                menu.item(
+                                    check_menu_item(append_label, false, None, cx).on_click(
+                                        move |_, window, cx| {
+                                            if let Some(strip) = save_strip.upgrade() {
+                                                strip.update(cx, |this, cx| {
+                                                    this.save_only_clicked(
+                                                        index,
+                                                        save_target.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }
+                                        },
+                                    ),
+                                )
+                                .item(
+                                    check_menu_item(primary_label, false, None, cx).on_click(
+                                        move |_, window, cx| {
+                                            if let Some(strip) = primary_strip.upgrade() {
+                                                strip.update(cx, |this, cx| {
+                                                    this.save_only_clicked(
+                                                        index,
+                                                        primary_target.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }
+                                        },
+                                    ),
+                                )
+                            },
+                        )
+                    }),
+                )
+            })
+            .when_some(preview_enabled, |row, enabled| {
+                row.child(
+                    IconButton::new(
+                        ElementId::Name(
+                            format!("candidate-preview-button-{node_str}-{take_id}").into(),
+                        ),
+                        concept(Concept::Expand),
+                        t!("node.candidate.preview_media").into_owned(),
+                    )
+                    .variant(IconButtonVariant::Outline)
+                    .with_size(ComponentSize::XSmall)
+                    .disabled(!enabled)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.preview_clicked(index, window, cx);
+                    })),
+                )
+            })
+            .into_any_element()
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.focus_handle.is_focused(window) || event.keystroke.modifiers.modified() {
             return;
@@ -769,17 +1343,73 @@ impl CandidateStrip {
             "up" | "left" => self.select_previous(cx),
             "down" | "right" => self.select_next(cx),
             "enter" => self.adopt_selected(window, cx),
+            "space" => {
+                cx.stop_propagation();
+                self.open_preview(self.selected, window, cx);
+            }
             _ => {}
         }
     }
 }
 
 impl Render for CandidateStrip {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
         let now = now_milliseconds();
-        let selected = self.selected;
+        let selected_index = self.selected;
+        let scale = window.scale_factor();
+        let rem_size = window.rem_size();
+        let card_width = CANDIDATE_CARD_WIDTH.to_pixels(rem_size);
+        let thumbnail_height = CANDIDATE_THUMBNAIL_HEIGHT.to_pixels(rem_size);
+        let thumbnail_width = (card_width
+            - theme.style.space.panel_padding * 2.
+            - theme.style.border.width * 2.)
+            .max(Pixels::ZERO);
+        let thumbnail_size = GeometrySize {
+            width: thumbnail_width,
+            height: thumbnail_height,
+        };
+        let image_previews = preview_images(&self.candidates, &self.node, now);
+        let thumbnail_requests = image_previews
+            .iter()
+            .map(|image| {
+                (
+                    image.candidate_index,
+                    ThumbnailRequest::new(
+                        image.item.clone(),
+                        thumbnail_size,
+                        scale,
+                        MediaFit::Contain,
+                        DecodeTier::Thumbnail,
+                    ),
+                )
+            })
+            .collect::<Vec<_>>();
+        let interest_requests = thumbnail_requests
+            .iter()
+            .map(|(_, request)| request.clone())
+            .collect::<Vec<_>>();
+        let thumbnail_cache = self.thumbnail_cache.clone();
+        window.defer(cx, move |window, cx| {
+            thumbnail_cache.update(cx, |cache, cx| {
+                cache.replace_interest(interest_requests, Vec::new(), window, cx)
+            });
+        });
+        let recommended = self.recommended_entity_target(cx);
+        let saves_to_entity = self
+            .app_state
+            .read(cx)
+            .handle()
+            .semantic_snapshot()
+            .ok()
+            .and_then(|snapshot| {
+                snapshot
+                    .row(self.node.as_str())
+                    .and_then(|row| row.generation_kind())
+            })
+            == Some(app::GenerationKind::Image);
+        let compare_available = image_previews.len() >= 2;
         let rows = self
             .candidates
             .iter()
@@ -789,9 +1419,128 @@ impl Render for CandidateStrip {
                 let days = take
                     .trash_expires_at_milliseconds()
                     .map(|expires| remaining_days(expires, now));
-                let preview = preview_label(take.preview());
                 let time = candidate_time(take, now);
-                let selected = index == selected;
+                let media = candidate_media_source(take.preview(), take.media_path());
+                let presentation = thumbnail_requests
+                    .iter()
+                    .find(|(candidate_index, _)| *candidate_index == index)
+                    .map(|(_, request)| self.thumbnail_cache.read(cx).presentation(request));
+                let card_body = if let Some(media) = media {
+                    let previewable = media.is_previewable();
+                    let spec_label = candidate_spec_label(take.preview());
+                    let thumbnail_on_click = cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.preview_clicked(index, window, cx);
+                    });
+                    let has_metadata = cost.is_some() || days.is_some();
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap(theme.style.space.control_gap)
+                        .when_some(
+                            candidate_thumbnail(
+                                &self.node,
+                                take.id(),
+                                take.preview(),
+                                take.media_path(),
+                                presentation,
+                                thumbnail_size,
+                                &theme,
+                                previewable,
+                                thumbnail_on_click,
+                            ),
+                            |card, thumbnail| card.child(thumbnail),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .justify_between()
+                                .gap(theme.style.space.control_gap)
+                                .child(
+                                    typography(
+                                        div().flex_1().min_w_0().truncate(),
+                                        TypographyRole::Body,
+                                        ComponentSize::Small,
+                                        cx,
+                                    )
+                                    .child(spec_label),
+                                )
+                                .child(
+                                    typography(
+                                        div().flex_shrink_0(),
+                                        TypographyRole::Caption,
+                                        ComponentSize::Small,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.muted)
+                                    .child(time),
+                                ),
+                        )
+                        .when(has_metadata, |card| {
+                            card.child(candidate_metadata(cost, days, &theme, cx))
+                        })
+                        .child(self.candidate_action_bar(
+                            index,
+                            take,
+                            recommended.clone(),
+                            saves_to_entity,
+                            Some(previewable),
+                            cx,
+                        ))
+                } else {
+                    let preview = preview_label(take.preview());
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap(theme.style.space.control_gap)
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .justify_between()
+                                .gap(theme.style.space.control_gap)
+                                .child(
+                                    typography(
+                                        div().flex_1().min_w_0().truncate(),
+                                        TypographyRole::Body,
+                                        ComponentSize::Small,
+                                        cx,
+                                    )
+                                    .child(preview),
+                                )
+                                .child(
+                                    typography(
+                                        div(),
+                                        TypographyRole::Caption,
+                                        ComponentSize::Small,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.muted)
+                                    .child(time),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .justify_between()
+                                .gap(theme.style.space.control_gap)
+                                .child(candidate_metadata(cost, days, &theme, cx))
+                                .child(self.candidate_action_bar(
+                                    index,
+                                    take,
+                                    recommended.clone(),
+                                    saves_to_entity,
+                                    None,
+                                    cx,
+                                )),
+                        )
+                };
+                let selected = index == selected_index;
                 Surface::new()
                     .variant(SurfaceVariant::Inset)
                     .interactive(SharedString::from(format!(
@@ -802,243 +1551,7 @@ impl Render for CandidateStrip {
                     .selected(selected)
                     .w_full()
                     .min_w_0()
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap(theme.style.space.control_gap)
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(theme.style.space.control_gap)
-                                    .child(
-                                        typography(
-                                            div().flex_1().min_w_0().truncate(),
-                                            TypographyRole::Body,
-                                            ComponentSize::Small,
-                                            cx,
-                                        )
-                                        .child(preview),
-                                    )
-                                    .child(
-                                        typography(
-                                            div(),
-                                            TypographyRole::Caption,
-                                            ComponentSize::Small,
-                                            cx,
-                                        )
-                                        .text_color(theme.colors.text.muted)
-                                        .child(time),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(theme.style.space.control_gap)
-                                    .child(
-                                        h_flex()
-                                            .flex_wrap()
-                                            .gap(theme.style.space.control_gap)
-                                            .when_some(cost, |row, cost| {
-                                                row.child(
-                                                    typography(
-                                                        div(),
-                                                        TypographyRole::Caption,
-                                                        ComponentSize::Small,
-                                                        cx,
-                                                    )
-                                                    .text_color(theme.colors.text.secondary)
-                                                    .child(cost),
-                                                )
-                                            })
-                                            .when_some(days, |row, days| {
-                                                row.child(
-                                                    typography(
-                                                        div(),
-                                                        TypographyRole::Caption,
-                                                        ComponentSize::Small,
-                                                        cx,
-                                                    )
-                                                    .text_color(theme.colors.text.muted)
-                                                    .child(t!(
-                                                        "node.candidate.trash_days",
-                                                        days = crate::format::integer(days)
-                                                    )),
-                                                )
-                                            }),
-                                    )
-                                    .child({
-                                        let recommended = self.recommended_entity_target(cx);
-                                        let saves_to_entity = self
-                                            .app_state
-                                            .read(cx)
-                                            .handle()
-                                            .semantic_snapshot()
-                                            .ok()
-                                            .and_then(|snapshot| {
-                                                snapshot
-                                                    .row(self.node.as_str())
-                                                    .and_then(|row| row.generation_kind())
-                                            })
-                                            == Some(app::GenerationKind::Image);
-                                        let targets_state = self.app_state.clone();
-                                        let strip_weak = cx.weak_entity();
-                                        h_flex()
-                                            .items_center()
-                                            .gap(theme.style.space.control_gap)
-                                            .when_some(recommended.clone(), |row, target| {
-                                                let label = t!(
-                                                    "node.candidate.adopt_and_save",
-                                                    target = target.display_label
-                                                );
-                                                row.child(
-                                                    action_button(
-                                                        SharedString::from(format!(
-                                                            "candidate-adopt-save-{}-{}",
-                                                            self.node.as_str(),
-                                                            take.id()
-                                                        )),
-                                                        !self.adopting,
-                                                        cx,
-                                                    )
-                                                    .xsmall()
-                                                    .label(label)
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            this.adopt_and_save_clicked(
-                                                                index,
-                                                                target.clone(),
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        },
-                                                    )),
-                                                )
-                                            })
-                                            .child(
-                                                action_button(
-                                                    SharedString::from(format!(
-                                                        "candidate-adopt-{}-{}",
-                                                        self.node.as_str(),
-                                                        take.id()
-                                                    )),
-                                                    !self.adopting,
-                                                    cx,
-                                                )
-                                                .xsmall()
-                                                .when(recommended.is_some(), |btn| btn.outline())
-                                                .label(if recommended.is_some() {
-                                                    t!("node.candidate.adopt_only")
-                                                } else {
-                                                    t!("node.candidate.adopt")
-                                                })
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.adopt_clicked(index, window, cx);
-                                                    },
-                                                )),
-                                            )
-                                            .when(saves_to_entity, |row| {
-                                                let take_id = take.id().to_string();
-                                                let node_str = self.node.as_str().to_owned();
-                                                row.child(
-                                                    action_button(
-                                                        SharedString::from(format!(
-                                                            "candidate-save-entity-{node_str}-{take_id}"
-                                                        )),
-                                                        !self.adopting,
-                                                        cx,
-                                                    )
-                                                    .xsmall()
-                                                    .outline()
-                                                    .dropdown_caret(true)
-                                                    .label(t!("node.candidate.save_to_entity"))
-                                                    .dropdown_menu(move |menu, _, cx| {
-                                                        entity_save_targets(&targets_state, cx).iter().fold(
-                                                            menu,
-                                                            |menu, target| {
-                                                                let save_strip = strip_weak.clone();
-                                                                let save_target = target.clone();
-                                                                let primary_strip = strip_weak.clone();
-                                                                let mut primary_target = target.clone();
-                                                                primary_target.placement =
-                                                                    app::EntityMediaPlacement::SetPrimary;
-                                                                let append_label = format!(
-                                                                    "{} ({})",
-                                                                    target.display_label,
-                                                                    t!("node.candidate.placement.append")
-                                                                );
-                                                                let primary_label = format!(
-                                                                    "{} ({})",
-                                                                    target.display_label,
-                                                                    t!("node.candidate.placement.set_primary")
-                                                                );
-                                                                menu.item(
-                                                                    check_menu_item(
-                                                                        append_label,
-                                                                        false,
-                                                                        None,
-                                                                        cx,
-                                                                    )
-                                                                    .on_click(
-                                                                        move |_, window, cx| {
-                                                                            if let Some(strip) =
-                                                                                save_strip.upgrade()
-                                                                            {
-                                                                                strip.update(
-                                                                                    cx,
-                                                                                    |this, cx| {
-                                                                                        this.save_only_clicked(
-                                                                                            index,
-                                                                                            save_target.clone(),
-                                                                                            window,
-                                                                                            cx,
-                                                                                        );
-                                                                                    },
-                                                                                );
-                                                                            }
-                                                                        },
-                                                                    ),
-                                                                )
-                                                                .item(
-                                                                    check_menu_item(
-                                                                        primary_label,
-                                                                        false,
-                                                                        None,
-                                                                        cx,
-                                                                    )
-                                                                    .on_click(
-                                                                        move |_, window, cx| {
-                                                                            if let Some(strip) =
-                                                                                primary_strip.upgrade()
-                                                                            {
-                                                                                strip.update(
-                                                                                    cx,
-                                                                                    |this, cx| {
-                                                                                        this.save_only_clicked(
-                                                                                            index,
-                                                                                            primary_target.clone(),
-                                                                                            window,
-                                                                                            cx,
-                                                                                        );
-                                                                                    },
-                                                                                );
-                                                                            }
-                                                                        },
-                                                                    ),
-                                                                )
-                                                            },
-                                                        )
-                                                    }),
-                                                )
-                                            })
-                                    }),
-                            ),
-                    )
+                    .child(card_body)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select(index, cx);
                     }))
@@ -1075,10 +1588,36 @@ impl Render for CandidateStrip {
                         typography(div(), TypographyRole::SectionTitle, size, cx)
                             .child(t!("node.candidate.title")),
                     )
-                    .child(StatusBadge::new(
-                        self.phase.tone(),
-                        t!(self.phase.label_key()),
-                    )),
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(theme.style.space.control_gap)
+                            .when(compare_available, |row| {
+                                row.child(
+                                    action_button(
+                                        SharedString::from(format!(
+                                            "candidate-compare-{}",
+                                            self.node.as_str()
+                                        )),
+                                        true,
+                                        cx,
+                                    )
+                                    .xsmall()
+                                    .outline()
+                                    .label(t!("node.candidate.compare"))
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.compare_selected(window, cx);
+                                        },
+                                    )),
+                                )
+                            })
+                            .child(StatusBadge::new(
+                                self.phase.tone(),
+                                t!(self.phase.label_key()),
+                            )),
+                    ),
             )
             .when(self.loading, |strip| {
                 strip.child(
@@ -1104,6 +1643,7 @@ impl Render for CandidateStrip {
                     HorizontalScroller::new(ElementId::Name(
                         format!("candidate-strip-row-{}", self.node.as_str()).into(),
                     ))
+                    .item_width(card_width)
                     .children(rows),
                 )
             })
@@ -1303,4 +1843,214 @@ pub(crate) fn entity_save_targets(
         .collect::<Vec<_>>();
     targets.sort_by(|left, right| left.display_label.cmp(&right.display_label));
     targets
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app::{CandidateTakeId, CandidateTakePreview, MediaType, SymbolId, TaskId};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, IntoElement, ParentElement as _, Render, Role, TestAppContext,
+        Window, div, px,
+    };
+    use theme::{AppTheme, ThemePreference, ThemeRegistry};
+
+    fn install_test_theme(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+    }
+
+    struct ThumbnailHost {
+        node: SymbolId,
+        take_id: CandidateTakeId,
+        preview: CandidateTakePreview,
+        media_path: Option<String>,
+    }
+
+    impl Render for ThumbnailHost {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = cx.global::<AppTheme>().clone();
+            let card_width = CANDIDATE_CARD_WIDTH.to_pixels(window.rem_size());
+            let frame_size = GeometrySize {
+                width: (card_width
+                    - theme.style.space.panel_padding * 2.
+                    - theme.style.border.width * 2.)
+                    .max(Pixels::ZERO),
+                height: CANDIDATE_THUMBNAIL_HEIGHT.to_pixels(window.rem_size()),
+            };
+            div().size(px(320.)).when_some(
+                candidate_thumbnail(
+                    &self.node,
+                    &self.take_id,
+                    &self.preview,
+                    self.media_path.as_deref(),
+                    None,
+                    frame_size,
+                    &theme,
+                    true,
+                    |_, _, _| {},
+                ),
+                |root, thumbnail| root.child(thumbnail),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn image_candidate_renders_thumbnail_and_preview_trigger_while_text_has_no_image_frame(
+        cx: &mut TestAppContext,
+    ) {
+        install_test_theme(cx);
+        let node = SymbolId::parse("shot").expect("node");
+        let task = TaskId::new();
+        let image_take = CandidateTakeId::new(task.clone(), 0);
+        let (_, image_window) = cx.add_window_view(|_, _| ThumbnailHost {
+            node: node.clone(),
+            take_id: image_take.clone(),
+            preview: CandidateTakePreview::media(MediaType::Image, "image/png", 2048),
+            media_path: Some("media/outputs/frame.png".to_owned()),
+        });
+        image_window.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+        });
+        image_window.run_until_parked();
+        image_window.update(|window, cx| {
+            window.render_frame(cx);
+            let preview_id = format!("candidate-preview-{}-{}", node.as_str(), image_take);
+            let trigger = window.find(preview_id);
+            assert_eq!(trigger.role(), Some(Role::Button));
+            assert!(trigger.bounds().size.width > px(0.));
+            assert!(trigger.bounds().size.height > px(0.));
+        });
+
+        let text_take = CandidateTakeId::new(task, 1);
+        let (_, text_window) = cx.add_window_view(|_, _| ThumbnailHost {
+            node: node.clone(),
+            take_id: text_take.clone(),
+            preview: CandidateTakePreview::text(12, "a short excerpt"),
+            media_path: None,
+        });
+        text_window.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+        });
+        text_window.run_until_parked();
+        text_window.update(|window, cx| {
+            window.render_frame(cx);
+            let preview_id = format!("candidate-preview-{}-{}", node.as_str(), text_take);
+            assert!(window.try_find(preview_id).is_none());
+        });
+    }
+
+    #[test]
+    fn candidate_media_source_maps_types_and_falls_back_to_missing_placeholder() {
+        let image = CandidateTakePreview::media(MediaType::Image, "image/png", 1024);
+        let mapped = candidate_media_source(&image, Some("media/outputs/frame.png"))
+            .expect("image source");
+        assert_eq!(mapped.asset_type, app::AssetType::Image);
+        match mapped.source {
+            MediaSource::ProjectFile(path) => assert_eq!(path.as_str(), "media/outputs/frame.png"),
+            other => panic!("expected project file, got {other:?}"),
+        }
+        for (media_type, expected) in [
+            (MediaType::Video, app::AssetType::Video),
+            (MediaType::Audio, app::AssetType::Audio),
+        ] {
+            let preview = CandidateTakePreview::media(media_type, "application/octet-stream", 10);
+            let mapped = candidate_media_source(&preview, Some("media/outputs/clip.bin"))
+                .expect("media source");
+            assert_eq!(mapped.asset_type, expected);
+            assert!(mapped.is_previewable());
+        }
+        let missing = candidate_media_source(&image, None).expect("missing source");
+        assert_eq!(missing.source, MediaSource::Placeholder(MediaState::Missing));
+        assert!(!missing.is_previewable());
+        let invalid = candidate_media_source(&image, Some("../outside.png"))
+            .expect("invalid path source");
+        assert_eq!(invalid.source, MediaSource::Placeholder(MediaState::Missing));
+        assert!(!invalid.is_previewable());
+        let text = CandidateTakePreview::text(12, "a short excerpt");
+        assert!(candidate_media_source(&text, Some("media/outputs/frame.png")).is_none());
+    }
+
+    #[test]
+    fn preview_items_and_compare_pairs_handle_mixed_candidates() {
+        let node = SymbolId::parse("shot").expect("node");
+        let task = TaskId::new();
+        let image_preview = CandidateTakePreview::media(MediaType::Image, "image/png", 2048);
+        let text_preview = CandidateTakePreview::text(12, "a short excerpt");
+        let make = |index: usize, preview: &CandidateTakePreview, path: Option<&str>| {
+            preview_image(
+                &node,
+                index,
+                &CandidateTakeId::new(task.clone(), index as u32),
+                preview,
+                path,
+                SharedString::from(format!("take-{index}")),
+            )
+        };
+        let empty: Vec<PreviewImage> = Vec::new();
+        assert!(preview_target(empty.clone(), 0).is_none());
+        assert_eq!(compare_pair_indices(&empty, 0), None);
+
+        let single = make(0, &image_preview, Some("media/outputs/one.png"))
+            .into_iter()
+            .collect::<Vec<_>>();
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].item.asset_type(), app::AssetType::Image);
+        assert!(matches!(
+            single[0].item.source(),
+            MediaSource::ProjectFile(_)
+        ));
+        assert_eq!(compare_pair_indices(&single, 0), None);
+        let target = preview_target(single.clone(), 0).expect("selected image target");
+        assert_eq!(target.items.len(), 1);
+        assert_eq!(target.index, 0);
+        assert_eq!(target.item_id, single[0].item.id().clone());
+
+        let mixed = vec![
+            make(0, &text_preview, None),
+            make(1, &image_preview, Some("media/outputs/one.png")),
+            make(2, &image_preview, None),
+            make(3, &image_preview, Some("../outside.png")),
+            make(4, &image_preview, Some("media/outputs/two.png")),
+            make(5, &image_preview, Some("media/outputs/three.png")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        assert_eq!(mixed.len(), 3);
+        assert_eq!(
+            mixed
+                .iter()
+                .map(|image| image.candidate_index)
+                .collect::<Vec<_>>(),
+            vec![1, 4, 5]
+        );
+        assert_eq!(compare_pair_indices(&mixed, 1), Some((0, 1)));
+        assert_eq!(compare_pair_indices(&mixed, 4), Some((1, 2)));
+        assert_eq!(compare_pair_indices(&mixed, 5), Some((2, 1)));
+        assert_eq!(compare_pair_indices(&mixed, 0), Some((0, 1)));
+        assert_eq!(compare_pair_indices(&mixed, 2), Some((0, 1)));
+        assert!(preview_target(mixed.clone(), 0).is_none());
+        assert!(preview_target(mixed.clone(), 2).is_none());
+        let target = preview_target(mixed, 4).expect("selected middle image target");
+        assert_eq!(target.items.len(), 3);
+        assert_eq!(target.index, 1);
+        assert_eq!(target.item_id, target.items[1].id().clone());
+    }
+
+    #[test]
+    fn media_card_spec_label_is_concise() {
+        let preview = CandidateTakePreview::media(MediaType::Image, "image/png", 1_700_000);
+        let label = candidate_spec_label(&preview).to_string();
+        assert!(label.starts_with("PNG · "), "{label}");
+        assert!(!label.contains("Image"), "{label}");
+    }
 }
