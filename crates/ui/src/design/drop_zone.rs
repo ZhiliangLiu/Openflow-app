@@ -216,8 +216,10 @@ fn asset_type_for_path(path: &Path) -> AssetType {
     match extension.as_str() {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "avif" | "heic" | "tif"
         | "tiff" => AssetType::Image,
-        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" => AssetType::Video,
-        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus" => AssetType::Audio,
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "mpeg" | "mpg" => AssetType::Video,
+        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus" | "aif" | "aiff" => {
+            AssetType::Audio
+        }
         "glb" | "gltf" | "obj" | "fbx" | "stl" | "usdz" => AssetType::Model3d,
         "md" | "txt" | "csv" | "json" | "xml" | "html" | "css" | "js" | "ts" | "pdf" => {
             AssetType::Document
@@ -246,7 +248,9 @@ mod tests {
     fn classifies_asset_types_by_extension() {
         assert_eq!(asset_type_for_path(Path::new("a.png")), AssetType::Image);
         assert_eq!(asset_type_for_path(Path::new("b.MP4")), AssetType::Video);
+        assert_eq!(asset_type_for_path(Path::new("b.MPEG")), AssetType::Video);
         assert_eq!(asset_type_for_path(Path::new("c.flac")), AssetType::Audio);
+        assert_eq!(asset_type_for_path(Path::new("c.AIFF")), AssetType::Audio);
         assert_eq!(asset_type_for_path(Path::new("d.glb")), AssetType::Model3d);
         assert_eq!(asset_type_for_path(Path::new("e.md")), AssetType::Document);
         assert_eq!(asset_type_for_path(Path::new("f.bin")), AssetType::Other);

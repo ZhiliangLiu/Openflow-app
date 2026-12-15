@@ -2,21 +2,22 @@ use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use app::{
     AppError, AppHandle, ArrangeScope, CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasPatch,
-    CanvasSessionV2, ErrorCode, Freshness, GroupContent, NodeId, NodeLayoutHint, Point,
-    ProjectPatch, ProjectTransaction, ReferenceView, SemanticEntityRequest, SemanticNodeRole,
-    SemanticSnapshot, SymbolCategory, SymbolId, SymbolRow, Target, ViewPatch, WorkspacePath,
+    CanvasSessionV2, ErrorCode, Freshness, GroupContent, MediaNodeKind, NodeId, NodeLayoutHint,
+    Point, ProjectPatch, ProjectTransaction, ReferenceView, SemanticEntityRequest,
+    SemanticNodeRole, SemanticSnapshot, SymbolCategory, SymbolId, SymbolRow, Target, ViewPatch,
+    WorkspacePath,
 };
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::input::{Redo, Undo};
+use gpui_kit::component::input::{Input, InputState, Redo, Undo};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::tag::Tag;
@@ -56,9 +57,9 @@ use crate::design::media::video::VideoPlayer;
 use crate::design::media::viewer::{ViewerOpenResult, ViewerOrigin, visible_origin};
 use crate::design::toast::Toast;
 use crate::design::{
-    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, FloatingToolbar, HoldToConfirmButton,
-    IconButton, StatusBadge, StatusDot, StatusTone, Surface, SurfaceVariant, ToolbarSeparator,
-    action_button, typography,
+    AppMenu, AppMenuItem, DropZone, EmptyState, EmptyStateVariant, FloatingToolbar,
+    HoldToConfirmButton, IconButton, StatusBadge, StatusDot, StatusTone, Surface, SurfaceVariant,
+    ToolbarSeparator, action_button, input_style, typography,
 };
 use crate::plugin_ui;
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
@@ -79,6 +80,7 @@ const ZOOM_STEP_FACTOR: f32 = 1.25;
 const CARD_WIDTH_BUCKET_PX: f32 = 4.0;
 const CARD_DEFAULT_WIDTH_REMS: f32 = 16.0;
 const PREVIEW_CONTENT_HEIGHT_RATIO: f32 = 0.55;
+const EMPTY_CANVAS_VARIANT: EmptyStateVariant = EmptyStateVariant::Page;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProjectionPurpose {
@@ -433,6 +435,8 @@ pub struct SemanticCard {
     generation: Option<SemanticGenerationCategory>,
     entity_kind: Option<EntityKind>,
     output: Option<String>,
+    media_kind: Option<MediaNodeKind>,
+    media_empty: bool,
     position: Point,
     size: Option<node_graph::Size>,
 }
@@ -476,6 +480,14 @@ impl SemanticCard {
 
     pub fn output(&self) -> Option<&str> {
         self.output.as_deref()
+    }
+
+    pub fn media_kind(&self) -> Option<MediaNodeKind> {
+        self.media_kind
+    }
+
+    pub fn media_empty(&self) -> bool {
+        self.media_empty
     }
 
     pub fn position(&self) -> Point {
@@ -574,7 +586,7 @@ pub fn project_semantic_canvas(
                         .and_then(|target| target.media_path().map(str::to_owned)),
                 });
             }
-            CanvasNodeData::Media(media) => {
+            CanvasNodeData::Media(media) if !media.is_empty() => {
                 mounts.push(MountedReference {
                     node: node.id().clone(),
                     address: Target::media(media.src()).as_str().to_owned(),
@@ -584,7 +596,10 @@ pub fn project_semantic_canvas(
                     media_path: Some(normalize_media_path(media.src()).to_owned()),
                 });
             }
-            CanvasNodeData::Note(_) | CanvasNodeData::Group(_) | CanvasNodeData::Previz(_) => {}
+            CanvasNodeData::Media(_)
+            | CanvasNodeData::Note(_)
+            | CanvasNodeData::Group(_)
+            | CanvasNodeData::Previz(_) => {}
             _ => {}
         }
         projection
@@ -637,29 +652,40 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
                 generation,
                 entity_kind: row.and_then(SymbolRow::entity_kind),
                 output,
+                media_kind: None,
+                media_empty: false,
                 position,
                 size: card_size(node),
             }
         }
-        CanvasNodeData::Media(media) => SemanticCard {
-            id: node.id().clone(),
-            card_type: SemanticCardType::Media,
-            title: SharedString::from(
-                media
-                    .label()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| media_file_name(media.src())),
-            ),
-            address: Some(Target::media(media.src()).as_str().to_owned()),
-            variant: None,
-            status: SemanticCardStatus::Neutral,
-            locked: false,
-            generation: None,
-            entity_kind: None,
-            output: None,
-            position,
-            size: card_size(node),
-        },
+        CanvasNodeData::Media(media) => {
+            let media_kind = media.inferred_kind();
+            let media_empty = media.is_empty();
+            let title = media.label().map(str::to_owned).unwrap_or_else(|| {
+                if media_empty {
+                    t!(media_kind_create_key(media_kind)).into_owned()
+                } else {
+                    media_file_name(media.src())
+                }
+            });
+            SemanticCard {
+                id: node.id().clone(),
+                card_type: SemanticCardType::Media,
+                title: SharedString::from(title),
+                address: (!media_empty)
+                    .then(|| Target::media(media.src()).as_str().to_owned()),
+                variant: None,
+                status: SemanticCardStatus::Neutral,
+                locked: false,
+                generation: None,
+                entity_kind: None,
+                output: None,
+                media_kind: Some(media_kind),
+                media_empty,
+                position,
+                size: card_size(node),
+            }
+        }
         CanvasNodeData::Note(note) => SemanticCard {
             id: node.id().clone(),
             card_type: SemanticCardType::Note,
@@ -671,6 +697,8 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
             generation: None,
             entity_kind: None,
             output: None,
+            media_kind: None,
+            media_empty: false,
             position,
             size: card_size(node),
         },
@@ -685,6 +713,8 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
             generation: None,
             entity_kind: None,
             output: None,
+            media_kind: None,
+            media_empty: false,
             position,
             size: card_size(node),
         },
@@ -704,6 +734,8 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
             generation: None,
             entity_kind: None,
             output: None,
+            media_kind: None,
+            media_empty: false,
             position,
             size: card_size(node),
         },
@@ -718,6 +750,8 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
             generation: None,
             entity_kind: None,
             output: None,
+            media_kind: None,
+            media_empty: false,
             position,
             size: card_size(node),
         },
@@ -1159,6 +1193,9 @@ fn card_preview_media(card: &SemanticCard) -> Option<MediaItem> {
 }
 
 fn card_has_thumbnail(card: &SemanticCard, generating: bool) -> bool {
+    if card.card_type() == SemanticCardType::Media {
+        return true;
+    }
     let image = card
         .address()
         .and_then(canvas_media_item)
@@ -1175,15 +1212,77 @@ fn card_has_thumbnail(card: &SemanticCard, generating: bool) -> bool {
 
 pub(crate) fn media_asset_type(path: &str) -> app::AssetType {
     let extension = path
-        .rsplit('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    match extension.as_str() {
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "avif" => app::AssetType::Image,
-        "mp4" | "mov" | "webm" | "mkv" | "avi" => app::AssetType::Video,
-        "wav" | "mp3" | "aac" | "flac" | "ogg" | "opus" => app::AssetType::Audio,
-        _ => app::AssetType::Other,
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default();
+    match media_kind_for_extension(&extension) {
+        Some(MediaNodeKind::Image) => app::AssetType::Image,
+        Some(MediaNodeKind::Video) => app::AssetType::Video,
+        Some(MediaNodeKind::Audio) => app::AssetType::Audio,
+        None => app::AssetType::Other,
+    }
+}
+
+fn media_kind_for_path(path: &Path) -> Option<MediaNodeKind> {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)?;
+    media_kind_for_extension(&extension)
+}
+
+fn media_kind_for_extension(extension: &str) -> Option<MediaNodeKind> {
+    match extension {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "avif" | "tif" | "tiff" => {
+            Some(MediaNodeKind::Image)
+        }
+        "mp4" | "mov" | "webm" | "mkv" | "avi" | "m4v" | "mpeg" | "mpg" => {
+            Some(MediaNodeKind::Video)
+        }
+        "wav" | "mp3" | "aac" | "flac" | "ogg" | "opus" | "m4a" | "aif" | "aiff" => {
+            Some(MediaNodeKind::Audio)
+        }
+        _ => None,
+    }
+}
+
+fn category_for_media_kind(kind: MediaNodeKind) -> Category {
+    match kind {
+        MediaNodeKind::Image => Category::Image,
+        MediaNodeKind::Video => Category::Video,
+        MediaNodeKind::Audio => Category::Audio,
+    }
+}
+
+fn concept_for_media_kind(kind: MediaNodeKind) -> Concept {
+    match kind {
+        MediaNodeKind::Image => Concept::Image,
+        MediaNodeKind::Video => Concept::Video,
+        MediaNodeKind::Audio => Concept::Audio,
+    }
+}
+
+fn asset_type_for_media_kind(kind: MediaNodeKind) -> app::AssetType {
+    match kind {
+        MediaNodeKind::Image => app::AssetType::Image,
+        MediaNodeKind::Video => app::AssetType::Video,
+        MediaNodeKind::Audio => app::AssetType::Audio,
+    }
+}
+
+fn media_kind_label_key(kind: MediaNodeKind) -> &'static str {
+    match kind {
+        MediaNodeKind::Image => "canvas.semantic.media.kind.image",
+        MediaNodeKind::Video => "canvas.semantic.media.kind.video",
+        MediaNodeKind::Audio => "canvas.semantic.media.kind.audio",
+    }
+}
+
+fn media_kind_create_key(kind: MediaNodeKind) -> &'static str {
+    match kind {
+        MediaNodeKind::Image => "canvas.semantic.media.create_image",
+        MediaNodeKind::Video => "canvas.semantic.media.create_video",
+        MediaNodeKind::Audio => "canvas.semantic.media.create_audio",
     }
 }
 
@@ -1701,6 +1800,97 @@ impl SemanticCanvasActions {
         result
     }
 
+    pub async fn create_placeholder_media_node(
+        &self,
+        kind: MediaNodeKind,
+        position: Point,
+    ) -> Result<app::SemanticCanvasReceipt, AppError> {
+        let timer = ScopedTimer::start();
+        let result = self
+            .handle
+            .create_placeholder_media_node(
+                self.path.clone(),
+                position,
+                kind,
+                None,
+                Default::default(),
+            )
+            .await;
+        if result.is_ok()
+            && let Some(perf) = &self.perf
+        {
+            perf.record_save(timer.elapsed(), 1);
+        }
+        result
+    }
+
+    pub async fn import_media_files(
+        &self,
+        sources: Vec<PathBuf>,
+        position: Point,
+    ) -> Result<app::SemanticImageDropReceipt, AppError> {
+        let count = sources.len();
+        let timer = ScopedTimer::start();
+        let result = self
+            .handle
+            .import_media_as_media_nodes(
+                self.path.clone(),
+                position,
+                sources,
+                Default::default(),
+            )
+            .await;
+        if result.is_ok()
+            && let Some(perf) = &self.perf
+        {
+            perf.record_import(timer.elapsed(), count);
+        }
+        result
+    }
+
+    pub async fn replace_media_file(
+        &self,
+        node: NodeId,
+        source: PathBuf,
+        expected_kind: Option<MediaNodeKind>,
+    ) -> Result<app::SemanticCanvasReceipt, AppError> {
+        let timer = ScopedTimer::start();
+        let result = self
+            .handle
+            .replace_media_node_file(
+                self.path.clone(),
+                node,
+                source,
+                expected_kind,
+                Default::default(),
+            )
+            .await;
+        if result.is_ok()
+            && let Some(perf) = &self.perf
+        {
+            perf.record_save(timer.elapsed(), 1);
+        }
+        result
+    }
+
+    pub async fn rename_media_label(
+        &self,
+        node: NodeId,
+        label: String,
+    ) -> Result<app::SemanticCanvasReceipt, AppError> {
+        let timer = ScopedTimer::start();
+        let result = self
+            .handle
+            .rename_media_node_label(self.path.clone(), node, label, Default::default())
+            .await;
+        if result.is_ok()
+            && let Some(perf) = &self.perf
+        {
+            perf.record_save(timer.elapsed(), 1);
+        }
+        result
+    }
+
     pub async fn mount(
         &self,
         entries: &[MountEntry],
@@ -1933,6 +2123,13 @@ pub fn accepted_image_paths(paths: &[PathBuf]) -> Option<Vec<PathBuf>> {
     Some(paths.to_vec())
 }
 
+pub fn accepted_media_paths(paths: &[PathBuf]) -> Option<Vec<PathBuf>> {
+    if paths.is_empty() || !paths.iter().all(|path| media_kind_for_path(path).is_some()) {
+        return None;
+    }
+    Some(paths.to_vec())
+}
+
 struct CanvasThumbnail {
     bounds: Bounds<Pixels>,
     request: ThumbnailRequest,
@@ -1955,6 +2152,8 @@ impl CanvasThumbnail {
         self.request.item.id() == other.request.item.id()
             && self.request.frame == other.request.frame
             && self.request.scale.to_bits() == other.request.scale.to_bits()
+            && self.request.fit == other.request.fit
+            && self.request.tier == other.request.tier
     }
 }
 
@@ -3231,6 +3430,20 @@ impl SemanticCanvasPanel {
             .as_ref()
             .and_then(|card| card.address().map(str::to_owned));
         let multi = self.selection.nodes().len() > 1;
+        let plain_media = card
+            .as_ref()
+            .filter(|card| card.card_type() == SemanticCardType::Media)
+            .map(|card| PlainMediaMenu {
+                node: node_id.clone(),
+                kind: card.media_kind().unwrap_or(MediaNodeKind::Image),
+                empty: card.media_empty(),
+            });
+        let delete_symbol = if multi {
+            None
+        } else {
+            card.as_ref()
+                .and_then(|card| deletable_symbol_for_card(card, &self.app_state, cx))
+        };
         let media = card.as_ref().and_then(card_plugin_media_type);
         let plugin_actions = if !multi && media.is_some() {
             card.as_ref()
@@ -3252,10 +3465,12 @@ impl SemanticCanvasPanel {
         let menu_entity = PopupMenu::build(window, cx, move |menu, window, cx| {
             node_menu(
                 panel.clone(),
+                plain_media.clone(),
                 address.clone(),
                 multi,
                 plugin_actions.clone(),
                 entity_action.clone(),
+                delete_symbol.clone(),
             )
             .build_in(menu, window, cx)
         });
@@ -3378,6 +3593,11 @@ impl SemanticCanvasPanel {
             return;
         };
         self.menu = None;
+        if matches!(placement, app::SemanticImagePlacement::MediaNode) {
+            self.import_media_files(pending.paths, pending.at, cx);
+            cx.notify();
+            return;
+        }
         let actions = self.actions(cx);
         cx.spawn(async move |this, cx| {
             let result = actions
@@ -3394,6 +3614,316 @@ impl SemanticCanvasPanel {
         })
         .detach();
         cx.notify();
+    }
+
+    fn create_placeholder_media(&mut self, kind: MediaNodeKind, cx: &mut Context<Self>) {
+        let Some(at) = self.add_at.take() else {
+            return;
+        };
+        let actions = self.actions(cx);
+        cx.spawn(async move |this, cx| {
+            let result = actions.create_placeholder_media_node(kind, at).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |panel, cx| match result {
+                    Ok(_) => panel.reload(cx),
+                    Err(error) => ErrorCenter::report("canvas.semantic.media.create", error, cx),
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn import_media_files(&mut self, sources: Vec<PathBuf>, at: Point, cx: &mut Context<Self>) {
+        if sources.is_empty() {
+            return;
+        }
+        let actions = self.actions(cx);
+        cx.spawn(async move |this, cx| {
+            let result = actions.import_media_files(sources, at).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |panel, cx| match result {
+                    Ok(_) => panel.reload(cx),
+                    Err(error) => ErrorCenter::report("canvas.semantic.media.import", error, cx),
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn replace_media_file_from_path(
+        &mut self,
+        node: NodeId,
+        source: PathBuf,
+        kind: MediaNodeKind,
+        cx: &mut Context<Self>,
+    ) {
+        let actions = self.actions(cx);
+        cx.spawn(async move |this, cx| {
+            let result = actions.replace_media_file(node, source, Some(kind)).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |panel, cx| match result {
+                    Ok(_) => panel.reload(cx),
+                    Err(error) => ErrorCenter::report("canvas.semantic.media.replace", error, cx),
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn pick_media_file_for_node(
+        &mut self,
+        node: NodeId,
+        kind: MediaNodeKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle.select_file().await;
+            if let Err(error) = this.update_in(cx, |panel, window, cx| match result {
+                Ok(Some(path)) => {
+                    if media_kind_for_path(&path) == Some(kind) {
+                        panel.replace_media_file_from_path(node.clone(), path, kind, cx);
+                    } else {
+                        Toast::error(t!("canvas.semantic.media.kind_mismatch").into_owned())
+                            .push(window, cx);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => ErrorCenter::report("canvas.semantic.media.pick", error, cx),
+            }) {
+                logging::debug!(reason = %error, "canvas media picker update dropped");
+            }
+        })
+        .detach();
+    }
+
+    fn pick_media_files_to_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.add_at.take().or_else(|| self.viewport_center()) else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle.select_files().await;
+            if let Err(error) = this.update_in(cx, |panel, window, cx| match result {
+                Ok(Some(paths)) => {
+                    let mut accepted = Vec::new();
+                    let mut skipped = 0usize;
+                    for path in paths {
+                        if media_kind_for_path(&path).is_some() {
+                            accepted.push(path);
+                        } else {
+                            skipped = skipped.saturating_add(1);
+                        }
+                    }
+                    if skipped > 0 || accepted.is_empty() {
+                        Toast::error(t!("canvas.semantic.media.unsupported").into_owned())
+                            .push(window, cx);
+                    }
+                    if !accepted.is_empty() {
+                        panel.import_media_files(accepted, at, cx);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => ErrorCenter::report("canvas.semantic.media.pick", error, cx),
+            }) {
+                logging::debug!(reason = %error, "canvas media import picker update dropped");
+            }
+        })
+        .detach();
+    }
+
+    fn open_media_rename(
+        &mut self,
+        node: NodeId,
+        current: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(current));
+        let focus_input = input.clone();
+        window.on_next_frame(move |window, cx| {
+            let handle = focus_input.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        });
+        let panel = cx.weak_entity();
+        window.open_app_dialog(cx, move |window, cx| {
+            let size = cx.global::<AppTheme>().style.default_size;
+            let focused = input.read(cx).focus_handle(cx).is_focused(window);
+            let input_element = input_style(
+                Input::new(&input)
+                    .w_full()
+                    .aria_label(t!("canvas.semantic.media.rename.label").into_owned()),
+                size,
+                true,
+                focused,
+                false,
+                cx,
+            );
+            let confirm_input = input.clone();
+            let confirm_panel = panel.clone();
+            let confirm_node = node.clone();
+            AppDialog::new("canvas-media-rename")
+                .variant(DialogVariant::Form)
+                .size(DialogSize::Small)
+                .title(t!("canvas.semantic.media.rename.title"))
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel"))
+                        .primary(t!("canvas.semantic.media.rename.confirm")),
+                )
+                .child(input_element)
+                .on_confirm(move |_, _, cx| {
+                    let label = confirm_input.read(cx).value().trim().to_owned();
+                    if label.is_empty() {
+                        return false;
+                    }
+                    if let Some(panel) = confirm_panel.upgrade() {
+                        panel.update(cx, |panel, cx| {
+                            panel.rename_media_node(confirm_node.clone(), label, cx);
+                        });
+                    }
+                    true
+                })
+        });
+    }
+
+    fn rename_media_node(&mut self, node: NodeId, label: String, cx: &mut Context<Self>) {
+        let actions = self.actions(cx);
+        cx.spawn(async move |this, cx| {
+            let result = actions.rename_media_label(node, label).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |panel, cx| match result {
+                    Ok(_) => panel.reload(cx),
+                    Err(error) => ErrorCenter::report("canvas.semantic.media.rename", error, cx),
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn request_delete_from_library(
+        &mut self,
+        symbol: SymbolId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle.semantic_symbol_delete_impact(&symbol).await;
+            if let Err(error) = this.update_in(cx, |panel, window, cx| match result {
+                Ok(impact) => panel.open_delete_from_library_dialog(impact, window, cx),
+                Err(error) => ErrorCenter::report("canvas.semantic.library_delete", error, cx),
+            }) {
+                logging::debug!(reason = %error, "canvas library delete impact update dropped");
+            }
+        })
+        .detach();
+    }
+
+    fn open_delete_from_library_dialog(
+        &mut self,
+        impact: app::SemanticSymbolDeleteImpact,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self.app_state.read(cx).handle().clone();
+        let Ok(epoch) = handle.project_epoch() else {
+            return;
+        };
+        let display_name = impact.display_name().to_owned();
+        let references = crate::format::integer(impact.reference_count() as i64);
+        let cards = crate::format::integer(impact.canvas_card_count() as i64);
+        let symbol = impact.symbol().clone();
+        let panel = cx.weak_entity();
+        let body = t!(
+            "canvas.semantic.library_delete.body",
+            name = display_name.clone(),
+            references = references,
+            cards = cards
+        )
+        .into_owned();
+        let title = t!(
+            "canvas.semantic.library_delete.title",
+            name = display_name.clone()
+        )
+        .into_owned();
+        window.open_app_dialog(cx, move |_, _| {
+            let delete_panel = panel.clone();
+            let delete_handle = handle.clone();
+            let delete_symbol = symbol.clone();
+            let delete_epoch = epoch.clone();
+            let delete_name = display_name.clone();
+            AppDialog::new("canvas-delete-from-library")
+                .variant(DialogVariant::Destructive)
+                .size(DialogSize::Small)
+                .title(title.clone())
+                .subtitle(body.clone())
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel"))
+                        .primary(t!("canvas.semantic.library_delete.confirm")),
+                )
+                .on_confirm(move |_, window, cx| {
+                    if delete_handle.project_epoch().ok() == Some(delete_epoch.clone()) {
+                        if let Some(panel) = delete_panel.upgrade() {
+                            let symbol = delete_symbol.clone();
+                            let handle = delete_handle.clone();
+                            let name = delete_name.clone();
+                            let epoch = delete_epoch.clone();
+                            panel.update(cx, |panel, cx| {
+                                panel.confirm_delete_from_library(
+                                    symbol, handle, epoch, name, window, cx,
+                                );
+                            });
+                        }
+                    }
+                    true
+                })
+        });
+    }
+
+    fn confirm_delete_from_library(
+        &mut self,
+        symbol: SymbolId,
+        handle: AppHandle,
+        epoch: app::ProjectEpoch,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle
+                .delete_semantic_symbol_permanently(epoch, symbol, Default::default())
+                .await;
+            if let Err(error) = this.update_in(cx, |panel, window, cx| match result {
+                Ok(_) => {
+                    panel.reload(cx);
+                    let undo_handle = handle.clone();
+                    Toast::success(t!("canvas.semantic.library_delete.done", name = name.clone()))
+                        .action(t!("shell.action.undo"), move |_, cx| {
+                            let handle = undo_handle.clone();
+                            cx.spawn(async move |cx| {
+                                if let Err(error) = handle.undo_project().await {
+                                    cx.update(|cx| {
+                                        ErrorCenter::report(
+                                            "canvas.semantic.library_delete.undo",
+                                            error,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            })
+                            .detach();
+                        })
+                        .push(window, cx);
+                }
+                Err(error) => ErrorCenter::report("canvas.semantic.library_delete", error, cx),
+            }) {
+                logging::debug!(reason = %error, "canvas library delete update dropped");
+            }
+        })
+        .detach();
     }
 
     fn open_media_preview(
@@ -4766,6 +5296,11 @@ impl SemanticCanvasPanel {
                 let Some(card) = self.projection.card(&node_id) else {
                     return;
                 };
+                if card.card_type() == SemanticCardType::Media && card.media_empty() {
+                    let kind = card.media_kind().unwrap_or(MediaNodeKind::Image);
+                    self.pick_media_file_for_node(node_id.clone(), kind, window, cx);
+                    return;
+                }
                 let origin_rect = self
                     .thumbnails
                     .borrow()
@@ -4849,15 +5384,19 @@ impl SemanticCanvasPanel {
                 position,
                 payload: DropPayload::Files(paths),
             } => {
-                let Some(paths) = accepted_image_paths(paths) else {
-                    Toast::error(t!("canvas.semantic.image_drop.unsupported").into_owned())
+                let Some(paths) = accepted_media_paths(paths) else {
+                    Toast::error(t!("canvas.semantic.media.unsupported").into_owned())
                         .push(window, cx);
                     return;
                 };
                 let Ok(at) = Point::new(f64::from(position.x), f64::from(position.y)) else {
                     return;
                 };
-                self.begin_image_drop(paths, at, window, cx);
+                if paths.iter().all(|path| is_image_path(path)) {
+                    self.begin_image_drop(paths, at, window, cx);
+                } else {
+                    self.import_media_files(paths, at, cx);
+                }
             }
             GraphEvent::NodeResized(_, _)
             | GraphEvent::ConnectionDropped { .. }
@@ -4944,6 +5483,7 @@ impl SemanticCanvasPanel {
                 .into_any_element();
         }
         let empty = self.projection.cards().is_empty();
+        let can_add = self.document.is_some();
         let theme = cx.global::<AppTheme>().clone();
         let edge_labels = self.edge_label_overlays(&theme, cx);
         let text_scale = crate::design::text_scale(cx);
@@ -4987,7 +5527,7 @@ impl SemanticCanvasPanel {
                         panel
                             .projection
                             .card(&node_id)
-                            .map(|card| card_category(card.card_type(), card.generation()))
+                            .map(card_category)
                     })
                 })
             });
@@ -5009,7 +5549,7 @@ impl SemanticCanvasPanel {
                 panel
                     .projection
                     .card(&node_id)
-                    .map(|card| card_category(card.card_type(), card.generation()))
+                    .map(card_category)
             })
         })
         .node_renderer(move |id, _detail, zoom, _hovered, _selected, window, cx| {
@@ -5234,7 +5774,7 @@ impl SemanticCanvasPanel {
             }))
             .drag_over::<SemanticLibraryDrag>(|style, _, _, cx| canvas_drop_highlight(style, cx))
             .drag_over::<ExternalPaths>(|style, paths, _, cx| {
-                if accepted_image_paths(paths.paths()).is_some() {
+                if accepted_media_paths(paths.paths()).is_some() {
                     canvas_drop_highlight(style, cx)
                 } else {
                     style
@@ -5249,6 +5789,12 @@ impl SemanticCanvasPanel {
             .child(element)
             .children(edge_labels)
             .when(empty, |surface| {
+                let add = action_button("semantic-canvas-empty-add", can_add, cx)
+                    .label(t!("canvas.semantic.add_node"))
+                    .icon(Icon::new(concept(Concept::Add)).xsmall())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_add_menu(None, window, cx);
+                    }));
                 surface.child(
                     div()
                         .absolute()
@@ -5262,8 +5808,9 @@ impl SemanticCanvasPanel {
                                 Icon::new(concept(Concept::Canvas)),
                                 t!("canvas.semantic.empty.title"),
                             )
-                            .variant(EmptyStateVariant::Inline)
-                            .description(t!("canvas.semantic.empty.description")),
+                            .variant(EMPTY_CANVAS_VARIANT)
+                            .description(t!("canvas.semantic.empty.description"))
+                            .action(add),
                         ),
                 )
             })
@@ -5663,9 +6210,15 @@ fn semantic_card_thumbnail(
         .and_then(canvas_media_item)
         .filter(|item| item.asset_type() == app::AssetType::Image)
     {
+        let fit = if card.card_type() == SemanticCardType::Media {
+            MediaFit::Contain
+        } else {
+            MediaFit::Cover
+        };
         return Some(semantic_thumbnail(
             card.id().clone(),
             item,
+            fit,
             cache,
             measured,
             perf,
@@ -5814,6 +6367,7 @@ fn semantic_generation_frame(
 fn semantic_thumbnail(
     node: NodeId,
     item: MediaItem,
+    fit: MediaFit,
     cache: &Entity<ThumbnailCache>,
     measured: CanvasThumbnails,
     perf: &CanvasPerf,
@@ -5827,7 +6381,7 @@ fn semantic_thumbnail(
             item.clone(),
             gpui_kit::size(px(1.0), px(1.0)),
             1.0,
-            MediaFit::Cover,
+            fit,
             DecodeTier::Thumbnail,
         );
         cache.read(cx).presentation(&probe).state().clone()
@@ -5840,7 +6394,7 @@ fn semantic_thumbnail(
     let presentation = cached.map(ThumbnailPresentation::instant);
     let frame = MediaFrame::new(item.id().clone(), item.source().clone())
         .asset_type(item.asset_type())
-        .fit(MediaFit::Cover)
+        .fit(fit)
         .fill_container()
         .when_some(presentation.clone(), MediaFrame::presentation);
     div()
@@ -5859,7 +6413,7 @@ fn semantic_thumbnail(
                                 item.clone(),
                                 bounds.size,
                                 scale,
-                                MediaFit::Cover,
+                                fit,
                                 DecodeTier::Thumbnail,
                             ),
                             presentation: presentation.clone(),
@@ -5997,6 +6551,8 @@ fn card_fingerprint(card: &SemanticCard) -> u64 {
         .map(|generation| generation.label_key())
         .hash(&mut hasher);
     card.output().hash(&mut hasher);
+    card.media_kind().map(|kind| kind.as_str()).hash(&mut hasher);
+    card.media_empty().hash(&mut hasher);
     card.size()
         .map(|size| (size.width.to_bits(), size.height.to_bits()))
         .hash(&mut hasher);
@@ -6020,13 +6576,18 @@ fn card_content(card: &SemanticCard, generating: bool, metrics: &CardMetrics) ->
                     | SemanticGenerationCategory::Audio
             )
         );
+    let plain_media = card.card_type() == SemanticCardType::Media;
     CardContent {
         thumbnail: card_has_thumbnail(card, generating),
-        image: card.generation() == Some(SemanticGenerationCategory::Image)
-            || generating_media
-            || card_preview_media(card)
-                .is_some_and(|item| item.asset_type() == app::AssetType::Image),
-        address: card.address().is_some(),
+        image: if plain_media {
+            card.media_kind() == Some(MediaNodeKind::Image) && !card.media_empty()
+        } else {
+            card.generation() == Some(SemanticGenerationCategory::Image)
+                || generating_media
+                || card_preview_media(card)
+                    .is_some_and(|item| item.asset_type() == app::AssetType::Image)
+        },
+        address: !plain_media && card.address().is_some(),
         status: card.generation().is_some(),
         tag_widths,
     }
@@ -6105,6 +6666,100 @@ fn card_title_row(
         })
 }
 
+fn plain_media_thumbnail(
+    card: &SemanticCard,
+    panel: &WeakEntity<SemanticCanvasPanel>,
+    image: Option<AnyElement>,
+    cx: &mut App,
+) -> AnyElement {
+    let theme = cx.global::<AppTheme>().clone();
+    let kind = card.media_kind().unwrap_or(MediaNodeKind::Image);
+    let color = theme.category(category_for_media_kind(kind));
+    if card.media_empty() {
+        let drop_panel = panel.clone();
+        let drop_node = card.id().clone();
+        let upload_panel = panel.clone();
+        let upload_node = card.id().clone();
+        return DropZone::new(ElementId::Name(
+            format!("semantic-media-drop-{}", card.id().as_str()).into(),
+        ))
+        .accepts(vec![asset_type_for_media_kind(kind)])
+        .label(SharedString::from(
+            t!("canvas.semantic.media.drop_prompt").into_owned(),
+        ))
+        .on_drop_paths(move |paths, window, cx| {
+            let Some(path) = paths.first().cloned() else {
+                return;
+            };
+            if media_kind_for_path(&path) != Some(kind) {
+                Toast::error(t!("canvas.semantic.media.kind_mismatch").into_owned())
+                    .push(window, cx);
+                return;
+            }
+            if let Some(panel) = drop_panel.upgrade() {
+                panel.update(cx, |panel, cx| {
+                    panel.replace_media_file_from_path(drop_node.clone(), path, kind, cx);
+                });
+            }
+        })
+        .on_skipped_paths(move |_, window, cx| {
+            Toast::error(t!("canvas.semantic.media.kind_mismatch").into_owned())
+                .push(window, cx);
+        })
+        .child(
+            div().flex().items_center().justify_center().child(
+                Icon::new(concept(concept_for_media_kind(kind)))
+                    .with_size(Size::Medium)
+                    .text_color(color),
+            ),
+        )
+        .child(
+            action_button(
+                ElementId::Name(format!("semantic-media-upload-{}", card.id().as_str()).into()),
+                true,
+                cx,
+            )
+            .small()
+            .outline()
+            .label(t!("canvas.semantic.media.choose_file"))
+            .on_click(move |_, window, cx| {
+                if let Some(panel) = upload_panel.upgrade() {
+                    panel.update(cx, |panel, cx| {
+                        panel.pick_media_file_for_node(upload_node.clone(), kind, window, cx);
+                    });
+                }
+            }),
+        )
+        .into_any_element();
+    }
+    if let Some(image) = image {
+        return image;
+    }
+    div()
+        .w_full()
+        .aspect_ratio(16. / 9.)
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(theme.style.space.control_gap)
+        .rounded(theme.style.radius.md)
+        .border(theme.style.border.width)
+        .border_color(theme.colors.border.subtle)
+        .bg(theme.colors.surface.sunken)
+        .child(
+            Icon::new(concept(concept_for_media_kind(kind)))
+                .with_size(Size::Large)
+                .text_color(color),
+        )
+        .child(
+            typography(div(), TypographyRole::Caption, Size::XSmall, cx)
+                .text_color(theme.colors.text.secondary)
+                .child(t!(media_kind_label_key(kind))),
+        )
+        .into_any_element()
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "Card rendering receives its resolved plan, text metrics and measured width."
@@ -6121,7 +6776,8 @@ fn semantic_card_element(
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>().clone();
-    let color = theme.category(card_category(card.card_type(), card.generation()));
+    let color = theme.category(card_category(card));
+    let plain_media = card.card_type() == SemanticCardType::Media;
     let title = card.title().clone();
     let address = card.address().map(str::to_owned);
     let generating = active_generation.is_some();
@@ -6132,7 +6788,10 @@ fn semantic_card_element(
     match plan.tier {
         CardTier::Glyph => {
             if plan.shows_thumbnail() {
-                if let Some(thumbnail) = thumbnail.take() {
+                if plain_media {
+                    let image = thumbnail.take();
+                    body = body.child(plain_media_thumbnail(card, &panel, image, cx));
+                } else if let Some(thumbnail) = thumbnail.take() {
                     body = body.child(thumbnail);
                 }
             } else {
@@ -6157,7 +6816,10 @@ fn semantic_card_element(
         }
         CardTier::Minimal => {
             if plan.title_overlay {
-                if let Some(thumbnail) = thumbnail.take() {
+                if plain_media {
+                    let image = thumbnail.take();
+                    body = body.child(plain_media_thumbnail(card, &panel, image, cx));
+                } else if let Some(thumbnail) = thumbnail.take() {
                     body = body.child(thumbnail);
                 }
             } else {
@@ -6183,7 +6845,10 @@ fn semantic_card_element(
                         cx,
                     )),
                     CardRowKind::Thumbnail => {
-                        if let Some(thumbnail) = thumbnail.take() {
+                        if plain_media {
+                            let image = thumbnail.take();
+                            body.child(plain_media_thumbnail(card, &panel, image, cx))
+                        } else if let Some(thumbnail) = thumbnail.take() {
                             body.child(thumbnail)
                         } else {
                             body
@@ -6382,7 +7047,7 @@ fn semantic_card_element(
             )
         })
         .child(body)
-        .when(plan.title_overlay, |card_element| {
+        .when(plan.title_overlay && !plain_media, |card_element| {
             let overlay_radius = px(f32::from(theme.style.radius.md) * metrics.scale);
             card_element.child(
                 div()
@@ -6473,22 +7138,23 @@ fn card_size_signature(card: &SemanticCard) -> u64 {
         .map(|generation| generation as u8)
         .hash(&mut hasher);
     card.output().hash(&mut hasher);
+    card.media_kind().map(|kind| kind.as_str()).hash(&mut hasher);
+    card.media_empty().hash(&mut hasher);
     hasher.finish()
 }
 
-fn card_category(
-    card_type: SemanticCardType,
-    generation: Option<SemanticGenerationCategory>,
-) -> Category {
-    match card_type {
-        SemanticCardType::Reference => match generation {
+fn card_category(card: &SemanticCard) -> Category {
+    match card.card_type() {
+        SemanticCardType::Reference => match card.generation() {
             Some(SemanticGenerationCategory::Text) => Category::Text,
             Some(SemanticGenerationCategory::Image) => Category::Image,
             Some(SemanticGenerationCategory::Video) => Category::Video,
             Some(SemanticGenerationCategory::Audio) => Category::Audio,
             None => Category::Tool,
         },
-        SemanticCardType::Media => Category::Image,
+        SemanticCardType::Media => {
+            category_for_media_kind(card.media_kind().unwrap_or(MediaNodeKind::Image))
+        }
         SemanticCardType::Note => Category::Text,
         SemanticCardType::Group => Category::Tool,
         SemanticCardType::Previz => Category::Video,
@@ -6511,7 +7177,9 @@ fn card_concept(card: &SemanticCard) -> Concept {
                 None | Some(_) => Concept::AssetLibrary,
             },
         },
-        SemanticCardType::Media => Concept::Image,
+        SemanticCardType::Media => {
+            concept_for_media_kind(card.media_kind().unwrap_or(MediaNodeKind::Image))
+        }
         SemanticCardType::Note => Concept::Document,
         SemanticCardType::Group => Concept::Group,
         SemanticCardType::Previz => Concept::Scene,
@@ -6581,7 +7249,26 @@ fn add_node_menu(panel: WeakEntity<SemanticCanvasPanel>, has_nodes: bool) -> App
         .item(category_item(panel.clone(), "style"))
         .item(category_item(panel.clone(), "voice"))
         .item(category_item(panel.clone(), "other"));
+    let import_panel = panel.clone();
+    let media_menu = AppMenu::new()
+        .item(media_node_item(panel.clone(), MediaNodeKind::Image))
+        .item(media_node_item(panel.clone(), MediaNodeKind::Video))
+        .item(media_node_item(panel.clone(), MediaNodeKind::Audio))
+        .separator()
+        .item(
+            AppMenuItem::new(t!("canvas.semantic.media.import"))
+                .concept(Concept::NewFile)
+                .on_select(move |_, window, cx| {
+                    if let Some(panel) = import_panel.upgrade() {
+                        panel.update(cx, |panel, cx| {
+                            panel.pick_media_files_to_import(window, cx);
+                        });
+                    }
+                }),
+        );
     let menu = AppMenu::new()
+        .submenu(t!("canvas.semantic.media.menu"), media_menu)
+        .separator()
         .item(generation_node_item(
             panel.clone(),
             app::GenerationKind::Image,
@@ -6635,6 +7322,18 @@ fn generation_node_item(
     })
 }
 
+fn media_node_item(panel: WeakEntity<SemanticCanvasPanel>, kind: MediaNodeKind) -> AppMenuItem {
+    AppMenuItem::new(t!(media_kind_create_key(kind)))
+        .concept(concept_for_media_kind(kind))
+        .on_select(move |_, _, cx| {
+            if let Some(panel) = panel.upgrade() {
+                panel.update(cx, |panel, cx| {
+                    panel.create_placeholder_media(kind, cx);
+                });
+            }
+        })
+}
+
 fn entity_generation_action(
     app_state: &Entity<AppState>,
     address: &str,
@@ -6671,13 +7370,113 @@ fn entity_generation_action(
     Some((label.into_owned(), is_non_default && default_has_primary))
 }
 
+#[derive(Clone)]
+struct PlainMediaMenu {
+    node: NodeId,
+    kind: MediaNodeKind,
+    empty: bool,
+}
+
+fn deletable_symbol_for_card(
+    card: &SemanticCard,
+    app_state: &Entity<AppState>,
+    cx: &App,
+) -> Option<SymbolId> {
+    if card.card_type() != SemanticCardType::Reference {
+        return None;
+    }
+    let symbol = SymbolId::parse(card.address()?).ok()?;
+    let snapshot = app_state.read(cx).handle().semantic_snapshot().ok()?;
+    let row = snapshot.row(symbol.as_str())?;
+    if row.root() != &symbol || !row.members().is_empty() {
+        return None;
+    }
+    matches!(
+        row.category(),
+        SymbolCategory::GenerationNode | SymbolCategory::Entity
+    )
+    .then_some(symbol)
+}
+
+fn plain_media_menu(panel: WeakEntity<SemanticCanvasPanel>, media: PlainMediaMenu) -> AppMenu {
+    let mut menu = AppMenu::new();
+    if !media.empty {
+        let preview_panel = panel.clone();
+        let preview_node = media.node.clone();
+        menu = menu.item(
+            AppMenuItem::new(t!("canvas.semantic.media.node_menu.preview"))
+                .concept(Concept::Preview)
+                .on_select(move |_, window, cx| {
+                    if let Some(panel) = preview_panel.upgrade() {
+                        panel.update(cx, |panel, cx| {
+                            panel.preview_card(&preview_node, window, cx);
+                        });
+                    }
+                }),
+        );
+    }
+    let file_panel = panel.clone();
+    let file_node = media.node.clone();
+    let kind = media.kind;
+    let file_label_key = if media.empty {
+        "canvas.semantic.media.choose_file"
+    } else {
+        "canvas.semantic.media.replace_file"
+    };
+    menu = menu.item(
+        AppMenuItem::new(t!(file_label_key))
+            .concept(concept_for_media_kind(kind))
+            .on_select(move |_, window, cx| {
+                if let Some(panel) = file_panel.upgrade() {
+                    panel.update(cx, |panel, cx| {
+                        panel.pick_media_file_for_node(file_node.clone(), kind, window, cx);
+                    });
+                }
+            }),
+    );
+    let rename_panel = panel.clone();
+    let rename_node = media.node.clone();
+    menu = menu.item(
+        AppMenuItem::new(t!("canvas.semantic.media.rename.menu"))
+            .concept(Concept::Edit)
+            .on_select(move |_, window, cx| {
+                if let Some(panel) = rename_panel.upgrade() {
+                    panel.update(cx, |panel, cx| {
+                        let title = panel
+                            .projection
+                            .card(&rename_node)
+                            .map(|card| card.title().clone())
+                            .unwrap_or_default();
+                        panel.open_media_rename(rename_node.clone(), title, window, cx);
+                    });
+                }
+            }),
+    );
+    let delete_panel = panel;
+    menu.separator().item(
+        AppMenuItem::new(t!("canvas.semantic.node_menu.delete"))
+            .concept(Concept::Delete)
+            .danger()
+            .on_select(move |_, window, cx| {
+                if let Some(panel) = delete_panel.upgrade() {
+                    panel.update(cx, |panel, cx| panel.delete_selection(window, cx));
+                }
+            }),
+    )
+}
+
 fn node_menu(
     panel: WeakEntity<SemanticCanvasPanel>,
+    plain_media: Option<PlainMediaMenu>,
     address: Option<String>,
     multi: bool,
     plugin_actions: Vec<app::PluginNodeAction>,
     entity_action: Option<(String, bool)>,
+    delete_symbol: Option<SymbolId>,
 ) -> AppMenu {
+    if !multi && let Some(media) = plain_media {
+        return plain_media_menu(panel, media);
+    }
     let delete_panel = panel.clone();
     let mut menu = AppMenu::new();
     let mut leading = false;
@@ -6817,10 +7616,11 @@ fn node_menu(
                 }),
         );
     }
+    let plugin_panel = panel.clone();
     if let Some(plugin_menu) = plugin_ui::plugin_node_actions_menu(
         &plugin_actions,
         Rc::new(move |action, window, cx| {
-            if let Some(panel) = panel.upgrade() {
+            if let Some(panel) = plugin_panel.upgrade() {
                 let action = action.clone();
                 panel.update(cx, |panel, cx| {
                     let node = panel
@@ -6841,7 +7641,7 @@ fn node_menu(
     if leading {
         menu = menu.separator();
     }
-    menu.item(
+    let mut menu = menu.item(
         AppMenuItem::new(t!("canvas.semantic.node_menu.delete"))
             .concept(Concept::Delete)
             .danger()
@@ -6850,7 +7650,23 @@ fn node_menu(
                     panel.update(cx, |panel, cx| panel.delete_selection(window, cx));
                 }
             }),
-    )
+    );
+    if let Some(symbol) = delete_symbol {
+        let library_panel = panel;
+        menu = menu.separator().item(
+            AppMenuItem::new(t!("canvas.semantic.node_menu.delete_from_library"))
+                .concept(Concept::Delete)
+                .danger()
+                .on_select(move |_, window, cx| {
+                    if let Some(panel) = library_panel.upgrade() {
+                        panel.update(cx, |panel, cx| {
+                            panel.request_delete_from_library(symbol.clone(), window, cx);
+                        });
+                    }
+                }),
+        );
+    }
+    menu
 }
 
 pub fn card_plugin_media_type(card: &SemanticCard) -> Option<app::PluginNodeMediaType> {
@@ -6861,7 +7677,12 @@ pub fn card_plugin_media_type(card: &SemanticCard) -> Option<app::PluginNodeMedi
             Some(SemanticGenerationCategory::Audio) => Some(app::PluginNodeMediaType::Audio),
             Some(SemanticGenerationCategory::Text) | None => None,
         },
-        SemanticCardType::Media => Some(app::PluginNodeMediaType::Image),
+        SemanticCardType::Media => match card.media_kind() {
+            Some(MediaNodeKind::Image) => Some(app::PluginNodeMediaType::Image),
+            Some(MediaNodeKind::Video) => Some(app::PluginNodeMediaType::Video),
+            Some(MediaNodeKind::Audio) => Some(app::PluginNodeMediaType::Audio),
+            None => Some(app::PluginNodeMediaType::Image),
+        },
         SemanticCardType::Note | SemanticCardType::Group | SemanticCardType::Previz => None,
     }
 }
@@ -6999,20 +7820,21 @@ fn role_menu(panel: WeakEntity<SemanticCanvasPanel>, options: &[RoleOption]) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        GROUP_PADDING, GenerationPreview, LoadSequence, ProjectionLine, ProjectionPurpose,
-        Selection, SemanticCanvasEvent, SemanticCanvasPanel, SemanticCard, SemanticCardStatus,
-        SemanticCardType, SemanticGenerationCategory, SemanticInspectorTarget, SemanticProjection,
-        canvas_after_patches, card_category, card_concept, card_metrics, card_size,
+        EMPTY_CANVAS_VARIANT, GROUP_PADDING, GenerationPreview, LoadSequence, ProjectionLine,
+        ProjectionPurpose, Selection, SemanticCanvasEvent, SemanticCanvasPanel, SemanticCard,
+        SemanticCardStatus, SemanticCardType, SemanticGenerationCategory,
+        SemanticInspectorTarget, SemanticProjection, accepted_media_paths, canvas_after_patches,
+        card_category, card_concept, card_content, card_metrics, card_preview_media, card_size,
         card_size_signature, card_title_lines, coalesce_move_patches, generation_preview,
-        group_bounds, local_position, locate_card, media_preview_path, menu_anchor,
-        selection_roots, stepped_zoom, world_positions,
+        group_bounds, local_position, locate_card, media_asset_type, media_preview_path,
+        menu_anchor, selection_roots, stepped_zoom, world_positions,
     };
     use crate::design::icons::Concept;
     use crate::state::AppState;
     use app::{
         CanvasDocumentV2, CanvasNode, CanvasNodeData, CreativeDefaults, GroupContent, MediaContent,
-        NewSemanticProject, NodeId, NoteContent, Point, PrevizContent, ReferenceView, ViewPatch,
-        WorkspacePath,
+        MediaNodeKind, NewSemanticProject, NodeId, NoteContent, Point, PrevizContent,
+        ReferenceView, SymbolId, ViewPatch, WorkspacePath,
     };
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
@@ -7020,6 +7842,7 @@ mod tests {
     use project_model::EntityKind;
     use std::cell::RefCell;
     use std::collections::HashMap;
+    use std::path::PathBuf;
     use std::rc::Rc;
     use std::sync::Arc;
     use std::time::Duration;
@@ -7040,6 +7863,8 @@ mod tests {
             generation,
             entity_kind,
             output: None,
+            media_kind: None,
+            media_empty: false,
             position: Point::new(0.0, 0.0).expect("point"),
             size: None,
         }
@@ -7062,9 +7887,29 @@ mod tests {
             generation,
             entity_kind: None,
             output: None,
+            media_kind: None,
+            media_empty: false,
             position: Point::new(0.0, 0.0).expect("point"),
             size: None,
         }
+    }
+
+    fn media_card(id: &str, kind: MediaNodeKind, empty: bool) -> SemanticCard {
+        let (title, address) = match kind {
+            MediaNodeKind::Image => ("clip.png", "media:imports/clip.png"),
+            MediaNodeKind::Video => ("clip.mp4", "media:imports/clip.mp4"),
+            MediaNodeKind::Audio => ("voice.wav", "media:imports/voice.wav"),
+        };
+        let mut card = projection_card(
+            &NodeId::parse(id).expect("node id"),
+            title,
+            SemanticCardType::Media,
+            None,
+        );
+        card.media_kind = Some(kind);
+        card.media_empty = empty;
+        card.address = (!empty).then(|| address.to_owned());
+        card
     }
 
     fn address_card(id: &str, address: &str) -> SemanticCard {
@@ -7106,31 +7951,60 @@ mod tests {
     #[test]
     fn card_categories_follow_the_card_type_and_generation() {
         assert_eq!(
-            card_category(
-                SemanticCardType::Reference,
-                Some(SemanticGenerationCategory::Text)
-            ),
+            card_category(&reference_card(
+                Some(SemanticGenerationCategory::Text),
+                None
+            )),
             Category::Text
         );
         assert_eq!(
-            card_category(
-                SemanticCardType::Reference,
-                Some(SemanticGenerationCategory::Video)
-            ),
+            card_category(&reference_card(
+                Some(SemanticGenerationCategory::Video),
+                None
+            )),
             Category::Video
         );
         assert_eq!(
-            card_category(SemanticCardType::Reference, None),
+            card_category(&reference_card(None, None)),
             Category::Tool
         );
         assert_eq!(
-            card_category(SemanticCardType::Media, None),
+            card_category(&media_card("image", MediaNodeKind::Image, false)),
             Category::Image
         );
-        assert_eq!(card_category(SemanticCardType::Note, None), Category::Text);
-        assert_eq!(card_category(SemanticCardType::Group, None), Category::Tool);
         assert_eq!(
-            card_category(SemanticCardType::Previz, None),
+            card_category(&media_card("video", MediaNodeKind::Video, false)),
+            Category::Video
+        );
+        assert_eq!(
+            card_category(&media_card("audio", MediaNodeKind::Audio, true)),
+            Category::Audio
+        );
+        assert_eq!(
+            card_category(&projection_card(
+                &NodeId::parse("note").expect("node id"),
+                "note",
+                SemanticCardType::Note,
+                None,
+            )),
+            Category::Text
+        );
+        assert_eq!(
+            card_category(&projection_card(
+                &NodeId::parse("group").expect("node id"),
+                "group",
+                SemanticCardType::Group,
+                None,
+            )),
+            Category::Tool
+        );
+        assert_eq!(
+            card_category(&projection_card(
+                &NodeId::parse("previz").expect("node id"),
+                "previz",
+                SemanticCardType::Previz,
+                None,
+            )),
             Category::Video
         );
     }
@@ -8916,5 +9790,474 @@ mod tests {
         assert_eq!(card_size(&loose), None);
         let sized = loose.with_size(app::Size::new(320.0, 200.0).expect("size"));
         assert_eq!(card_size(&sized), Some(node_graph::Size::new(320.0, 200.0)));
+    }
+
+    #[test]
+    fn plain_media_cards_use_inferred_kind_for_styling_and_placeholders() {
+        for (kind, category, concept, asset_type) in [
+            (
+                MediaNodeKind::Image,
+                Category::Image,
+                Concept::Image,
+                app::AssetType::Image,
+            ),
+            (
+                MediaNodeKind::Video,
+                Category::Video,
+                Concept::Video,
+                app::AssetType::Video,
+            ),
+            (
+                MediaNodeKind::Audio,
+                Category::Audio,
+                Concept::Audio,
+                app::AssetType::Audio,
+            ),
+        ] {
+            let populated = media_card("populated", kind, false);
+            assert_eq!(card_category(&populated), category);
+            assert_eq!(card_concept(&populated), concept);
+            let preview = card_preview_media(&populated).expect("populated media preview");
+            assert_eq!(preview.asset_type(), asset_type);
+            let placeholder = media_card("placeholder", kind, true);
+            assert!(placeholder.media_empty());
+            assert!(placeholder.address().is_none());
+            assert!(card_preview_media(&placeholder).is_none());
+            assert_eq!(card_category(&placeholder), category);
+            assert_eq!(card_concept(&placeholder), concept);
+            let content = card_content(&placeholder, false, &Default::default());
+            assert!(content.thumbnail);
+            assert!(!content.image);
+            assert!(!content.address);
+            let populated_content = card_content(&populated, false, &Default::default());
+            assert!(populated_content.thumbnail);
+            assert_eq!(populated_content.image, kind == MediaNodeKind::Image);
+            assert!(!populated_content.address);
+        }
+        assert_eq!(
+            accepted_media_paths(&[
+                PathBuf::from("scene.png"),
+                PathBuf::from("clip.mp4"),
+                PathBuf::from("voice.wav"),
+            ])
+            .map(|paths| paths.len()),
+            Some(3)
+        );
+        assert!(
+            accepted_media_paths(&[
+                PathBuf::from("scene.png"),
+                PathBuf::from("notes.txt"),
+            ])
+            .is_none()
+        );
+        assert!(accepted_media_paths(&[]).is_none());
+        assert_eq!(media_asset_type("clip.m4v"), app::AssetType::Video);
+        assert_eq!(media_asset_type("voice.aiff"), app::AssetType::Audio);
+    }
+
+    #[gpui_kit::test]
+    fn plain_media_placeholders_render_upload_controls(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Canvas")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+            .expect("canvas")
+            .with_nodes(vec![
+                CanvasNode::new(
+                    NodeId::parse("image-placeholder").expect("node id"),
+                    CanvasNodeData::Media(MediaContent::placeholder(MediaNodeKind::Image)),
+                    Point::new(0.0, 0.0).expect("point"),
+                ),
+                CanvasNode::new(
+                    NodeId::parse("video-placeholder").expect("node id"),
+                    CanvasNodeData::Media(MediaContent::placeholder(MediaNodeKind::Video)),
+                    Point::new(280.0, 0.0).expect("point"),
+                ),
+                CanvasNode::new(
+                    NodeId::parse("audio-placeholder").expect("node id"),
+                    CanvasNodeData::Media(MediaContent::placeholder(MediaNodeKind::Audio)),
+                    Point::new(0.0, 260.0).expect("point"),
+                ),
+            ])
+            .expect("nodes");
+        let panel = cx.update(|cx| {
+            cx.new(|cx| {
+                SemanticCanvasPanel::build(
+                    state,
+                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    document,
+                    None,
+                    cx,
+                )
+            })
+        });
+        let (_root, window) = cx.add_window_view(|window, cx| {
+            gpui_kit::component::Root::new(panel.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+        });
+        window.update(|window, _| {
+            for id in ["image-placeholder", "video-placeholder", "audio-placeholder"] {
+                assert!(
+                    window
+                        .try_find(format!("semantic-media-upload-{id}"))
+                        .is_some(),
+                    "missing upload action for {id}"
+                );
+            }
+        });
+        let kinds = cx.update(|cx| {
+            panel
+                .read(cx)
+                .projection()
+                .cards()
+                .iter()
+                .map(|card| (card.media_kind(), card.media_empty()))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            kinds,
+            vec![
+                (Some(MediaNodeKind::Image), true),
+                (Some(MediaNodeKind::Video), true),
+                (Some(MediaNodeKind::Audio), true),
+            ]
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn populated_plain_media_cards_trigger_preview_and_close_cleanly(
+        cx: &mut TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Canvas")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+            .expect("canvas")
+            .with_nodes(vec![CanvasNode::new(
+                NodeId::parse("plain-image-card").expect("node id"),
+                CanvasNodeData::Media(
+                    MediaContent::new("media/imports/plain.png".to_owned())
+                        .expect("media content")
+                        .with_kind(MediaNodeKind::Image),
+                ),
+                Point::new(40.0, 40.0).expect("point"),
+            )])
+            .expect("nodes");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let panel = cx.update(|cx| {
+            cx.new(|cx| {
+                SemanticCanvasPanel::build(
+                    state,
+                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    document,
+                    None,
+                    cx,
+                )
+            })
+        });
+        let (_root, window) = cx.add_window_view(|window, cx| {
+            gpui_kit::component::Root::new(panel.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            panel.update(cx, |panel, cx| {
+                panel.handle_event(
+                    &node_graph::GraphEvent::NodeActivated(node_graph::NodeId::new(
+                        "plain-image-card",
+                    )),
+                    window,
+                    cx,
+                );
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            assert!(window.try_find("canvas-image-preview-plain-image-card-cancel").is_some());
+        });
+        window.update(|window, cx| {
+            window.click("canvas-image-preview-plain-image-card-cancel", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!window.has_active_dialog(cx));
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn empty_canvas_uses_page_empty_state_and_add_node_action(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Canvas")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+        let view = runtime
+            .block_on(handle.open_semantic_canvas(&path))
+            .expect("canvas view");
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let panel = cx.update(|cx| cx.new(|cx| SemanticCanvasPanel::from_view(state, view, cx)));
+        let (_root, window) = cx.add_window_view(|window, cx| {
+            gpui_kit::component::Root::new(panel.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+        });
+        assert_eq!(
+            EMPTY_CANVAS_VARIANT,
+            crate::design::EmptyStateVariant::Page
+        );
+        window.update(|window, _| {
+            let surface = window.find("semantic-canvas-surface").bounds();
+            let action = window.find("semantic-canvas-empty-add").bounds();
+            let surface_center = f32::from(surface.origin.x) + f32::from(surface.size.width) / 2.0;
+            let action_center = f32::from(action.origin.x) + f32::from(action.size.width) / 2.0;
+            assert!((surface_center - action_center).abs() < 2.0);
+            assert!(window.try_find("semantic-canvas-empty").is_some());
+        });
+        window.update(|window, cx| {
+            window.click("semantic-canvas-empty-add", cx);
+        });
+        window.run_until_parked();
+        assert!(cx.update(|cx| panel.read(cx).menu.is_some()));
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn canvas_delete_from_library_requires_confirmation_and_supports_cancel(
+        cx: &mut TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Canvas")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        runtime
+            .block_on(handle.write_project_file(
+                &WorkspacePath::parse("entities/hero.xml").expect("entity path"),
+                "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc>calm</desc></variant></entity>",
+                None,
+            ))
+            .expect("entity written");
+        let canvas_path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+        let canvas = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+            .expect("canvas")
+            .with_nodes(vec![CanvasNode::new(
+                NodeId::parse("hero-card").expect("node id"),
+                CanvasNodeData::Reference(
+                    ReferenceView::new("hero".to_owned()).expect("reference"),
+                ),
+                Point::new(0.0, 0.0).expect("point"),
+            )])
+            .expect("nodes");
+        let text = String::from_utf8(canvas.to_bytes().expect("canvas bytes")).expect("canvas");
+        let revision = handle
+            .semantic_source_revision(&canvas_path)
+            .expect("revision")
+            .expect("source revision");
+        runtime
+            .block_on(handle.write_project_file(&canvas_path, &text, Some(revision)))
+            .expect("canvas written");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        let symbol = SymbolId::parse("hero").expect("symbol");
+        let impact = runtime
+            .block_on(handle.semantic_symbol_delete_impact(&symbol))
+            .expect("delete impact");
+        assert_eq!(impact.display_name(), "Hero");
+        assert_eq!(impact.canvas_card_count(), 1);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let view = runtime
+            .block_on(handle.open_semantic_canvas(&canvas_path))
+            .expect("canvas view");
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let check_state = state.clone();
+        let panel = cx.update(|cx| cx.new(|cx| SemanticCanvasPanel::from_view(state, view, cx)));
+        let (_root, window) = cx.add_window_view(|window, cx| {
+            gpui_kit::component::Root::new(panel.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+        });
+        let deletable = cx.update(|cx| {
+            let card = panel
+                .read(cx)
+                .projection()
+                .card(&NodeId::parse("hero-card").expect("node id"))
+                .cloned()
+                .expect("hero card");
+            super::deletable_symbol_for_card(&card, &check_state, cx)
+        });
+        assert_eq!(deletable, Some(symbol.clone()));
+        let plain_media = media_card("plain-media", MediaNodeKind::Video, false);
+        assert_eq!(
+            cx.update(|cx| super::deletable_symbol_for_card(&plain_media, &check_state, cx)),
+            None
+        );
+        let entity_path = directory.path().join("entities").join("hero.xml");
+        let request_delete = |window: &mut gpui_kit::VisualTestContext| {
+            let symbol = symbol.clone();
+            window.update(|window, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.request_delete_from_library(symbol.clone(), window, cx);
+                });
+            });
+        };
+        let wait_for_dialog = |window: &mut gpui_kit::VisualTestContext| {
+            let mut opened = false;
+            for _ in 0..600 {
+                window.run_until_parked();
+                window.update(|window, cx| {
+                    window.render_frame(cx);
+                    if window.has_active_dialog(cx) {
+                        opened = true;
+                    }
+                });
+                if opened {
+                    break;
+                }
+                runtime.block_on(async {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                });
+            }
+            opened
+        };
+        request_delete(window);
+        assert!(wait_for_dialog(window), "delete impact dialog did not open");
+        window.update(|window, cx| {
+            assert!(window.try_find("canvas-delete-from-library-cancel").is_some());
+            assert!(window.try_find("canvas-delete-from-library-primary").is_some());
+            window.click("canvas-delete-from-library-cancel", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!window.has_active_dialog(cx));
+        });
+        assert!(entity_path.exists(), "cancel must keep the library symbol");
+        request_delete(window);
+        assert!(wait_for_dialog(window), "delete confirmation dialog did not reopen");
+        window.update(|window, cx| {
+            window.click("canvas-delete-from-library-primary", cx);
+        });
+        let mut deleted = false;
+        for _ in 0..600 {
+            window.run_until_parked();
+            window.update(|window, cx| window.render_frame(cx));
+            let has_cards = cx.update(|cx| !panel.read(cx).projection().cards().is_empty());
+            if !entity_path.exists() && !has_cards {
+                deleted = true;
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
+        }
+        assert!(deleted, "confirming delete did not remove the symbol and canvas card");
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 }

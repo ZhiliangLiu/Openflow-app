@@ -6,13 +6,15 @@ The Openflow Canvas is an infinite, pure-view visual workspace stored in `canvas
 
 Because `canvases/*.json` stores only visual layout, card placement, notes, groups, and viewport state, removing a card from the canvas (`Remove from canvas` or `Delete`/`Backspace`) only unmounts it from that canvas view—the underlying entity (`entities/*.xml`), generation node (`nodes/*.xml`), or document (`docs/*.md`) remains intact on disk.
 
+To delete a library-backed symbol instead, right-click its card and choose `Delete from library…`. The confirmation dialog names the symbol and shows its reference count and canvas card count; confirming permanently deletes the symbol file and removes its canvas cards, then shows an `Undo` toast.
+
 ![Openflow Semantic Canvas](../assets/screenshots/en/semantic-canvas.png)
 
 ### Navigation Controls
 
 | Interaction | Behavior |
 | :--- | :--- |
-| Select / Marquee | Click a card to select it; `Reference`, `Media`, and `Previz` cards also show their details in the `Inspector` (a closed right panel opens), while `Note` and `Group` cards only select. Drag across empty canvas space to marquee-select multiple cards (`N selected`). |
+| Select / Marquee | Click a card to select it; `Reference` and `Previz` cards, and populated `Media` cards, also show their details in the `Inspector` (a closed right panel opens), while empty `Media` placeholders, `Note`, and `Group` cards only select. Drag across empty canvas space to marquee-select multiple cards (`N selected`). |
 | Stacking order | Clicking or dragging a card brings it to the front, above cards it overlaps, and it stays there when you deselect it. Moving a card saves that stacking order in the canvas file, and a card inside a group saves its place among that group's cards; selecting without moving only changes the current session. Group frames stay below their member cards. |
 | Open a card preview | Double-click a card with a previewable image, video, or audio file to open the preview dialog over the canvas. |
 | Pan | Hold `Space` and drag, or use middle-mouse / trackpad pan to move across the infinite canvas. |
@@ -51,11 +53,11 @@ Cards choose a layout from their on-screen size, which is their canvas size mult
 
 When a card runs out of room, rows drop in this order: id line, tags, status, thumbnail. The title stays. Hover a shortened title to read it in full, or open the `Inspector`.
 
-Double-click a `Media` card, or a `Reference` card with a previewable media file, to open the preview dialog over the canvas. The media fits the window at its aspect ratio; images keep their proportions, and video and audio play in the dialog. Use the `Close` button, `Escape`, or the backdrop to dismiss it. Double-clicking a card without previewable media keeps its existing behavior.
+Double-click a populated plain `Image node`, `Video node`, or `Audio node` card, or choose `Preview` from its context menu, to open the preview dialog over the canvas. Plain image cards show their thumbnail with `Contain` framing and no text overlay; video and audio cards show their media icon and kind. Use `Choose file…` or `Replace file…` to load or replace the asset, and `Rename…` to change its label. You can also double-click a `Reference` card with a previewable media file. The media fits the window at its aspect ratio; images keep their proportions, and video and audio play in the dialog. Use the `Close` button, `Escape`, or the backdrop to dismiss it. Double-clicking a card without previewable media keeps its existing behavior.
 
 ### Card Details in the Inspector
 
-Single-clicking a card selects it and, for `Reference`, `Media`, and `Previz` cards, opens the right-panel `Inspector` when it is closed:
+Single-clicking a card selects it and, for `Reference` and `Previz` cards and populated `Media` cards, opens the right-panel `Inspector` when it is closed:
 
 - `Reference`: the entity, document, or generation node behind the card, with its usual editing fields.
 - `Media`: a preview thumbnail (click it to open the same preview dialog as a double-click), with any generated prompt next to it, followed by file name, project-relative path with `Copy path`, media type, format (MIME type), file size, image or video dimensions, video or audio duration, the generation source, and a `Show in file manager` action for a readable file. Generated media shows `Generated` with the provider, model, parameters, and generation time; other media shows `Imported`. Missing metadata rows are omitted, and a missing or unreadable file shows a warning instead of failing.
@@ -66,14 +68,16 @@ Every Inspector mode has `Locate on Canvas` in its sticky header. It switches th
 
 ## Canvas Node Types
 
-Press `Tab` or click `Add node` to open the node creation menu, or drag any entity, document, or node from the `Library` tab onto the canvas.
+Press `Tab` or click `Add node` to open the node creation menu, or drag any entity, document, or node from the `Library` tab onto the canvas. On an empty canvas, the centered empty-state panel offers the same `Add node` action. The creation menu includes a `Media` submenu with `Image node`, `Video node`, `Audio node`, and `Import media file…` alongside the generation node entries.
+
+Dropping image files from your OS onto the canvas opens `Image drop actions`, letting you create either a `Media node` or `New entity from image`; dropping video or audio files imports them directly as plain media nodes. `Import media file…` opens a file picker for image, video, and audio files and creates plain media nodes in one step.
 
 ![Canvas Add Node Menu](../assets/screenshots/en/canvas-add-node-menu.png)
 
 | Card / Node Type | Description |
 | :--- | :--- |
 | `Reference` | Mounts an existing project entity, document, or node onto the canvas without duplicating its source file. A reference card resolves only within its source project. |
-| `Media` | Displays a standalone imported image or media file. Dragging an image file from your OS onto the canvas opens `Image drop actions`, letting you create either a `Media node` or `New entity from image`. |
+| `Media` | Plain `Image node`, `Video node`, and `Audio node` cards that reference one-off assets without creating entity variants. Empty placeholders show a dashed drop area (`Drop file or click to upload`) and a `Choose file…` action; drop a matching file onto the card or click to pick one. Populated image cards show their thumbnail with no text overlay; populated video and audio cards show their media icon and kind. Double-click, right-click `Preview`, or the inspector preview opens the preview dialog. The context menu also offers `Replace file…`, `Rename…`, and `Remove from canvas`. |
 | `Note` | Freeform canvas sticky note for director remarks, checklists, or section callouts. |
 | `Group` | Visual frame that groups related cards together (`Group` from the context menu). |
 | `Previz` | Scene/previz card mounted on the canvas for blocking and shot layout (full interactive scene editing on the card is not yet available). |
@@ -237,6 +241,8 @@ Right-click any canvas card or multi-selection to open the **node context menu**
 - `Copy address`: Copies the `@{...}` semantic reference address(es) to your clipboard.
 - `Arrange`: Opens `Smart arrange`, `Arrange horizontally`, `Arrange vertically`, and `Arrange in grid` for the selected cards.
 - `Group`: Wraps the selection in a `Group` frame.
+- Plain media node actions: `Preview` (when populated), `Replace file…` or `Choose file…`, `Rename…`, and `Remove from canvas`.
+- `Delete from library…`: For a single-selection entity or generation node card, separated from `Remove from canvas`. Opens a destructive confirmation showing the symbol's display name, reference count, and canvas card count; confirming calls permanent delete and offers an `Undo` toast.
 - `Remove from canvas`: Unmounts the selected card(s) from the current canvas view.
 
 ![Canvas Node Context Menu](../assets/screenshots/en/canvas-node-context-menu.png)
@@ -263,6 +269,6 @@ Select one or more canvas nodes and press `Cmd/Ctrl+K` (while focus is on the Wo
 
 ## Creating Generation Nodes and Saving Entity References
 
-From the canvas toolbar, pressing `Tab`, or right-clicking empty canvas space, you can directly create **Image**, **Video**, **Text**, or **Audio** (Speech TTS, Music, or Sound Effect) generation nodes. New nodes inherit project default models by default and commit both the node file and canvas card in a single undoable transaction.
+From the canvas toolbar, pressing `Tab`, or right-clicking empty canvas space, you can create plain media nodes from the `Media` submenu (`Image node`, `Video node`, `Audio node`, or `Import media file…`) or directly create **Image**, **Video**, **Text**, or **Audio** (Speech TTS, Music, or Sound Effect) generation nodes. New generation nodes inherit project default models by default and commit both the node file and canvas card in a single undoable transaction. Empty media placeholders commit in one undoable transaction as well.
 
 To save a generated image as an entity reference asset, explicitly choose **Save to entity...** or **Adopt and save** on a candidate take or adopted output, choosing either **Add to media list** or **Set as primary image**. Regular adoption and automatic cascades never modify entity assets.
