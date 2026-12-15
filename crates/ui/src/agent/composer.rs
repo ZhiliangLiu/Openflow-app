@@ -2147,7 +2147,11 @@ fn context_usage_summary(usage: &app::ContextUsage) -> ContextUsageSummary {
     }
 }
 
-fn context_tooltip_row(label: SharedString, value: SharedString, cx: &App) -> impl IntoElement {
+fn context_tooltip_row(
+    label: SharedString,
+    value: SharedString,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
     let label_color = theme.colors.text.muted;
@@ -2169,7 +2173,10 @@ fn context_tooltip_row(label: SharedString, value: SharedString, cx: &App) -> im
         )
 }
 
-fn context_usage_tooltip(summary: ContextUsageSummary, cx: &App) -> impl IntoElement {
+fn context_usage_tooltip(
+    summary: ContextUsageSummary,
+    cx: &App,
+) -> impl IntoElement + use<> {
     v_flex()
         .gap_1()
         .child(context_tooltip_row(
