@@ -1074,7 +1074,7 @@ fn inspector_title_drag_mounts_at_world_drop_point(cx: &mut TestAppContext) {
     let graph_id = "semantic-canvas-empty";
     let surface_bounds = window.update(|window, _| window.find("semantic-canvas-surface").bounds());
     window.update(|window, cx| {
-        window.drag_to("semantic-inspector-header", graph_id, cx);
+        window.drag_to("semantic-inspector-drag-handle", graph_id, cx);
     });
     let positions = wait_for_projection_cards(window, &runtime, &canvas, 1);
     let graph_width = f32::from(surface_bounds.size.width);

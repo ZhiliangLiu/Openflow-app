@@ -5220,15 +5220,10 @@ impl Render for SemanticInspector {
                             })
                         })
                         .child(
-                            div()
-                                .id("semantic-inspector-header")
-                                .test_support()
-                                .child(
-                                    Icon::new(concept(category_concept(&row)))
-                                        .with_size(Size::Small)
-                                        .text_color(theme.colors.text.secondary)
-                                        .flex_shrink_0(),
-                                ),
+                            Icon::new(concept(category_concept(&row)))
+                                .with_size(Size::Small)
+                                .text_color(theme.colors.text.secondary)
+                                .flex_shrink_0(),
                         ),
                 )
                 .child(
@@ -5282,16 +5277,10 @@ impl Render for SemanticInspector {
                     })
                 })
                 .child(
-                    div()
-                        .id("semantic-inspector-header")
-                        .test_support()
-                        .flex_shrink_0()
-                        .child(
-                            Icon::new(concept(category_concept(&row)))
-                                .with_size(Size::Small)
-                                .text_color(theme.colors.text.secondary)
-                                .flex_shrink_0(),
-                        ),
+                    Icon::new(concept(category_concept(&row)))
+                        .with_size(Size::Small)
+                        .text_color(theme.colors.text.secondary)
+                        .flex_shrink_0(),
                 )
                 .child(
                     typography(
@@ -5314,6 +5303,7 @@ impl Render for SemanticInspector {
         };
         let header = h_flex()
             .id("semantic-inspector-header")
+            .test_support()
             .w_full()
             .min_w_0()
             .flex_shrink_0()
@@ -11303,6 +11293,18 @@ mod tests {
 </image-gen>
 "#;
 
+    const SCRIPT_DOCUMENT: &str = r#"---
+id: script
+kind: script
+name: Script
+summary: First episode
+---
+
+## Scene {#s01}
+
+@{hero} enters.
+"#;
+
     struct InspectorProject {
         runtime: tokio::runtime::Runtime,
         harness: app::test_support::TestAppHarness,
@@ -11738,6 +11740,20 @@ mod tests {
         cx: &mut gpui_kit::TestAppContext,
     ) {
         let project = start_inspector_project(cx);
+        let document_path = WorkspacePath::parse("docs/script.md").expect("document path");
+        project
+            .runtime
+            .block_on(project.harness.handle().write_project_file(
+                &document_path,
+                SCRIPT_DOCUMENT,
+                None,
+            ))
+            .expect("document written");
+        project
+            .runtime
+            .block_on(project.harness.handle().refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| project.state.update(cx, |state, cx| state.resync(cx)));
         let (inspector, window) = cx.add_window_view(|window, cx| {
             SemanticInspector::new(project.state.clone(), window, cx)
         });
@@ -11746,6 +11762,11 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         let input = window.update(|window, _| window.find("semantic-inspector-name").bounds());
+        let header = window.update(|window, _| window.find("semantic-inspector-header").bounds());
+        assert!(
+            header.left() <= input.left() && header.right() >= input.right(),
+            "the header selector must cover the full header row"
+        );
         let start = point(input.left() + px(8.), input.center().y);
         let end = point(input.right() - px(8.), input.center().y);
         window.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
@@ -11801,6 +11822,36 @@ mod tests {
             });
             assert!(!window.update(|_, cx| cx.has_active_drag()));
         }
+
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("script", window, cx));
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            window.update(|window, _| window.try_find("semantic-inspector-name").is_none()),
+            "a document has no editable name input"
+        );
+        let read_only =
+            window.update(|window, _| window.find("semantic-inspector-drag-handle").bounds());
+        let from = read_only.center();
+        let to = point(from.x + px(20.), from.y + px(20.));
+        window.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            window.update(|_, cx| cx.has_active_drag()),
+            "dragging the read-only title must start a library drag"
+        );
+        window.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(!window.update(|_, cx| cx.has_active_drag()));
         project
             .runtime
             .block_on(project.harness.shutdown())
