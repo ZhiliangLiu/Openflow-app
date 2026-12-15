@@ -918,6 +918,15 @@ pub enum ExecutionMode {
     Sequential,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentApprovalPolicy {
+    #[default]
+    AskForApproval,
+    ApproveForMe,
+    FullAccess,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolAccess {
     ReadOnly,

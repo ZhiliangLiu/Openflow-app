@@ -1,4 +1,6 @@
-use app::{AppHandle, Settings, SettingsPatch, SettingsRevision, ThinkingLevel};
+use app::{
+    AgentApprovalPolicy, AppHandle, Settings, SettingsPatch, SettingsRevision, ThinkingLevel,
+};
 use gpui_kit::component::Theme;
 use gpui_kit::px;
 use serde::{Deserialize, Serialize};
@@ -22,6 +24,12 @@ pub fn agent_model_key(provider_id: &str, model_id: &str) -> String {
 struct AgentModelPreference {
     provider_id: String,
     model_id: String,
+}
+
+fn parse_agent_approval_policy(value: Option<&Value>) -> AgentApprovalPolicy {
+    value
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or_default()
 }
 
 fn parse_agent_model_preference(value: Option<&Value>) -> Option<AgentModelPreference> {
@@ -130,6 +138,7 @@ pub struct UiPreferences {
     projects_view: String,
     agent_model: Option<AgentModelPreference>,
     agent_thinking_levels: BTreeMap<String, Option<ThinkingLevel>>,
+    agent_approval_policy: AgentApprovalPolicy,
     pending: BTreeMap<Vec<String>, Value>,
     reduce_motion_modified: bool,
     scheduled: bool,
@@ -181,6 +190,7 @@ impl UiPreferences {
             projects_view: "grid".to_owned(),
             agent_model: None,
             agent_thinking_levels: BTreeMap::new(),
+            agent_approval_policy: AgentApprovalPolicy::AskForApproval,
             pending: BTreeMap::new(),
             reduce_motion_modified: false,
             scheduled: false,
@@ -320,6 +330,9 @@ impl UiPreferences {
         self.agent_model = parse_agent_model_preference(agent.and_then(|value| value.get("model")));
         self.agent_thinking_levels =
             parse_agent_thinking_levels(agent.and_then(|value| value.get("thinkingLevels")));
+        self.agent_approval_policy = parse_agent_approval_policy(
+            agent.and_then(|value| value.get("approval_policy")),
+        );
         self.tips_dismissed = ui
             .and_then(|value| value.get("home"))
             .and_then(|value| value.get("tips_dismissed"))
@@ -732,6 +745,32 @@ impl UiPreferences {
         self.agent_thinking_levels.get(key).copied()
     }
 
+    pub fn agent_approval_policy(&self) -> AgentApprovalPolicy {
+        self.agent_approval_policy
+    }
+
+    pub fn set_agent_approval_policy(
+        &mut self,
+        policy: AgentApprovalPolicy,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        if self.agent_approval_policy == policy {
+            return;
+        }
+        self.agent_approval_policy = policy;
+        let value = serde_json::to_value(policy).unwrap_or(Value::Null);
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "ui".to_owned(),
+                "agent".to_owned(),
+                "approval_policy".to_owned(),
+            ],
+            value,
+            cx,
+        );
+    }
+
     pub fn set_agent_model(
         &mut self,
         selection: Option<(String, String)>,
@@ -1069,17 +1108,112 @@ fn parse_hex(value: &str) -> Option<gpui_kit::Rgba> {
 
 #[cfg(test)]
 mod tests {
+    extern crate gpui_kit as gpui;
+
     use std::collections::BTreeMap;
 
+    use app::test_support::TestAppHarness;
+    use app::{AgentApprovalPolicy, SettingsPatch, ThinkingLevel};
+    use gpui_kit::AppContext as _;
     use serde_json::json;
 
-    use app::ThinkingLevel;
-
     use super::{
-        AGENT_DEFAULT_MODEL_KEY, AGENT_THINKING_LEVEL_CAPACITY, agent_model_key,
-        parse_agent_model_preference, parse_agent_thinking_levels, stored_canvas_perf_detailed,
-        trim_agent_thinking_levels,
+        AGENT_DEFAULT_MODEL_KEY, AGENT_THINKING_LEVEL_CAPACITY, UiPreferences, agent_model_key,
+        parse_agent_approval_policy, parse_agent_model_preference, parse_agent_thinking_levels,
+        stored_canvas_perf_detailed, trim_agent_thinking_levels,
     };
+
+    #[gpui_kit::test]
+    fn agent_approval_policy_preferences_round_trip(cx: &mut gpui_kit::TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime
+            .block_on(TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins().resolve(
+                    &theme::ThemePreference::default(),
+                    None,
+                ),
+                cx,
+            );
+        });
+        for policy in [
+            AgentApprovalPolicy::AskForApproval,
+            AgentApprovalPolicy::ApproveForMe,
+            AgentApprovalPolicy::FullAccess,
+        ] {
+            let settings = runtime.block_on(handle.settings()).expect("settings");
+            let updated = runtime
+                .block_on(handle.update_settings(
+                    settings.revision().clone(),
+                    SettingsPatch::default().with_path(
+                        vec![
+                            "settings".to_owned(),
+                            "ui".to_owned(),
+                            "agent".to_owned(),
+                            "approval_policy".to_owned(),
+                        ],
+                        serde_json::to_value(policy).expect("serialize policy"),
+                    ),
+                ))
+                .expect("persist policy");
+            assert_eq!(
+                parse_agent_approval_policy(
+                    updated
+                        .value("settings")
+                        .and_then(|root| root.get("ui"))
+                        .and_then(|ui| ui.get("agent"))
+                        .and_then(|agent| agent.get("approval_policy"))
+                ),
+                policy
+            );
+            let prefs = cx.update(|cx| {
+                cx.new(|cx| UiPreferences::new(handle.clone(), Some(updated), cx))
+            });
+            assert_eq!(
+                cx.update(|cx| prefs.read(cx).agent_approval_policy()),
+                policy
+            );
+        }
+        let settings = runtime.block_on(handle.settings()).expect("settings");
+        let prefs = cx.update(|cx| {
+            cx.new(|cx| UiPreferences::new(handle.clone(), Some(settings), cx))
+        });
+        cx.update(|cx| {
+            prefs.update(cx, |prefs, cx| {
+                assert_eq!(
+                    prefs.agent_approval_policy(),
+                    AgentApprovalPolicy::FullAccess
+                );
+                prefs.set_agent_approval_policy(AgentApprovalPolicy::AskForApproval, cx);
+                assert_eq!(
+                    prefs.agent_approval_policy(),
+                    AgentApprovalPolicy::AskForApproval
+                );
+                assert_eq!(
+                    prefs
+                        .pending
+                        .get(&vec![
+                            "settings".to_owned(),
+                            "ui".to_owned(),
+                            "agent".to_owned(),
+                            "approval_policy".to_owned(),
+                        ])
+                        .and_then(serde_json::Value::as_str),
+                    Some("ask_for_approval")
+                );
+                prefs.pending.clear();
+            });
+        });
+        drop(prefs);
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
 
     #[test]
     fn canvas_perf_detail_setting_round_trips() {
@@ -1087,6 +1221,32 @@ mod tests {
         assert!(!stored_canvas_perf_detailed(Some(&json!(false))));
         assert!(!stored_canvas_perf_detailed(None));
         assert!(!stored_canvas_perf_detailed(Some(&json!("yes"))));
+    }
+
+    #[test]
+    fn agent_approval_policy_unknown_values_fall_back_to_ask() {
+        assert_eq!(
+            parse_agent_approval_policy(None),
+            AgentApprovalPolicy::AskForApproval
+        );
+        assert_eq!(
+            parse_agent_approval_policy(Some(&json!("nonsense"))),
+            AgentApprovalPolicy::AskForApproval
+        );
+        for (value, policy) in [
+            ("ask_for_approval", AgentApprovalPolicy::AskForApproval),
+            ("approve_for_me", AgentApprovalPolicy::ApproveForMe),
+            ("full_access", AgentApprovalPolicy::FullAccess),
+        ] {
+            assert_eq!(
+                parse_agent_approval_policy(Some(&json!(value))),
+                policy
+            );
+            assert_eq!(
+                serde_json::to_value(policy).expect("serialize policy"),
+                json!(value)
+            );
+        }
     }
 
     #[test]

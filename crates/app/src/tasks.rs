@@ -1138,6 +1138,24 @@ impl AppHandle {
         }
     }
 
+    pub fn agent_session_approval_policy(&self, session: &SessionHandle) -> AgentApprovalPolicy {
+        AgentManager::for_handle(self)
+            .map(|manager| manager.runtime().session_approval_policy(session))
+            .unwrap_or_default()
+    }
+
+    pub fn set_agent_session_approval_policy(
+        &self,
+        session: &SessionHandle,
+        policy: AgentApprovalPolicy,
+    ) -> Result<(), AppError> {
+        let manager = AgentManager::for_handle(self)?;
+        manager
+            .runtime()
+            .set_session_approval_policy(session, policy);
+        Ok(())
+    }
+
     pub fn approve_all_sandboxed_for_session(&self, id: ApprovalId) -> Result<(), AppError> {
         let session = {
             let state = self.state();
@@ -1244,6 +1262,46 @@ mod tests {
         handle
             .revoke_sandboxed_auto_approval(&session)
             .expect("revoke");
+        assert!(!handle.session_auto_approves_sandboxed(&session));
+    }
+
+    #[tokio::test]
+    async fn session_approval_policy_supports_all_three_tiers() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (_app, handle) = test_app(&temp).await;
+        let project = create_test_project(&handle, &temp, "approval-policy").await;
+        handle
+            .open_project(ProjectLocation::new(project))
+            .await
+            .expect("open project");
+        let session = handle.create_agent_session().await.expect("session");
+        assert_eq!(
+            handle.agent_session_approval_policy(&session),
+            AgentApprovalPolicy::AskForApproval
+        );
+        handle
+            .set_agent_session_approval_policy(&session, AgentApprovalPolicy::ApproveForMe)
+            .expect("approve for me");
+        assert_eq!(
+            handle.agent_session_approval_policy(&session),
+            AgentApprovalPolicy::ApproveForMe
+        );
+        assert!(handle.session_auto_approves_sandboxed(&session));
+        handle
+            .set_agent_session_approval_policy(&session, AgentApprovalPolicy::FullAccess)
+            .expect("full access");
+        assert_eq!(
+            handle.agent_session_approval_policy(&session),
+            AgentApprovalPolicy::FullAccess
+        );
+        assert!(handle.session_auto_approves_sandboxed(&session));
+        handle
+            .set_agent_session_approval_policy(&session, AgentApprovalPolicy::AskForApproval)
+            .expect("ask for approval");
+        assert_eq!(
+            handle.agent_session_approval_policy(&session),
+            AgentApprovalPolicy::AskForApproval
+        );
         assert!(!handle.session_auto_approves_sandboxed(&session));
     }
 

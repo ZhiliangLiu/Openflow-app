@@ -321,15 +321,34 @@ fn tokens_in(count: u64, locale: &str) -> String {
     if count < 1000 {
         return t!("format.tokens.count", locale = locale, value = count).into_owned();
     }
-    let tenths = count / 100 + u64::from(count % 100 >= 50);
-    let whole = group_integer(tenths / 10);
+    if count < 1_000_000 {
+        let tenths = count / 100 + u64::from(count % 100 >= 50);
+        if tenths < 10_000 {
+            return t!(
+                "format.tokens.magnitude",
+                locale = locale,
+                value = token_tenths_value(tenths)
+            )
+            .into_owned();
+        }
+    }
+    let tenths = count / 100_000 + u64::from(count % 100_000 >= 50_000);
+    t!(
+        "format.tokens.million",
+        locale = locale,
+        value = token_tenths_value(tenths)
+    )
+    .into_owned()
+}
+
+fn token_tenths_value(tenths: u64) -> String {
+    let whole = tenths / 10;
     let fraction = tenths % 10;
-    let value = if fraction == 0 {
-        whole
+    if fraction == 0 {
+        whole.to_string()
     } else {
         format!("{whole}.{fraction}")
-    };
-    t!("format.tokens.magnitude", locale = locale, value = value).into_owned()
+    }
 }
 
 fn frame_rate_in(frames_per_second: f64, locale: &str) -> String {
@@ -557,7 +576,18 @@ mod tests {
             assert_eq!(tokens_in(1049, locale), "1k");
             assert_eq!(tokens_in(1050, locale), "1.1k");
             assert_eq!(tokens_in(12_400, locale), "12.4k");
-            assert_eq!(tokens_in(1_000_000, locale), "1,000k");
+            assert_eq!(tokens_in(200_000, locale), "200k");
+            assert_eq!(tokens_in(999_949, locale), "999.9k");
+        }
+    }
+
+    #[test]
+    fn tokens_switch_to_m_at_one_million_and_promote_the_rounded_boundary() {
+        for locale in [EN, ZH] {
+            assert_eq!(tokens_in(999_950, locale), "1M");
+            assert_eq!(tokens_in(1_000_000, locale), "1M");
+            assert_eq!(tokens_in(1_250_000, locale), "1.3M");
+            assert_eq!(tokens_in(2_000_000, locale), "2M");
         }
     }
 

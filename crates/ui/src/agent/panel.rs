@@ -3,8 +3,7 @@ use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use app::AppHandle;
-use app::ContextUsage;
+use app::{AgentApprovalPolicy, AppHandle, ContextUsage};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::text::{TextView as StreamingTextView, TextViewMotion};
 use gpui_kit::base::{h_flex, v_flex};
@@ -294,7 +293,6 @@ pub struct AgentPanel {
     prefs: Entity<UiPreferences>,
     approvals: Vec<app::PendingApproval>,
     approval_answers: ApprovalAnswers,
-    sandboxed_auto_approve: bool,
     default_selection: Option<app::ModelSelection>,
     session_model: Option<(String, String)>,
     session_thinking: Option<Option<app::ThinkingLevel>>,
@@ -338,6 +336,10 @@ impl AgentPanel {
     ) -> Self {
         let transcript = cx.new(|cx| TranscriptModel::new(counters, cx));
         let composer = cx.new(|cx| Composer::new(window, cx));
+        let approval_policy = prefs.read(cx).agent_approval_policy();
+        composer.update(cx, |composer, cx| {
+            composer.set_approval_policy(approval_policy, cx);
+        });
         let reference_details = cx.new(|cx| ReferenceDetails::new(app_state.clone(), cx));
         let handle = app_state.read(cx).handle().clone();
         let thumbnails = cx.new(|cx| ThumbnailCache::new(handle, MESSAGE_IMAGE_CACHE_BYTES, cx));
@@ -379,7 +381,6 @@ impl AgentPanel {
             prefs,
             approvals,
             approval_answers: ApprovalAnswers::default(),
-            sandboxed_auto_approve: false,
             default_selection: None,
             session_model: None,
             session_thinking: None,
@@ -527,6 +528,20 @@ impl AgentPanel {
                     let level = *level;
                     this.prefs.update(cx, |prefs, cx| {
                         prefs.set_agent_thinking_level(model_key, level, cx);
+                    });
+                }
+                ComposerEvent::ApprovalPolicyChanged(policy) => {
+                    let policy = *policy;
+                    if let Some(session) = this.session.clone() {
+                        let handle = this.app_state.read(cx).handle().clone();
+                        if let Err(error) =
+                            handle.set_agent_session_approval_policy(&session, policy)
+                        {
+                            this.report_error(error, cx);
+                        }
+                    }
+                    this.prefs.update(cx, |prefs, cx| {
+                        prefs.set_agent_approval_policy(policy, cx);
                     });
                 }
                 ComposerEvent::Stop => this.stop(cx),
@@ -998,7 +1013,6 @@ impl AgentPanel {
         self.session_running = false;
         self.stopping = false;
         self.session_readonly = false;
-        self.sandboxed_auto_approve = false;
         self.clear_stale_run_error();
         self.opening = true;
         let generation = self.generation;
@@ -1084,7 +1098,12 @@ impl AgentPanel {
                 }
                 panel.session = Some(session.clone());
                 panel.current_file = Some(session.file().clone());
-                panel.sandboxed_auto_approve = handle.session_auto_approves_sandboxed(&session);
+                let approval_policy = panel.prefs.read(cx).agent_approval_policy();
+                if let Err(error) =
+                    handle.set_agent_session_approval_policy(&session, approval_policy)
+                {
+                    panel.report_error(error, cx);
+                }
                 if panel
                     .session_name_override
                     .as_ref()
@@ -1112,6 +1131,7 @@ impl AgentPanel {
                     composer.set_running(running, cx);
                     composer.set_stopping(false, cx);
                     composer.set_context_usage(context_usage, cx);
+                    composer.set_approval_policy(approval_policy, cx);
                     composer.set_semantic_snapshot(semantic.clone(), cx);
                 });
                 panel.restore_composer_selection(cx);
@@ -1839,29 +1859,23 @@ impl AgentPanel {
             match choice {
                 ApprovalChoice::Decide(_) => {}
                 ApprovalChoice::AllowAllSandboxed => {
-                    let active_session = self.session.clone();
-                    let auto_approved = active_session.is_some_and(|session| {
-                        self.app_state
+                    if let Some(session) = self.session.clone() {
+                        let policy = self
+                            .app_state
                             .read(cx)
                             .handle()
-                            .session_auto_approves_sandboxed(&session)
-                    });
-                    self.sandboxed_auto_approve = auto_approved;
+                            .agent_session_approval_policy(&session);
+                        if policy == AgentApprovalPolicy::ApproveForMe {
+                            self.prefs.update(cx, |prefs, cx| {
+                                prefs.set_agent_approval_policy(policy, cx);
+                            });
+                            self.composer.update(cx, |composer, cx| {
+                                composer.set_approval_policy(policy, cx);
+                            });
+                        }
+                    }
                 }
             }
-        }
-        cx.notify();
-    }
-
-    fn revoke_sandboxed_auto_approve(&mut self, cx: &mut Context<Self>) {
-        let Some(session) = self.session.clone() else {
-            return;
-        };
-        let handle = self.app_state.read(cx).handle().clone();
-        self.sandboxed_auto_approve = false;
-        if let Err(error) = handle.revoke_sandboxed_auto_approval(&session) {
-            self.sandboxed_auto_approve = true;
-            self.report_error(error, cx);
         }
         cx.notify();
     }
@@ -2809,34 +2823,6 @@ impl AgentPanel {
                     }
                 })
             }))
-    }
-
-    fn render_sandboxed_auto_approve(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.sandboxed_auto_approve {
-            return None;
-        }
-        let revoke = action_button("agent-sandbox-auto-approve-revoke", true, cx)
-            .ghost()
-            .small()
-            .label(t!("agent.approval.revoke").into_owned())
-            .on_click(cx.listener(|panel, _, _, cx| {
-                panel.revoke_sandboxed_auto_approve(cx);
-            }));
-        let theme = cx.global::<AppTheme>();
-        Some(
-            div()
-                .px(theme.style.space.panel_padding)
-                .pb_2()
-                .child(
-                    InlineAlert::new(
-                        "agent-sandbox-auto-approve",
-                        t!("agent.approval.sandboxed_auto_approve").into_owned(),
-                    )
-                    .tone(StatusTone::Warning)
-                    .action(revoke),
-                )
-                .into_any_element(),
-        )
     }
 
     fn render_error(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -3914,7 +3900,6 @@ impl Render for AgentPanel {
                 view.child(self.render_approvals(window, cx))
             })
             .children(error)
-            .children(self.render_sandboxed_auto_approve(cx))
             .children(queue)
             .child(self.composer.clone())
             .child(self.reference_details.clone())
