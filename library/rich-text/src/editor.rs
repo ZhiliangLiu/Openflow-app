@@ -1744,7 +1744,7 @@ impl RichTextEditor {
             let resolved = layout.resolve(viewport_width);
             let max_scroll = (resolved.total_width - viewport_width).max(Pixels::ZERO);
             if let Some(scroll_x) = self.table_scroll_x.get_mut(&block_id) {
-                *scroll_x = scroll_x.clamp(Pixels::ZERO, max_scroll);
+                *scroll_x = (*scroll_x).clamp(Pixels::ZERO, max_scroll);
             }
         }
     }

@@ -8886,6 +8886,7 @@ impl SemanticInspector {
                 .into_owned(),
             };
             let header_actions = h_flex()
+                .id("generation-preview-header-actions")
                 .flex_shrink_0()
                 .items_center()
                 .gap_1()
