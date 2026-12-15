@@ -32,6 +32,15 @@ In addition to entities, the `Library` tab also indexes `Nodes` (`Generation nod
 
 Type in `Search by name or alias` to match against display names, entity IDs, aliases, and Pinyin/fuzzy queries. Click `Clear filters` to reset active category pills or search terms.
 
+### Permanently Deleting from the Library
+
+Entities and generation nodes can be removed from the project directly from the `Library` tab:
+
+- Right-click a library card, or click the `More actions` (`...`) button that appears when the card is hovered, focused, or selected.
+- Choose `Delete from library…` (the context menu also offers `Add to canvas`). Openflow loads the delete impact and opens a confirmation dialog that names the object, states how many references point to it (those references will become broken), and states how many canvas cards will also be removed.
+- Click `Delete` to permanently delete the symbol file and remove its referencing canvas cards across all canvases, or click `Cancel` to make no changes.
+- After deletion, the confirmation Toast offers `Undo` to restore the symbol and its canvas cards.
+
 ## Aliases, Variants, and Media Bindings
 
 Select any entity in `Library` or on a canvas to open it in the right-panel `Inspector` (or run `Open inspector` from the Command Palette).

@@ -525,6 +525,13 @@ impl WorkspaceShell {
                         }
                     });
                 }
+                SemanticLibraryEvent::Deleted { address } => {
+                    this.inspector.update(cx, |inspector, cx| {
+                        if inspector.selected_address() == Some(address.as_str()) {
+                            inspector.clear(window, cx);
+                        }
+                    });
+                }
                 SemanticLibraryEvent::DragStarted { .. } => this.begin_library_drag(cx),
                 SemanticLibraryEvent::AddToCanvas { addresses } => {
                     if let Some(canvas) = &this.semantic_canvas {
