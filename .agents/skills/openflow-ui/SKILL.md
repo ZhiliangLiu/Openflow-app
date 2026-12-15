@@ -16,6 +16,7 @@ The design spec lives in `docs/design/`. It is large, so do not read it whole. T
 5. **Regenerate snapshots.** Run `cargo run -p ui --example ui_snapshot -- --routes <slugs> --overlays <slugs> --modes light,dark --locale zh-CN` at the default size, then again with `--locale en --size 960x700`. Compare against the spec rows and say which slugs you checked. `crates/ui/README.md` documents the flags.
 6. **Run the hygiene tests:** `cargo test -p ui --test integration -- style_hygiene:: i18n::`. Fix violations instead of extending the allow-list. Extend the allow-list only for a shared-component or theme module that legitimately owns the call, and state why.
 7. **Review against the checklist.** Apply [`REVIEW_CHECKLIST.md`](../../../docs/design/REVIEW_CHECKLIST.md) in the code-review step that root `AGENTS.md` requires. List the items that do not apply and why.
+8. **Experience review (opt-in).** When asked whether a screen or flow is understandable and usable, follow [`UX_CRITIQUE.md`](../../../docs/design/UX_CRITIQUE.md).
 
 ## Traps
 
