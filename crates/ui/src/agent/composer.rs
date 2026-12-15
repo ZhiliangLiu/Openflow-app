@@ -4,17 +4,17 @@ use std::sync::Arc;
 
 use gpui_kit::base::{Scrollbar, ScrollbarMode, h_flex, v_flex};
 use gpui_kit::component::button::{ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::menu::DropdownMenu;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable as _, Icon, Sizable, Size};
+use gpui_kit::component::{Disableable as _, Icon, Side, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::{StatefulInteractiveElement as _, *};
+use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _, *};
 use rich_text::{EditorEvent, RichTextEditor};
 use rust_i18n::t;
 
-use theme::{AppTheme, FocusRingPlacement, TypographyRole};
+use theme::{AppTheme, FocusRingPlacement, Interaction, TypographyRole};
 
 use crate::builtin_names::{builtin_template_description, builtin_template_name};
 use crate::design::icons::{Concept, concept};
@@ -153,6 +153,7 @@ pub enum ComposerEvent {
         model_key: String,
         level: Option<app::ThinkingLevel>,
     },
+    ApprovalPolicyChanged(app::AgentApprovalPolicy),
     Stop,
     PreviewTemplate {
         id: String,
@@ -367,6 +368,7 @@ pub struct Composer {
     models: Vec<ComposerModel>,
     selected_model: Option<usize>,
     default_thinking_level: Option<app::ThinkingLevel>,
+    approval_policy: app::AgentApprovalPolicy,
     context_usage: Option<app::ContextUsage>,
     input_height: Option<Pixels>,
     input_scroll: ScrollHandle,
@@ -449,6 +451,7 @@ impl Composer {
             models: Vec::new(),
             selected_model: None,
             default_thinking_level: None,
+            approval_policy: app::AgentApprovalPolicy::AskForApproval,
             context_usage: None,
             input_height: None,
             input_scroll,
@@ -1313,6 +1316,35 @@ impl Composer {
         }
     }
 
+    pub fn approval_policy(&self) -> app::AgentApprovalPolicy {
+        self.approval_policy
+    }
+
+    pub fn set_approval_policy(
+        &mut self,
+        policy: app::AgentApprovalPolicy,
+        cx: &mut Context<Self>,
+    ) {
+        if self.approval_policy == policy {
+            return;
+        }
+        self.approval_policy = policy;
+        cx.notify();
+    }
+
+    fn select_approval_policy(
+        &mut self,
+        policy: app::AgentApprovalPolicy,
+        cx: &mut Context<Self>,
+    ) {
+        if self.approval_policy == policy {
+            return;
+        }
+        self.approval_policy = policy;
+        cx.emit(ComposerEvent::ApprovalPolicyChanged(policy));
+        cx.notify();
+    }
+
     pub fn set_context_usage(&mut self, usage: Option<app::ContextUsage>, cx: &mut Context<Self>) {
         self.context_usage = usage;
         cx.notify();
@@ -1680,45 +1712,99 @@ impl Composer {
         )
     }
 
+    fn render_permission_selector(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>();
+        let policy = self.approval_policy;
+        let composer = cx.entity().downgrade();
+        let icon = Icon::new(concept(permission_icon_concept(policy)));
+        let color = permission_color(policy, theme);
+        let label = permission_label(policy);
+        let description = permission_description(policy);
+        let accessibility_label = SharedString::from(
+            t!(
+                "agent.permission.trigger_label",
+                name = label.as_str()
+            )
+            .into_owned(),
+        );
+        let tooltip = SharedString::from(
+            t!(
+                "agent.permission.tooltip",
+                name = label.as_str(),
+                description = description.as_str()
+            )
+            .into_owned(),
+        );
+        let button = action_button("agent-composer-permission", true, cx)
+            .ghost()
+            .with_size(Size::Small)
+            .icon(icon)
+            .text_color(color)
+            .accessibility_label(accessibility_label)
+            .tooltip(tooltip)
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                [
+                    app::AgentApprovalPolicy::AskForApproval,
+                    app::AgentApprovalPolicy::ApproveForMe,
+                    app::AgentApprovalPolicy::FullAccess,
+                ]
+                .into_iter()
+                .fold(menu.check_side(Side::Right), |menu, item_policy| {
+                    menu.item(permission_menu_item(
+                        item_policy,
+                        policy,
+                        composer.clone(),
+                    ))
+                })
+            });
+        div()
+            .id("agent-composer-permission-slot")
+            .flex_shrink_0()
+            .test_support()
+            .child(button)
+            .into_any_element()
+    }
+
     fn render_context_usage(&self, cx: &mut App) -> Option<AnyElement> {
         let usage = self.context_usage.as_ref()?;
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
         let percent_value = usage.percent.clamp(0., 100.);
-        let percent = format::percentage(percent_value.round() as u32);
+        let summary = context_usage_summary(usage);
         let warning = context_warning(usage.percent);
-        let accessibility_label = t!(
-            "agent.context.label",
-            percent = percent,
-            used = format::tokens(usage.tokens),
-            limit = format::tokens(usage.context_window)
-        )
-        .into_owned();
         let readout_color = if warning {
             theme.colors.status.warning
         } else {
             theme.colors.text.muted
         };
+        let hover_background = theme.state_layer(theme.colors.surface.panel, Interaction::Hover);
+        let progress_accessibility_label = summary.accessibility_label.clone();
         Some(
             h_flex()
+                .id("agent-context-usage")
                 .items_center()
                 .gap_1()
                 .flex_shrink_0()
+                .px_1p5()
+                .py_0p5()
+                .rounded(theme.style.radius.md)
+                .hover(move |style| style.bg(hover_background))
                 .child(
                     ProgressCircle::new("agent-composer-context")
                         .small()
                         .value(percent_value as f32)
                         .color(readout_color)
-                        .accessibility_label(accessibility_label.clone()),
+                        .accessibility_label(progress_accessibility_label),
                 )
                 .child(
                     typography(div(), TypographyRole::Metadata, size, cx)
                         .text_color(readout_color)
-                        .child(SharedString::from(percent)),
+                        .child(summary.percent.clone()),
                 )
-                .id("agent-context-usage")
                 .tooltip(move |window, cx| {
-                    Tooltip::new(accessibility_label.clone()).build(window, cx)
+                    let summary = summary.clone();
+                    Tooltip::element(move |_, cx| context_usage_tooltip(summary.clone(), cx))
+                        .build(window, cx)
                 })
                 .test_support()
                 .into_any_element(),
@@ -1986,16 +2072,205 @@ impl Render for Composer {
                                 row.child(selector)
                             }),
                     )
-                    .when_some(self.render_context_usage(cx), |row, usage| row.child(usage))
                     .child(
-                        div()
-                            .id("agent-composer-action-slot")
+                        h_flex()
                             .flex_shrink_0()
-                            .test_support()
-                            .child(self.render_action(cx)),
+                            .items_center()
+                            .gap_1()
+                            .child(self.render_permission_selector(cx))
+                            .when_some(self.render_context_usage(cx), |row, usage| {
+                                row.child(usage)
+                            })
+                            .child(
+                                div()
+                                    .id("agent-composer-action-slot")
+                                    .flex_shrink_0()
+                                    .test_support()
+                                    .child(self.render_action(cx)),
+                            ),
                     ),
             )
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ContextUsageSummary {
+    percent: SharedString,
+    window_title: SharedString,
+    window_value: SharedString,
+    used_title: SharedString,
+    used_value: SharedString,
+    remaining_title: SharedString,
+    remaining_value: SharedString,
+    accessibility_label: SharedString,
+}
+
+fn context_usage_summary(usage: &app::ContextUsage) -> ContextUsageSummary {
+    let percent = format::percentage(usage.percent.clamp(0., 100.).round() as u32);
+    let used = format::tokens(usage.tokens);
+    let limit = format::tokens(usage.context_window);
+    let remaining = format::tokens(usage.context_window.saturating_sub(usage.tokens));
+    ContextUsageSummary {
+        percent: SharedString::from(percent.clone()),
+        window_title: SharedString::from(t!("agent.context.window").into_owned()),
+        window_value: SharedString::from(
+            t!(
+                "agent.context.window_value",
+                tokens = limit.as_str()
+            )
+            .into_owned(),
+        ),
+        used_title: SharedString::from(t!("agent.context.used").into_owned()),
+        used_value: SharedString::from(
+            t!(
+                "agent.context.used_value",
+                tokens = used.as_str(),
+                percent = percent.as_str()
+            )
+            .into_owned(),
+        ),
+        remaining_title: SharedString::from(t!("agent.context.remaining").into_owned()),
+        remaining_value: SharedString::from(
+            t!(
+                "agent.context.remaining_value",
+                tokens = remaining.as_str()
+            )
+            .into_owned(),
+        ),
+        accessibility_label: SharedString::from(
+            t!(
+                "agent.context.label",
+                percent = percent.as_str(),
+                used = used.as_str(),
+                limit = limit.as_str()
+            )
+            .into_owned(),
+        ),
+    }
+}
+
+fn context_tooltip_row(label: SharedString, value: SharedString, cx: &App) -> impl IntoElement {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    let label_color = theme.colors.text.muted;
+    let value_color = theme.colors.text.primary;
+    let gap = theme.style.space.panel_gap;
+    h_flex()
+        .justify_between()
+        .items_center()
+        .gap(gap)
+        .child(
+            typography(div(), TypographyRole::Caption, size, cx)
+                .text_color(label_color)
+                .child(label),
+        )
+        .child(
+            typography(div(), TypographyRole::Metadata, size, cx)
+                .text_color(value_color)
+                .child(value),
+        )
+}
+
+fn context_usage_tooltip(summary: ContextUsageSummary, cx: &App) -> impl IntoElement {
+    v_flex()
+        .gap_1()
+        .child(context_tooltip_row(
+            summary.window_title,
+            summary.window_value,
+            cx,
+        ))
+        .child(context_tooltip_row(
+            summary.used_title,
+            summary.used_value,
+            cx,
+        ))
+        .child(context_tooltip_row(
+            summary.remaining_title,
+            summary.remaining_value,
+            cx,
+        ))
+}
+
+fn permission_icon_concept(policy: app::AgentApprovalPolicy) -> Concept {
+    match policy {
+        app::AgentApprovalPolicy::AskForApproval => Concept::PermissionAsk,
+        app::AgentApprovalPolicy::ApproveForMe => Concept::PermissionAuto,
+        app::AgentApprovalPolicy::FullAccess => Concept::PermissionFull,
+    }
+}
+
+fn permission_label(policy: app::AgentApprovalPolicy) -> SharedString {
+    SharedString::from(match policy {
+        app::AgentApprovalPolicy::AskForApproval => t!("agent.permission.ask").into_owned(),
+        app::AgentApprovalPolicy::ApproveForMe => {
+            t!("agent.permission.approve_for_me").into_owned()
+        }
+        app::AgentApprovalPolicy::FullAccess => t!("agent.permission.full_access").into_owned(),
+    })
+}
+
+fn permission_description(policy: app::AgentApprovalPolicy) -> SharedString {
+    SharedString::from(match policy {
+        app::AgentApprovalPolicy::AskForApproval => {
+            t!("agent.permission.ask_description").into_owned()
+        }
+        app::AgentApprovalPolicy::ApproveForMe => {
+            t!("agent.permission.approve_for_me_description").into_owned()
+        }
+        app::AgentApprovalPolicy::FullAccess => {
+            t!("agent.permission.full_access_description").into_owned()
+        }
+    })
+}
+
+fn permission_color(policy: app::AgentApprovalPolicy, theme: &AppTheme) -> Hsla {
+    match policy {
+        app::AgentApprovalPolicy::AskForApproval => theme.colors.text.muted,
+        app::AgentApprovalPolicy::ApproveForMe => theme.colors.text.secondary,
+        app::AgentApprovalPolicy::FullAccess => theme.colors.status.warning,
+    }
+}
+
+fn permission_menu_item(
+    policy: app::AgentApprovalPolicy,
+    current: app::AgentApprovalPolicy,
+    composer: WeakEntity<Composer>,
+) -> PopupMenuItem {
+    let label = permission_label(policy);
+    let accessibility_label = label.clone();
+    let checked = policy == current;
+    PopupMenuItem::element(move |_, cx| {
+        let theme = cx.global::<AppTheme>();
+        let size = theme.style.default_size;
+        let color = permission_color(policy, theme);
+        h_flex()
+            .flex_1()
+            .min_h(theme.style.size_metrics(size).list_row_height)
+            .items_center()
+            .gap(theme.style.space.control_gap)
+            .child(
+                Icon::new(concept(permission_icon_concept(policy)))
+                    .xsmall()
+                    .text_color(color),
+            )
+            .child(
+                typography(div(), TypographyRole::Control, size, cx)
+                    .text_color(color)
+                    .child(label.clone()),
+            )
+    })
+    .accessibility_label(accessibility_label)
+    .checked(checked)
+    .on_click(move |_, _, cx| {
+        if let Err(error) = composer.update(cx, |composer, cx| {
+            composer.select_approval_policy(policy, cx)
+        }) {
+            logging::warn!(
+                reason = %error,
+                "composer closed before the permission policy was applied"
+            );
+        }
+    })
 }
 
 fn reasoning_label(level: Option<app::ThinkingLevel>) -> SharedString {
@@ -2040,8 +2315,9 @@ mod tests {
     use super::{
         AtTrigger, AtTriggerKind, COMPOSER_MAX_ROWS, Composer, ComposerEvent, ComposerModel,
         EnterAction, MentionContext, PendingMention, RemoteMentionRequest, SendButtonStyle,
-        context_warning, enter_action, has_real_input, outgoing_text, parse_at_trigger,
-        push_pending_mention, refinement_acceptance, send_button_style, unified_candidates,
+        context_usage_summary, context_warning, enter_action, has_real_input, outgoing_text,
+        parse_at_trigger, permission_color, permission_icon_concept, push_pending_mention,
+        refinement_acceptance, send_button_style, unified_candidates,
     };
 
     #[test]
@@ -2049,6 +2325,121 @@ mod tests {
         assert!(!context_warning(79.9));
         assert!(context_warning(80.));
         assert!(context_warning(100.));
+    }
+
+    #[test]
+    fn context_usage_summary_reports_window_used_and_remaining() {
+        let usage = app::ContextUsage {
+            tokens: 124_000,
+            context_window: 1_000_000,
+            percent: 12.4,
+        };
+        let _english = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let summary = context_usage_summary(&usage);
+        assert_eq!(summary.window_title.as_ref(), "Context window");
+        assert_eq!(summary.window_value.as_ref(), "1M tokens");
+        assert_eq!(summary.used_title.as_ref(), "Used");
+        assert_eq!(summary.used_value.as_ref(), "124k tokens (12%)");
+        assert_eq!(summary.remaining_title.as_ref(), "Remaining");
+        assert_eq!(summary.remaining_value.as_ref(), "876k tokens");
+        assert_eq!(
+            summary.accessibility_label.as_ref(),
+            "Context 12% of 124k/1M tokens"
+        );
+        let _chinese = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+        let summary = context_usage_summary(&usage);
+        assert_eq!(summary.window_title.as_ref(), "上下文窗口");
+        assert_eq!(summary.used_title.as_ref(), "已使用");
+        assert_eq!(summary.remaining_title.as_ref(), "剩余");
+        assert_eq!(summary.window_value.as_ref(), "1M tokens");
+        assert_eq!(summary.used_value.as_ref(), "124k tokens（12%）");
+        assert_eq!(summary.remaining_value.as_ref(), "876k tokens");
+    }
+
+    #[test]
+    fn permission_policies_map_to_lucide_concepts() {
+        assert_eq!(
+            permission_icon_concept(app::AgentApprovalPolicy::AskForApproval),
+            crate::design::icons::Concept::PermissionAsk
+        );
+        assert_eq!(
+            permission_icon_concept(app::AgentApprovalPolicy::ApproveForMe),
+            crate::design::icons::Concept::PermissionAuto
+        );
+        assert_eq!(
+            permission_icon_concept(app::AgentApprovalPolicy::FullAccess),
+            crate::design::icons::Concept::PermissionFull
+        );
+    }
+
+    #[gpui_kit::test]
+    fn permission_selector_renders_and_switches_with_warning_color(cx: &mut TestAppContext) {
+        install_test_theme(cx);
+        let (composer, window) = composer_at_width(cx, px(720.));
+        settle(window);
+        let trigger = bounds_of(window, "agent-composer-permission");
+        assert!(trigger.size.width > Pixels::ZERO);
+        assert!(trigger.size.height > Pixels::ZERO);
+        window.update(|_, cx| {
+            let theme = cx.global::<AppTheme>();
+            assert_eq!(
+                permission_color(app::AgentApprovalPolicy::AskForApproval, theme),
+                theme.colors.text.muted
+            );
+            assert_eq!(
+                permission_color(app::AgentApprovalPolicy::ApproveForMe, theme),
+                theme.colors.text.secondary
+            );
+            assert_eq!(
+                permission_color(app::AgentApprovalPolicy::FullAccess, theme),
+                theme.colors.status.warning
+            );
+        });
+        composer.update_in(window, |composer, _, cx| {
+            composer.select_approval_policy(app::AgentApprovalPolicy::FullAccess, cx);
+        });
+        settle(window);
+        assert_eq!(
+            composer.read_with(window, |composer, _| composer.approval_policy()),
+            app::AgentApprovalPolicy::FullAccess
+        );
+        assert!(
+            window
+                .update(|window, _| window.try_find("agent-composer-permission").is_some())
+        );
+    }
+
+    #[gpui_kit::test]
+    fn selecting_permission_policy_emits_the_policy_change(cx: &mut TestAppContext) {
+        install_test_theme(cx);
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let (host, window) = cx.add_window_view({
+            let changes = changes.clone();
+            move |window, cx| {
+                let composer = cx.new(|cx| Composer::new(window, cx));
+                let subscription = cx.subscribe(&composer, {
+                    let changes = changes.clone();
+                    move |_: &mut Host, _, event: &ComposerEvent, _| {
+                        if let ComposerEvent::ApprovalPolicyChanged(policy) = event {
+                            changes.borrow_mut().push(*policy);
+                        }
+                    }
+                });
+                Host {
+                    composer,
+                    sent: Rc::new(RefCell::new(Vec::new())),
+                    _subscription: subscription,
+                }
+            }
+        });
+        let composer = host.read_with(window, |host, _| host.composer.clone());
+        composer.update_in(window, |composer, _, cx| {
+            composer.select_approval_policy(app::AgentApprovalPolicy::ApproveForMe, cx);
+        });
+        assert_eq!(
+            changes.borrow().as_slice(),
+            &[app::AgentApprovalPolicy::ApproveForMe]
+        );
     }
 
     #[test]

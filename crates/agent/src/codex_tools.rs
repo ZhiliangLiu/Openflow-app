@@ -11,9 +11,9 @@ use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
 use crate::contracts::{
-    ApprovalDecision, ApprovalRequest, CommandApproval, ExecutionHost, ExecutionRequest,
-    PatchApproval, Tool, ToolAccess, ToolContext, ToolDefinition, ToolError, ToolInvocation,
-    ToolOutput, ToolScope,
+    AgentApprovalPolicy, ApprovalDecision, ApprovalRequest, CommandApproval, ExecutionHost,
+    ExecutionRequest, PatchApproval, Tool, ToolAccess, ToolContext, ToolDefinition, ToolError,
+    ToolInvocation, ToolOutput, ToolScope,
 };
 use crate::execution::SandboxedFiles;
 use crate::patch;
@@ -101,8 +101,8 @@ pub(crate) struct ExecCommandTool {
     run_id: types::RunId,
     scope: ToolScope,
     sessions: CommandSessions,
-    auto_approve: SandboxedCommandAutoApprove,
-    auto_approve_session: Option<SessionKey>,
+    approval_policies: SandboxedCommandAutoApprove,
+    approval_session: Option<SessionKey>,
 }
 
 pub(crate) struct WriteStdinTool {
@@ -115,6 +115,8 @@ pub(crate) struct ApplyPatchTool {
     workspace: crate::contracts::WorkspaceId,
     run_id: types::RunId,
     scope: ToolScope,
+    approval_policies: SandboxedCommandAutoApprove,
+    approval_session: Option<SessionKey>,
 }
 
 pub(crate) struct ViewImageTool {
@@ -166,19 +168,26 @@ impl ExecCommandTool {
             run_id,
             scope,
             sessions,
-            auto_approve: SandboxedCommandAutoApprove::default(),
-            auto_approve_session: None,
+            approval_policies: SandboxedCommandAutoApprove::default(),
+            approval_session: None,
         }
     }
 
-    pub(crate) fn with_sandboxed_auto_approve(
+    pub(crate) fn with_approval_policies(
         mut self,
-        auto_approve: SandboxedCommandAutoApprove,
+        approval_policies: SandboxedCommandAutoApprove,
         session: SessionKey,
     ) -> Self {
-        self.auto_approve = auto_approve;
-        self.auto_approve_session = Some(session);
+        self.approval_policies = approval_policies;
+        self.approval_session = Some(session);
         self
+    }
+
+    fn approval_policy(&self) -> AgentApprovalPolicy {
+        self.approval_session
+            .as_ref()
+            .map(|session| self.approval_policies.policy(session))
+            .unwrap_or_default()
     }
 }
 
@@ -202,7 +211,26 @@ impl ApplyPatchTool {
             workspace,
             run_id,
             scope,
+            approval_policies: SandboxedCommandAutoApprove::default(),
+            approval_session: None,
         }
+    }
+
+    pub(crate) fn with_approval_policies(
+        mut self,
+        approval_policies: SandboxedCommandAutoApprove,
+        session: SessionKey,
+    ) -> Self {
+        self.approval_policies = approval_policies;
+        self.approval_session = Some(session);
+        self
+    }
+
+    fn approval_policy(&self) -> AgentApprovalPolicy {
+        self.approval_session
+            .as_ref()
+            .map(|session| self.approval_policies.policy(session))
+            .unwrap_or_default()
     }
 }
 
@@ -273,14 +301,20 @@ impl Tool for ExecCommandTool {
     ) -> BoxFuture<'_, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             let argv = command_argv(&call.arguments)?;
-            let unsandboxed = call
+            let requested_unsandboxed = call
                 .arguments
                 .get("sandbox_permissions")
                 .and_then(Value::as_str)
                 == Some("require_escalated");
-            if unsandboxed && (self.scope == ToolScope::Scheduled || context.plan_active()) {
+            let approval_policy = self.approval_policy();
+            let Some(unsandboxed) = resolve_unsandboxed(
+                self.scope,
+                context.plan_active(),
+                requested_unsandboxed,
+                approval_policy,
+            ) else {
                 return Ok(ToolOutput::failure("当前运行不允许脱离沙箱"));
-            }
+            };
             if !sandbox::available() {
                 return Err(ToolError::Failed("agent.sandbox_unavailable".to_owned()));
             }
@@ -292,22 +326,17 @@ impl Tool for ExecCommandTool {
                 )
                 .await?;
             let working_directory = workdir(&call.arguments, &environment.root)?;
-            let policy = if context.plan_active() || self.scope == ToolScope::Scheduled {
+            let sandbox_policy = if context.plan_active() || self.scope == ToolScope::Scheduled {
                 SandboxPolicy::ReadOnly
             } else {
                 SandboxPolicy::WorkspaceWrite
             };
-            let sandboxed_auto_approved = !unsandboxed
-                && self
-                    .auto_approve_session
-                    .as_ref()
-                    .is_some_and(|session| self.auto_approve.allows(session));
             let needs_approval = command_needs_approval(
                 self.scope,
                 unsandboxed,
                 context.plan_active(),
                 &argv,
-                sandboxed_auto_approved,
+                approval_policy,
             );
             if needs_approval {
                 let approval = ApprovalRequest::Command(
@@ -357,7 +386,7 @@ impl Tool for ExecCommandTool {
             }
             if !unsandboxed {
                 command.arg("-p");
-                command.arg(sandbox::build_profile(policy, &environment));
+                command.arg(sandbox::build_profile(sandbox_policy, &environment));
                 command.arg("--");
                 command.arg(
                     argv.first()
@@ -701,7 +730,11 @@ impl Tool for ApplyPatchTool {
                 .as_ref()
                 .map(|prepared| prepared.views.clone())
                 .unwrap_or_else(|| patch.views());
-            if self.scope != ToolScope::Scheduled {
+            if patch_needs_approval(
+                self.scope,
+                context.plan_active(),
+                self.approval_policy(),
+            ) {
                 let approval = ApprovalRequest::Patch(
                     PatchApproval::new(call.call_id.clone(), views.clone())
                         .with_run_id(self.run_id.clone()),
@@ -997,17 +1030,59 @@ fn workdir(arguments: &Value, root: &Path) -> Result<PathBuf, ToolError> {
     Ok(canonical_path)
 }
 
+fn effective_approval_policy(
+    scope: ToolScope,
+    plan_active: bool,
+    policy: AgentApprovalPolicy,
+) -> AgentApprovalPolicy {
+    if scope == ToolScope::Scheduled || plan_active {
+        AgentApprovalPolicy::AskForApproval
+    } else {
+        policy
+    }
+}
+
+fn resolve_unsandboxed(
+    scope: ToolScope,
+    plan_active: bool,
+    requested_unsandboxed: bool,
+    policy: AgentApprovalPolicy,
+) -> Option<bool> {
+    if scope == ToolScope::Scheduled || plan_active {
+        if requested_unsandboxed {
+            return None;
+        }
+        return Some(false);
+    }
+    Some(requested_unsandboxed || policy == AgentApprovalPolicy::FullAccess)
+}
+
 fn command_needs_approval(
     scope: ToolScope,
     unsandboxed: bool,
     plan_active: bool,
     argv: &[String],
-    sandboxed_auto_approved: bool,
+    policy: AgentApprovalPolicy,
 ) -> bool {
-    let auto_approved = !unsandboxed && sandboxed_auto_approved;
-    scope != ToolScope::Scheduled
-        && !auto_approved
-        && (unsandboxed || plan_active || !known_safe(argv))
+    if scope == ToolScope::Scheduled {
+        return false;
+    }
+    let effective = effective_approval_policy(scope, plan_active, policy);
+    let auto_approved = match effective {
+        AgentApprovalPolicy::AskForApproval => false,
+        AgentApprovalPolicy::ApproveForMe => !unsandboxed,
+        AgentApprovalPolicy::FullAccess => true,
+    };
+    !auto_approved && (unsandboxed || plan_active || !known_safe(argv))
+}
+
+fn patch_needs_approval(
+    scope: ToolScope,
+    plan_active: bool,
+    policy: AgentApprovalPolicy,
+) -> bool {
+    let effective = effective_approval_policy(scope, plan_active, policy);
+    scope != ToolScope::Scheduled && effective != AgentApprovalPolicy::FullAccess
 }
 
 fn known_safe(argv: &[String]) -> bool {
@@ -1540,7 +1615,9 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::contracts::{AgentError, ChecklistStatus, ExecutionMode, ToolAccess};
+    use crate::contracts::{
+        AgentApprovalPolicy, AgentError, ChecklistStatus, ExecutionMode, ToolAccess,
+    };
     use crate::runtime::{SandboxedCommandAutoApprove, SessionKey};
 
     #[test]
@@ -2294,7 +2371,7 @@ mod tests {
         let policy = SandboxedCommandAutoApprove::default();
         let workspace = crate::contracts::WorkspaceId::new();
         let session = test_session_key(&workspace, "allowed.jsonl");
-        policy.allow(session.clone());
+        policy.set_policy(session.clone(), AgentApprovalPolicy::ApproveForMe);
         let tool = ExecCommandTool::new(
             host,
             questions.clone(),
@@ -2303,7 +2380,7 @@ mod tests {
             ToolScope::Main,
             command_sessions(),
         )
-        .with_sandboxed_auto_approve(policy.clone(), session.clone());
+        .with_approval_policies(policy.clone(), session.clone());
         let output = tool
             .execute(
                 ToolInvocation {
@@ -2325,7 +2402,7 @@ mod tests {
             ToolScope::Main,
             command_sessions(),
         )
-        .with_sandboxed_auto_approve(policy, test_session_key(&workspace, "other.jsonl"));
+        .with_approval_policies(policy, test_session_key(&workspace, "other.jsonl"));
         other
             .execute(
                 ToolInvocation {
@@ -2348,46 +2425,55 @@ mod tests {
     }
 
     #[test]
-    fn sandboxed_auto_approve_is_per_session_and_revocable() {
-        let policy = SandboxedCommandAutoApprove::default();
+    fn approval_policy_is_per_session_and_revocable() {
+        let policies = SandboxedCommandAutoApprove::default();
         let workspace = crate::contracts::WorkspaceId::new();
         let session = test_session_key(&workspace, "current.jsonl");
         let other = test_session_key(&workspace, "other.jsonl");
         let other_workspace =
             test_session_key(&crate::contracts::WorkspaceId::new(), "current.jsonl");
         let unknown = vec!["/bin/sh".to_owned(), "-c".to_owned(), "make".to_owned()];
-        assert!(!policy.allows(&session));
+        assert_eq!(policies.policy(&session), AgentApprovalPolicy::AskForApproval);
+        assert!(!policies.allows(&session));
         assert!(command_needs_approval(
             ToolScope::Main,
             false,
             false,
             &unknown,
-            policy.allows(&session)
+            policies.policy(&session)
         ));
-        policy.allow(session.clone());
-        assert!(policy.allows(&session));
-        assert!(!policy.allows(&other));
-        assert!(!policy.allows(&other_workspace));
+        policies.set_policy(session.clone(), AgentApprovalPolicy::ApproveForMe);
+        assert_eq!(policies.policy(&session), AgentApprovalPolicy::ApproveForMe);
+        assert!(policies.allows(&session));
+        assert_eq!(policies.policy(&other), AgentApprovalPolicy::AskForApproval);
+        assert_eq!(
+            policies.policy(&other_workspace),
+            AgentApprovalPolicy::AskForApproval
+        );
         assert!(!command_needs_approval(
             ToolScope::Main,
             false,
             false,
             &unknown,
-            policy.allows(&session)
+            policies.policy(&session)
         ));
-        policy.revoke(&session);
-        assert!(!policy.allows(&session));
+        policies.set_policy(session.clone(), AgentApprovalPolicy::FullAccess);
+        assert_eq!(policies.policy(&session), AgentApprovalPolicy::FullAccess);
+        assert!(policies.allows(&session));
+        policies.revoke(&session);
+        assert_eq!(policies.policy(&session), AgentApprovalPolicy::AskForApproval);
+        assert!(!policies.allows(&session));
         assert!(command_needs_approval(
             ToolScope::Main,
             false,
             false,
             &unknown,
-            policy.allows(&session)
+            policies.policy(&session)
         ));
     }
 
     #[test]
-    fn sandboxed_auto_approve_skips_only_sandboxed_commands() {
+    fn three_approval_tiers_govern_command_prompts() {
         let safe = vec!["ls".to_owned()];
         let unknown = vec!["/bin/sh".to_owned(), "-c".to_owned(), "make".to_owned()];
         assert!(!command_needs_approval(
@@ -2395,49 +2481,158 @@ mod tests {
             false,
             false,
             &safe,
-            false
+            AgentApprovalPolicy::AskForApproval
         ));
         assert!(command_needs_approval(
             ToolScope::Main,
             false,
             false,
             &unknown,
-            false
+            AgentApprovalPolicy::AskForApproval
         ));
-        assert!(!command_needs_approval(
+        assert!(command_needs_approval(
             ToolScope::Main,
-            false,
-            false,
-            &unknown,
-            true
-        ));
-        assert!(!command_needs_approval(
-            ToolScope::Main,
-            false,
             true,
+            false,
+            &safe,
+            AgentApprovalPolicy::AskForApproval
+        ));
+        assert!(!command_needs_approval(
+            ToolScope::Main,
+            false,
+            false,
             &unknown,
-            true
+            AgentApprovalPolicy::ApproveForMe
         ));
         assert!(command_needs_approval(
             ToolScope::Main,
             true,
             false,
             &unknown,
-            true
+            AgentApprovalPolicy::ApproveForMe
+        ));
+        assert!(!command_needs_approval(
+            ToolScope::Main,
+            false,
+            false,
+            &unknown,
+            AgentApprovalPolicy::FullAccess
+        ));
+        assert!(!command_needs_approval(
+            ToolScope::Main,
+            true,
+            false,
+            &unknown,
+            AgentApprovalPolicy::FullAccess
         ));
         assert!(!command_needs_approval(
             ToolScope::Scheduled,
             false,
             false,
             &unknown,
-            false
+            AgentApprovalPolicy::FullAccess
         ));
-        assert!(!command_needs_approval(
+    }
+
+    #[test]
+    fn full_access_never_weakens_plan_or_scheduled_boundaries() {
+        assert_eq!(
+            effective_approval_policy(
+                ToolScope::Main,
+                true,
+                AgentApprovalPolicy::FullAccess
+            ),
+            AgentApprovalPolicy::AskForApproval
+        );
+        assert_eq!(
+            effective_approval_policy(
+                ToolScope::Scheduled,
+                false,
+                AgentApprovalPolicy::FullAccess
+            ),
+            AgentApprovalPolicy::AskForApproval
+        );
+        assert_eq!(
+            resolve_unsandboxed(
+                ToolScope::Main,
+                false,
+                false,
+                AgentApprovalPolicy::FullAccess
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            resolve_unsandboxed(
+                ToolScope::Main,
+                false,
+                false,
+                AgentApprovalPolicy::ApproveForMe
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            resolve_unsandboxed(
+                ToolScope::Main,
+                true,
+                false,
+                AgentApprovalPolicy::FullAccess
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            resolve_unsandboxed(
+                ToolScope::Main,
+                true,
+                true,
+                AgentApprovalPolicy::FullAccess
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_unsandboxed(
+                ToolScope::Scheduled,
+                false,
+                false,
+                AgentApprovalPolicy::FullAccess
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            resolve_unsandboxed(
+                ToolScope::Scheduled,
+                false,
+                true,
+                AgentApprovalPolicy::FullAccess
+            ),
+            None
+        );
+        let unknown = vec!["/bin/sh".to_owned(), "-c".to_owned(), "make".to_owned()];
+        assert!(command_needs_approval(
+            ToolScope::Main,
+            false,
+            true,
+            &unknown,
+            AgentApprovalPolicy::FullAccess
+        ));
+        assert!(patch_needs_approval(
+            ToolScope::Main,
+            true,
+            AgentApprovalPolicy::FullAccess
+        ));
+        assert!(!patch_needs_approval(
+            ToolScope::Main,
+            false,
+            AgentApprovalPolicy::FullAccess
+        ));
+        assert!(patch_needs_approval(
+            ToolScope::Main,
+            false,
+            AgentApprovalPolicy::ApproveForMe
+        ));
+        assert!(!patch_needs_approval(
             ToolScope::Scheduled,
             false,
-            false,
-            &unknown,
-            true
+            AgentApprovalPolicy::FullAccess
         ));
     }
 
@@ -2447,13 +2642,18 @@ mod tests {
             decision: crate::contracts::ApprovalDecision::Approved,
             requests: AtomicUsize::new(0),
         });
+        let workspace = crate::contracts::WorkspaceId::new();
+        let policies = SandboxedCommandAutoApprove::default();
+        let session = test_session_key(&workspace, "patch.jsonl");
+        policies.set_policy(session.clone(), AgentApprovalPolicy::ApproveForMe);
         let tool = ApplyPatchTool::new(
             Arc::new(UnusedHost),
             questions.clone(),
-            crate::contracts::WorkspaceId::new(),
+            workspace,
             types::RunId::new(),
             ToolScope::Main,
-        );
+        )
+        .with_approval_policies(policies, session);
         assert!(
             tool.execute(
                 ToolInvocation {
@@ -2464,6 +2664,76 @@ mod tests {
                     }),
                 },
                 test_context(questions.clone()),
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(questions.requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn full_access_skips_patch_approval_in_interactive_runs() {
+        let questions = Arc::new(TestQuestions {
+            decision: crate::contracts::ApprovalDecision::Approved,
+            requests: AtomicUsize::new(0),
+        });
+        let workspace = crate::contracts::WorkspaceId::new();
+        let policies = SandboxedCommandAutoApprove::default();
+        let session = test_session_key(&workspace, "full-patch.jsonl");
+        policies.set_policy(session.clone(), AgentApprovalPolicy::FullAccess);
+        let tool = ApplyPatchTool::new(
+            Arc::new(UnusedHost),
+            questions.clone(),
+            workspace,
+            types::RunId::new(),
+            ToolScope::Main,
+        )
+        .with_approval_policies(policies, session);
+        assert!(
+            tool.execute(
+                ToolInvocation {
+                    call_id: "patch".to_owned(),
+                    name: "apply_patch".to_owned(),
+                    arguments: json!({
+                        "patch": "*** Begin Patch\n*** Add File: note.txt\n+hello\n*** End Patch"
+                    }),
+                },
+                test_context(questions.clone()),
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(questions.requests.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn full_access_still_asks_for_patch_approval_in_plan_mode() {
+        let questions = Arc::new(TestQuestions {
+            decision: crate::contracts::ApprovalDecision::Approved,
+            requests: AtomicUsize::new(0),
+        });
+        let workspace = crate::contracts::WorkspaceId::new();
+        let policies = SandboxedCommandAutoApprove::default();
+        let session = test_session_key(&workspace, "full-plan-patch.jsonl");
+        policies.set_policy(session.clone(), AgentApprovalPolicy::FullAccess);
+        let tool = ApplyPatchTool::new(
+            Arc::new(UnusedHost),
+            questions.clone(),
+            workspace,
+            types::RunId::new(),
+            ToolScope::Main,
+        )
+        .with_approval_policies(policies, session);
+        assert!(
+            tool.execute(
+                ToolInvocation {
+                    call_id: "patch".to_owned(),
+                    name: "apply_patch".to_owned(),
+                    arguments: json!({
+                        "patch": "*** Begin Patch\n*** Add File: note.txt\n+hello\n*** End Patch"
+                    }),
+                },
+                test_context(questions.clone()).with_plan_active(true),
             )
             .await
             .is_err()

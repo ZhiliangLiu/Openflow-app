@@ -56,12 +56,6 @@ agent.approval.unsandboxed:
 agent.approval.allow_all:
   en: 'Allow all this session'
   zh-CN: '本会话全部允许'
-agent.approval.sandboxed_auto_approve:
-  en: 'Sandboxed commands auto-approved for this session'
-  zh-CN: '本会话已自动允许沙箱内命令'
-agent.approval.revoke:
-  en: 'Revoke'
-  zh-CN: '撤销'
 agent.approval.abort_hint:
   en: 'Stop the entire run'
   zh-CN: '停止整个运行'
@@ -77,6 +71,30 @@ agent.approval.abort:
 agent.approval.expired:
   en: 'This request is no longer active.'
   zh-CN: '此请求已不再有效。'
+agent.permission.trigger_label:
+  en: 'Execution permission: %{name}'
+  zh-CN: '执行权限：%{name}'
+agent.permission.tooltip:
+  en: '%{name}: %{description}'
+  zh-CN: '%{name}：%{description}'
+agent.permission.ask:
+  en: 'Ask for approval'
+  zh-CN: '需要批准'
+agent.permission.ask_description:
+  en: 'Ask before running commands outside the sandbox or that need approval.'
+  zh-CN: '运行沙箱外或需要确认的命令前先询问。'
+agent.permission.approve_for_me:
+  en: 'Approve for me'
+  zh-CN: '自动批准沙箱操作'
+agent.permission.approve_for_me_description:
+  en: 'Approve sandboxed workspace commands automatically; still ask outside the sandbox.'
+  zh-CN: '自动批准沙箱内的工作区命令，离开沙箱前仍会询问。'
+agent.permission.full_access:
+  en: 'Full access'
+  zh-CN: '完全访问'
+agent.permission.full_access_description:
+  en: 'Run commands without sandbox restrictions or approval prompts.'
+  zh-CN: '不受沙箱限制运行命令，且不再弹出批准提示。'
 agent.plan_review.title:
   en: 'Plan review'
   zh-CN: '计划评审'
@@ -134,6 +152,24 @@ agent.composer.jump_latest:
 agent.context.label:
   en: 'Context %{percent} of %{used}/%{limit} tokens'
   zh-CN: '上下文 %{percent}，已用 %{used}/%{limit}'
+agent.context.window:
+  en: 'Context window'
+  zh-CN: '上下文窗口'
+agent.context.used:
+  en: 'Used'
+  zh-CN: '已使用'
+agent.context.remaining:
+  en: 'Remaining'
+  zh-CN: '剩余'
+agent.context.window_value:
+  en: '%{tokens} tokens'
+  zh-CN: '%{tokens} tokens'
+agent.context.used_value:
+  en: '%{tokens} tokens (%{percent})'
+  zh-CN: '%{tokens} tokens（%{percent}）'
+agent.context.remaining_value:
+  en: '%{tokens} tokens'
+  zh-CN: '%{tokens} tokens'
 agent.mention.current_canvas:
   en: 'Current canvas'
   zh-CN: '当前画布'

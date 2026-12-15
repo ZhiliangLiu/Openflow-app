@@ -7,7 +7,7 @@ This document specifies icon sources, style, sizes, color and state, usage, the 
 | Item | Current state | Basis |
 | --- | --- | --- |
 | Icon set | Lucide, packaged through gpui-kit. The Kit default set has 106 icons (`gpui-kit-assets-0.12.0/default-icons.txt`); the full Lucide set of 1830 ships with the package (`assets/icons/`), license ISC (`LICENSE-LUCIDE`) | — |
-| Extra icons | Icons used beyond the default set are listed in `ExtraIcons` of the `icon_assets!` macro and compiled into the app | `crates/ui/src/assets.rs:8-34` |
+| Extra icons | Icons used beyond the default set are listed in `ExtraIcons` of the `icon_assets!` macro and compiled into the app | `crates/ui/src/assets.rs:8-57` |
 | Lookup order | Brand mark PNG → `ExtraIcons` → Kit default set | `assets.rs:84-93` |
 | Reference | `IconName::Xxx`, `Icon::new(...)`; Kit sizes XSmall 12, Small 14, Medium 16, Large 24 | `gpui-component-0.12.0/src/icon.rs:261-265` |
 | Rendering | `svg()` rasterizes the SVG into a **monochrome mask** and colors it with the element's `text_color` | `gpui-pre-0.3.15/src/elements/svg.rs:178-220`; `window.rs:5383` `MonochromeSprite` |
@@ -96,6 +96,9 @@ One concept maps to exactly one icon, consistently across the app. The "Current 
 | Snap to grid | `Magnet` | — |
 | AI assistant | `Bot` | — |
 | Model (text model, model selector, LLM node) | `Cpu` | The settings "文本模型" (Text models) section (`shell/root.rs:85`) and LLM nodes (`canvas/nodes.rs:28`) use `Bot`, confusing them with the AI assistant |
+| Permission: ask for approval | `Hand` | — |
+| Permission: approve for me | `ShieldCheck` | — |
+| Permission: full access | `ShieldAlert` | — |
 | Generate | `Sparkles` | — |
 | Thinking | `Brain` | — |
 | Plugins | `Puzzle` | — |
@@ -166,7 +169,7 @@ No path morphing (one icon's strokes becoming another icon): GPUI's SVG is a pre
 
 ## Adding Icons
 
-1. First look in the full Lucide set (`gpui-kit-assets-0.12.0/assets/icons/`) by concept; when found, add the name to `ExtraIcons` (`crates/ui/src/assets.rs:8-34`) in alphabetical order.
+1. First look in the full Lucide set (`gpui-kit-assets-0.12.0/assets/icons/`) by concept; when found, add the name to `ExtraIcons` (`crates/ui/src/assets.rs:8-57`) in alphabetical order.
 2. Check [Concepts and Icons](#concepts-and-icons) first: existing concepts must not pick another icon; add new concepts to that table.
 3. Only draw your own when Lucide has none: 24 × 24 view box, 2 px stroke, round caps and joins, `fill="none"`, `stroke="currentColor"`, content in the 2–22 live area; compare visual weight side by side with adjacent Lucide icons.
 4. Name custom files in kebab-case (`node-bypass.svg`), place them in `resources/icons/ui/`, and add a lookup entry in `AppAssets::load` (`assets.rs:84-93`); the license travels with the project.

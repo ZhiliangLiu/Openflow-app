@@ -104,6 +104,9 @@ format.tokens.count:
 format.tokens.magnitude:
   en: '%{value}k'
   zh-CN: '%{value}k'
+format.tokens.million:
+  en: '%{value}M'
+  zh-CN: '%{value}M'
 format.frame_rate:
   en: '%{value} fps'
   zh-CN: '%{value} fps'

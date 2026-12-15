@@ -29,6 +29,20 @@ For models that support extended reasoning (`Long thinking`), choose a reasoning
 
 Active reasoning blocks show a live elapsed time (`Thinking · N s` / `Thought for N s`) and collapse to one compact line. Expanding one renders the reasoning as muted Markdown. The first part of a long block renders immediately; `Show more` reveals the rest without blocking the transcript.
 
+### Execution Permission Selector
+
+A compact icon-only button in the composer footer, between the model and reasoning selectors and the context gauge and `Send` button, chooses how the Assistant asks for execution permission. Hover the button to see the current mode and a one-line explanation.
+
+| Mode | Icon | Behavior |
+| :--- | :--- | :--- |
+| `Ask for approval` | Lucide `Hand` | Asks for approval before sandboxed workspace-write commands and escalated or unsandboxed commands; known-safe read-only commands follow the existing safe-command rules. |
+| `Approve for me` | Lucide `ShieldCheck` | Automatically approves sandboxed workspace-write commands; commands that request running outside the sandbox and file patches still ask for approval. |
+| `Full access` | Lucide `ShieldAlert` in the warning color | Automatically approves commands and allows unsandboxed execution, including shell commands and `apply_patch`, without prompts in normal interactive conversations. |
+
+Choosing a mode takes effect immediately for the active conversation and is saved globally in settings, so it applies to new conversations and survives app restarts. Opening or switching a conversation synchronizes its runtime policy with the saved choice.
+
+Safety boundaries always take precedence over the selected mode: Plan mode keeps read-only restrictions regardless of `Full access`, and scheduled automation runs never receive unsandboxed execution automatically, preserving their sandbox isolation. Approving `Allow all this session` on a sandboxed command approval card switches the active conversation to `Approve for me`, updates the selector, and saves that choice.
+
 ### Thinking and Tool Rows
 
 Thinking and tool-use rows form one compact list in the transcript and update while the assistant is still running: new tool rows appear as the call starts, and status changes (`Running`, `Done`, `Failed`, `Interrupted`) appear when the call finishes. Expanding a row shows a tool-specific view:
@@ -54,7 +68,7 @@ The composer (`Continue… @ to mention nodes or files, / for skills`) supports 
 - **`@` mentions (`Insert mention`)**: Reference `Project references` (entities, variants, documents, generation nodes) or `Browse context` across `Templates`, `Canvases` (`Current canvas`, `Other canvases`), and `Assets` (`Global assets`). Selected mentions appear as removable chips (`Remove <label>`). Pressing `↑`/`↓` moves the highlight immediately, and built-in template names and descriptions follow the app language. The picker shares the same `/` or `→` drill-down, `#` selector list, `←` step-back, and post-chip `/` or `#` reopening with `Esc` restore described in `Semantic Library and Entities`.
 - **`/` skills**: Type `/` to invoke any built-in or project skill directly in the turn.
 - **Attachments**: Attach up to **20** files per message.
-- **Context gauge**: Displays current token usage (`Context N% of used/limit tokens`). Click `Jump to latest` to scroll back to the bottom of a long stream, or `Stop` to interrupt an active run.
+- **Context gauge**: Displays current context usage as a percentage (`Context N% of used/limit tokens` for assistive technology). Hover the gauge to see the context window limit, used tokens with their percentage, and remaining tokens; token counts use `k` and `M` formatting such as `124k tokens (12%)`, `876k tokens`, and a `1M tokens` window. Click `Jump to latest` to scroll back to the bottom of a long stream, or `Stop` to interrupt an active run.
 
 ### Message Queue, Branching, Editing, and Compaction
 
@@ -85,7 +99,7 @@ Sensitive or cost-bearing actions pause execution and present an inline **Approv
 | File patches | `Edit files` — lists the affected files with their added and removed line counts before the patch is applied. |
 | Generation cost | `Approve this generation cost?` — confirms estimated media spend before dispatching paid provider calls. |
 
-When several requests are pending, the first available approval is highlighted. Scroll to review each request. `Approve` and `Reject` apply to that request. `Abort` stops the whole run. Sandboxed command cards also offer `Allow all this session`: it approves the current command and automatically approves later sandboxed commands in the same conversation without showing a card. Its scope is sandboxed commands only — commands marked `Runs outside sandbox`, file patches, and connector approvals still ask, read-only commands in Plan Mode count as sandboxed, and scheduled automations keep their existing behavior. The permission lives in memory for the current conversation only: it clears when Openflow restarts or the conversation closes, can be revoked at any time with `Revoke` in the notice above the composer, and is never written to the session file. Auto-approved commands still appear in the transcript as ordinary command calls.
+When several requests are pending, the first available approval is highlighted. Scroll to review each request. `Approve` and `Reject` apply to that request. `Abort` stops the whole run. Sandboxed command cards also offer `Allow all this session`: it approves the current command and switches the conversation to `Approve for me`, so later sandboxed commands in the same conversation run without showing a card, and the composer permission selector and saved setting reflect `Approve for me`. Under `Approve for me`, commands marked `Runs outside sandbox`, file patches, and connector approvals still ask, and scheduled automations keep their existing behavior. Select `Ask for approval`, `Approve for me`, or `Full access` at any time from the composer permission button; Plan mode and scheduled runs keep the read-only and sandbox safety boundaries described above regardless of the selected mode. Auto-approved commands still appear in the transcript as ordinary command calls.
 
 When you answer a card, it disappears from the conversation immediately. A card shows `This request is no longer active.` only when the request really expired before it could be answered, for example because its run ended or the project changed; a repeated or late answer raises no error. If the answer fails for another reason, the card comes back and the error appears above the composer. Use `Node tool permissions…` in the Assistant menu to review tool permissions.
 

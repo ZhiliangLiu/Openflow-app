@@ -20,6 +20,9 @@ pub enum Concept {
     Group,
     Assistant,
     Model,
+    PermissionAsk,
+    PermissionAuto,
+    PermissionFull,
     MediaModels,
     Generate,
     Thinking,
@@ -97,6 +100,9 @@ pub fn concept(concept: Concept) -> IconName {
         Concept::Group => IconName::Frame,
         Concept::Assistant => IconName::Bot,
         Concept::Model => IconName::Cpu,
+        Concept::PermissionAsk => IconName::Hand,
+        Concept::PermissionAuto => IconName::ShieldCheck,
+        Concept::PermissionFull => IconName::ShieldAlert,
         Concept::MediaModels => IconName::Clapperboard,
         Concept::Generate => IconName::Sparkles,
         Concept::Thinking => IconName::Brain,
@@ -228,6 +234,9 @@ mod tests {
         assert_eq!(concept(Concept::Video), IconName::Film);
         assert_eq!(concept(Concept::Audio), IconName::AudioLines);
         assert_eq!(concept(Concept::Model), IconName::Cpu);
+        assert_eq!(concept(Concept::PermissionAsk), IconName::Hand);
+        assert_eq!(concept(Concept::PermissionAuto), IconName::ShieldCheck);
+        assert_eq!(concept(Concept::PermissionFull), IconName::ShieldAlert);
         assert_eq!(concept(Concept::MediaModels), IconName::Clapperboard);
         assert_eq!(concept(Concept::Copied), IconName::Check);
         assert_eq!(concept(Concept::Expand), IconName::ChevronRight);
@@ -262,6 +271,9 @@ mod tests {
             concept(Concept::Audio),
             concept(Concept::MediaModels),
             concept(Concept::Model),
+            concept(Concept::PermissionAsk),
+            concept(Concept::PermissionAuto),
+            concept(Concept::PermissionFull),
             concept(Concept::Generate),
             concept(Concept::Video),
             status(StatusTone::Running),

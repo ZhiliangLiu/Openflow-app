@@ -42,6 +42,8 @@ gpui_kit::assets::icon_assets!(
         RotateCcw,
         Send,
         Share2,
+        ShieldAlert,
+        ShieldCheck,
         Sparkles,
         SquarePen,
         Trash,
