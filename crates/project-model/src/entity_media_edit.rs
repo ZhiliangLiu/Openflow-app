@@ -83,6 +83,52 @@ pub fn insert_entity_variant_media(
     })
 }
 
+pub fn rename_entity_variant_media(
+    source_xml: &str,
+    file_path: &str,
+    variant_id: &str,
+    media_id: &str,
+    new_name: &str,
+) -> Option<String> {
+    let trimmed = new_name.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let variant = variant_element(source_xml, variant_id)?;
+    if variant.self_closing {
+        return None;
+    }
+    let elements = media_elements(source_xml, variant_id);
+    let (_, range) = elements
+        .into_iter()
+        .find(|(id, _)| id == media_id)?;
+    let open_end = range.start + source_xml.get(range.clone())?.find('>')? + 1;
+    let escaped = escape_xml_attribute(trimmed);
+    let (replace_range, replacement) =
+        match attribute_value_range(source_xml, range.start, open_end, "name") {
+            Some(value_range) => (value_range, escaped),
+            None => {
+                let open_tag = source_xml.get(range.start..open_end)?;
+                let prefix = open_tag.strip_suffix('>')?;
+                let body = if let Some(body) = prefix.strip_suffix('/') {
+                    body
+                } else {
+                    prefix
+                };
+                let insertion = range.start + body.trim_end().len();
+                (insertion..insertion, format!(" name=\"{escaped}\""))
+            }
+        };
+    let mut updated_xml = String::with_capacity(source_xml.len() + replacement.len());
+    updated_xml.push_str(source_xml.get(..replace_range.start)?);
+    updated_xml.push_str(&replacement);
+    updated_xml.push_str(source_xml.get(replace_range.end..)?);
+    if !parses_cleanly(file_path, &updated_xml) {
+        return None;
+    }
+    Some(updated_xml)
+}
+
 pub fn reorder_entity_variant_media_span(
     source_xml: &str,
     variant_id: &str,
@@ -391,7 +437,10 @@ fn element_line_indent(source: &str, needle: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{EntityMediaPlacement, insert_entity_variant_media, reorder_entity_variant_media};
+    use super::{
+        EntityMediaPlacement, insert_entity_variant_media, rename_entity_variant_media,
+        reorder_entity_variant_media,
+    };
 
     #[test]
     fn append_and_set_primary_preserve_indentation_and_siblings() {
@@ -491,5 +540,159 @@ mod tests {
         let tag = "<variant data-id=\"wrong\" id=\"default\" />";
         let range = super::attribute_value_range(tag, 0, tag.len(), "id").expect("id attr");
         assert_eq!(&tag[range], "default");
+    }
+
+    #[test]
+    fn rename_updates_existing_name_and_preserves_other_attributes_and_formatting() {
+        let source = "<entity id=\"linxiao\" kind=\"character\" name=\"Lin Xiao\">\n  <variant id=\"default\" name=\"Default\">\n    <desc>Short hair</desc>\n    <media id=\"image-1\" src=\"media/imports/linxiao-default-image-1.png\" name=\"First\" />\n  </variant>\n</entity>\n";
+        let renamed = rename_entity_variant_media(
+            source,
+            "entities/linxiao.xml",
+            "default",
+            "image-1",
+            "  Hero Shot  ",
+        )
+        .expect("rename succeeds");
+        assert!(renamed.contains(
+            "<media id=\"image-1\" src=\"media/imports/linxiao-default-image-1.png\" name=\"Hero Shot\" />"
+        ));
+        assert!(renamed.contains("  <variant id=\"default\" name=\"Default\">\n    <desc>Short hair</desc>\n"));
+        assert_eq!(
+            renamed.matches("id=\"image-1\"").count(),
+            1
+        );
+        assert_eq!(
+            renamed.matches("media/imports/linxiao-default-image-1.png").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn rename_inserts_name_when_missing_and_keeps_self_closing_formatting() {
+        let source = "<entity id=\"linxiao\" kind=\"character\" name=\"Lin Xiao\">\n  <variant id=\"default\" name=\"Default\">\n    <desc />\n    <media id=\"image-1\" src=\"media/imports/linxiao-default-image-1.png\" />\n  </variant>\n</entity>\n";
+        let renamed = rename_entity_variant_media(
+            source,
+            "entities/linxiao.xml",
+            "default",
+            "image-1",
+            "Portrait",
+        )
+        .expect("insert name succeeds");
+        assert!(renamed.contains(
+            "<media id=\"image-1\" src=\"media/imports/linxiao-default-image-1.png\" name=\"Portrait\" />"
+        ));
+        assert!(renamed.contains("\n    <media "));
+    }
+
+    #[test]
+    fn rename_inserts_name_on_media_with_child_aliases_without_touching_aliases() {
+        let source = "<entity id=\"linxiao\" kind=\"character\" name=\"Lin Xiao\">\n  <variant id=\"default\" name=\"Default\">\n    <desc />\n    <media id=\"image-1\" src=\"media/imports/linxiao-default-image-1.png\">\n      <alias>Front</alias>\n    </media>\n  </variant>\n</entity>\n";
+        let renamed = rename_entity_variant_media(
+            source,
+            "entities/linxiao.xml",
+            "default",
+            "image-1",
+            "Portrait",
+        )
+        .expect("rename with alias succeeds");
+        assert!(renamed.contains(
+            "<media id=\"image-1\" src=\"media/imports/linxiao-default-image-1.png\" name=\"Portrait\">\n      <alias>Front</alias>\n    </media>"
+        ));
+        let existing = "<entity id=\"linxiao\" kind=\"character\" name=\"Lin Xiao\">\n  <variant id=\"default\" name=\"Default\">\n    <desc />\n    <media id=\"image-1\" src=\"media/imports/linxiao-default-image-1.png\" name=\"Old\">\n      <alias>Front</alias>\n    </media>\n  </variant>\n</entity>\n";
+        let renamed_existing = rename_entity_variant_media(
+            existing,
+            "entities/linxiao.xml",
+            "default",
+            "image-1",
+            "New",
+        )
+        .expect("update with alias succeeds");
+        assert!(renamed_existing.contains(
+            "<media id=\"image-1\" src=\"media/imports/linxiao-default-image-1.png\" name=\"New\">\n      <alias>Front</alias>\n    </media>"
+        ));
+    }
+
+    #[test]
+    fn rename_xml_escapes_special_characters() {
+        let source = "<entity id=\"linxiao\" kind=\"character\" name=\"Lin Xiao\">\n  <variant id=\"default\" name=\"Default\">\n    <desc />\n    <media id=\"image-1\" src=\"media/imports/linxiao-default-image-1.png\" />\n  </variant>\n</entity>\n";
+        let renamed = rename_entity_variant_media(
+            source,
+            "entities/linxiao.xml",
+            "default",
+            "image-1",
+            "A & B \"quoted\" <tag>",
+        )
+        .expect("escaped name succeeds");
+        assert!(renamed.contains(
+            "name=\"A &amp; B &quot;quoted&quot; &lt;tag&gt;\""
+        ));
+        assert!(renamed.contains("id=\"image-1\""));
+        assert!(renamed.contains("src=\"media/imports/linxiao-default-image-1.png\""));
+    }
+
+    #[test]
+    fn rename_rejects_empty_names_missing_targets_and_malformed_xml() {
+        let source = "<entity id=\"linxiao\" kind=\"character\" name=\"Lin Xiao\">\n  <variant id=\"default\" name=\"Default\">\n    <desc />\n    <media id=\"image-1\" src=\"media/imports/linxiao-default-image-1.png\" name=\"Existing\" />\n  </variant>\n</entity>\n";
+        assert!(
+            rename_entity_variant_media(
+                source,
+                "entities/linxiao.xml",
+                "default",
+                "image-1",
+                "   ",
+            )
+            .is_none()
+        );
+        assert!(
+            rename_entity_variant_media(
+                source,
+                "entities/linxiao.xml",
+                "default",
+                "image-1",
+                "",
+            )
+            .is_none()
+        );
+        assert!(
+            rename_entity_variant_media(
+                source,
+                "entities/linxiao.xml",
+                "default",
+                "image-1",
+                "Bad\nName",
+            )
+            .is_none()
+        );
+        assert!(
+            rename_entity_variant_media(
+                source,
+                "entities/linxiao.xml",
+                "missing",
+                "image-1",
+                "Name",
+            )
+            .is_none()
+        );
+        assert!(
+            rename_entity_variant_media(
+                source,
+                "entities/linxiao.xml",
+                "default",
+                "missing",
+                "Name",
+            )
+            .is_none()
+        );
+        let malformed = "<entity id=\"linxiao\" kind=\"character\" name=\"Lin Xiao\"><variant id=\"default\" name=\"Default\"><desc /><media id=\"image-1\" src=\"media/imports/linxiao-default-image-1.png\"></variant></entity>";
+        assert!(
+            rename_entity_variant_media(
+                malformed,
+                "entities/linxiao.xml",
+                "default",
+                "image-1",
+                "Name",
+            )
+            .is_none()
+        );
     }
 }

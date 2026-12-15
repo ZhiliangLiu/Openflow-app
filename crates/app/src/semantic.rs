@@ -1830,6 +1830,76 @@ impl AppHandle {
         Ok(broken)
     }
 
+    pub async fn rename_entity_media(
+        &self,
+        epoch: ProjectEpoch,
+        entity: SymbolId,
+        variant: SymbolId,
+        media_id: SymbolId,
+        new_name: impl Into<String>,
+        expected_revision: FileRevision,
+    ) -> Result<TransactionReceipt, AppError> {
+        let new_name: String = new_name.into();
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            if new_name.trim().is_empty() {
+                return Err(app_error("project_model.invalid_schema"));
+            }
+            let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
+            let lane = semantic.lane.lock().await;
+            handle.validate_epoch(&semantic, Some(&epoch))?;
+            let snapshot = semantic.snapshot();
+            let entity_row = snapshot
+                .row(entity.as_str())
+                .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
+            if entity_row.category() != SymbolCategory::Entity {
+                return Err(app_error("project_model.ref.root_missing"));
+            }
+            let variant_address = format!("{}/{}", entity.as_str(), variant.as_str());
+            if snapshot
+                .row(&variant_address)
+                .is_none_or(|row| row.category() != SymbolCategory::Variant)
+            {
+                return Err(app_error("project_model.ref.member_missing"));
+            }
+            let media_address = format!("{variant_address}/{}", media_id.as_str());
+            if snapshot
+                .row(&media_address)
+                .is_none_or(|row| row.category() != SymbolCategory::Media)
+            {
+                return Err(app_error("project_model.ref.member_missing"));
+            }
+            let path = WorkspacePath::parse(entity_row.file())?;
+            let content = workspace.read(&path, &CancellationToken::new()).await?;
+            let (bytes, revision) = content.into_parts();
+            if revision != expected_revision {
+                return Err(app_error("project_model.revision_conflict"));
+            }
+            let source = String::from_utf8(bytes)
+                .map_err(|_| app_error("project_model.invalid_schema"))?;
+            let updated = project_model::rename_entity_variant_media(
+                &source,
+                path.as_str(),
+                variant.as_str(),
+                media_id.as_str(),
+                &new_name,
+            )
+            .ok_or_else(|| app_error("project_model.invalid_schema"))?;
+            let transaction = ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
+                path,
+                updated.into_bytes(),
+                Some(expected_revision),
+            ));
+            let receipt = handle
+                .commit_locked(transaction, CancellationToken::new())
+                .await?;
+            drop(lane);
+            Ok(receipt)
+        })
+        .await
+    }
+
     pub async fn create_semantic_entity(
         &self,
         request: SemanticEntityRequest,
@@ -3893,6 +3963,22 @@ pub(crate) async fn read_entity_image_bytes(
     source: &Path,
     cancel: &CancellationToken,
 ) -> Result<Vec<u8>, AppError> {
+    read_external_file_bytes(source, ENTITY_IMAGE_BYTE_LIMIT, cancel).await
+}
+
+pub(crate) async fn read_media_node_bytes(
+    source: &Path,
+    limit: usize,
+    cancel: &CancellationToken,
+) -> Result<Vec<u8>, AppError> {
+    read_external_file_bytes(source, limit, cancel).await
+}
+
+async fn read_external_file_bytes(
+    source: &Path,
+    limit: usize,
+    cancel: &CancellationToken,
+) -> Result<Vec<u8>, AppError> {
     if cancel.is_cancelled() {
         return Err(app_error("app.cancelled"));
     }
@@ -3901,8 +3987,7 @@ pub(crate) async fn read_entity_image_bytes(
             .source(error)
             .build()
     })?;
-    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > ENTITY_IMAGE_BYTE_LIMIT as u64
-    {
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > limit as u64 {
         return Err(app_error("agent.attachment_invalid"));
     }
     if cancel.is_cancelled() {
@@ -3925,13 +4010,10 @@ pub(crate) async fn read_entity_image_bytes(
                 .source(error)
                 .build()
         })?;
-        if !file_meta.is_file()
-            || file_meta.len() == 0
-            || file_meta.len() > ENTITY_IMAGE_BYTE_LIMIT as u64
-        {
+        if !file_meta.is_file() || file_meta.len() == 0 || file_meta.len() > limit as u64 {
             return Err(app_error("agent.attachment_invalid"));
         }
-        let mut reader = file.take(ENTITY_IMAGE_BYTE_LIMIT as u64 + 1);
+        let mut reader = file.take(limit as u64 + 1);
         let mut bytes = Vec::with_capacity(file_meta.len() as usize);
         let mut chunk = [0u8; 65536];
         loop {
@@ -3947,11 +4029,11 @@ pub(crate) async fn read_entity_image_bytes(
                 break;
             }
             bytes.extend_from_slice(&chunk[..read]);
-            if bytes.len() > ENTITY_IMAGE_BYTE_LIMIT {
+            if bytes.len() > limit {
                 return Err(app_error("agent.attachment_invalid"));
             }
         }
-        if bytes.is_empty() || bytes.len() > ENTITY_IMAGE_BYTE_LIMIT {
+        if bytes.is_empty() || bytes.len() > limit {
             return Err(app_error("agent.attachment_invalid"));
         }
         Ok(bytes)
@@ -3979,6 +4061,29 @@ pub(crate) fn entity_image_extension(path: &Path) -> Result<String, AppError> {
     } else {
         Err(app_error("agent.attachment_invalid"))
     }
+}
+
+pub(crate) fn media_node_extension(
+    path: &Path,
+) -> Result<(String, canvas::MediaNodeKind), AppError> {
+    if let Ok(extension) = entity_image_extension(path) {
+        return Ok((extension, canvas::MediaNodeKind::Image));
+    }
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let kind = match extension.as_str() {
+        "mp4" | "mov" | "webm" | "mkv" | "avi" | "m4v" | "mpeg" | "mpg" => {
+            canvas::MediaNodeKind::Video
+        }
+        "wav" | "mp3" | "aac" | "flac" | "ogg" | "opus" | "m4a" | "aif" | "aiff" => {
+            canvas::MediaNodeKind::Audio
+        }
+        _ => return Err(app_error("agent.attachment_invalid")),
+    };
+    Ok((extension, kind))
 }
 
 fn is_semantic_image_path(path: &Path) -> bool {

@@ -194,11 +194,38 @@ impl ReferenceView {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaNodeKind {
+    Image,
+    Video,
+    Audio,
+}
+
+impl MediaNodeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Video => "video",
+            Self::Audio => "audio",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "image" => Some(Self::Image),
+            "video" => Some(Self::Video),
+            "audio" => Some(Self::Audio),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MediaContent {
     src: String,
     label: Option<String>,
+    kind: Option<MediaNodeKind>,
 }
 
 impl MediaContent {
@@ -206,7 +233,24 @@ impl MediaContent {
         if !valid_project_path(&src) {
             return Err(CanvasError::InvalidDocument("data"));
         }
-        Ok(Self { src, label: None })
+        Ok(Self {
+            src,
+            label: None,
+            kind: None,
+        })
+    }
+
+    pub fn placeholder(kind: MediaNodeKind) -> Self {
+        Self {
+            src: String::new(),
+            label: None,
+            kind: Some(kind),
+        }
+    }
+
+    pub fn with_kind(mut self, kind: MediaNodeKind) -> Self {
+        self.kind = Some(kind);
+        self
     }
 
     pub fn with_label(mut self, label: String) -> Result<Self, CanvasError> {
@@ -223,6 +267,33 @@ impl MediaContent {
 
     pub fn label(&self) -> Option<&str> {
         self.label.as_deref()
+    }
+
+    pub fn kind(&self) -> Option<MediaNodeKind> {
+        self.kind
+    }
+
+    pub fn inferred_kind(&self) -> MediaNodeKind {
+        self.kind.unwrap_or_else(|| infer_media_node_kind(&self.src))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.src.is_empty()
+    }
+}
+
+fn infer_media_node_kind(path: &str) -> MediaNodeKind {
+    let file_name = path.rsplit('/').next().unwrap_or(path);
+    let extension = file_name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "mp4" | "mov" | "webm" | "mkv" | "avi" | "m4v" | "mpeg" | "mpg" => MediaNodeKind::Video,
+        "wav" | "mp3" | "aac" | "flac" | "ogg" | "opus" | "m4a" | "aif" | "aiff" => {
+            MediaNodeKind::Audio
+        }
+        _ => MediaNodeKind::Image,
     }
 }
 
@@ -383,6 +454,12 @@ impl CanvasNodeData {
                 if let Some(label) = media.label() {
                     data.insert("label".to_owned(), Value::String(label.to_owned()));
                 }
+                if let Some(kind) = media.kind() {
+                    data.insert(
+                        "kind".to_owned(),
+                        Value::String(kind.as_str().to_owned()),
+                    );
+                }
             }
             Self::Note(note) => {
                 data.insert("text".to_owned(), Value::String(note.text().to_owned()));
@@ -425,8 +502,28 @@ impl CanvasNodeData {
                 CanvasNodeData::Reference(reference.with_collapsed(view.1))
             }
             "media" => {
-                let src = take_text(&mut data, "src")?;
-                let mut media = MediaContent::new(src)?;
+                let src = take_string(&mut data, "src")?;
+                let kind = match data.shift_remove("kind") {
+                    Some(Value::String(value)) => Some(
+                        MediaNodeKind::parse(&value)
+                            .ok_or(CanvasError::InvalidDocument("data"))?,
+                    ),
+                    Some(_) => return Err(CanvasError::InvalidDocument("data")),
+                    None => None,
+                };
+                let mut media = if src.is_empty() {
+                    let kind = kind.ok_or(CanvasError::InvalidDocument("data"))?;
+                    MediaContent::placeholder(kind)
+                } else {
+                    if !valid_text(&src) {
+                        return Err(CanvasError::InvalidDocument("data"));
+                    }
+                    let media = MediaContent::new(src)?;
+                    match kind {
+                        Some(kind) => media.with_kind(kind),
+                        None => media,
+                    }
+                };
                 if let Some(label) = take_optional_text(&mut data, "label")? {
                     media = media.with_label(label)?;
                 }
@@ -1134,7 +1231,10 @@ fn valid_scene_path(path: &str) -> bool {
 mod tests {
     use std::collections::{HashMap, HashSet};
 
-    use super::{NodeId, collect_subtree, top_child_under};
+    use super::{
+        CanvasDocumentV2, CanvasNode, CanvasNodeData, MediaContent, MediaNodeKind, NodeId, Point,
+        collect_subtree, top_child_under,
+    };
 
     #[test]
     fn cyclic_parent_graph_terminates_in_subtree_and_ancestor_walk() {
@@ -1153,5 +1253,70 @@ mod tests {
         parents.insert(a.clone(), Some(b.clone()));
         parents.insert(b.clone(), Some(a.clone()));
         assert_eq!(top_child_under(&a, &c, &parents), None);
+    }
+
+    #[test]
+    fn placeholder_media_node_round_trips_with_kind_and_empty_src() {
+        let id = NodeId::parse("placeholder").expect("node id");
+        let content = MediaContent::placeholder(MediaNodeKind::Video)
+            .with_label("Empty clip".to_owned())
+            .expect("label");
+        let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+            .expect("canvas")
+            .with_nodes(vec![CanvasNode::new(
+                id.clone(),
+                CanvasNodeData::Media(content),
+                Point::new(10.0, 20.0).expect("point"),
+            )])
+            .expect("nodes");
+        let bytes = document.to_bytes().expect("bytes");
+        let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(value["nodes"][0]["data"]["src"], "");
+        assert_eq!(value["nodes"][0]["data"]["kind"], "video");
+        let parsed = CanvasDocumentV2::parse(&bytes).expect("parsed");
+        let node = parsed.node(&id).expect("node");
+        let CanvasNodeData::Media(media) = node.data() else {
+            panic!("media node");
+        };
+        assert!(media.is_empty());
+        assert_eq!(media.src(), "");
+        assert_eq!(media.kind(), Some(MediaNodeKind::Video));
+        assert_eq!(media.inferred_kind(), MediaNodeKind::Video);
+        assert_eq!(media.label(), Some("Empty clip"));
+    }
+
+    #[test]
+    fn legacy_media_node_without_kind_parses_and_infers_from_extension() {
+        let input = r#"{"openflowCanvas":true,"version":2,"id":"main","name":"Main","nodes":[{"id":"clip","type":"media","position":{"x":1,"y":2},"data":{"src":"media/imports/clip.mp4","label":"Clip"}}]}"#;
+        let document = CanvasDocumentV2::parse(input.as_bytes()).expect("legacy canvas");
+        let id = NodeId::parse("clip").expect("node id");
+        let node = document.node(&id).expect("node");
+        let CanvasNodeData::Media(media) = node.data() else {
+            panic!("media node");
+        };
+        assert_eq!(media.kind(), None);
+        assert_eq!(media.inferred_kind(), MediaNodeKind::Video);
+        assert!(!media.is_empty());
+        let round_trip: serde_json::Value =
+            serde_json::from_slice(&document.to_bytes().expect("bytes")).expect("json");
+        assert!(round_trip["nodes"][0]["data"].get("kind").is_none());
+
+        let sound = CanvasDocumentV2::parse(
+            br#"{"openflowCanvas":true,"version":2,"id":"main","name":"Main","nodes":[{"id":"sound","type":"media","position":{"x":1,"y":2},"data":{"src":"media/imports/voice.wav"}}]}"#,
+        )
+        .expect("audio canvas");
+        let sound_id = NodeId::parse("sound").expect("node id");
+        let sound_node = sound.node(&sound_id).expect("node");
+        let CanvasNodeData::Media(sound_media) = sound_node.data() else {
+            panic!("media node");
+        };
+        assert_eq!(sound_media.kind(), None);
+        assert_eq!(sound_media.inferred_kind(), MediaNodeKind::Audio);
+    }
+
+    #[test]
+    fn empty_media_node_without_kind_is_rejected() {
+        let input = r#"{"openflowCanvas":true,"version":2,"id":"main","name":"Main","nodes":[{"id":"empty","type":"media","position":{"x":1,"y":2},"data":{"src":""}}]}"#;
+        assert!(CanvasDocumentV2::parse(input.as_bytes()).is_err());
     }
 }
