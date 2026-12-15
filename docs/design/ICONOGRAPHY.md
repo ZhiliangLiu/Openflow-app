@@ -115,6 +115,7 @@ One concept maps to exactly one icon, consistently across the app. The "Current 
 | Undo / redo | `Undo2` / `Redo2` | — |
 | Retry, refresh | `RefreshCw` | — |
 | History, past conversations | `Clock` | — |
+| Back / Forward | `ChevronLeft` / `ChevronRight` | — |
 | Fork conversation | `GitFork` | — |
 | Copy | `Copy`, `Check` after confirmation | — |
 | Attachment | `Paperclip` | — |

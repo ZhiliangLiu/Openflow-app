@@ -52,11 +52,11 @@ use crate::design::{
     ReferenceDetails, ReferenceDetailsEvent, ScrollRegion, SearchField, SegmentedControl,
     SegmentedItem, StatusBadge, StatusDot, StatusTone, Surface, SurfaceVariant, action_button,
     apply_mention, apply_reference_edit, check_menu_item, completion_with_recency,
-    format_diagnostic, format_diagnostic_error, icon_button, input_style, mention_page_size,
-    mention_refinement_marker, recent_mentions, record_recent_mention, reference_addresses,
-    reference_at_offset, reference_catalog_for, reopen_closed_chip_for_refinement, select_style,
-    selection_switch,
-    tab_style, textarea_style, typography, with_description_only,
+    format_diagnostic, format_diagnostic_error, icon_button, input_style, link_button,
+    mention_page_size, mention_refinement_marker, recent_mentions, record_recent_mention,
+    reference_addresses, reference_at_offset, reference_catalog_for,
+    reopen_closed_chip_for_refinement, select_style, selection_switch, tab_style, textarea_style,
+    typography, with_description_only,
 };
 use crate::settings::{SettingsChoice, choice_select, is_select_confirm};
 use crate::state::{AppState, ErrorCenter};
@@ -65,14 +65,22 @@ use crate::workspace::semantic_library::{
     EntityCategory, LibraryEntry, LibraryEntryGroup, SemanticLibraryDrag,
     SemanticLibraryDragPreview, entries_from_snapshot, search_entries,
 };
+use crate::workspace::workspace::{InspectorBack, InspectorForward};
 
 const DESCRIPTION_DEBOUNCE: Duration = Duration::from_millis(300);
+const INSPECTOR_HISTORY_LIMIT: usize = 50;
 const THUMBNAIL_BUDGET: usize = 33_554_432;
 const MEDIA_THUMBNAIL_WIDTH: f32 = 144.;
 const MEDIA_THUMBNAIL_ASPECT: f32 = 1.4;
 const CARD_PREVIEW_WIDTH: f32 = 288.;
 const CARD_PREVIEW_ASPECT: f32 = 1.4;
 const SHORT_ENUMERATION_CHARS: usize = 12;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HistoryDirection {
+    Back,
+    Forward,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SemanticInspectorEvent {
@@ -560,6 +568,10 @@ pub struct SemanticInspector {
     pose_studio: Option<Entity<PoseStudioPanel>>,
     pose_studio_open: bool,
     pose_studio_target: Option<String>,
+    generation_sources: BTreeMap<String, (String, Option<String>)>,
+    history_back: Vec<SemanticInspectorTarget>,
+    history_forward: Vec<SemanticInspectorTarget>,
+    pending_history: Option<HistoryDirection>,
     _thumbnails_subscription: Subscription,
     _run_bar_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -749,6 +761,7 @@ impl SemanticInspector {
             |this, _, event: &crate::state::AppStateEvent, window, cx| match event {
                 crate::state::AppStateEvent::ProjectChanged => {
                     this.clear(window, cx);
+                    this.clear_project_memory();
                 }
                 crate::state::AppStateEvent::SnapshotReplaced => {
                     this.reset_thumbnails(cx);
@@ -866,6 +879,10 @@ impl SemanticInspector {
             pose_studio: None,
             pose_studio_open: false,
             pose_studio_target: None,
+            generation_sources: BTreeMap::new(),
+            history_back: Vec::new(),
+            history_forward: Vec::new(),
+            pending_history: None,
             _thumbnails_subscription: thumbnails_subscription,
             _run_bar_subscription: None,
             _subscriptions: vec![
@@ -895,8 +912,59 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let address = address.into();
-        self.canvas_card = None;
+        self.open_target(
+            SemanticInspectorTarget::Address(address.into()),
+            window,
+            cx,
+        );
+    }
+
+    pub fn select_target(
+        &mut self,
+        target: SemanticInspectorTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_target(target, window, cx);
+    }
+
+    pub fn open_target(
+        &mut self,
+        target: SemanticInspectorTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current_target().as_ref() == Some(&target) {
+            return;
+        }
+        if self.conflict.is_some() {
+            return;
+        }
+        self.pending_history = None;
+        self.apply_generation_edits(window, cx);
+        self.switch_target(target, window, cx);
+    }
+
+    fn switch_target(
+        &mut self,
+        target: SemanticInspectorTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            SemanticInspectorTarget::Address(address) => {
+                self.select_address(address, window, cx);
+            }
+            target => self.select_card(target, window, cx),
+        }
+    }
+
+    fn select_address(
+        &mut self,
+        address: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.pending_card = None;
         if self.selected.as_deref() == Some(address.as_str()) {
             return;
@@ -912,18 +980,6 @@ impl SemanticInspector {
         self.select_now(address, window, cx);
     }
 
-    pub fn select_target(
-        &mut self,
-        target: SemanticInspectorTarget,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match target {
-            SemanticInspectorTarget::Address(address) => self.select(address, window, cx),
-            target => self.select_card(target, window, cx),
-        }
-    }
-
     fn select_card(
         &mut self,
         target: SemanticInspectorTarget,
@@ -934,6 +990,7 @@ impl SemanticInspector {
             return;
         }
         if self.description_dirty(cx) {
+            self.pending_selection = None;
             self.pending_card = Some(target);
             self.commit_description(window, cx);
             return;
@@ -947,6 +1004,11 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let SemanticInspectorTarget::Address(address) = target {
+            self.select_now(address, window, cx);
+            return;
+        }
+        self.record_history_switch(&target);
         self.save_generation = self.save_generation.wrapping_add(1);
         self.generation_preview_load = self.generation_preview_load.wrapping_add(1);
         self.saving = false;
@@ -1019,12 +1081,175 @@ impl SemanticInspector {
                 self.card_load = self.card_load.wrapping_add(1);
                 self.snapshot_version = self.app_state.read(cx).semantic_snapshot_version();
             }
-            SemanticInspectorTarget::Address(address) => {
-                self.select_now(address, window, cx);
-                return;
-            }
+            SemanticInspectorTarget::Address(_) => return,
         }
         cx.notify();
+    }
+
+    fn current_target(&self) -> Option<SemanticInspectorTarget> {
+        match &self.canvas_card {
+            Some(CanvasCardSelection::Media(card)) => Some(SemanticInspectorTarget::Media {
+                node: card.node.clone(),
+                title: card.title.clone(),
+                path: card.path.clone(),
+            }),
+            Some(CanvasCardSelection::Scene(card)) => Some(SemanticInspectorTarget::Scene {
+                title: card.title.clone(),
+                src: card.src.clone(),
+            }),
+            None => self
+                .selected
+                .clone()
+                .map(SemanticInspectorTarget::Address),
+        }
+    }
+
+    fn record_history_switch(&mut self, target: &SemanticInspectorTarget) {
+        let previous = self.current_target();
+        if previous.as_ref() == Some(target) {
+            self.pending_history = None;
+            return;
+        }
+        match self.pending_history.take() {
+            Some(HistoryDirection::Back) => {
+                if let Some(index) = self
+                    .history_back
+                    .iter()
+                    .rposition(|entry| entry == target)
+                {
+                    self.history_back.truncate(index);
+                }
+                if let Some(previous) = previous {
+                    push_history_entry(&mut self.history_forward, previous);
+                }
+            }
+            Some(HistoryDirection::Forward) => {
+                if let Some(index) = self
+                    .history_forward
+                    .iter()
+                    .rposition(|entry| entry == target)
+                {
+                    self.history_forward.truncate(index);
+                }
+                if let Some(previous) = previous {
+                    push_history_entry(&mut self.history_back, previous);
+                }
+            }
+            None => {
+                if let Some(previous) = previous {
+                    push_history_entry(&mut self.history_back, previous);
+                }
+                self.history_forward.clear();
+            }
+        }
+    }
+
+    fn navigate_history(
+        &mut self,
+        direction: HistoryDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.conflict.is_some() {
+            return;
+        }
+        let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
+        let target = match direction {
+            HistoryDirection::Back => {
+                nearest_valid_history_target(&self.history_back, snapshot.as_deref()).cloned()
+            }
+            HistoryDirection::Forward => {
+                nearest_valid_history_target(&self.history_forward, snapshot.as_deref()).cloned()
+            }
+        };
+        let Some(target) = target else {
+            return;
+        };
+        if self.current_target().as_ref() == Some(&target) {
+            return;
+        }
+        self.pending_history = Some(direction);
+        self.apply_generation_edits(window, cx);
+        self.switch_target(target, window, cx);
+        cx.notify();
+    }
+
+    pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate_history(HistoryDirection::Back, window, cx);
+    }
+
+    pub fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate_history(HistoryDirection::Forward, window, cx);
+    }
+
+    pub(crate) fn clear_project_memory(&mut self) {
+        self.history_back.clear();
+        self.history_forward.clear();
+        self.pending_history = None;
+        self.generation_sources.clear();
+    }
+
+    pub fn remember_generation_source(
+        &mut self,
+        node: String,
+        source_entity: Option<String>,
+        source_variant: Option<String>,
+    ) {
+        if let Some(source_entity) = source_entity {
+            self.generation_sources
+                .insert(node, (source_entity, source_variant));
+        }
+    }
+
+    fn generation_source_target(
+        &self,
+        row: &app::SymbolRow,
+        snapshot: &app::SemanticSnapshot,
+        cx: &App,
+    ) -> Option<SemanticInspectorTarget> {
+        if let Some((entity, variant)) = self.generation_sources.get(row.root().as_str()) {
+            let target = variant
+                .as_deref()
+                .filter(|variant| *variant != "default")
+                .map(|variant| format!("{entity}/{variant}"))
+                .filter(|address| snapshot.row(address).is_some())
+                .unwrap_or_else(|| entity.clone());
+            if snapshot.row(&target).is_some() {
+                return Some(SemanticInspectorTarget::Address(target));
+            }
+        }
+        let prompt = self
+            .prompt_editor
+            .as_ref()
+            .map(|editor| editor.read(cx).source_text().to_owned())
+            .or_else(|| row.generation_prompt().map(str::to_owned))?;
+        for source in reference_addresses(&prompt) {
+            let Ok(resolved) = snapshot.resolve_reference(&source) else {
+                continue;
+            };
+            match resolved.category() {
+                app::SymbolCategory::Entity | app::SymbolCategory::Variant => {
+                    let address = resolved.address();
+                    if snapshot.row(address).is_some() {
+                        return Some(SemanticInspectorTarget::Address(address.to_owned()));
+                    }
+                    if let Some(root) = resolved
+                        .source_symbol()
+                        .map(|symbol| symbol.as_str())
+                        .filter(|root| snapshot.row(root).is_some())
+                    {
+                        return Some(SemanticInspectorTarget::Address(root.to_owned()));
+                    }
+                }
+                app::SymbolCategory::Project
+                | app::SymbolCategory::Media
+                | app::SymbolCategory::GenerationNode
+                | app::SymbolCategory::Document
+                | app::SymbolCategory::Section
+                | app::SymbolCategory::TimeMarker => {}
+            }
+        }
+        None
     }
 
     fn refresh_media_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1156,6 +1381,7 @@ impl SemanticInspector {
     }
 
     fn select_now(&mut self, address: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.record_history_switch(&SemanticInspectorTarget::Address(address.clone()));
         self.save_generation = self.save_generation.wrapping_add(1);
         self.generation_preview_load = self.generation_preview_load.wrapping_add(1);
         self.saving = false;
@@ -1220,6 +1446,7 @@ impl SemanticInspector {
         self.conflict = None;
         self.conflict_compare = false;
         self.pending_selection = None;
+        self.pending_history = None;
         self.project_id_expanded = false;
         self.identity_expanded = false;
         self.generation_preview_expanded = false;
@@ -3252,6 +3479,7 @@ impl SemanticInspector {
                         None => {
                             inspector.pending_selection = None;
                             inspector.pending_card = None;
+                            inspector.pending_history = None;
                             inspector.error =
                                 Some(crate::i18n::localize_error(&error).message.into());
                         }
@@ -3308,6 +3536,7 @@ impl SemanticInspector {
 
     fn enter_conflict(&mut self, file: String, latest: String, mine: String, pending: PendingEdit) {
         self.pending_selection = None;
+        self.pending_history = None;
         self.conflict = Some(ConflictState {
             file,
             latest,
@@ -3348,6 +3577,7 @@ impl SemanticInspector {
         self.conflict_compare = false;
         self.pending_selection = None;
         self.pending_card = None;
+        self.pending_history = None;
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = handle.refresh_semantic_snapshot().await;
@@ -5831,6 +6061,7 @@ impl Render for SemanticInspector {
                 )
                 .into_any_element()
         };
+        let header_navigation = self.navigation_controls(Some(snapshot.as_ref()), cx);
         let header = h_flex()
             .id("semantic-inspector-header")
             .test_support()
@@ -5843,6 +6074,7 @@ impl Render for SemanticInspector {
             .py(theme.style.space.control_gap)
             .border_b(theme.style.border.divider_width)
             .border_color(theme.border_hairline())
+            .child(header_navigation)
             .child(header_group)
             .when_some(generation_state, |row, (tone, label)| {
                 row.child(StatusBadge::new(tone, label))
@@ -8917,6 +9149,43 @@ impl SemanticInspector {
         let running_banner = self
             .active_generation_status(cx)
             .map(|status| self.generation_running_banner(&status, cx));
+        let source_link = self
+            .generation_source_target(row, snapshot, cx)
+            .and_then(|target| {
+                let SemanticInspectorTarget::Address(address) = target else {
+                    return None;
+                };
+                let name = target_entity_name(&address, snapshot);
+                let address_for_click = address.clone();
+                Some(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .child(
+                            link_button(
+                                "generation-source-entity",
+                                !self.saving && !self.generation_busy,
+                                cx,
+                            )
+                            .xsmall()
+                            .label(t!(
+                                "workspace.inspector.generation.for_entity",
+                                name = name
+                            ))
+                            .on_click(cx.listener(move |inspector, _, window, cx| {
+                                inspector.open_target(
+                                    SemanticInspectorTarget::Address(
+                                        address_for_click.clone(),
+                                    ),
+                                    window,
+                                    cx,
+                                );
+                            })),
+                        )
+                        .into_any_element(),
+                )
+            });
         let inputs_panel = self.generation_inputs_panel(row, snapshot, window, cx);
         let picker = self.prompt_mention.is_active().then(|| {
             let panel = cx.weak_entity();
@@ -9532,6 +9801,7 @@ impl SemanticInspector {
             .min_w_0()
             .gap(theme.style.space.section_gap)
             .when_some(running_banner, |panel, banner| panel.child(banner))
+            .when_some(source_link, |panel, link| panel.child(link))
             .child(
                 Field::new(t!("workspace.inspector.generation.prompt")).child(
                     v_flex()
@@ -10348,6 +10618,71 @@ fn image_asset_type(source: &str) -> app::AssetType {
         "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus" => app::AssetType::Audio,
         _ => app::AssetType::Image,
     }
+}
+
+fn push_history_entry(stack: &mut Vec<SemanticInspectorTarget>, target: SemanticInspectorTarget) {
+    stack.push(target);
+    if stack.len() > INSPECTOR_HISTORY_LIMIT {
+        stack.remove(0);
+    }
+}
+
+fn target_exists_in_snapshot(
+    target: &SemanticInspectorTarget,
+    snapshot: Option<&app::SemanticSnapshot>,
+) -> bool {
+    match target {
+        SemanticInspectorTarget::Address(address) => {
+            snapshot.is_some_and(|snapshot| snapshot.row(address).is_some())
+        }
+        SemanticInspectorTarget::Media { .. } | SemanticInspectorTarget::Scene { .. } => true,
+    }
+}
+
+fn nearest_valid_history_target<'a>(
+    stack: &'a [SemanticInspectorTarget],
+    snapshot: Option<&app::SemanticSnapshot>,
+) -> Option<&'a SemanticInspectorTarget> {
+    stack
+        .iter()
+        .rev()
+        .find(|target| target_exists_in_snapshot(target, snapshot))
+}
+
+fn target_display_name(
+    target: &SemanticInspectorTarget,
+    snapshot: Option<&app::SemanticSnapshot>,
+) -> String {
+    match target {
+        SemanticInspectorTarget::Address(address) => snapshot
+            .and_then(|snapshot| {
+                snapshot
+                    .resolve_reference(&format!("@{{{address}}}"))
+                    .ok()
+                    .map(|resolved| resolved.display_path().to_owned())
+            })
+            .or_else(|| {
+                snapshot
+                    .and_then(|snapshot| snapshot.row(address))
+                    .map(|row| row.display_name().to_owned())
+            })
+            .unwrap_or_else(|| address.clone()),
+        SemanticInspectorTarget::Media { title, .. } | SemanticInspectorTarget::Scene { title, .. } => {
+            title.clone()
+        }
+    }
+}
+
+fn target_entity_name(address: &str, snapshot: &app::SemanticSnapshot) -> String {
+    let Some(row) = snapshot.row(address) else {
+        return address.to_owned();
+    };
+    let row = if row.category() == app::SymbolCategory::Variant {
+        snapshot.row(row.root().as_str()).unwrap_or(row)
+    } else {
+        row
+    };
+    row.display_name().to_owned()
 }
 
 fn no_selection(cx: &mut Context<SemanticInspector>) -> AnyElement {
@@ -11409,6 +11744,62 @@ fn card_copyable_value(path: SharedString, id: ElementId, size: Size, cx: &App) 
 }
 
 impl SemanticInspector {
+    fn navigation_controls(
+        &self,
+        snapshot: Option<&app::SemanticSnapshot>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let back_target = nearest_valid_history_target(&self.history_back, snapshot);
+        let forward_target = nearest_valid_history_target(&self.history_forward, snapshot);
+        let back_label = match back_target {
+            Some(target) => t!(
+                "workspace.inspector.back_with",
+                name = target_display_name(target, snapshot)
+            )
+            .into_owned(),
+            None => t!("workspace.inspector.back").into_owned(),
+        };
+        let forward_label = match forward_target {
+            Some(target) => t!(
+                "workspace.inspector.forward_with",
+                name = target_display_name(target, snapshot)
+            )
+            .into_owned(),
+            None => t!("workspace.inspector.forward").into_owned(),
+        };
+        h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
+            .child(
+                IconButton::new(
+                    "semantic-inspector-back",
+                    Icon::new(concept(Concept::Back)),
+                    SharedString::from(back_label),
+                )
+                .xsmall()
+                .shortcut(&InspectorBack)
+                .disabled(back_target.is_none())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.go_back(window, cx);
+                })),
+            )
+            .child(
+                IconButton::new(
+                    "semantic-inspector-forward",
+                    Icon::new(concept(Concept::Forward)),
+                    SharedString::from(forward_label),
+                )
+                .xsmall()
+                .shortcut(&InspectorForward)
+                .disabled(forward_target.is_none())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.go_forward(window, cx);
+                })),
+            )
+            .into_any_element()
+    }
+
     fn render_canvas_card(
         &mut self,
         card: CanvasCardSelection,
@@ -11417,7 +11808,7 @@ impl SemanticInspector {
     ) -> AnyElement {
         match card {
             CanvasCardSelection::Media(card) => self.render_media_card(*card, window, cx),
-            CanvasCardSelection::Scene(card) => Self::render_scene_card(card, cx),
+            CanvasCardSelection::Scene(card) => self.render_scene_card(card, cx),
         }
     }
 
@@ -11454,6 +11845,8 @@ impl SemanticInspector {
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
+        let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
+        let header_navigation = self.navigation_controls(snapshot.as_deref(), cx);
         let request = self.card_media_request(&card, window);
         let presentation = request
             .as_ref()
@@ -11648,6 +12041,7 @@ impl SemanticInspector {
             .py(theme.style.space.control_gap)
             .border_b(theme.style.border.divider_width)
             .border_color(theme.border_hairline())
+            .child(header_navigation)
             .child(
                 Icon::new(concept(match card.asset_type {
                     app::AssetType::Image => Concept::Image,
@@ -11852,9 +12246,11 @@ impl SemanticInspector {
         )
     }
 
-    fn render_scene_card(card: SceneCardSelection, cx: &mut Context<Self>) -> AnyElement {
+    fn render_scene_card(&self, card: SceneCardSelection, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
+        let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
+        let header_navigation = self.navigation_controls(snapshot.as_deref(), cx);
         let rows = vec![
             DescriptionItem::new(card_info_label(t!("workspace.inspector.name"), size, cx))
                 .value(card_info_value(card.title.clone(), size, cx)),
@@ -11889,6 +12285,7 @@ impl SemanticInspector {
             .py(theme.style.space.control_gap)
             .border_b(theme.style.border.divider_width)
             .border_color(theme.border_hairline())
+            .child(header_navigation)
             .child(
                 Icon::new(concept(Concept::Scene))
                     .with_size(Size::Small)
@@ -12465,6 +12862,25 @@ summary: First episode
         cx.update(|cx| project.state.update(cx, |state, cx| state.resync(cx)));
     }
 
+    fn write_inspector_source(
+        project: &InspectorProject,
+        path: &str,
+        source: &str,
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let path = WorkspacePath::parse(path).expect("workspace path");
+        let handle = project.harness.handle();
+        project
+            .runtime
+            .block_on(handle.write_project_file(&path, source, None))
+            .expect("file written");
+        project
+            .runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| project.state.update(cx, |state, cx| state.resync(cx)));
+    }
+
     fn type_description(
         window: &mut gpui_kit::VisualTestContext,
         inspector: &gpui_kit::Entity<SemanticInspector>,
@@ -12612,6 +13028,342 @@ summary: First episode
             .expect("entity read");
         let text = String::from_utf8(bytes).expect("utf8");
         assert!(text.contains("<desc>Mine</desc>"));
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn inspector_history_tracks_navigation_and_clears_forward_on_open(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                let hero = SemanticInspectorTarget::Address("hero".to_owned());
+                let shot = SemanticInspectorTarget::Address("shot".to_owned());
+                inspector.open_target(hero.clone(), window, cx);
+                inspector.open_target(hero.clone(), window, cx);
+                assert_eq!(inspector.selected_address(), Some("hero"));
+                assert!(inspector.history_back.is_empty());
+                inspector.open_target(shot.clone(), window, cx);
+                assert_eq!(inspector.selected_address(), Some("shot"));
+                assert_eq!(inspector.history_back, vec![hero.clone()]);
+                inspector.go_back(window, cx);
+                assert_eq!(inspector.selected_address(), Some("hero"));
+                assert!(inspector.history_back.is_empty());
+                assert_eq!(inspector.history_forward, vec![shot.clone()]);
+                inspector.go_forward(window, cx);
+                assert_eq!(inspector.selected_address(), Some("shot"));
+                assert_eq!(inspector.history_back, vec![hero.clone()]);
+                assert!(inspector.history_forward.is_empty());
+                inspector.go_back(window, cx);
+                assert_eq!(inspector.selected_address(), Some("hero"));
+                assert_eq!(inspector.history_forward, vec![shot.clone()]);
+                inspector.open_target(shot, window, cx);
+                assert_eq!(inspector.selected_address(), Some("shot"));
+                assert_eq!(inspector.history_back, vec![hero]);
+                assert!(inspector.history_forward.is_empty());
+            });
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn inspector_history_caps_each_stack_at_fifty(cx: &mut gpui_kit::TestAppContext) {
+        let project = start_inspector_project(cx);
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                let hero = SemanticInspectorTarget::Address("hero".to_owned());
+                let shot = SemanticInspectorTarget::Address("shot".to_owned());
+                for index in 0..60 {
+                    let target = if index % 2 == 0 {
+                        hero.clone()
+                    } else {
+                        shot.clone()
+                    };
+                    inspector.open_target(target, window, cx);
+                }
+                assert_eq!(inspector.history_back.len(), super::INSPECTOR_HISTORY_LIMIT);
+                for _ in 0..60 {
+                    inspector.go_back(window, cx);
+                }
+                assert_eq!(
+                    inspector.history_forward.len(),
+                    super::INSPECTOR_HISTORY_LIMIT
+                );
+                assert!(inspector.history_back.len() <= super::INSPECTOR_HISTORY_LIMIT);
+            });
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn inspector_history_skips_deleted_targets(cx: &mut gpui_kit::TestAppContext) {
+        let project = start_inspector_project(cx);
+        write_inspector_source(
+            &project,
+            "entities/temp.xml",
+            "<entity id=\"temp\" kind=\"character\" name=\"Temp\">\n  <variant id=\"default\" name=\"Base\">\n    <desc />\n  </variant>\n</entity>\n",
+            cx,
+        );
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.open_target(
+                    SemanticInspectorTarget::Address("hero".to_owned()),
+                    window,
+                    cx,
+                );
+                inspector.open_target(
+                    SemanticInspectorTarget::Address("temp".to_owned()),
+                    window,
+                    cx,
+                );
+                inspector.open_target(
+                    SemanticInspectorTarget::Address("shot".to_owned()),
+                    window,
+                    cx,
+                );
+                assert_eq!(inspector.history_back.len(), 2);
+            });
+        });
+        let handle = project.harness.handle();
+        let temp = SymbolId::parse("temp").expect("temp symbol");
+        let epoch = handle.project_epoch().expect("project epoch");
+        project
+            .runtime
+            .block_on(handle.delete_semantic_symbol_permanently(
+                epoch,
+                temp,
+                app::CancellationToken::new(),
+            ))
+            .expect("temp deleted");
+        project
+            .runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| project.state.update(cx, |state, cx| state.resync(cx)));
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.go_back(window, cx);
+                assert_eq!(inspector.selected_address(), Some("hero"));
+                assert!(inspector.history_back.is_empty());
+                let snapshot = inspector
+                    .app_state
+                    .read(cx)
+                    .semantic_snapshot()
+                    .cloned()
+                    .expect("snapshot");
+                assert!(
+                    super::nearest_valid_history_target(
+                        &inspector.history_back,
+                        snapshot.as_deref()
+                    )
+                    .is_none()
+                );
+                inspector.go_back(window, cx);
+                assert_eq!(inspector.selected_address(), Some("hero"));
+            });
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn inspector_history_clears_when_the_project_changes(cx: &mut gpui_kit::TestAppContext) {
+        let project = start_inspector_project(cx);
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.open_target(
+                    SemanticInspectorTarget::Address("hero".to_owned()),
+                    window,
+                    cx,
+                );
+                inspector.open_target(
+                    SemanticInspectorTarget::Address("shot".to_owned()),
+                    window,
+                    cx,
+                );
+                inspector.go_back(window, cx);
+                assert!(!inspector.history_forward.is_empty());
+            });
+        });
+        cx.update(|cx| {
+            project.state.update(cx, |_, cx| {
+                cx.emit(crate::state::AppStateEvent::ProjectChanged);
+            });
+        });
+        window.run_until_parked();
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            assert!(inspector.history_back.is_empty());
+            assert!(inspector.history_forward.is_empty());
+            assert_eq!(inspector.selected_address(), None);
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn history_navigation_saves_description_edits_before_switching(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.open_target(
+                    SemanticInspectorTarget::Address("hero".to_owned()),
+                    window,
+                    cx,
+                );
+                inspector.open_target(
+                    SemanticInspectorTarget::Address("shot".to_owned()),
+                    window,
+                    cx,
+                );
+                inspector.go_back(window, cx);
+            });
+        });
+        type_description(window, &inspector, "Mine");
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.go_forward(window, cx);
+            });
+        });
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            assert_eq!(inspector.selected_address(), Some("hero"));
+            assert!(inspector.is_saving());
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            !inspector.is_saving() && inspector.selected_address() == Some("shot")
+        });
+        let bytes = project
+            .runtime
+            .block_on(project.harness.handle().read_project_file(&project.path))
+            .expect("entity read");
+        let text = String::from_utf8(bytes).expect("utf8");
+        assert!(text.contains("<desc>Mine</desc>"));
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn generation_source_falls_back_from_created_source_to_prompt_references(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        write_inspector_source(
+            &project,
+            "entities/other.xml",
+            "<entity id=\"other\" kind=\"character\" name=\"Other\">\n  <variant id=\"default\" name=\"Base\">\n    <desc>Other base</desc>\n  </variant>\n  <variant id=\"alt\" name=\"Alt\">\n    <desc>Other alt</desc>\n  </variant>\n</entity>\n",
+            cx,
+        );
+        write_inspector_source(
+            &project,
+            "nodes/choice.xml",
+            "<image-gen id=\"choice\" name=\"Choice\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>@{other} then @{hero}</prompt>\n</image-gen>\n",
+            cx,
+        );
+        write_inspector_source(
+            &project,
+            "nodes/variant-choice.xml",
+            "<image-gen id=\"variant-choice\" name=\"Variant choice\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>@{other/alt}</prompt>\n</image-gen>\n",
+            cx,
+        );
+        write_inspector_source(
+            &project,
+            "nodes/plain.xml",
+            "<image-gen id=\"plain\" name=\"Plain\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>plain prompt</prompt>\n</image-gen>\n",
+            cx,
+        );
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|_, cx| {
+            let snapshot = inspector
+                .read(cx)
+                .app_state
+                .read(cx)
+                .semantic_snapshot()
+                .cloned()
+                .expect("snapshot");
+            let choice = snapshot.row("choice").expect("choice row");
+            let target = inspector.read_with(&*cx, |inspector, cx| {
+                inspector.generation_source_target(choice, &snapshot, cx)
+            });
+            assert_eq!(
+                target,
+                Some(SemanticInspectorTarget::Address("other".to_owned()))
+            );
+            let variant_choice = snapshot.row("variant-choice").expect("variant row");
+            let target = inspector.read_with(&*cx, |inspector, cx| {
+                inspector.generation_source_target(variant_choice, &snapshot, cx)
+            });
+            assert_eq!(
+                target,
+                Some(SemanticInspectorTarget::Address("other/alt".to_owned()))
+            );
+            let plain = snapshot.row("plain").expect("plain row");
+            let target = inspector.read_with(&*cx, |inspector, cx| {
+                inspector.generation_source_target(plain, &snapshot, cx)
+            });
+            assert_eq!(target, None);
+        });
+        window.update(|_, cx| {
+            inspector.update(cx, |inspector, _| {
+                inspector.remember_generation_source(
+                    "choice".to_owned(),
+                    Some("hero".to_owned()),
+                    None,
+                );
+            });
+        });
+        window.update(|_, cx| {
+            let snapshot = inspector
+                .read(cx)
+                .app_state
+                .read(cx)
+                .semantic_snapshot()
+                .cloned()
+                .expect("snapshot");
+            let choice = snapshot.row("choice").expect("choice row");
+            let target = inspector.read_with(&*cx, |inspector, cx| {
+                inspector.generation_source_target(choice, &snapshot, cx)
+            });
+            assert_eq!(
+                target,
+                Some(SemanticInspectorTarget::Address("hero".to_owned()))
+            );
+        });
         project
             .runtime
             .block_on(project.harness.shutdown())

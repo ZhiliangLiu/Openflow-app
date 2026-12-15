@@ -1750,6 +1750,11 @@ pub enum SemanticInspectorTarget {
 pub enum SemanticCanvasEvent {
     OpenInspector(SemanticInspectorTarget),
     OpenInspectorAndFocusPrompt(SemanticInspectorTarget),
+    OpenInspectorAndFocusPromptForSource {
+        target: SemanticInspectorTarget,
+        source_entity: String,
+        source_variant: Option<String>,
+    },
     OpenInspectorAndFocusInputs(SemanticInspectorTarget),
 }
 
@@ -4846,6 +4851,8 @@ impl SemanticCanvasPanel {
         let Some(at) = at else {
             return;
         };
+        let source_entity = entity_id.as_str().to_owned();
+        let source_variant = Some(variant_id.as_str().to_owned());
         let actions = self.actions(cx);
         cx.spawn(async move |this, cx| {
             let result = actions.create_generation_node_and_mount(request, at).await;
@@ -4854,9 +4861,11 @@ impl SemanticCanvasPanel {
                     Ok(receipt) => {
                         let address = receipt.id().as_str().to_owned();
                         panel.reload(cx);
-                        cx.emit(SemanticCanvasEvent::OpenInspectorAndFocusPrompt(
-                            SemanticInspectorTarget::Address(address),
-                        ));
+                        cx.emit(SemanticCanvasEvent::OpenInspectorAndFocusPromptForSource {
+                            target: SemanticInspectorTarget::Address(address),
+                            source_entity: source_entity.clone(),
+                            source_variant: source_variant.clone(),
+                        });
                     }
                     Err(error) => {
                         ErrorCenter::report("canvas.semantic.create", error, cx);

@@ -68,6 +68,7 @@ pub enum Concept {
     History,
     Fork,
     Back,
+    Forward,
     Edit,
     Collapse,
     NewFile,
@@ -148,6 +149,7 @@ pub fn concept(concept: Concept) -> IconName {
         Concept::History => IconName::Clock,
         Concept::Fork => IconName::GitFork,
         Concept::Back => IconName::ChevronLeft,
+        Concept::Forward => IconName::ChevronRight,
         Concept::Edit => IconName::SquarePen,
         Concept::Collapse => IconName::ChevronDown,
         Concept::NewFile => IconName::FilePlus,
@@ -258,6 +260,7 @@ mod tests {
         assert_eq!(concept(Concept::History), IconName::Clock);
         assert_eq!(concept(Concept::Fork), IconName::GitFork);
         assert_eq!(concept(Concept::Back), IconName::ChevronLeft);
+        assert_eq!(concept(Concept::Forward), IconName::ChevronRight);
         assert_eq!(concept(Concept::Character), IconName::User);
         assert_eq!(concept(Concept::Location), IconName::MapPin);
         assert_eq!(concept(Concept::Prop), IconName::Package);
@@ -306,6 +309,7 @@ mod tests {
             concept(Concept::History),
             concept(Concept::Fork),
             concept(Concept::Back),
+            concept(Concept::Forward),
         ] {
             let path = icon.path();
             assert!(

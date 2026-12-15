@@ -4401,7 +4401,7 @@ fn demo_mention_candidates() -> Vec<MentionCandidate> {
     completion(&snapshot, "@", 1).candidates().to_vec()
 }
 
-fn all_concepts() -> [Concept; 50] {
+fn all_concepts() -> [Concept; 51] {
     [
         Concept::Home,
         Concept::Projects,
@@ -4453,6 +4453,7 @@ fn all_concepts() -> [Concept; 50] {
         Concept::History,
         Concept::Fork,
         Concept::Back,
+        Concept::Forward,
     ]
 }
 

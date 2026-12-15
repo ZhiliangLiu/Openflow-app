@@ -80,7 +80,9 @@ actions!(
         CloseWorkspaceTab,
         ReopenWorkspaceTab,
         ToggleCreativeStudio,
-        OpenCanvasInlinePrompt
+        OpenCanvasInlinePrompt,
+        InspectorBack,
+        InspectorForward
     ]
 );
 
@@ -101,6 +103,16 @@ pub fn workspace_key_bindings() -> Vec<(&'static str, Option<&'static str>, Box<
             "secondary-k",
             Some("Workspace && !RichTextEditor"),
             Box::new(OpenCanvasInlinePrompt),
+        ),
+        (
+            "secondary-[",
+            Some("Workspace && !RichTextEditor && !Input"),
+            Box::new(InspectorBack),
+        ),
+        (
+            "secondary-]",
+            Some("Workspace && !RichTextEditor && !Input"),
+            Box::new(InspectorForward),
         ),
         ("f2", None, Box::new(RenameEntry)),
         ("secondary-backspace", None, Box::new(DeleteEntry)),
@@ -570,7 +582,18 @@ impl WorkspaceShell {
                         );
                     }
                 }
-                SemanticInspectorEvent::GenerationNodeCreated { address, .. } => {
+                SemanticInspectorEvent::GenerationNodeCreated {
+                    address,
+                    source_entity,
+                    source_variant,
+                } => {
+                    this.inspector.update(cx, |inspector, _cx| {
+                        inspector.remember_generation_source(
+                            address.clone(),
+                            source_entity.clone(),
+                            source_variant.clone(),
+                        );
+                    });
                     this.open_inspector(address.clone(), window, cx);
                     this.inspector.update(cx, |inspector, cx| {
                         inspector.request_prompt_focus(address.clone(), window, cx);
@@ -743,6 +766,9 @@ impl WorkspaceShell {
         let project_key = self.project_key(cx);
         if project_key != self.active_project_key {
             self.active_project_key = project_key.clone();
+            self.inspector.update(cx, |inspector, _| {
+                inspector.clear_project_memory();
+            });
             self.semantic_canvas = None;
             self.sync_inspector_run_bar(cx);
             self.sync_inspector_canvas(cx);
@@ -1466,9 +1492,8 @@ impl WorkspaceShell {
         self.trash_open = false;
         self.deactivate_history(cx);
         self.deactivate_trash(cx);
-        self.inspector.update(cx, |inspector, cx| {
-            inspector.select_target(target, window, cx)
-        });
+        self.inspector
+            .update(cx, |inspector, cx| inspector.open_target(target, window, cx));
         if self.is_compact() || self.needs_left_collapse(cx) {
             self.left_auto_collapsed = true;
         }
@@ -5118,13 +5143,23 @@ fn subscribe_canvas_events(
     cx: &mut Context<WorkspaceShell>,
 ) -> Subscription {
     cx.subscribe(panel, |_this, _, event: &SemanticCanvasEvent, cx| {
-        let (target, focus_prompt, focus_inputs) = match event {
-            SemanticCanvasEvent::OpenInspector(target) => (target.clone(), false, false),
+        let (target, focus_prompt, focus_inputs, source) = match event {
+            SemanticCanvasEvent::OpenInspector(target) => (target.clone(), false, false, None),
             SemanticCanvasEvent::OpenInspectorAndFocusPrompt(target) => {
-                (target.clone(), true, false)
+                (target.clone(), true, false, None)
             }
+            SemanticCanvasEvent::OpenInspectorAndFocusPromptForSource {
+                target,
+                source_entity,
+                source_variant,
+            } => (
+                target.clone(),
+                true,
+                false,
+                Some((source_entity.clone(), source_variant.clone())),
+            ),
             SemanticCanvasEvent::OpenInspectorAndFocusInputs(target) => {
-                (target.clone(), false, true)
+                (target.clone(), false, true, None)
             }
         };
         let workspace = cx.weak_entity();
@@ -5137,6 +5172,17 @@ fn subscribe_canvas_events(
             };
             if let Err(error) = window.update(cx, |_, window, cx| {
                 workspace.update(cx, |workspace, cx| {
+                    if let Some((source_entity, source_variant)) = source.as_ref()
+                        && let SemanticInspectorTarget::Address(address) = &target
+                    {
+                        workspace.inspector.update(cx, |inspector, _cx| {
+                            inspector.remember_generation_source(
+                                address.clone(),
+                                Some(source_entity.clone()),
+                                source_variant.clone(),
+                            );
+                        });
+                    }
                     workspace.open_inspector_target(target.clone(), window, cx);
                     if focus_prompt && let SemanticInspectorTarget::Address(address) = &target {
                         workspace.inspector.update(cx, |inspector, cx| {
@@ -5769,6 +5815,22 @@ impl Render for WorkspaceShell {
                         cx,
                     );
                 });
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &InspectorBack, window, cx| {
+                if rich_text_editor_focused(&window.context_stack()) {
+                    return;
+                }
+                this.inspector
+                    .update(cx, |inspector, cx| inspector.go_back(window, cx));
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &InspectorForward, window, cx| {
+                if rich_text_editor_focused(&window.context_stack()) {
+                    return;
+                }
+                this.inspector
+                    .update(cx, |inspector, cx| inspector.go_forward(window, cx));
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ShowTrash, window, cx| {

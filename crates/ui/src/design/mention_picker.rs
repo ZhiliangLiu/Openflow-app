@@ -1225,6 +1225,33 @@ fn resolved_display(
     let address = reference_source_address(source)?;
     let target = Target::parse(address).ok()?;
     let resolved = resolve(snapshot, &target).ok()?;
+    let open_hint = match resolved.category() {
+        SymbolCategory::Entity | SymbolCategory::Variant => {
+            let name = if resolved.category() == SymbolCategory::Variant {
+                resolved
+                    .source_symbol()
+                    .and_then(|root| snapshot.row(root.as_str()))
+                    .map(|row| row.display_name().to_owned())
+                    .unwrap_or_else(|| resolved.display_name().to_owned())
+            } else {
+                resolved.display_path().to_owned()
+            };
+            let modifier = if cfg!(target_os = "macos") {
+                "⌘"
+            } else {
+                "Ctrl"
+            };
+            Some(
+                t!("doc.reference.open_chip", name = name, modifier = modifier).into_owned(),
+            )
+        }
+        SymbolCategory::Project
+        | SymbolCategory::Media
+        | SymbolCategory::GenerationNode
+        | SymbolCategory::Document
+        | SymbolCategory::Section
+        | SymbolCategory::TimeMarker => None,
+    };
     let mut name = resolved.display_path().to_owned();
     if let Some(selector) = resolved.selector_label() {
         let label = selector_label_text(selector);
@@ -1232,15 +1259,17 @@ fn resolved_display(
             name = format!("{name} · {label}");
         }
     }
-    Some(
-        ReferenceDisplay::new(name)
-            .category(reference_category(resolved.category()))
-            .accessibility_label(accessibility_label(
-                resolved.category(),
-                resolved.display_path(),
-            ))
-            .interactive(true),
-    )
+    let mut display = ReferenceDisplay::new(name)
+        .category(reference_category(resolved.category()))
+        .accessibility_label(accessibility_label(
+            resolved.category(),
+            resolved.display_path(),
+        ))
+        .interactive(true);
+    if let Some(hint) = open_hint {
+        display = display.open_hint(hint);
+    }
+    Some(display)
 }
 
 pub fn reference_display_name(

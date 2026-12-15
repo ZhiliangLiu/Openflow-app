@@ -176,6 +176,9 @@ workspace.inspector.missing_default_model_body:
 workspace.inspector.entity_generate_character:
   en: 'Generate character image'
   zh-CN: '生成角色图'
+workspace.inspector.generation.for_entity:
+  en: 'For: %{name}'
+  zh-CN: '用于：%{name}'
 workspace.inspector.entity_generate_location:
   en: 'Generate location image'
   zh-CN: '生成场景图'
@@ -311,6 +314,18 @@ workspace.library.delete.undo:
 workspace.inspector.open_command:
   en: 'Open inspector'
   zh-CN: '打开检查器'
+workspace.inspector.back:
+  en: 'Back'
+  zh-CN: '后退'
+workspace.inspector.back_with:
+  en: 'Back: %{name}'
+  zh-CN: '后退：%{name}'
+workspace.inspector.forward:
+  en: 'Forward'
+  zh-CN: '前进'
+workspace.inspector.forward_with:
+  en: 'Forward: %{name}'
+  zh-CN: '前进：%{name}'
 workspace.inspector.locate:
   en: 'Locate on Canvas'
   zh-CN: '在画布中定位'

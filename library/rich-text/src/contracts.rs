@@ -55,6 +55,7 @@ pub struct ReferenceDisplay {
     pub disposition: ReferenceDisposition,
     pub accessibility_label: String,
     pub interactive: bool,
+    pub open_hint: Option<String>,
 }
 
 impl ReferenceDisplay {
@@ -82,6 +83,11 @@ impl ReferenceDisplay {
 
     pub fn interactive(mut self, interactive: bool) -> ReferenceDisplay {
         self.interactive = interactive;
+        self
+    }
+
+    pub fn open_hint(mut self, hint: impl Into<String>) -> ReferenceDisplay {
+        self.open_hint = Some(hint.into());
         self
     }
 

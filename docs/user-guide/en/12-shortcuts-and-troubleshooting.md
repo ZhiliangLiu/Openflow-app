@@ -29,6 +29,8 @@ In the tables below, `Cmd/Ctrl` means `Cmd` on macOS and `Ctrl` on Windows and L
 | --- | --- |
 | `Cmd/Ctrl+B` | **Toggle left panel** (disabled while editing inside Rich Text Editor so `Cmd/Ctrl+B` formats bold text) |
 | `Cmd/Ctrl+J` | **Toggle right panel** |
+| `Cmd/Ctrl+[` | **Back** in Inspector history (macOS: `Cmd+[`; other platforms: `Ctrl+[`; inactive in text editors and inputs) |
+| `Cmd/Ctrl+]` | **Forward** in Inspector history (macOS: `Cmd+]`; other platforms: `Ctrl+]`; inactive in text editors and inputs) |
 | `Cmd/Ctrl+Shift+S` | Toggle **Creative Studio** dock |
 | `Cmd/Ctrl+Shift+H` | Open **Version history** panel |
 | `Cmd/Ctrl+Shift+R` | Open **Trash** panel |

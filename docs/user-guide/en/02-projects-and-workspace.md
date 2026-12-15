@@ -159,7 +159,7 @@ Switching to the `Assets` tab in the left sidebar shows the project-level assets
 
 Toggle the right panel with `Cmd/Ctrl+J` or with the `Collapse right sidebar` / `Expand right sidebar` button at the far right of the titlebar. It slides and fades in or out, and switches between:
 
-- **`Inspector`**: Context-sensitive editor for the selected entity, generation node recipe, document reference, or broken links. Its sticky header keeps `Name`, `Locate on Canvas`, and `Send to Assistant` visible, while identity and advanced controls collapse below the primary content.
+- **`Inspector`**: Context-sensitive editor for the selected entity, generation node recipe, document reference, or broken links. Its sticky header starts with `Back` and `Forward` history buttons (`Cmd/Ctrl+[` and `Cmd/Ctrl+]`), then keeps `Name`, `Locate on Canvas`, and `Send to Assistant` visible, while identity and advanced controls collapse below the primary content. Generation nodes also show a `For: <entity>` link when their source can be identified.
 - **`Assistant`**: The embedded AI Assistant conversation panel with `@` mentions, `/` skills, Plan Mode, and approval cards.
 
 ### Status Bar

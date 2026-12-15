@@ -260,6 +260,9 @@ doc.reference.details.unavailable:
 doc.reference.jump:
   en: 'Jump to definition'
   zh-CN: '跳转到定义'
+doc.reference.open_chip:
+  en: 'Open %{name} (%{modifier}-click)'
+  zh-CN: '打开“%{name}”（按住 %{modifier} 点击）'
 doc.reference.edit.variant:
   en: 'Variant'
   zh-CN: '变体'

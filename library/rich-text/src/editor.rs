@@ -4420,6 +4420,7 @@ fn reference_node(reference: &ProjectedReference, key: u64, offset: usize) -> In
         category: reference.category,
         disposition: reference.disposition,
         interactive: reference.interactive,
+        open_hint: reference.open_hint.clone(),
     };
     let name = if reference.anchor {
         "openflow-heading-anchor"
@@ -4447,6 +4448,7 @@ struct ReferenceChipData {
     category: ReferenceCategory,
     disposition: ReferenceDisposition,
     interactive: bool,
+    open_hint: Option<String>,
 }
 
 struct ReferenceChipPlugin {
@@ -4470,13 +4472,18 @@ fn reference_chip_wrapping_text(text: &str) -> String {
     wrapped
 }
 
-fn reference_chip_tooltip_text(node: &MarkdownNode) -> String {
+fn reference_chip_tooltip_text(node: &MarkdownNode, open_hint: Option<&str>) -> String {
     let display = node.as_text();
     let raw = node.as_markdown();
-    if raw.is_empty() || raw == display {
+    let details = if raw.is_empty() || raw == display {
         display.to_string()
     } else {
         format!("{display}\n{raw}")
+    };
+    match open_hint.filter(|hint| !hint.is_empty()) {
+        Some(hint) if details.is_empty() => hint.to_owned(),
+        Some(hint) => format!("{hint}\n{details}"),
+        None => details,
     }
 }
 
@@ -4540,7 +4547,7 @@ impl MarkdownPlugin for ReferenceChipPlugin {
         };
         let max_width = self.widths.width_for(data.key);
         let wrapped = reference_chip_wrapping_text(node.as_text());
-        let tooltip_text = reference_chip_tooltip_text(node);
+        let tooltip_text = reference_chip_tooltip_text(node, data.open_hint.as_deref());
         div()
             .id(ElementId::NamedInteger(
                 "rich-text-reference".into(),
