@@ -80,6 +80,31 @@ impl SessionFile {
         }
     }
 
+    pub fn prompt_help(node_id: &str) -> Result<Self, AgentError> {
+        let valid = !node_id.is_empty()
+            && node_id.len() <= 64
+            && node_id.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+            });
+        if !valid {
+            return Err(AgentError::InvalidCommand("session_file".to_owned()));
+        }
+        Self::parse(&format!("prompt-help-{node_id}.jsonl"))
+    }
+
+    pub fn prompt_help_node(&self) -> Option<&str> {
+        let node = self
+            .0
+            .strip_prefix("prompt-help-")?
+            .strip_suffix(".jsonl")?;
+        let valid = !node.is_empty()
+            && node.len() <= 64
+            && node.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+            });
+        valid.then_some(node)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -256,6 +281,8 @@ pub struct FrozenProjectContext {
     epoch: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     images: Vec<ImageReference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prompt_help_context: Option<String>,
 }
 
 impl FrozenProjectContext {
@@ -266,6 +293,7 @@ impl FrozenProjectContext {
             cards,
             epoch: String::new(),
             images: Vec::new(),
+            prompt_help_context: None,
         }
     }
 
@@ -289,6 +317,10 @@ impl FrozenProjectContext {
         &self.images
     }
 
+    pub fn prompt_help_context(&self) -> Option<&str> {
+        self.prompt_help_context.as_deref()
+    }
+
     pub fn with_epoch(mut self, epoch: impl Into<String>) -> Self {
         self.epoch = epoch.into();
         self
@@ -296,6 +328,11 @@ impl FrozenProjectContext {
 
     pub fn with_images(mut self, images: Vec<ImageReference>) -> Self {
         self.images = images;
+        self
+    }
+
+    pub fn with_prompt_help_context(mut self, text: impl Into<String>) -> Self {
+        self.prompt_help_context = Some(text.into());
         self
     }
 }
@@ -879,8 +916,36 @@ pub enum GoalCommand {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PromptDecision {
+    Accepted,
+    Discarded,
+}
+
+impl PromptDecision {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::Discarded => "discarded",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptDecisionView {
+    pub call_id: String,
+    pub node: String,
+    pub decision: PromptDecision,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AgentCommand {
+    PromptDecision {
+        call_id: String,
+        node: String,
+        decision: PromptDecision,
+    },
     Rename {
         name: String,
         expected: Option<SessionRevision>,
@@ -1170,6 +1235,7 @@ pub enum ToolScope {
     Child,
     Scheduled,
     Temporary,
+    PromptHelp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1943,6 +2009,7 @@ pub struct SessionSnapshot {
     pub checklist: Option<Checklist>,
     pub readonly: bool,
     pub terminal: Option<RunOutcome>,
+    pub prompt_decisions: Vec<PromptDecisionView>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -3097,12 +3164,37 @@ mod tests {
             ToolScope::Child,
             ToolScope::Scheduled,
             ToolScope::Temporary,
+            ToolScope::PromptHelp,
         ] {
             assert_eq!(
                 ToolRequest::new(workspace.clone(), run_id.clone(), scope).scope,
                 scope
             );
         }
+    }
+
+    #[test]
+    fn prompt_help_session_files_validate_node_ids() {
+        let file = SessionFile::prompt_help("shot_02-a").expect("valid prompt help file");
+        assert_eq!(file.as_str(), "prompt-help-shot_02-a.jsonl");
+        assert_eq!(file.prompt_help_node(), Some("shot_02-a"));
+
+        let longest = "a".repeat(64);
+        let file = SessionFile::prompt_help(&longest).expect("64 node id characters");
+        assert_eq!(file.prompt_help_node(), Some(longest.as_str()));
+
+        assert!(SessionFile::prompt_help("").is_err());
+        assert!(SessionFile::prompt_help(&"a".repeat(65)).is_err());
+        assert!(SessionFile::prompt_help("Shot").is_err());
+        assert!(SessionFile::prompt_help("shot/02").is_err());
+        assert!(SessionFile::prompt_help("shot.02").is_err());
+        assert_eq!(SessionFile::new().prompt_help_node(), None);
+        assert_eq!(
+            SessionFile::parse("prompt-help-.jsonl")
+                .expect("parse accepts generic stems")
+                .prompt_help_node(),
+            None
+        );
     }
 
     #[test]

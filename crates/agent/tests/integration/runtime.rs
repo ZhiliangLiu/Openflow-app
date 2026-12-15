@@ -2666,3 +2666,316 @@ async fn turn_limit_returns_limited_turn_limit_reached_and_publishes_error_event
         Some(RunOutcome::Limited(AgentError::TurnLimitReached))
     );
 }
+
+
+struct RecordingToolProvider {
+    tools: Vec<Arc<dyn Tool>>,
+    requests: Arc<Mutex<Vec<ToolRequest>>>,
+}
+
+impl ToolProvider for RecordingToolProvider {
+    fn tools<'a>(
+        &'a self,
+        request: ToolRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<Vec<Arc<dyn Tool>>, AgentError>> {
+        self.requests.lock().expect("requests").push(request);
+        let tools = self.tools.clone();
+        Box::pin(async move { Ok(tools) })
+    }
+}
+
+struct ReadOnlyEchoTool;
+
+impl Tool for ReadOnlyEchoTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::new(
+            "read_echo",
+            "Echo text",
+            json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        )
+        .with_access(ToolAccess::ReadOnly)
+    }
+
+    fn execute(
+        &self,
+        _call: ToolInvocation,
+        _context: ToolContext,
+    ) -> futures::future::BoxFuture<'_, Result<ToolOutput, ToolError>> {
+        Box::pin(async { Ok(ToolOutput::text("read ok")) })
+    }
+}
+
+fn dependencies_with_tools(
+    model: Arc<dyn ModelStream>,
+    sessions: Arc<MemorySessions>,
+    tools: Vec<Arc<dyn Tool>>,
+    requests: Arc<Mutex<Vec<ToolRequest>>>,
+) -> AgentDependencies {
+    AgentDependencies::new(
+        model,
+        Arc::new(UnusedModelResolver),
+        sessions,
+        Arc::new(MemoryAttachments),
+        Arc::new(ApprovingQuestions),
+        Arc::new(EmptySkills),
+        Arc::new(EmptyTeams),
+        Arc::new(UnusedRemoteTeams),
+        Arc::new(AcceptingAdmission),
+        Arc::new(MemoryAutomations),
+        Arc::new(FakeClock),
+        Arc::new(RecordingToolProvider { tools, requests }),
+    )
+    .with_environment(HostEnvironment {
+        platform: "test".to_owned(),
+        time_zone: "UTC".to_owned(),
+        system_prompt: None,
+    })
+}
+
+#[tokio::test]
+async fn prompt_help_session_file_materializes_on_first_message_and_rejects_existing_files() {
+    let sessions = Arc::new(MemorySessions::new());
+    let model = Arc::new(RecordingModel::new(vec![vec![providers::TextEvent::TextDelta {
+        block_id: "t1".to_owned(),
+        text: "done".to_owned(),
+    }, providers::TextEvent::Finished {
+        reason: providers::FinishReason::Stop,
+    }]]));
+    let runtime = AgentRuntime::new(dependencies_with_sessions(
+        model,
+        Vec::new(),
+        sessions.clone(),
+    ))
+    .unwrap();
+    let file = SessionFile::prompt_help("shot02").expect("prompt help file");
+    let session = runtime
+        .create_session_with_file(workspace(), file.clone())
+        .await
+        .expect("named draft session");
+    assert_eq!(session.file(), &file);
+    let same = runtime
+        .create_session_with_file(workspace(), file.clone())
+        .await
+        .expect("same open draft");
+    assert_eq!(same, session);
+    assert!(runtime.list_sessions(&workspace()).await.unwrap().is_empty());
+
+    let SendOutcome::Prepared(run) = runtime
+        .send_with_context(
+            &session,
+            UserMessage::new("improve the prompt"),
+            RunOptions::new(selection()),
+            Some(
+                FrozenProjectContext::new(String::new(), Value::Null, Vec::new())
+                    .with_prompt_help_context("<prompt_help_context>first</prompt_help_context>"),
+            ),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected send outcome");
+    };
+    run.start().unwrap();
+    assert!(matches!(run.completion().await, RunOutcome::Completed));
+    let files = sessions.files.lock().expect("sessions");
+    assert!(files.contains_key(&(
+        workspace().as_str().to_owned(),
+        file.as_str().to_owned()
+    )));
+    drop(files);
+    let listed = runtime.list_sessions(&workspace()).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].file, file);
+
+    let duplicate = runtime.create_session_with_file(workspace(), file).await;
+    assert!(matches!(duplicate, Err(AgentError::SessionWriteConflict)));
+
+    let snapshot = runtime
+        .apply(
+            &session,
+            AgentCommand::PromptDecision {
+                call_id: "call-1".to_owned(),
+                node: "shot02".to_owned(),
+                decision: PromptDecision::Accepted,
+            },
+        )
+        .await
+        .unwrap();
+    let CommandOutcome::SessionChanged(_) = snapshot else {
+        panic!("prompt decision changes the session");
+    };
+    let (reloaded, _) = runtime.subscribe(&session).await.unwrap();
+    assert_eq!(reloaded.prompt_decisions.len(), 1);
+    assert_eq!(reloaded.prompt_decisions[0].call_id, "call-1");
+    assert_eq!(reloaded.prompt_decisions[0].decision, PromptDecision::Accepted);
+    runtime.close_session(&session).await.unwrap();
+}
+
+#[tokio::test]
+async fn prompt_help_turns_use_restricted_scope_and_current_turn_context_only() {
+    let sessions = Arc::new(MemorySessions::new());
+    let model = Arc::new(RecordingModel::new(vec![
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "t1".to_owned(),
+                text: "first answer".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "t2".to_owned(),
+                text: "second answer".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+    ]));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let runtime = AgentRuntime::new(dependencies_with_tools(
+        model.clone(),
+        sessions.clone(),
+        vec![Arc::new(ReadOnlyEchoTool)],
+        requests.clone(),
+    ))
+    .unwrap();
+    let file = SessionFile::prompt_help("shot02").unwrap();
+    let session = runtime
+        .create_session_with_file(workspace(), file)
+        .await
+        .unwrap();
+    let SendOutcome::Prepared(run) = runtime
+        .send_with_context(
+            &session,
+            UserMessage::new("first turn"),
+            RunOptions::new(selection()),
+            Some(
+                FrozenProjectContext::new(String::new(), Value::Null, Vec::new())
+                    .with_prompt_help_context("<prompt_help_context>FIRST_PACK</prompt_help_context>"),
+            ),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected send outcome");
+    };
+    run.start().unwrap();
+    assert!(matches!(run.completion().await, RunOutcome::Completed));
+
+    let SendOutcome::Prepared(run) = runtime
+        .send_with_context(
+            &session,
+            UserMessage::new("second turn"),
+            RunOptions::new(selection()),
+            Some(
+                FrozenProjectContext::new(String::new(), Value::Null, Vec::new())
+                    .with_prompt_help_context("<prompt_help_context>SECOND_PACK</prompt_help_context>"),
+            ),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected send outcome");
+    };
+    run.start().unwrap();
+    assert!(matches!(run.completion().await, RunOutcome::Completed));
+    let recorded_requests = requests.lock().expect("requests");
+    assert_eq!(recorded_requests.len(), 2);
+    assert!(recorded_requests.iter().all(|request| request.scope == ToolScope::PromptHelp));
+    assert_eq!(recorded_requests[0].session.as_ref(), Some(session.file()));
+
+    let model_requests = model.requests();
+    assert_eq!(model_requests.len(), 2);
+    let first = text_blocks(&model_requests[0]).join("\n");
+    assert!(first.contains("FIRST_PACK"));
+    assert!(!first.contains("SECOND_PACK"));
+    let first_system = model_requests[0].system.clone().unwrap_or_default();
+    assert!(first_system.contains("Never call write or edit"));
+    assert!(
+        model_requests[0]
+            .tools
+            .iter()
+            .any(|tool| tool.name == "read_echo")
+    );
+    let second = text_blocks(&model_requests[1]).join("\n");
+    assert!(second.contains("SECOND_PACK"));
+    assert!(!second.contains("FIRST_PACK"));
+    runtime.close_session(&session).await.unwrap();
+}
+
+#[tokio::test]
+async fn prompt_help_runtime_rejects_offered_mutating_tools() {
+    let model = Arc::new(ScriptedModel::new(Vec::new()));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let runtime = AgentRuntime::new(dependencies_with_tools(
+        model,
+        Arc::new(MemorySessions::new()),
+        vec![Arc::new(CountingTool {
+            calls: Arc::new(AtomicU64::new(0)),
+        })],
+        requests,
+    ))
+    .unwrap();
+    let session = runtime
+        .create_session_with_file(workspace(), SessionFile::prompt_help("shot02").unwrap())
+        .await
+        .unwrap();
+    let SendOutcome::Prepared(run) = runtime
+        .send(
+            &session,
+            UserMessage::new("write"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected send outcome");
+    };
+    run.start().unwrap();
+    assert!(matches!(
+        run.completion().await,
+        RunOutcome::Failed(AgentError::ToolFailed)
+    ));
+}
+
+#[tokio::test]
+async fn prompt_help_sessions_reject_queueing_while_a_run_is_active() {
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let model = Arc::new(BlockingModel {
+        started: started.clone(),
+        release: release.clone(),
+    });
+    let runtime = AgentRuntime::new(dependencies(model, Vec::new())).unwrap();
+    let session = runtime
+        .create_session_with_file(workspace(), SessionFile::prompt_help("shot02").unwrap())
+        .await
+        .unwrap();
+    let SendOutcome::Prepared(run) = runtime
+        .send(
+            &session,
+            UserMessage::new("first"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected send outcome");
+    };
+    run.start().unwrap();
+    started.notified().await;
+    let queued = runtime
+        .send(
+            &session,
+            UserMessage::new("second"),
+            RunOptions::queued(DeliveryMode::Steer),
+        )
+        .await;
+    assert!(matches!(queued, Err(AgentError::RunActive)));
+    release.notify_one();
+    assert!(matches!(run.completion().await, RunOutcome::Completed));
+}

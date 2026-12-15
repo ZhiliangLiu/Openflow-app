@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
-use crate::contracts::{AgentError, ForkPoint};
+use crate::contracts::{AgentError, ForkPoint, PromptDecision, PromptDecisionView};
 
 pub(crate) const SESSION_VERSION: u32 = 1;
 pub(crate) const SESSION_FORMAT: &str = "openflow-session";
@@ -121,6 +121,57 @@ impl SessionEntry {
 pub(crate) struct ConfirmedError {
     pub(crate) line: usize,
     pub(crate) offset: usize,
+}
+
+fn carried_custom_item(custom_type: &str, data: Value) -> Value {
+    let mut custom = Map::new();
+    custom.insert(
+        "customType".to_owned(),
+        Value::String(custom_type.to_owned()),
+    );
+    custom.insert("data".to_owned(), data);
+    let mut item = Map::new();
+    item.insert("openflowCustomEntry".to_owned(), Value::Object(custom));
+    Value::Object(item)
+}
+
+pub(crate) fn project_prompt_decisions(document: &SessionDocument) -> Vec<PromptDecisionView> {
+    let mut order = Vec::new();
+    let mut decisions: HashMap<String, PromptDecisionView> = HashMap::new();
+    for entry in document.branch() {
+        if entry.custom_type() != Some("openflowPromptDecision") {
+            continue;
+        }
+        let Some(data) = entry.data() else {
+            continue;
+        };
+        let Some(call_id) = data.get("callId").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(node) = data.get("node").and_then(Value::as_str) else {
+            continue;
+        };
+        let decision = match data.get("decision").and_then(Value::as_str) {
+            Some("accepted") => PromptDecision::Accepted,
+            Some("discarded") => PromptDecision::Discarded,
+            _ => continue,
+        };
+        if !decisions.contains_key(call_id) {
+            order.push(call_id.to_owned());
+        }
+        decisions.insert(
+            call_id.to_owned(),
+            PromptDecisionView {
+                call_id: call_id.to_owned(),
+                node: node.to_owned(),
+                decision,
+            },
+        );
+    }
+    order
+        .into_iter()
+        .filter_map(|call_id| decisions.remove(&call_id))
+        .collect()
 }
 
 #[derive(Clone, Debug)]
@@ -613,6 +664,15 @@ impl SessionDocument {
             item.insert("content".to_owned(), Value::String(summary.to_owned()));
             items.push(Value::Object(item));
         }
+        for entry in branch.iter() {
+            if entry.custom_type() != Some("openflowPromptDecision") {
+                continue;
+            }
+            items.push(carried_custom_item(
+                "openflowPromptDecision",
+                entry.data().cloned().unwrap_or(Value::Null),
+            ));
+        }
         for entry in branch.iter().skip(start) {
             if entry.entry_type == "message"
                 && let Some(item) = entry.raw.get("item")
@@ -639,20 +699,16 @@ impl SessionDocument {
             if !carried {
                 continue;
             }
-            let mut custom = Map::new();
-            custom.insert(
-                "customType".to_owned(),
-                Value::String(custom_type.to_owned()),
-            );
-            custom.insert(
-                "data".to_owned(),
+            items.push(carried_custom_item(
+                custom_type,
                 entry.data().cloned().unwrap_or(Value::Null),
-            );
-            let mut item = Map::new();
-            item.insert("openflowCustomEntry".to_owned(), Value::Object(custom));
-            items.push(Value::Object(item));
+            ));
         }
         items
+    }
+
+    pub(crate) fn prompt_decisions(&self) -> Vec<PromptDecisionView> {
+        project_prompt_decisions(self)
     }
 
     pub(crate) fn name(&self) -> Option<String> {

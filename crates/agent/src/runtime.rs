@@ -114,6 +114,7 @@ const SCHEDULED_BUILTIN_TOOLS: &[&str] = &[
     "memory_save",
 ];
 const TEMPORARY_BUILTIN_TOOLS: &[&str] = &[];
+const PROMPT_HELP_BUILTIN_TOOLS: &[&str] = &[];
 
 fn builtin_tool_names(scope: ToolScope) -> &'static [&'static str] {
     match scope {
@@ -121,6 +122,7 @@ fn builtin_tool_names(scope: ToolScope) -> &'static [&'static str] {
         ToolScope::Child => CHILD_BUILTIN_TOOLS,
         ToolScope::Scheduled => SCHEDULED_BUILTIN_TOOLS,
         ToolScope::Temporary => TEMPORARY_BUILTIN_TOOLS,
+        ToolScope::PromptHelp => PROMPT_HELP_BUILTIN_TOOLS,
     }
 }
 
@@ -133,6 +135,7 @@ pub(crate) struct SessionKey {
 pub(crate) enum SessionOpenRequest {
     Current,
     Existing(crate::contracts::SessionFile),
+    Named(crate::contracts::SessionFile),
     New,
     NewDraft,
 }
@@ -826,6 +829,17 @@ impl AgentRuntime {
         inner.open_session(workspace, SessionOpenRequest::New).await
     }
 
+    pub async fn create_session_with_file(
+        &self,
+        workspace: crate::contracts::WorkspaceId,
+        file: crate::contracts::SessionFile,
+    ) -> Result<SessionHandle, AgentError> {
+        let inner = self.inner.clone();
+        inner
+            .open_session(workspace, SessionOpenRequest::Named(file))
+            .await
+    }
+
     pub fn set_session_approval_policy(
         &self,
         session: &SessionHandle,
@@ -1107,14 +1121,27 @@ impl AgentRuntime {
     pub async fn send(
         &self,
         session: &SessionHandle,
+        message: UserMessage,
+        options: RunOptions,
+    ) -> Result<SendOutcome, AgentError> {
+        self.send_with_context(session, message, options, None).await
+    }
+
+    pub async fn send_with_context(
+        &self,
+        session: &SessionHandle,
         mut message: UserMessage,
         options: RunOptions,
+        context: Option<FrozenProjectContext>,
     ) -> Result<SendOutcome, AgentError> {
         let state = self.session_state(session)?;
         message.validate()?;
         crate::mentions::validate_mentions(&message.content, &message.mentions)?;
         let cancel = types::CancellationToken::new();
         if let Some(active_run) = state.active_run_id() {
+            if state.handle.file().prompt_help_node().is_some() {
+                return Err(AgentError::RunActive);
+            }
             let Some(delivery) = options.delivery else {
                 return Err(AgentError::RunActive);
             };
@@ -1124,9 +1151,13 @@ impl AgentRuntime {
             let frozen = if message.content.trim().is_empty() && message.automation.is_none() {
                 None
             } else {
-                self.inner
-                    .freeze_project_context(&state, &message, &cancel)
-                    .await?
+                match context {
+                    Some(context) => Some(context),
+                    None => self
+                        .inner
+                        .freeze_project_context(&state, &message, &cancel)
+                        .await?,
+                }
             };
             let message_id = uuid::Uuid::new_v4().to_string();
             let mut queue = state
@@ -1205,7 +1236,7 @@ impl AgentRuntime {
                 text_attachments,
                 options,
                 RunKind::Chat,
-                None,
+                context,
                 RunAdmissionMode::External,
             )
             .map(SendOutcome::Prepared)
@@ -1222,6 +1253,18 @@ impl AgentRuntime {
             .cloned()
             .ok_or(AgentError::RunNotFound)?;
         slot.stop()
+    }
+
+    pub async fn prompt_decisions(
+        &self,
+        session: &SessionHandle,
+    ) -> Result<Vec<crate::contracts::PromptDecisionView>, AgentError> {
+        let state = self.session_state(session)?;
+        let loaded = state
+            .document
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Ok(loaded.document.prompt_decisions())
     }
 
     pub async fn subscribe(
@@ -1367,6 +1410,31 @@ impl AgentRuntime {
             }
         }
         match command {
+            AgentCommand::PromptDecision {
+                call_id,
+                node,
+                decision,
+            } => {
+                ensure_idle(&state)?;
+                let Some(session_node) = session.file().prompt_help_node() else {
+                    return Err(AgentError::InvalidCommand("prompt_decision".to_owned()));
+                };
+                if session_node != node || call_id.trim().is_empty() {
+                    return Err(AgentError::InvalidCommand("prompt_decision".to_owned()));
+                }
+                let timestamp = now_iso(self.inner.dependencies.clock.as_ref());
+                let data = serde_json::json!({
+                    "callId": call_id,
+                    "node": node,
+                    "decision": decision.as_str(),
+                });
+                self.inner
+                    .commit(&state, |document| {
+                        document.append_custom("openflowPromptDecision", data, &timestamp)
+                    })
+                    .await?;
+                Ok(CommandOutcome::SessionChanged(build_snapshot(&state)))
+            }
             AgentCommand::Rename { name, expected } => {
                 ensure_idle(&state)?;
                 if state
@@ -1874,6 +1942,15 @@ impl RuntimeInner {
                     .get(&key)
                     .cloned()
             }
+            SessionOpenRequest::Named(file) => {
+                let key = SessionKey::from_parts(&workspace, file);
+                self.sessions
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .get(&key)
+                    .filter(|state| state.is_unpersisted_empty_draft())
+                    .cloned()
+            }
             SessionOpenRequest::Current => self
                 .workspace_unpersisted_drafts(&workspace)
                 .into_iter()
@@ -1913,6 +1990,26 @@ impl RuntimeInner {
                     }
                 };
                 (file, document, Some(stored.revision))
+            }
+            SessionOpenRequest::Named(file) => {
+                match self
+                    .dependencies
+                    .sessions
+                    .load(workspace.clone(), file.clone())
+                    .await
+                {
+                    Ok(_) => return Err(AgentError::SessionWriteConflict),
+                    Err(AgentError::SessionNotFound) => {}
+                    Err(error) => return Err(error),
+                }
+                let timestamp = now_iso(self.dependencies.clock.as_ref());
+                let session_id = uuid::Uuid::new_v4().to_string();
+                let document = new_session_document(
+                    session_id,
+                    workspace.as_str().to_owned(),
+                    timestamp,
+                );
+                (file, document, None)
             }
             SessionOpenRequest::Current | SessionOpenRequest::New | SessionOpenRequest::NewDraft => {
                 if replace_draft {
@@ -3702,6 +3799,13 @@ impl RuntimeInner {
             .tool_provider
             .tools(request, cancel.clone())
             .await?;
+        if scope == ToolScope::PromptHelp
+            && tools
+                .iter()
+                .any(|tool| tool.definition().access != ToolAccess::ReadOnly)
+        {
+            return Err(AgentError::ToolFailed);
+        }
         tools.sort_by_key(|tool| tool.definition().name);
         let mut names = HashSet::new();
         for tool in &tools {
@@ -3736,6 +3840,9 @@ impl RuntimeInner {
     }
 
     fn run_scope(state: &SessionState, source: &RunSource) -> ToolScope {
+        if state.handle.file().prompt_help_node().is_some() {
+            return ToolScope::PromptHelp;
+        }
         let subagent = state
             .document
             .lock()
@@ -4408,6 +4515,7 @@ pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
             .and_then(|data| serde_json::from_value(data.clone()).ok()),
         readonly: document.readonly(),
         terminal: terminal.clone(),
+        prompt_decisions: document.prompt_decisions(),
     }
 }
 
@@ -5135,6 +5243,7 @@ mod scope_tests {
 
     #[test]
     fn builtin_tool_names_follow_the_scope_table() {
+        assert!(builtin_tool_names(ToolScope::PromptHelp).is_empty());
         assert_eq!(
             builtin_tool_names(ToolScope::Main),
             &[
