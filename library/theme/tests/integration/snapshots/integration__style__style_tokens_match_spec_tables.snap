@@ -1,6 +1,6 @@
 ---
-source: library/theme/tests/style.rs
-expression: "format!(\"Precision\\n{:#?}\\nTactile\\n{:#?}\",\nStyleTokens::for_style(StyleTheme::Precision),\nStyleTokens::for_style(StyleTheme::Tactile))"
+source: library/theme/tests/integration/style.rs
+expression: "format!(\"Precision\\n{:#?}\\nTactile\\n{:#?}\",\nportable_style_tokens(StyleTheme::Precision),\nportable_style_tokens(StyleTheme::Tactile))"
 ---
 Precision
 StyleTokens {
@@ -97,16 +97,18 @@ StyleTokens {
         panel_inset: 0px,
         panel_padding: 12px,
         section_gap: 12px,
-        control_height: 24px,
-        control_padding_x: 8px,
-        control_gap: 4px,
-        node_padding: 10px,
-        row_height: 24px,
+        control_height: 28px,
+        control_padding_x: 10px,
+        control_gap: 6px,
+        node_padding: 12px,
+        row_height: 28px,
     },
     font: FontTokens {
         size_sm: 12px,
         size_md: 14px,
         size_lg: 16px,
+        family: "<platform>",
+        mono_family: "<platform>",
     },
     elevation: ElevationTokens {
         panel_blur: 0px,
@@ -241,6 +243,8 @@ StyleTokens {
         size_sm: 12px,
         size_md: 14px,
         size_lg: 16px,
+        family: "<platform>",
+        mono_family: "<platform>",
     },
     elevation: ElevationTokens {
         panel_blur: 24px,

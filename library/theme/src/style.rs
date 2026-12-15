@@ -6,6 +6,15 @@ use serde::Deserialize;
 use serde::Serialize;
 use std::time::Duration;
 
+pub const DEFAULT_FONT_FAMILY: &str = ".SystemUIFont";
+pub const DEFAULT_MONO_FONT_FAMILY: &str = if cfg!(target_os = "macos") {
+    "Menlo"
+} else if cfg!(target_os = "windows") {
+    "Consolas"
+} else {
+    "DejaVu Sans Mono"
+};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -49,16 +58,18 @@ static PRECISION: StyleTokens = StyleTokens {
         panel_inset: px(0.),
         panel_padding: px(12.),
         section_gap: px(12.),
-        control_height: px(24.),
-        control_padding_x: px(8.),
-        control_gap: px(4.),
-        node_padding: px(10.),
-        row_height: px(24.),
+        control_height: px(28.),
+        control_padding_x: px(10.),
+        control_gap: px(6.),
+        node_padding: px(12.),
+        row_height: px(28.),
     },
     font: FontTokens {
         size_sm: px(12.),
         size_md: px(14.),
         size_lg: px(16.),
+        family: DEFAULT_FONT_FAMILY,
+        mono_family: DEFAULT_MONO_FONT_FAMILY,
     },
     elevation: ElevationTokens {
         panel_blur: px(0.),
@@ -140,6 +151,8 @@ static TACTILE: StyleTokens = StyleTokens {
         size_sm: px(12.),
         size_md: px(14.),
         size_lg: px(16.),
+        family: DEFAULT_FONT_FAMILY,
+        mono_family: DEFAULT_MONO_FONT_FAMILY,
     },
     elevation: ElevationTokens {
         panel_blur: px(24.),
@@ -409,6 +422,8 @@ pub struct FontTokens {
     pub size_sm: Pixels,
     pub size_md: Pixels,
     pub size_lg: Pixels,
+    pub family: &'static str,
+    pub mono_family: &'static str,
 }
 
 #[non_exhaustive]
@@ -496,22 +511,22 @@ const MEDIUM_METRICS: SizeMetrics = SizeMetrics {
 };
 
 const SMALL_METRICS: SizeMetrics = SizeMetrics {
-    button_height: px(24.),
-    input_height: px(24.),
-    text: px(14.),
-    button_text: px(14.),
-    button_padding_x: px(8.),
-    input_padding_x: px(8.),
-    gap: px(4.),
+    button_height: px(28.),
+    input_height: px(28.),
+    text: px(13.),
+    button_text: px(13.),
+    button_padding_x: px(10.),
+    input_padding_x: px(10.),
+    gap: px(6.),
     icon: px(14.),
     switch_width: px(28.),
     switch_height: px(16.),
     checkbox: px(14.),
     tag_text: px(10.),
     tag_padding_x: px(6.),
-    list_row_height: px(24.),
-    table_row_height: px(30.),
-    tab_height: px(24.),
+    list_row_height: px(28.),
+    table_row_height: px(32.),
+    tab_height: px(28.),
     tab_underline_height: px(30.),
 };
 
@@ -578,6 +593,7 @@ impl StyleTokens {
                 button_text: px(12.),
                 button_padding_x: px(4.),
                 input_padding_x: px(4.),
+                gap: px(4.),
                 icon: px(12.),
                 checkbox: px(12.),
                 list_row_height: px(20.),
@@ -633,7 +649,7 @@ impl StyleTokens {
         };
         let (font_size, line_height, weight) = match role {
             Display => (px(32.), px(40.), FontWeight::SEMIBOLD),
-            Body => (px(13.), px(20.), FontWeight::NORMAL),
+            Body => (px(13.), px(21.), FontWeight::NORMAL),
             Hero => (px(40.), px(48.), FontWeight::SEMIBOLD),
             PageTitle => (px(26.), px(36.), FontWeight::SEMIBOLD),
             ModalTitle => (px(17.), px(24.), FontWeight::SEMIBOLD),
@@ -648,11 +664,11 @@ impl StyleTokens {
                 },
                 FontWeight::MEDIUM,
             ),
-            Multiline => (self.font.size_md, px(21.), FontWeight::NORMAL),
-            Navigation => (px(13.), px(18.), FontWeight::NORMAL),
-            Caption => (self.font.size_sm, px(17.), FontWeight::NORMAL),
-            FieldLabel => (self.font.size_sm, px(17.), FontWeight::MEDIUM),
-            Eyebrow => (px(11.), px(15.), FontWeight::MEDIUM),
+            Multiline => (self.font.size_md, px(23.), FontWeight::NORMAL),
+            Navigation => (px(13.), px(20.), FontWeight::NORMAL),
+            Caption => (self.font.size_sm, px(18.), FontWeight::NORMAL),
+            FieldLabel => (self.font.size_sm, px(18.), FontWeight::MEDIUM),
+            Eyebrow => (px(11.), px(16.), FontWeight::MEDIUM),
             Tag => (
                 metrics.tag_text,
                 match size {
@@ -665,20 +681,19 @@ impl StyleTokens {
             Shortcut | Metadata | Code => {
                 let (font_size, line_height) = match size {
                     Size::XSmall => (px(10.), px(13.)),
-                    Size::Small if role == Shortcut => (px(10.), px(13.)),
-                    Size::Small | Size::Size(_) => (px(11.), px(15.)),
-                    Size::Medium => (px(12.), px(16.)),
-                    Size::Large => (px(14.), px(18.)),
+                    Size::Small | Size::Size(_) => (px(11.), px(16.)),
+                    Size::Medium => (px(12.), px(18.)),
+                    Size::Large => (px(14.), px(20.)),
                 };
                 (font_size, line_height, FontWeight::NORMAL)
             }
         };
         TypographyMetrics {
             family: match role {
-                Shortcut | Metadata | Code => "JetBrains Mono",
+                Shortcut | Metadata | Code => self.font.mono_family,
                 PageTitle | ModalTitle | SectionTitle | PanelTitle | Control | Button
                 | Multiline | Navigation | Caption | FieldLabel | Eyebrow | Tag | Display
-                | Body | Hero => "PingFang SC",
+                | Body | Hero => self.font.family,
             },
             size: font_size,
             line_height,
@@ -710,8 +725,8 @@ mod tests {
                 (
                     Size::Small,
                     [
-                        24., 24., 14., 14., 8., 8., 4., 14., 28., 16., 14., 10., 6., 24., 30., 24.,
-                        30.,
+                        28., 28., 13., 13., 10., 10., 6., 14., 28., 16., 14., 10., 6., 28., 32.,
+                        28., 30.,
                     ],
                 ),
                 (
@@ -795,36 +810,36 @@ mod tests {
         let style = StyleTokens::for_style(StyleTheme::Precision);
         for (role, size, weight) in [
             (Display, [32., 40.], FontWeight::SEMIBOLD),
-            (Body, [13., 20.], FontWeight::NORMAL),
+            (Body, [13., 21.], FontWeight::NORMAL),
             (Hero, [40., 48.], FontWeight::SEMIBOLD),
             (PageTitle, [26., 36.], FontWeight::SEMIBOLD),
             (ModalTitle, [17., 24.], FontWeight::SEMIBOLD),
             (SectionTitle, [16., 22.], FontWeight::SEMIBOLD),
             (PanelTitle, [14., 20.], FontWeight::SEMIBOLD),
-            (Multiline, [14., 21.], FontWeight::NORMAL),
-            (Navigation, [13., 18.], FontWeight::NORMAL),
-            (Caption, [12., 17.], FontWeight::NORMAL),
-            (FieldLabel, [12., 17.], FontWeight::MEDIUM),
-            (Eyebrow, [11., 15.], FontWeight::MEDIUM),
+            (Multiline, [14., 23.], FontWeight::NORMAL),
+            (Navigation, [13., 20.], FontWeight::NORMAL),
+            (Caption, [12., 18.], FontWeight::NORMAL),
+            (FieldLabel, [12., 18.], FontWeight::MEDIUM),
+            (Eyebrow, [11., 16.], FontWeight::MEDIUM),
         ] {
             let metrics = style.typography(role, style.default_size);
-            assert_eq!(metrics.family, "PingFang SC");
+            assert_eq!(metrics.family, style.font.family);
             assert_eq!([metrics.size, metrics.line_height], size.map(px));
             assert_eq!(metrics.weight, weight);
         }
         for (size, control, tag, mono, shortcut) in [
             (Size::XSmall, [12., 17.], [10., 14.], [10., 13.], [10., 13.]),
-            (Size::Small, [14., 20.], [10., 14.], [11., 15.], [10., 13.]),
-            (Size::Medium, [14., 20.], [12., 17.], [12., 16.], [12., 16.]),
-            (Size::Large, [16., 22.], [14., 20.], [14., 18.], [14., 18.]),
+            (Size::Small, [13., 20.], [10., 14.], [11., 16.], [11., 16.]),
+            (Size::Medium, [14., 20.], [12., 17.], [12., 18.], [12., 18.]),
+            (Size::Large, [16., 22.], [14., 20.], [14., 20.], [14., 20.]),
         ] {
             for (role, expected, weight, family) in [
-                (Control, control, FontWeight::NORMAL, "PingFang SC"),
-                (Button, control, FontWeight::MEDIUM, "PingFang SC"),
-                (Tag, tag, FontWeight::MEDIUM, "PingFang SC"),
-                (Metadata, mono, FontWeight::NORMAL, "JetBrains Mono"),
-                (Code, mono, FontWeight::NORMAL, "JetBrains Mono"),
-                (Shortcut, shortcut, FontWeight::NORMAL, "JetBrains Mono"),
+                (Control, control, FontWeight::NORMAL, style.font.family),
+                (Button, control, FontWeight::MEDIUM, style.font.family),
+                (Tag, tag, FontWeight::MEDIUM, style.font.family),
+                (Metadata, mono, FontWeight::NORMAL, style.font.mono_family),
+                (Code, mono, FontWeight::NORMAL, style.font.mono_family),
+                (Shortcut, shortcut, FontWeight::NORMAL, style.font.mono_family),
             ] {
                 let metrics = style.typography(role, size);
                 assert_eq!(metrics.family, family);

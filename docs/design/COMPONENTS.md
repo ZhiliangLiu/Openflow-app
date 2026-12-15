@@ -446,7 +446,7 @@ Use for short state labels such as the workspace save indicator and the RunBar p
 | --- | --- |
 | Purpose | Canvas zoom, task and RunBar progress, and quoted costs or counts |
 | API | `RollingNumber::new(id, formatted_text).value(numeric_value).mode(RollingMode::{Odometer, PopIn}).size(size).text_color(color).reserve(widest_text)` |
-| Formatting | Pass formatted display text and the numeric value when available for direction. Each digit uses the JetBrains Mono Metadata role. Slots align from the right and non-digit characters appear directly. |
+| Formatting | Pass formatted display text and the numeric value when available for direction. Each digit uses the monospace Metadata role. Slots align from the right and non-digit characters appear directly. |
 | Motion | Odometer rolls changed digits in the direction of the change over `motion.normal` on `easing_move`. PopIn uses a short vertical fade over `motion.fast`. New targets start from the sampled visual state. Reduced motion keeps only a fade capped at `motion.fast`, and an unfocused window settles on the target without scheduling frames. |
 | Width | Reserve a representative maximum for bounded values such as a percentage. The visible number stays aligned to the right edge of the slot. |
 
@@ -647,7 +647,7 @@ All new tokens live in `library/theme/src/` and do not change the palette file f
 | `style.rs` `StyleTokens` | `layout: LayoutTokens` | [Design Language · Spacing Rhythm](DESIGN_LANGUAGE.md#spacing-rhythm) |
 | `style.rs` `RadiusTokens` | `overlay`, `card` | Precision 10 / 8, Tactile 16 / 14 |
 | `style.rs` `ElevationTokens` | `overlay_blur`, `overlay_y`, `overlay_spread` | Precision 32 / 12 / −8, Tactile 56 / 24 / −12 |
-| `style.rs` `TypographyRole` | `Display`, `Body`, `Hero` | 32/40 600; 13/20 400; 40/48 600 |
+| `style.rs` `TypographyRole` | `Display`, `Body`, `Hero` | 32/40 600; 13/21 400; 40/48 600 |
 | `style.rs` `LayoutTokens` additions | `page_padding_x_compact`, `page_padding_top_compact`, `browse_max_width`, `grid_columns`, `grid_gutter`, `grid_gutter_compact`, `canvas_edge_margin` | 32, 24, 1440, 12, 24, 16, 12 / 16 ([Page Layout](LAYOUT.md)) |
 | `app_theme.rs` | `accent_gradient() -> Background` | [Design Language · Expressiveness Tools](DESIGN_LANGUAGE.md#expressiveness-tools) |
 | `app_theme.rs` | `media_backdrop(MediaBackdrop) -> Background`, `enum MediaBackdrop { Dark, Light, Gray, Checker }`; `media_checker(size: f32) -> Background` | Fixed neutral values, independent of palette ([Media Presentation · Background](MEDIA.md#background-transparency-and-color)); the checkerboard uses `checkerboard` (`gpui-pre-0.3.15/src/color.rs:841`) |

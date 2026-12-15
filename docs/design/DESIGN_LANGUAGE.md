@@ -23,7 +23,7 @@ Openflow is a workbench for inspiration and creation. The interface has two laye
 | Hierarchy through light, not lines | Raised surfaces are expressed with shadows and a top inner highlight; inside a single surface, hairline dividers separate content without a second ring of borders. | Double borders on cards within cards; dark menu edges look muddy. |
 | Motion explains change and celebrates completion | Input feedback is immediate; state changes are short and directional; the screen is still when idle. Creation milestones (first project, generation complete, export complete) get one brief celebration that never delays the next action. | An animation plays before a menu opens; connections keep flowing when idle; confetti on every save. |
 | Every state is complete | Empty, loading, error, and success are designed compositions that say what happened and what to do next; empty states in the content layer carry generated art. | 600 px of blank space with a single line of gray text. |
-| Precision | Numbers align in a monospace font; icon and shortcut columns align across a whole menu group; controls in the same row share a height. | A 24-high input and a 21-high select on the same row. |
+| Precision | Numbers align in a monospace font; icon and shortcut columns align across a whole menu group; controls in the same row share a height. | A 28-high input and a 32-high select on the same row. |
 | Speak like a person | Copy is written for creators: start with a verb, state the result, never blame the user; creation moments can be warm while the tool layer stays brief ([Copy and Formatting](WRITING.md)). | "操作失败（-3）" (Operation failed (-3)); "恭喜您！！！" (Congratulations!!!). |
 
 ## Expressiveness Tiers
@@ -152,8 +152,8 @@ GPUI provides only linear gradients `linear_gradient(angle, from, to)` (`gpui-pr
 Font family, size, and line height are read through `StyleTokens::typography(role, size)` according to the role table in [Design Spec · Typography](DESIGN_SPEC.md#typography). Rules:
 
 - Weights are only 400 / 500 / 600, never 700. Headings do not use true bold.
-- Adjacent hierarchy steps span at most two levels: when a 26 page title is directly followed by a 13 subtitle, the subtitle uses `Navigation` 13/18 with `text.secondary`, not 12.
-- Changing numbers (progress percentages, counts, cost, timestamps, file sizes) use the `Metadata` or `Code` role. JetBrains Mono in these two roles has tabular glyphs, so digit widths match and numbers do not jitter.
+- Adjacent hierarchy steps span at most two levels: when a 26 page title is directly followed by a 13 subtitle, the subtitle uses `Navigation` 13/20 with `text.secondary`, not 12.
+- Changing numbers (progress percentages, counts, cost, timestamps, file sizes) use the `Metadata` or `Code` role. The monospace family in these two roles has tabular glyphs, so digit widths match and numbers do not jitter.
 - A table row uses only one font size; the first column expresses hierarchy with weight 500 rather than a larger size.
 - Technical identifiers in paths, IDs, shortcuts, and model names use `Code` / `Shortcut`.
 
@@ -161,11 +161,11 @@ New roles:
 
 | Role | Font | Size / line height | Weight | Usage |
 | --- | --- | --- | --- | --- |
-| **NEW** `TypographyRole::Display` | PingFang SC | 32 / 40 | 600 | Home greeting; at most one place per screen |
-| **NEW** `TypographyRole::Body` | PingFang SC | 13 / 20 | 400 | Page descriptions, empty-state descriptions, card descriptions, table cells |
-| **NEW** `TypographyRole::Hero` | PingFang SC | 40 / 48 | 600 | Main title of the welcome page and first run; only for E3, at most one place per screen, not on the same screen as `Display` |
+| **NEW** `TypographyRole::Display` | System UI | 32 / 40 | 600 | Home greeting; at most one place per screen |
+| **NEW** `TypographyRole::Body` | System UI | 13 / 21 | 400 | Page descriptions, empty-state descriptions, card descriptions, table cells |
+| **NEW** `TypographyRole::Hero` | System UI | 40 / 48 | 600 | Main title of the welcome page and first run; only for E3, at most one place per screen, not on the same screen as `Display` |
 
-`Body` 13/20 fills the reading step between 12/17 `Caption` and 14/20 `Control`, and is used for all explanatory text of two lines or more.
+`Body` 13/21 fills the reading step between 12/18 `Caption` and 14/20 `Control`, and is used for all explanatory text of two lines or more.
 
 ## Material and Elevation
 
@@ -203,7 +203,7 @@ Nesting rule: inner radius = max(0, outer radius − inner padding), rounded to 
 
 ## Spacing Rhythm
 
-- All spacing uses the 4 px grid: 2, 4, 6, 8, 12, 16, 20, 24, 32, 40, 48. 6 is used only between a label and a control and between an icon and text.
+- All spacing uses the 4 px grid: 2, 4, 6, 8, 12, 16, 20, 24, 32, 40, 48. 6 is used for compact control gaps between a label and a control, between an icon and text, and between related controls.
 - Closer relationships get smaller spacing: label to control 6; between fields 12; between field groups 20; between cards 16; between page sections 28.
 - Page-level sizes are unified as layout tokens (**NEW** `style.layout`), with no literals in views:
 
@@ -344,7 +344,7 @@ The table below defines reusable motion patterns and their parameters. Which scr
 | **Expand / collapse** | Chevron rotates 0° ↔ 90° with `motion.normal` + `easing_move`. For a single expandable container, opacity uses `motion.normal` and height uses `motion.emphasis`. File tree children appear and disappear immediately. | Rotation and height immediate. Any content fade is capped at `motion.fast`. |
 | **Shared element** | Animate the same item between its source and destination `Bounds` with `motion.slow` + `easing_move` within a view or when a thumbnail opens in the same-window MediaViewer. Use the thumbnail's measured window bounds. Surrounding content cross-fades with `motion.fast` and the scrim fades in alongside the move. If a source or destination is unavailable or off screen, use a `motion.fast` fade. | `motion.fast` cross-fade, bounds immediate |
 | **Right-side Sheet** | `OverlayPanel` combines a `distance_medium` slide from the right and a fade. Enter with `motion.normal` + `easing_enter`, exit with `motion.fast` + `easing_exit`. Keep the panel content visible through exit. A new Sheet on the same side replaces the previous one. | Show and hide immediately |
-| **Rolling Number** | Use fixed-height, clipped JetBrains Mono digit slots. Odometer rolls changed digits by one line in the direction of the numeric change with `motion.normal` + `easing_move`. Keep separators and units stationary. PopIn fades in a discrete count with a vertical offset of up to `distance_short` using `motion.fast` + `easing_enter`. | Show the final formatted number immediately |
+| **Rolling Number** | Use fixed-height, clipped monospace digit slots. Odometer rolls changed digits by one line in the direction of the numeric change with `motion.normal` + `easing_move`. Keep separators and units stationary. PopIn fades in a discrete count with a vertical offset of up to `distance_short` using `motion.fast` + `easing_enter`. | Show the final formatted number immediately |
 | **Multi-state button** | Idle → running → done / failed on the same button. Width `motion.emphasis` + `easing_move`; label fades `motion.fast`; running shows a 14 px ring progress; done shows a check, holds `motion.confirm_hold`, then resets; clicking again while running cancels. | Width and content replaced immediately |
 | **Segmented progress** | N equal-width segments, height 4, gap 2, radius 2; completed segments `accent.default`, not-started `state.pressed`, the current segment filled by actual progress, value approaching with `spring_move`; stage name `Caption`, count `Metadata`; failed segment `status.danger` with the next step below. | Immediate |
 | **Hold to confirm** | While held, a fill layer spreads from left to right with `motion.hold`, linear; releasing early rolls back to 0 with `spring_control`; on completion the button becomes a check for `motion.confirm_hold` and triggers the action; Space / Enter held down is equivalent; Esc, losing focus, or the window losing focus counts as release. No scaling, no shaking. | No fill animation; holding for the full `motion.hold` completes directly; progress shown as a text percentage |
@@ -395,8 +395,8 @@ The following choices would change the current appearance or behavior and are co
 | 2 | Disabled button appearance | A. Remove the extra 45% opacity layered on by the shared layer and use only Kit's disabled style (primary background drops to 15%, text `muted_foreground` 50%, `gpui-component-0.12.0/src/button/button.rs:1396-1420`); B. Keep the overall 45% opacity | A. The two currently stack (`crates/ui/src/design.rs:38`), and in dark mode a disabled primary button is almost invisible |
 | 3 | Category colors | A. Add six fixed-hue category colors for node and asset types; B. Stay fully neutral | A. Canvas type readability and color hierarchy depend on it |
 | 4 | Dark inactive connections | A. Do not change the palette; draw inactive connections at `canvas.edge` 70% opacity; B. Change the `canvas.edge` values of the three Dark palettes; C. Leave unchanged | A. Does not change palette files or the Figma mapping |
-| 5 | New typography roles `Display` 32/40 and `Body` 13/20 | Accept / Do not accept | Accept |
-| 6 | Dialog radius `radius.overlay` 10 / 16, card `radius.card` 8 / 14 | Accept / Keep `radius.lg` 6 / 14 | Accept; under Precision, a 392-wide dialog and a 24-high button both with radius 6 lack hierarchy |
+| 5 | New typography roles `Display` 32/40 and `Body` 13/21 | Accept / Do not accept | Accept |
+| 6 | Dialog radius `radius.overlay` 10 / 16, card `radius.card` 8 / 14 | Accept / Keep `radius.lg` 6 / 14 | Accept; under Precision, a 392-wide dialog and a 28-high button both with radius 6 lack hierarchy |
 | 7 | In-app "reduce motion" switch | A. The appearance page offers "Follow system / On / Off", calling `set_reduce_motion_preference` (`gpui-base-0.12.0/src/reduce_motion.rs:111`); B. Follow system only | A |
 | 9 | Dialog vertical position | A. The top edge of all Dialog / AlertDialog sits at 15% of viewport height (minimum 48); B. All vertically centered; C. Keep Kit's default 10% | A |
 | 10 | Sidebar collapse form | A. Collapse to a 52-wide icon rail; B. Hide completely | A |

@@ -266,9 +266,10 @@ pub(super) fn navigation_profile(
 }
 
 pub(super) fn styled_text<T: Styled>(element: T, role: TypographyRole, size: Size, cx: &App) -> T {
-    let metrics = cx.global::<AppTheme>().style.typography(role, size);
+    let theme = cx.global::<AppTheme>();
+    let metrics = theme.style.typography(role, size);
     element
-        .font_family(metrics.family)
+        .font_family(theme.font_family(role))
         .text_size(super::scaled(metrics.size, cx))
         .line_height(super::scaled(metrics.line_height, cx))
         .font_weight(metrics.weight)
