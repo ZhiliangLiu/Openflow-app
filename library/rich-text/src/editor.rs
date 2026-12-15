@@ -32,7 +32,7 @@ use theme::{AppTheme, ResolvedMode, ThemePreference, ThemeRegistry};
 use crate::contracts::{
     BlockStyle, EditError, EditorCommand, EditorEvent, InlineMark, ListStyle, ReferenceCatalog,
     ReferenceCategory, ReferenceDisposition, SearchMode, SearchOptions, SearchSummary,
-    TableCommand, TextAlignment,
+    SourceHighlight, SourceHighlightTone, TableCommand, TextAlignment,
 };
 use crate::document::{
     Align, Atom, Block, BlockContent, BlockId, Leaf, LeafProjection, List, ListItem, Mark,
@@ -113,6 +113,7 @@ pub struct RichTextEditor {
     extensions: Arc<MarkdownExtensions>,
     caret_coordinate: RefCell<Option<CaretCoordinateCache>>,
     drop_position: Option<Point<Pixels>>,
+    source_highlights: Vec<SourceHighlight>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -398,6 +399,7 @@ impl RichTextEditor {
                 extensions,
                 caret_coordinate: RefCell::new(None),
                 drop_position: None,
+                source_highlights: Vec::new(),
                 _subscriptions: vec![subscription],
             }
         })
@@ -434,6 +436,24 @@ impl RichTextEditor {
             self.scroll_to_caret();
             cx.notify();
         }
+    }
+
+    pub fn set_source_highlights(
+        &mut self,
+        highlights: Vec<SourceHighlight>,
+        cx: &mut Context<Self>,
+    ) {
+        self.source_highlights = highlights;
+        let change = self.session.set_source_highlights(self.source_highlights.clone());
+        if change == SessionChange::Unchanged {
+            return;
+        }
+        self.refresh_rendered(cx);
+        cx.notify();
+    }
+
+    pub fn source_highlights(&self) -> &[SourceHighlight] {
+        &self.source_highlights
     }
 
     pub fn set_references(&mut self, references: ReferenceCatalog, cx: &mut Context<Self>) {
@@ -536,7 +556,8 @@ impl RichTextEditor {
         if document.has_legacy_table() {
             return Err(EditError::UnsupportedStructure);
         }
-        let session = EditSession::new(document)?;
+        let mut session = EditSession::new(document)?;
+        session.set_source_highlights(self.source_highlights.clone());
         self.session = session;
         self.active_reference = None;
         self.publish_active_chip();
@@ -4431,14 +4452,25 @@ fn kit_paragraph(
             |_| false,
         )),
     };
+    let highlights = session
+        .map(|session| session.coordinate_source_highlights(block_id, leaf, &projection))
+        .unwrap_or_default();
     let mut paragraph = Paragraph::default();
     push_inline_runs(
         &mut paragraph,
         &projection,
         leaf_key(block_id, index),
         theme,
+        &highlights,
     );
     paragraph.with_leaf_key(leaf_key(block_id, index))
+}
+
+fn source_highlight_color(tone: SourceHighlightTone, theme: &AppTheme) -> Hsla {
+    match tone {
+        SourceHighlightTone::Added => theme.surface_tint(theme.colors.status.success),
+        SourceHighlightTone::Removed => theme.surface_tint(theme.colors.status.danger),
+    }
 }
 
 fn push_inline_runs(
@@ -4446,6 +4478,7 @@ fn push_inline_runs(
     projection: &LeafProjection,
     key: u64,
     theme: &AppTheme,
+    highlights: &[(Range<usize>, SourceHighlightTone)],
 ) {
     let text = projection.text.as_str();
     let mut run_start = 0;
@@ -4455,7 +4488,7 @@ fn push_inline_runs(
             continue;
         }
         if run_start < offset {
-            push_text_run(paragraph, projection, run_start..offset, theme);
+            push_text_run(paragraph, projection, run_start..offset, theme, highlights);
         }
         if let Some(object) = projection.objects.get(object_index) {
             match object {
@@ -4467,7 +4500,14 @@ fn push_inline_runs(
                     )));
                 }
                 ProjectedObject::Reference(reference) => {
-                    paragraph.push(reference_node(reference, key, offset));
+                    let tone = highlights
+                        .iter()
+                        .find(|(range, _)| {
+                            range.start < reference.coordinate.end
+                                && range.end > reference.coordinate.start
+                        })
+                        .map(|(_, tone)| *tone);
+                    paragraph.push(reference_node(reference, key, offset, tone));
                 }
             }
         }
@@ -4475,7 +4515,7 @@ fn push_inline_runs(
         run_start = offset + character.len_utf8();
     }
     if run_start < text.len() {
-        push_text_run(paragraph, projection, run_start..text.len(), theme);
+        push_text_run(paragraph, projection, run_start..text.len(), theme, highlights);
     }
 }
 
@@ -4484,6 +4524,7 @@ fn push_text_run(
     projection: &LeafProjection,
     range: std::ops::Range<usize>,
     theme: &AppTheme,
+    highlights: &[(Range<usize>, SourceHighlightTone)],
 ) {
     let mut marks = Vec::new();
     for span in &projection.marks {
@@ -4496,10 +4537,25 @@ fn push_text_run(
             ));
         }
     }
+    for (highlight, tone) in highlights {
+        let start = highlight.start.max(range.start);
+        let end = highlight.end.min(range.end);
+        if start < end {
+            marks.push((
+                start - range.start..end - range.start,
+                TextMark::default().highlight(source_highlight_color(*tone, theme)),
+            ));
+        }
+    }
     paragraph.push(InlineNode::new(projection.text[range].to_string()).marks(marks));
 }
 
-fn reference_node(reference: &ProjectedReference, key: u64, offset: usize) -> InlineNode {
+fn reference_node(
+    reference: &ProjectedReference,
+    key: u64,
+    offset: usize,
+    highlight: Option<SourceHighlightTone>,
+) -> InlineNode {
     let element_id = key ^ ((offset as u64) << 32);
     let data = ReferenceChipData {
         element_id,
@@ -4509,6 +4565,7 @@ fn reference_node(reference: &ProjectedReference, key: u64, offset: usize) -> In
         disposition: reference.disposition,
         interactive: reference.interactive,
         open_hint: reference.open_hint.clone(),
+        highlight,
     };
     let name = if reference.anchor {
         "openflow-heading-anchor"
@@ -4537,6 +4594,7 @@ struct ReferenceChipData {
     disposition: ReferenceDisposition,
     interactive: bool,
     open_hint: Option<String>,
+    highlight: Option<SourceHighlightTone>,
 }
 
 struct ReferenceChipPlugin {
@@ -4627,6 +4685,8 @@ impl MarkdownPlugin for ReferenceChipPlugin {
             background = theme.colors.state.selected;
             foreground = theme.colors.accent.text;
             border = theme.colors.accent.default;
+        } else if let Some(highlight) = data.highlight {
+            background = source_highlight_color(highlight, theme);
         }
         let role = if data.interactive {
             Role::Button
@@ -5320,7 +5380,7 @@ mod tests {
         );
     }
 
-    use crate::contracts::{ReferenceDisplay, ReferenceSpan};
+    use crate::contracts::{ReferenceDisplay, ReferenceSpan, SourceHighlight, SourceHighlightTone};
     use crate::document::SourceDocument;
     use gpui_kit::base::test_support::{snapshots, texts};
     use gpui_kit::test::TestWindowExt as _;
@@ -5913,4 +5973,40 @@ mod tests {
         assert!(cjk.size.width <= viewport_width);
         assert!(ascii.size.width <= viewport_width);
     }
+    #[gpui_kit::test]
+    fn source_highlights_render_read_only_with_reference_chips(cx: &mut TestAppContext) {
+        let (host, window) = mount_nested_editor(
+            cx,
+            "alpha @{entity/short} beta",
+        );
+        window.update(|_, cx| {
+            let editor = host.read(cx).editor.clone();
+            editor.update(cx, |editor, cx| {
+                editor.set_read_only(true, cx);
+                editor.set_references(chip_catalog(), cx);
+                editor.set_source_highlights(
+                    vec![
+                        SourceHighlight::new(0..5, SourceHighlightTone::Added),
+                        SourceHighlight::new(6..20, SourceHighlightTone::Removed),
+                    ],
+                    cx,
+                );
+            });
+        });
+        settle_editor(window);
+        let editor = host.read_with(window, |host, cx| {
+            let editor = host.editor.read(cx);
+            (
+                editor.is_read_only(),
+                editor.source_highlights().to_vec(),
+                editor.source_text().to_owned(),
+            )
+        });
+        assert!(editor.0);
+        assert_eq!(editor.1.len(), 2);
+        assert_eq!(editor.2, "alpha @{entity/short} beta");
+        let texts = window.update(|window, _| texts(window));
+        assert!(texts.iter().any(|snapshot| snapshot.text().contains("alpha")));
+    }
+
 }

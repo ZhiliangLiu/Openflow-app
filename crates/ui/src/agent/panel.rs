@@ -19,7 +19,11 @@ use rust_i18n::t;
 use theme::{AppTheme, ResolvedMode, TypographyRole};
 
 use crate::agent::cards;
-use crate::agent::composer::{Composer, ComposerEvent, ComposerModel, PendingMention};
+use crate::agent::composer::{Composer, ComposerEvent, PendingMention};
+use crate::agent::prompt_help::{
+    PromptProposalCardActions, composer_models, live_prompt_for_node, node_locked, node_missing,
+    preferred_agent_model, proposal_node_name, render_prompt_proposal_card,
+};
 use crate::agent::history_and_auto::HistoryView;
 use crate::agent::markdown_block::render_markdown_block;
 use crate::agent::transcript::{LIVE_ENTRY_ID, TranscriptEvent, TranscriptModel, TranscriptRow};
@@ -648,25 +652,11 @@ impl AgentPanel {
                 Ok(choices) => {
                     panel.default_selection =
                         choices.first().map(|choice| choice.selection().clone());
-                    let models = choices
-                        .into_iter()
-                        .map(|choice| {
-                            ComposerModel::new(
-                                choice.label().to_owned(),
-                                choice.selection().clone(),
-                                choice.thinking_levels().to_vec(),
-                            )
-                        })
-                        .collect::<Vec<_>>();
-                    let preferred = panel.session_model.clone().or_else(|| {
-                        panel
-                            .prefs
-                            .read(cx)
-                            .agent_model()
-                            .map(|(provider_id, model_id)| {
-                                (provider_id.to_owned(), model_id.to_owned())
-                            })
-                    });
+                    let models = composer_models(choices);
+                    let preferred = panel
+                        .session_model
+                        .clone()
+                        .or_else(|| preferred_agent_model(panel.prefs.read(cx)));
                     let efforts = panel.prefs.read(cx).agent_thinking_levels().clone();
                     let session_model = panel.session_model.clone();
                     let session_thinking = panel.session_thinking;
@@ -705,11 +695,7 @@ impl AgentPanel {
 
     fn restore_composer_selection(&mut self, cx: &mut Context<Self>) {
         if self.session_model.is_none() && self.session_thinking.is_none() {
-            let preferred = self
-                .prefs
-                .read(cx)
-                .agent_model()
-                .map(|(provider_id, model_id)| (provider_id.to_owned(), model_id.to_owned()));
+            let preferred = preferred_agent_model(self.prefs.read(cx));
             let efforts = self.prefs.read(cx).agent_thinking_levels().clone();
             self.composer.update(cx, |composer, cx| {
                 composer.apply_preferred_selection(
@@ -724,12 +710,10 @@ impl AgentPanel {
             });
             return;
         }
-        let preferred = self.session_model.clone().or_else(|| {
-            self.prefs
-                .read(cx)
-                .agent_model()
-                .map(|(provider_id, model_id)| (provider_id.to_owned(), model_id.to_owned()))
-        });
+        let preferred = self
+            .session_model
+            .clone()
+            .or_else(|| preferred_agent_model(self.prefs.read(cx)));
         let thinking = self.session_thinking.unwrap_or_else(|| {
             preferred
                 .as_ref()
@@ -1293,6 +1277,9 @@ impl AgentPanel {
                             if let Some(outcome) = outcome {
                                 panel.finish_run(outcome, cx);
                             }
+                            if done && panel.prompt_help_node().is_some() {
+                                panel.refresh_prompt_help_session(cx);
+                            }
                             true
                         });
                         match current {
@@ -1521,6 +1508,10 @@ impl AgentPanel {
             return;
         };
         self.submit_message(session, prompt.message, cx);
+    }
+
+    pub(crate) fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |composer, cx| composer.focus(window, cx));
     }
 
     pub fn insert_skill_command(
@@ -2075,6 +2066,138 @@ impl AgentPanel {
             .update(cx, |details, cx| details.close(cx));
     }
 
+    fn prompt_help_node(&self) -> Option<app::SymbolId> {
+        let file = self
+            .session
+            .as_ref()
+            .map(|session| session.file())
+            .or(self.current_file.as_ref())?;
+        file.prompt_help_node()
+            .and_then(|node| app::SymbolId::parse(node).ok())
+    }
+
+    fn refresh_prompt_help_session(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let generation = self.generation;
+        let project_generation = self.project_generation;
+        cx.spawn(async move |this, cx| {
+            let Ok((snapshot, _stream)) = handle.subscribe_agent_session(&session).await else {
+                return;
+            };
+            let load = this.update(cx, |panel, cx| {
+                if !panel.is_current_generation(generation, project_generation) {
+                    return None;
+                }
+                Some(panel.transcript.update(cx, |model, cx| {
+                    model.load_snapshot(snapshot, cx)
+                }))
+            });
+            match load {
+                Ok(Some(task)) => {
+                    task.await;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    logging::warn!(reason = ?error, "agent panel released before prompt help snapshot");
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn apply_prompt_proposal(&mut self, proposal: app::PromptProposal, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let call_id = proposal.call_id().to_owned();
+        if self.transcript.read(cx).prompt_proposal_busy(&call_id) {
+            return;
+        }
+        let node = proposal.node().clone();
+        let live_prompt = {
+            let state = self.app_state.read(cx);
+            let snapshot = state.semantic_snapshot().cloned();
+            live_prompt_for_node(
+                &state,
+                snapshot.as_deref().map(|snapshot| snapshot.core()),
+                &node,
+            )
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let generation = self.generation;
+        let project_generation = self.project_generation;
+        self.transcript.update(cx, |model, cx| {
+            model.set_prompt_proposal_busy(call_id.clone(), true, cx);
+        });
+        cx.spawn(async move |this, cx| {
+            let result = handle
+                .accept_prompt_help_proposal(&session, node.clone(), call_id.clone(), live_prompt)
+                .await;
+            if let Err(error) = this.update(cx, |panel, cx| {
+                if !panel.is_current_generation(generation, project_generation) {
+                    return;
+                }
+                panel.transcript.update(cx, |model, cx| {
+                    model.set_prompt_proposal_busy(call_id.clone(), false, cx);
+                });
+                match result {
+                    Ok(_) => {
+                        panel.app_state.update(cx, |state, cx| {
+                            state.clear_prompt_draft(&node, cx);
+                        });
+                        panel.refresh_prompt_help_session(cx);
+                    }
+                    Err(error) => panel.report_error(error, cx),
+                }
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "agent panel released before proposal apply");
+            }
+        })
+        .detach();
+    }
+
+    fn discard_prompt_proposal(&mut self, proposal: app::PromptProposal, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let call_id = proposal.call_id().to_owned();
+        if self.transcript.read(cx).prompt_proposal_busy(&call_id) {
+            return;
+        }
+        let node = proposal.node().clone();
+        let handle = self.app_state.read(cx).handle().clone();
+        let generation = self.generation;
+        let project_generation = self.project_generation;
+        self.transcript.update(cx, |model, cx| {
+            model.set_prompt_proposal_busy(call_id.clone(), true, cx);
+        });
+        cx.spawn(async move |this, cx| {
+            let result = handle
+                .discard_prompt_help_proposal(&session, node.clone(), call_id.clone())
+                .await;
+            if let Err(error) = this.update(cx, |panel, cx| {
+                if !panel.is_current_generation(generation, project_generation) {
+                    return;
+                }
+                panel.transcript.update(cx, |model, cx| {
+                    model.set_prompt_proposal_busy(call_id.clone(), false, cx);
+                });
+                match result {
+                    Ok(_) => panel.refresh_prompt_help_session(cx),
+                    Err(error) => panel.report_error(error, cx),
+                }
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "agent panel released before proposal discard");
+            }
+        })
+        .detach();
+    }
+
     fn send(
         &mut self,
         text: String,
@@ -2098,12 +2221,13 @@ impl AgentPanel {
             cx.notify();
             return;
         };
+        let prompt_help = self.prompt_help_node().is_some();
         if self.session_running
             || self.stopping
             || self.queue_recovering
             || self.run.is_some()
         {
-            if message.mentions.is_empty() && !self.queue_recovering {
+            if !prompt_help && message.mentions.is_empty() && !self.queue_recovering {
                 self.enqueue_runtime(session, message, cx);
             } else {
                 self.enqueue_local(message);
@@ -2193,6 +2317,19 @@ impl AgentPanel {
         self.session_running = true;
         self.composer
             .update(cx, |composer, cx| composer.set_running(true, cx));
+        let prompt_help_node = self.prompt_help_node();
+        let prompt_help_turn = prompt_help_node.map(|node| {
+            let live_prompt = {
+                let state = self.app_state.read(cx);
+                let snapshot = state.semantic_snapshot().cloned();
+                live_prompt_for_node(
+                    &state,
+                    snapshot.as_deref().map(|snapshot| snapshot.core()),
+                    &node,
+                )
+            };
+            app::PromptHelpTurn::new(node, live_prompt, app::PromptHelpIntent::Refine)
+        });
         let fallback_message = message.clone();
         cx.spawn(async move |this, cx| {
             let mut resolved = Vec::with_capacity(message.mentions.len());
@@ -2241,7 +2378,7 @@ impl AgentPanel {
                     return;
                 }
             }
-            let request = app::AgentMessage::new(
+            let mut request = app::AgentMessage::new(
                 session,
                 app::UserMessage::new(message.text.clone()).with_mentions(resolved),
                 app::RunOptions {
@@ -2249,6 +2386,9 @@ impl AgentPanel {
                     selection,
                 },
             );
+            if let Some(turn) = prompt_help_turn {
+                request = request.with_prompt_help(turn);
+            }
             match handle.send_agent_message(request).await {
                 Ok(run) => {
                     if let Err(error) = this.update(cx, |panel, _cx| {
@@ -3115,6 +3255,7 @@ fn fork_point_for(row: &TranscriptRow) -> Option<app::ForkPoint> {
         | TranscriptRow::Question { .. }
         | TranscriptRow::PlanChecklist { .. }
         | TranscriptRow::SubAgent { .. }
+        | TranscriptRow::PromptProposal { .. }
         | TranscriptRow::StatusNotice { .. } => None,
     }
 }
@@ -3126,6 +3267,7 @@ fn row_spacing(row: &TranscriptRow, next: Option<&TranscriptRow>, cx: &App) -> (
         TranscriptRow::ThinkingCard { .. } | TranscriptRow::ToolCall { .. } => {
             (space.control_gap, Pixels::ZERO)
         }
+        TranscriptRow::PromptProposal { .. } => (space.control_gap, space.control_gap),
         TranscriptRow::ThinkingDetailChunk { .. } | TranscriptRow::ToolDetailChunk { .. } => {
             let continues = matches!(next,
                 Some(TranscriptRow::ThinkingDetailChunk { .. } | TranscriptRow::ToolDetailChunk { .. })
@@ -3186,6 +3328,9 @@ fn row_element_id(row: &TranscriptRow) -> ElementId {
         TranscriptRow::SubAgent { view } => {
             ElementId::Name(SharedString::from(format!("agent-sub-{}", view.name)))
         }
+        TranscriptRow::PromptProposal { proposal, .. } => ElementId::Name(SharedString::from(
+            format!("agent-proposal-{}", proposal.call_id()),
+        )),
         TranscriptRow::StatusNotice { code, .. } => {
             ElementId::Name(SharedString::from(format!("agent-status-{code}")))
         }
@@ -3348,6 +3493,7 @@ fn plan_progress(checklist: &app::Checklist, cx: &App) -> AnyElement {
 
 #[derive(Clone, Copy)]
 struct RowRenderContext<'a> {
+    app_state: &'a Entity<AppState>,
     transcript: &'a Entity<TranscriptModel>,
     composer: &'a Entity<Composer>,
     thumbnails: &'a Entity<ThumbnailCache>,
@@ -3361,6 +3507,7 @@ struct RowRenderContext<'a> {
 
 fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> AnyElement {
     let RowRenderContext {
+        app_state,
         transcript,
         composer,
         thumbnails,
@@ -3705,6 +3852,64 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                     .child(SharedString::from(view.name.clone())),
             )
             .into_any_element(),
+        TranscriptRow::PromptProposal {
+            proposal, expanded, ..
+        } => {
+            let call_id = proposal.call_id().to_owned();
+            let target_name = proposal_node_name(snapshot, proposal.node());
+            let state = app_state.read(cx);
+            let prompt_snapshot = transcript.read(cx).semantic_snapshot().cloned();
+            let live_prompt = live_prompt_for_node(
+                &state,
+                prompt_snapshot.as_deref().map(|snapshot| snapshot.core()),
+                proposal.node(),
+            );
+            let locked = node_locked(state, proposal.node());
+            let missing = node_missing(state, proposal.node());
+            let busy = transcript.read(cx).prompt_proposal_busy(&call_id);
+            let toggle_transcript = transcript.downgrade();
+            let toggle_call = call_id.clone();
+            let apply_panel = (*panel).clone();
+            let discard_panel = (*panel).clone();
+            let apply_proposal = proposal.clone();
+            let discard_proposal = proposal.clone();
+            let actions = PromptProposalCardActions {
+                on_toggle: Rc::new(move |_, cx| {
+                    if let Some(transcript) = toggle_transcript.upgrade() {
+                        transcript.update(cx, |model, cx| {
+                            model.toggle_prompt_proposal(&toggle_call, cx);
+                        });
+                    }
+                }),
+                on_apply: Rc::new(move |_, cx| {
+                    if let Some(panel) = apply_panel.upgrade() {
+                        panel.update(cx, |panel, cx| {
+                            panel.apply_prompt_proposal(apply_proposal.clone(), cx);
+                        });
+                    }
+                }),
+                on_discard: Rc::new(move |_, cx| {
+                    if let Some(panel) = discard_panel.upgrade() {
+                        panel.update(cx, |panel, cx| {
+                            panel.discard_prompt_proposal(discard_proposal.clone(), cx);
+                        });
+                    }
+                }),
+            };
+            render_prompt_proposal_card(
+                &call_id,
+                proposal,
+                *expanded,
+                target_name,
+                Some(live_prompt.as_str()),
+                locked,
+                missing,
+                streaming,
+                busy,
+                actions,
+                cx,
+            )
+        }
         TranscriptRow::StatusNotice { code, retryable } => {
             let message = crate::i18n::localize_code(code.as_ref(), &serde_json::Map::new());
             h_flex()
@@ -3830,6 +4035,7 @@ impl Render for TranscriptViewportView {
                             | TranscriptRow::Question { .. }
                             | TranscriptRow::PlanChecklist { .. }
                             | TranscriptRow::SubAgent { .. }
+                            | TranscriptRow::PromptProposal { .. }
                             | TranscriptRow::StatusNotice { .. } => false,
                         };
                         let actions_always = model.is_last_assistant_chunk(index);
@@ -3852,6 +4058,7 @@ impl Render for TranscriptViewportView {
                         let rendered = render_row(
                             row,
                             &RowRenderContext {
+                                app_state: &self.app_state,
                                 transcript: &transcript,
                                 composer: &composer,
                                 thumbnails: &thumbnails,

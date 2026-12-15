@@ -18,21 +18,19 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use project_model::{
-    BoundSlot, GenerationKind, SearchForms, SearchMatcher, SearchQuery, SelectorValue, SlotSource,
+    BoundSlot, GenerationKind, SelectorValue, SlotSource,
     SlotTransform, SymbolId, completion_context,
 };
 use rich_text::{EditorEvent, RichTextEditor};
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
 
-use app::{
-    CanvasDocumentV2, CanvasNodeData, CancellationToken, MediaNodeKind, escape_xml_attribute,
-    escape_xml_text,
-};
+use app::{CanvasDocumentV2, CancellationToken, escape_xml_attribute, escape_xml_text};
 
 use crate::canvas::nodes::semantic::{
     CanvasMediaNode, SemanticCardStatus, SemanticInspectorTarget, media_asset_type,
 };
+use crate::agent::prompt_help::{PromptHelpBar, PromptHelpBarEvent, diff_change_summary, render_prompt_proposal_actions};
 use crate::canvas::run_bar::RunBar;
 use crate::design::dialog::AppDialogWindowExt;
 
@@ -54,12 +52,12 @@ use crate::design::{
     apply_mention, apply_reference_edit, check_menu_item, completion_with_recency,
     format_diagnostic, format_diagnostic_error, icon_button, input_style, link_button,
     mention_page_size, mention_refinement_marker, recent_mentions, record_recent_mention,
-    reference_addresses, reference_at_offset, reference_catalog_for,
+    canvas_image_candidates, reference_addresses, reference_at_offset, reference_catalog_for,
     reopen_closed_chip_for_refinement, select_style, selection_switch, tab_style, textarea_style,
     typography, with_description_only,
 };
 use crate::settings::{SettingsChoice, choice_select, is_select_confirm};
-use crate::state::{AppState, ErrorCenter};
+use crate::state::{AppState, ErrorCenter, UiPreferences};
 use crate::workspace::pose_studio::PoseStudioPanel;
 use crate::workspace::semantic_library::{
     EntityCategory, LibraryEntry, LibraryEntryGroup, SemanticLibraryDrag,
@@ -103,6 +101,10 @@ pub enum SemanticInspectorEvent {
         node: Option<String>,
     },
     RunGeneration {
+        node: String,
+    },
+    OpenInAssistant {
+        session: app::SessionFile,
         node: String,
     },
 }
@@ -526,6 +528,13 @@ pub struct SemanticInspector {
     current_canvas: Option<Arc<CanvasDocumentV2>>,
     prompt_editor: Option<Entity<RichTextEditor>>,
     prompt_subscription: Option<Subscription>,
+    prefs: Option<Entity<UiPreferences>>,
+    prompt_help_bar: Option<Entity<PromptHelpBar>>,
+    prompt_help_subscription: Option<Subscription>,
+    prompt_help_observation: Option<Subscription>,
+    proposal_diff_editor: Option<Entity<RichTextEditor>>,
+    proposal_diff_visible: bool,
+    programmatic_prompt: Option<String>,
     reference_details: Entity<ReferenceDetails>,
     generation_node: Option<String>,
     generation_recipe: Option<GenerationRecipe>,
@@ -855,6 +864,13 @@ impl SemanticInspector {
             current_canvas: None,
             prompt_editor: None,
             prompt_subscription: None,
+            prefs: None,
+            prompt_help_bar: None,
+            prompt_help_subscription: None,
+            prompt_help_observation: None,
+            proposal_diff_editor: None,
+            proposal_diff_visible: false,
+            programmatic_prompt: None,
             reference_details,
             generation_node: None,
             generation_recipe: None,
@@ -929,6 +945,183 @@ impl SemanticInspector {
         };
         inspector.refresh_generation_choices(window, cx);
         inspector
+    }
+
+    pub fn set_preferences(&mut self, prefs: Entity<UiPreferences>) {
+        self.prefs = Some(prefs);
+    }
+
+    pub(crate) fn refresh_prompt_help_session(&mut self, cx: &mut Context<Self>) {
+        if let Some(bar) = self.prompt_help_bar.clone() {
+            bar.update(cx, |bar, cx| bar.refresh_session(cx));
+        }
+    }
+
+    fn clear_node_prompt_draft(&mut self, node: &app::SymbolId, cx: &mut Context<Self>) {
+        self.app_state.update(cx, |state, cx| {
+            state.clear_prompt_draft(node, cx);
+        });
+    }
+
+    fn close_prompt_help(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.prompt_help_subscription = None;
+        self.prompt_help_observation = None;
+        self.prompt_help_bar = None;
+        self.proposal_diff_editor = None;
+        self.proposal_diff_visible = false;
+        if let Some(window) = window
+            && let Some(editor) = self.prompt_editor.clone()
+        {
+            editor.update(cx, |editor, cx| editor.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn toggle_prompt_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prompt_help_bar.is_some() {
+            self.close_prompt_help(Some(window), cx);
+            return;
+        }
+        let Some(node) = self.generation_node_id() else {
+            return;
+        };
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            return;
+        };
+        let Some(row) = snapshot.row(node.as_str()) else {
+            return;
+        };
+        if row.generation_locked() {
+            return;
+        }
+        let node_name = row.display_name().to_owned();
+        let live_prompt = self
+            .prompt_editor
+            .as_ref()
+            .map(|editor| editor.read(cx).source_text().to_owned())
+            .or_else(|| self.generation_recipe.as_ref().map(|recipe| recipe.prompt().to_owned()))
+            .unwrap_or_default();
+        let canvas = self.current_canvas.clone();
+        let app_state = self.app_state.clone();
+        let prefs = self.prefs.clone();
+        let bar_node = node.clone();
+        let bar = cx.new(|cx| {
+            PromptHelpBar::new(
+                app_state,
+                prefs,
+                bar_node,
+                node_name,
+                live_prompt,
+                canvas,
+                window,
+                cx,
+            )
+        });
+        let subscription = cx.subscribe_in(
+            &bar,
+            window,
+            |inspector, _bar, event: &PromptHelpBarEvent, window, cx| match event {
+                PromptHelpBarEvent::DiffChanged {
+                    display,
+                    focus_live_editor,
+                } => {
+                    inspector.sync_prompt_proposal_diff(display.clone(), window, cx);
+                    if *focus_live_editor
+                        && inspector.proposal_diff_editor.is_none()
+                        && let Some(editor) = inspector.prompt_editor.clone()
+                    {
+                        editor.update(cx, |editor, cx| editor.focus(window, cx));
+                    }
+                    cx.notify();
+                }
+                PromptHelpBarEvent::Accepted { node, prompt } => {
+                    if inspector.generation_node_id().as_ref() == Some(node) {
+                        if let Some(editor) = inspector.prompt_editor.clone() {
+                            inspector.programmatic_prompt = Some(prompt.clone());
+                            if let Err(error) = editor.update(cx, |editor, cx| {
+                                editor.set_source_text(prompt, window, cx)
+                            }) {
+                                inspector.programmatic_prompt = None;
+                                logging::warn!(reason = ?error, "prompt help accepted prompt sync refused");
+                            }
+                        }
+                        inspector.clear_node_prompt_draft(node, cx);
+                    }
+                    inspector.sync_prompt_proposal_diff(None, window, cx);
+                    cx.notify();
+                }
+                PromptHelpBarEvent::OpenInAssistant { session, node } => {
+                    cx.emit(SemanticInspectorEvent::OpenInAssistant {
+                        session: session.clone(),
+                        node: node.clone(),
+                    });
+                }
+                PromptHelpBarEvent::CloseRequested => {
+                    inspector.close_prompt_help(Some(window), cx);
+                }
+            },
+        );
+        let observation = cx.observe(&bar, |_, _, cx| cx.notify());
+        self.prompt_help_bar = Some(bar.clone());
+        self.prompt_help_subscription = Some(subscription);
+        self.prompt_help_observation = Some(observation);
+        self.proposal_diff_editor = None;
+        self.proposal_diff_visible = false;
+        bar.update(cx, |bar, cx| bar.connect(cx));
+        bar.update(cx, |bar, cx| bar.focus(window, cx));
+        cx.notify();
+    }
+
+    fn sync_prompt_proposal_diff(
+        &mut self,
+        display: Option<crate::agent::prompt_help::ProposalDiffDisplay>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(display) = display else {
+            self.proposal_diff_editor = None;
+            self.proposal_diff_visible = false;
+            return;
+        };
+        let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
+        let editor = match self.proposal_diff_editor.clone() {
+            Some(editor) => editor,
+            None => {
+                let editor = match RichTextEditor::open(&display.source, window, cx) {
+                    Ok(editor) => editor,
+                    Err(error) => {
+                        logging::warn!(reason = ?error, "proposal diff editor refused");
+                        return;
+                    }
+                };
+                editor.update(cx, |editor, cx| {
+                    editor.set_paragraph_gap(gpui_kit::rems(0.), cx);
+                    editor.set_read_only(true, cx);
+                });
+                self.proposal_diff_editor = Some(editor.clone());
+                editor
+            }
+        };
+        let sources = reference_addresses(&display.source);
+        let catalog = snapshot
+            .as_ref()
+            .map(|snapshot| reference_catalog_for(snapshot.core(), &sources))
+            .unwrap_or_default();
+        let project_id = snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.project_id().to_owned());
+        editor.update(cx, |editor, cx| {
+            if editor.source_text() != display.source.as_str()
+                && let Err(error) = editor.set_source_text(&display.source, window, cx)
+            {
+                logging::warn!(reason = ?error, "proposal diff source refused");
+            }
+            editor.set_read_only(true, cx);
+            editor.set_reference_project(project_id);
+            editor.set_references(catalog, cx);
+            editor.set_source_highlights(display.highlights, cx);
+        });
+        self.proposal_diff_visible = true;
     }
 
     pub fn select(
@@ -1040,6 +1233,10 @@ impl SemanticInspector {
         self.cancel_card_load();
         self.pending_card = None;
         self.pending_selection = None;
+        if let Some(node) = self.generation_node_id() {
+            self.clear_node_prompt_draft(&node, cx);
+        }
+        self.close_prompt_help(None, cx);
         self.selected = None;
         self.selected_variant = None;
         self.selected_media.clear();
@@ -1461,6 +1658,10 @@ impl SemanticInspector {
     }
 
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(node) = self.generation_node_id() {
+            self.clear_node_prompt_draft(&node, cx);
+        }
+        self.close_prompt_help(None, cx);
         self.save_generation = self.save_generation.wrapping_add(1);
         self.saving = false;
         self.cancel_card_load();
@@ -1537,6 +1738,12 @@ impl SemanticInspector {
         self.prompt_mention.clear();
         self.prompt_editor = None;
         self.prompt_subscription = None;
+        self.prompt_help_bar = None;
+        self.prompt_help_subscription = None;
+        self.prompt_help_observation = None;
+        self.proposal_diff_editor = None;
+        self.proposal_diff_visible = false;
+        self.programmatic_prompt = None;
     }
 
     pub fn selected_address(&self) -> Option<&str> {
@@ -1565,6 +1772,10 @@ impl SemanticInspector {
             return;
         }
         self.current_canvas = canvas;
+        if let Some(bar) = self.prompt_help_bar.clone() {
+            let canvas = self.current_canvas.clone();
+            bar.update(cx, |bar, cx| bar.set_canvas(canvas, cx));
+        }
         if self.prompt_editor.is_some() {
             self.refresh_prompt_mention(cx);
             cx.notify();
@@ -7445,11 +7656,19 @@ impl SemanticInspector {
             return;
         };
         if row.category() != app::SymbolCategory::GenerationNode {
+            if let Some(node) = self.generation_node_id() {
+                self.clear_node_prompt_draft(&node, cx);
+            }
+            self.close_prompt_help(None, cx);
             self.reset_generation_form();
             return;
         }
         self.generation_kind = row.generation_kind();
         let Some(recipe) = GenerationRecipe::from_row(row) else {
+            if let Some(node) = self.generation_node_id() {
+                self.clear_node_prompt_draft(&node, cx);
+            }
+            self.close_prompt_help(None, cx);
             self.reset_generation_form();
             self.generation_node = Some(address.to_owned());
             self.generation_error = Some(
@@ -7461,6 +7680,11 @@ impl SemanticInspector {
         };
         let node_changed = self.generation_node.as_deref() != Some(address);
         if node_changed {
+            if let Some(node) = self.generation_node_id() {
+                self.clear_node_prompt_draft(&node, cx);
+            }
+            self.close_prompt_help(None, cx);
+            self.programmatic_prompt = None;
             if self.pending_inputs_focus.as_deref() != Some(address) {
                 self.pending_inputs_focus = None;
             }
@@ -7491,11 +7715,26 @@ impl SemanticInspector {
                 window,
                 |inspector, editor, event: &EditorEvent, window, cx| match event {
                     EditorEvent::Changed => {
+                        let text = editor.read(cx).source_text().to_owned();
                         let panel = cx.weak_entity();
                         cx.defer(move |cx| {
                             if let Some(panel) = panel.upgrade() {
                                 panel.update(cx, |inspector, cx| {
                                     inspector.refresh_prompt_mention(cx);
+                                    let programmatic = inspector.programmatic_prompt.as_deref()
+                                        == Some(text.as_str());
+                                    if programmatic {
+                                        inspector.programmatic_prompt = None;
+                                    } else if let Some(node) = inspector.generation_node_id() {
+                                        inspector.app_state.update(cx, |state, cx| {
+                                            state.set_prompt_draft(node.clone(), text.clone(), cx);
+                                        });
+                                        if let Some(bar) = inspector.prompt_help_bar.clone() {
+                                            bar.update(cx, |bar, cx| {
+                                                bar.set_live_prompt(text.clone(), cx);
+                                            });
+                                        }
+                                    }
                                     cx.notify();
                                 });
                             }
@@ -7530,13 +7769,37 @@ impl SemanticInspector {
             self.prompt_editor = Some(editor);
         } else if let Some(editor) = self.prompt_editor.clone() {
             let focused = editor.read(cx).focus_handle(cx).is_focused(window);
-            if !focused
-                && editor.read(cx).source_text() != recipe.prompt
-                && let Err(error) = editor.update(cx, |editor, cx| {
-                    editor.set_source_text(&recipe.prompt, window, cx)
-                })
-            {
-                logging::warn!(reason = ?error, "generation prompt reset refused");
+            let current = editor.read(cx).source_text().to_owned();
+            if current != recipe.prompt {
+                let has_draft = app::SymbolId::parse(address)
+                    .ok()
+                    .is_some_and(|node| {
+                        self.app_state
+                            .read(cx)
+                            .prompt_draft(&node)
+                            .is_some_and(|draft| draft == current.as_str())
+                    });
+                if !focused && !has_draft {
+                    self.programmatic_prompt = Some(recipe.prompt.clone());
+                    if let Err(error) = editor.update(cx, |editor, cx| {
+                        editor.set_source_text(&recipe.prompt, window, cx)
+                    }) {
+                        self.programmatic_prompt = None;
+                        logging::warn!(reason = ?error, "generation prompt reset refused");
+                    } else {
+                        if let Ok(node) = app::SymbolId::parse(address) {
+                            self.clear_node_prompt_draft(&node, cx);
+                        }
+                        if let Some(bar) = self.prompt_help_bar.clone() {
+                            bar.update(cx, |bar, cx| {
+                                bar.set_live_prompt(recipe.prompt.clone(), cx);
+                                bar.refresh_session(cx);
+                            });
+                        }
+                    }
+                }
+            } else if let Ok(node) = app::SymbolId::parse(address) {
+                self.clear_node_prompt_draft(&node, cx);
             }
         }
         self.generation_recipe = Some(recipe);
@@ -8755,6 +9018,17 @@ impl SemanticInspector {
         }
         let key = event.keystroke.key.as_str();
         let shift = event.keystroke.modifiers.shift;
+        let command = if cfg!(target_os = "macos") {
+            event.keystroke.modifiers.platform
+        } else {
+            event.keystroke.modifiers.control
+        };
+        if self.proposal_diff_visible && command && key == "enter" && !shift {
+            if let Some(bar) = self.prompt_help_bar.clone() {
+                bar.update(cx, |bar, cx| bar.accept(window, cx));
+            }
+            return true;
+        }
         if self.prompt_mention.is_active() {
             if key == "up" {
                 self.prompt_mention.move_up();
@@ -8848,77 +9122,12 @@ impl SemanticInspector {
                 return true;
             }
         }
-        let command = if cfg!(target_os = "macos") {
-            event.keystroke.modifiers.platform
-        } else {
-            event.keystroke.modifiers.control
-        };
         if command && key == "enter" && !event.keystroke.modifiers.shift {
             self.apply_generation_edits(window, cx);
             return true;
         }
         false
     }
-}
-
-fn canvas_image_candidates(
-    canvas: Option<&CanvasDocumentV2>,
-    query: &str,
-) -> Vec<MentionCandidate> {
-    let Some(canvas) = canvas else {
-        return Vec::new();
-    };
-    let search = SearchQuery::new(query);
-    let mut matcher = SearchMatcher::new();
-    let mut seen = BTreeSet::new();
-    let mut candidates = Vec::new();
-    for node in canvas.nodes() {
-        let CanvasNodeData::Media(media) = node.data() else {
-            continue;
-        };
-        if media.is_empty() || media.inferred_kind() != MediaNodeKind::Image {
-            continue;
-        }
-        let source = media.src();
-        if !seen.insert(source.to_owned()) {
-            continue;
-        }
-        let file_name = source.rsplit('/').next().unwrap_or(source);
-        let label = media
-            .label()
-            .map(str::to_owned)
-            .unwrap_or_else(|| file_name.to_owned());
-        if search.is_empty() {
-            candidates.push((0, SearchForms::default(), MentionCandidate::canvas_image(label, source)));
-            continue;
-        }
-        let aliases = if file_name == label.as_str() {
-            Vec::new()
-        } else {
-            vec![file_name.to_owned()]
-        };
-        let forms = SearchForms::for_candidate(&label, &aliases, "", None);
-        if let Some(result) = matcher.match_forms(&forms, &search) {
-            let candidate = MentionCandidate::canvas_image(label, source).with_match(
-                result.label_ranges().to_vec(),
-                result.pinyin_only(),
-            );
-            candidates.push((result.score(), forms, candidate));
-        }
-    }
-    if !search.is_empty() {
-        candidates.sort_by(|left, right| {
-            right
-                .0
-                .cmp(&left.0)
-                .then_with(|| left.1.pinyin().cmp(right.1.pinyin()))
-                .then_with(|| left.1.normalized_name().cmp(right.1.normalized_name()))
-        });
-    }
-    candidates
-        .into_iter()
-        .map(|(_, _, candidate)| candidate)
-        .collect()
 }
 
 fn generation_output_key(row: &app::SymbolRow) -> &'static str {
@@ -9672,7 +9881,12 @@ impl SemanticInspector {
                 )
             });
         let inputs_panel = self.generation_inputs_panel(row, snapshot, window, cx);
-        let picker = self.prompt_mention.is_active().then(|| {
+        let proposal_actions = self
+            .prompt_help_bar
+            .as_ref()
+            .and_then(|bar| render_prompt_proposal_actions(bar, cx));
+        let showing_diff = self.proposal_diff_visible && self.proposal_diff_editor.is_some();
+        let picker = (!showing_diff && self.prompt_mention.is_active()).then(|| {
             let panel = cx.weak_entity();
             let drill_panel = cx.weak_entity();
             let back_panel = cx.weak_entity();
@@ -9711,35 +9925,108 @@ impl SemanticInspector {
                     }
                 })
         });
-        let prompt_focused = self
-            .prompt_editor
+        let prompt_focused = if showing_diff {
+            self.proposal_diff_editor
+                .as_ref()
+                .is_some_and(|editor| editor.read(cx).focus_handle(cx).is_focused(window))
+        } else {
+            self.prompt_editor
+                .as_ref()
+                .is_some_and(|editor| editor.read(cx).focus_handle(cx).is_focused(window))
+        };
+        let diff_summary = self
+            .prompt_help_bar
             .as_ref()
-            .is_some_and(|editor| editor.read(cx).focus_handle(cx).is_focused(window));
-        let editor = self.prompt_editor.clone().map(|editor| {
-            div()
-                .w_full()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .h(theme.style.size_metrics(ComponentSize::Medium).input_height * 8.)
-                .rounded(theme.style.radius.md)
-                .bg(theme.colors.surface.sunken)
-                .p_2()
-                .border(theme.style.border.control_width)
-                .border_color(if prompt_focused {
-                    theme.colors.border.focus
-                } else {
-                    theme.colors.border.default
-                })
-                .when(prompt_focused, |frame| {
-                    frame.shadow(
-                        theme.focus_ring(FocusRingPlacement::Inset, theme.colors.surface.sunken),
-                    )
-                })
-                .overflow_hidden()
-                .child(editor)
-                .into_any_element()
+            .and_then(|bar| bar.read(cx).proposal_summary_text());
+        let diff_counts = self.prompt_help_bar.as_ref().and_then(|bar| {
+            let display = bar.read(cx).proposal_diff_display()?;
+            Some(diff_change_summary(&display))
         });
+        let editor = if showing_diff {
+            self.proposal_diff_editor.clone().map(|editor| {
+                let header = h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                            .text_color(theme.colors.text.secondary)
+                            .child(t!("prompt_help.proposed_caption").into_owned()),
+                    )
+                    .when_some(diff_counts, |row, counts| {
+                        row.child(
+                            typography(div().flex_shrink_0(), TypographyRole::Caption, ComponentSize::Small, cx)
+                                .text_color(theme.colors.text.muted)
+                                .child(counts),
+                        )
+                    })
+                    .when_some(diff_summary, |row, summary| {
+                        row.child(
+                            typography(
+                                div().flex_1().min_w_0().truncate(),
+                                TypographyRole::Metadata,
+                                ComponentSize::Small,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.muted)
+                            .child(SharedString::from(summary)),
+                        )
+                    });
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .h(theme.style.size_metrics(ComponentSize::Medium).input_height * 8.)
+                    .rounded(theme.style.radius.md)
+                    .bg(theme.colors.surface.sunken)
+                    .p_2()
+                    .border(theme.style.border.control_width)
+                    .border_color(if prompt_focused {
+                        theme.colors.border.focus
+                    } else {
+                        theme.colors.border.default
+                    })
+                    .when(prompt_focused, |frame| {
+                        frame.shadow(
+                            theme.focus_ring(FocusRingPlacement::Inset, theme.colors.surface.sunken),
+                        )
+                    })
+                    .overflow_hidden()
+                    .child(header)
+                    .child(div().flex_1().min_h_0().w_full().min_w_0().child(editor))
+                    .into_any_element()
+            })
+        } else {
+            self.prompt_editor.clone().map(|editor| {
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .h(theme.style.size_metrics(ComponentSize::Medium).input_height * 8.)
+                    .rounded(theme.style.radius.md)
+                    .bg(theme.colors.surface.sunken)
+                    .p_2()
+                    .border(theme.style.border.control_width)
+                    .border_color(if prompt_focused {
+                        theme.colors.border.focus
+                    } else {
+                        theme.colors.border.default
+                    })
+                    .when(prompt_focused, |frame| {
+                        frame.shadow(
+                            theme.focus_ring(FocusRingPlacement::Inset, theme.colors.surface.sunken),
+                        )
+                    })
+                    .overflow_hidden()
+                    .child(editor)
+                    .into_any_element()
+            })
+        };
         let incompatible = self.incompatible_params.iter().cloned().collect::<Vec<_>>();
         let preview = self.generation_preview.as_ref().map(|preview| {
             let diagnostics = preview.diagnostics().to_vec();
@@ -10302,6 +10589,7 @@ impl SemanticInspector {
                         ))
                         .when_some(editor, |panel, editor| panel.child(editor))
                         .when_some(picker, |panel, picker| panel.child(picker))
+                        .when_some(proposal_actions, |panel, actions| panel.child(actions))
                         .child(
                             h_flex()
                                 .w_full()
@@ -10324,6 +10612,50 @@ impl SemanticInspector {
                                         .flex_shrink_0()
                                         .items_center()
                                         .gap(theme.style.space.control_gap)
+                                        .child({
+                                            let ai_help_open = self.prompt_help_bar.is_some();
+                                            let ai_help_enabled = !row.generation_locked()
+                                                && !self.saving
+                                                && !self.generation_busy;
+                                            let reason = if row.generation_locked() {
+                                                Some(SharedString::from(
+                                                    t!("workspace.inspector.prompt_help.locked_reason")
+                                                        .into_owned(),
+                                                ))
+                                            } else if self.saving || self.generation_busy {
+                                                Some(SharedString::from(
+                                                    t!("workspace.inspector.prompt_help.busy_reason")
+                                                        .into_owned(),
+                                                ))
+                                            } else {
+                                                None
+                                            };
+                                            let mut button = action_button(
+                                                "generation-ai-help",
+                                                ai_help_enabled,
+                                                cx,
+                                            )
+                                            .xsmall()
+                                            .label(
+                                                t!("workspace.inspector.prompt_help.action")
+                                                    .into_owned(),
+                                            )
+                                            .aria_expanded(ai_help_open)
+                                            .on_click(cx.listener(
+                                                |inspector, _, window, cx| {
+                                                    inspector.toggle_prompt_help(window, cx);
+                                                },
+                                            ));
+                                            button = if ai_help_open {
+                                                button.secondary()
+                                            } else {
+                                                button.ghost()
+                                            };
+                                            if let Some(reason) = reason {
+                                                button = button.tooltip(reason);
+                                            }
+                                            button
+                                        })
                                         .child(
                                             action_button(
                                                 "generation-apply-recipe",
@@ -10362,6 +10694,7 @@ impl SemanticInspector {
                                         ),
                                 ),
                         )
+                        .when_some(self.prompt_help_bar.clone(), |panel, bar| panel.child(bar))
                         .when_some(preview, |panel, preview| panel.child(preview)),
                 ),
             )

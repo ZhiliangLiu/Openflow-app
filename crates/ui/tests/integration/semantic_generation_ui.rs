@@ -421,6 +421,46 @@ fn switching_generation_nodes_rebuilds_the_schema_values_for_the_new_recipe(
 }
 
 #[gpui_kit::test]
+fn ai_help_action_opens_the_prompt_help_bar_and_disables_on_locked_nodes(
+    cx: &mut TestAppContext,
+) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    install_text_provider(&harness, &runtime, 0);
+    write_file(&handle, &runtime, "nodes/shot01.xml", IMAGE_NODE);
+    write_file(&handle, &runtime, "nodes/shot02.xml", LOCKED_NODE);
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (inspector, window) =
+        cx.add_window_view(|window, cx| SemanticInspector::new(state, window, cx));
+    window.update(|window, cx| {
+        inspector.update(cx, |inspector, cx| inspector.select("shot01", window, cx));
+        window.draw(cx).clear(cx);
+    });
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert_eq!(window.find("generation-ai-help").disabled(), None);
+        window.click("generation-ai-help", cx);
+        window.draw(cx).clear(cx);
+        assert!(window.try_find("prompt-help-bar").is_some());
+        assert!(window.try_find("prompt-help-placeholder").is_some());
+        assert!(window.try_find("prompt-help-chip-write_fully").is_some());
+        assert!(window.try_find("prompt-help-chip-change_scene").is_some());
+    });
+    pump(&runtime);
+    window.update(|window, cx| {
+        inspector.update(cx, |inspector, cx| inspector.select("shot02", window, cx));
+        window.draw(cx).clear(cx);
+        assert_eq!(window.find("generation-ai-help").disabled(), Some(true));
+    });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
 fn the_inspector_builds_the_generation_form_from_the_node_recipe(cx: &mut TestAppContext) {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");

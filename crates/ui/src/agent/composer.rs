@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::{Scrollbar, ScrollbarMode, h_flex, v_flex};
@@ -100,13 +101,13 @@ impl PendingMention {
     }
 }
 
-fn push_pending_mention(pending: &mut Vec<PendingMention>, mention: PendingMention) {
+pub(crate) fn push_pending_mention(pending: &mut Vec<PendingMention>, mention: PendingMention) {
     if !pending.iter().any(|item| item.key == mention.key) {
         pending.push(mention);
     }
 }
 
-fn has_real_input(text: &str, mentions: &[PendingMention]) -> bool {
+pub(crate) fn has_real_input(text: &str, mentions: &[PendingMention]) -> bool {
     !text.trim().is_empty() || mentions.iter().any(|mention| !mention.is_default())
 }
 
@@ -124,7 +125,7 @@ fn send_button_style(_running: bool, has_text: bool) -> SendButtonStyle {
     }
 }
 
-fn outgoing_text(text: &str, mentions: &[PendingMention]) -> String {
+pub(crate) fn outgoing_text(text: &str, mentions: &[PendingMention]) -> String {
     let defaults = mentions
         .iter()
         .filter_map(|mention| mention.default_source.as_deref())
@@ -172,7 +173,7 @@ pub enum ComposerEvent {
 impl EventEmitter<ComposerEvent> for Composer {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AtTriggerKind {
+pub(crate) enum AtTriggerKind {
     Unified,
     Templates,
     Canvas,
@@ -180,10 +181,10 @@ enum AtTriggerKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct AtTrigger {
-    kind: AtTriggerKind,
-    query: String,
-    range: Range<usize>,
+pub(crate) struct AtTrigger {
+    pub(crate) kind: AtTriggerKind,
+    pub(crate) query: String,
+    pub(crate) range: Range<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -206,7 +207,7 @@ fn is_trigger_boundary(ch: char) -> bool {
         )
 }
 
-fn parse_at_trigger(text: &str, cursor: usize) -> Option<AtTrigger> {
+pub(crate) fn parse_at_trigger(text: &str, cursor: usize) -> Option<AtTrigger> {
     let cursor = cursor.min(text.len());
     if !text.is_char_boundary(cursor) {
         return None;
@@ -257,7 +258,16 @@ fn parse_at_trigger(text: &str, cursor: usize) -> Option<AtTrigger> {
 
 const UNIFIED_CATEGORY_SLOTS: usize = 3;
 
-fn matching_templates(templates: &[app::TemplateEntry], query: &str) -> Vec<MentionCandidate> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MentionSurface {
+    Composer,
+    PromptHelp,
+}
+
+pub(crate) fn matches_template(
+    templates: &[app::TemplateEntry],
+    query: &str,
+) -> Vec<MentionCandidate> {
     let search = SearchQuery::new(query);
     if search.is_empty() {
         return templates.iter().map(MentionCandidate::from_template).collect();
@@ -298,14 +308,19 @@ fn matching_templates(templates: &[app::TemplateEntry], query: &str) -> Vec<Ment
         .collect()
 }
 
-fn unified_candidates(
+pub(crate) fn unified_candidates(
+    surface: MentionSurface,
     symbols: &[MentionCandidate],
     templates: &[MentionCandidate],
     query_empty: bool,
 ) -> Vec<MentionCandidate> {
     let mut candidates = Vec::new();
+    let slots = match surface {
+        MentionSurface::Composer => UNIFIED_CATEGORY_SLOTS,
+        MentionSurface::PromptHelp => 1,
+    };
     if query_empty {
-        let budget = MENTION_LIMIT.saturating_sub(UNIFIED_CATEGORY_SLOTS);
+        let budget = MENTION_LIMIT.saturating_sub(slots);
         let symbol_count = symbols.len().min(budget);
         candidates.extend(symbols.iter().take(symbol_count).cloned());
         let template_budget = budget.saturating_sub(symbol_count);
@@ -316,18 +331,20 @@ fn unified_candidates(
             "@template:",
             t!("agent.mention.scope_hint.templates").into_owned(),
         ));
-        candidates.push(MentionCandidate::category_entry(
-            "canvas",
-            t!("agent.mention.group.canvas").into_owned(),
-            "@canvas:",
-            t!("agent.mention.scope_hint.canvas").into_owned(),
-        ));
-        candidates.push(MentionCandidate::category_entry(
-            "asset",
-            t!("agent.mention.group.assets").into_owned(),
-            "@asset:",
-            t!("agent.mention.scope_hint.assets").into_owned(),
-        ));
+        if matches!(surface, MentionSurface::Composer) {
+            candidates.push(MentionCandidate::category_entry(
+                "canvas",
+                t!("agent.mention.group.canvas").into_owned(),
+                "@canvas:",
+                t!("agent.mention.scope_hint.canvas").into_owned(),
+            ));
+            candidates.push(MentionCandidate::category_entry(
+                "asset",
+                t!("agent.mention.group.assets").into_owned(),
+                "@asset:",
+                t!("agent.mention.scope_hint.assets").into_owned(),
+            ));
+        }
     } else {
         let budget = MENTION_LIMIT;
         candidates.extend(symbols.iter().take(budget).cloned());
@@ -337,7 +354,7 @@ fn unified_candidates(
     candidates
 }
 
-fn refinement_acceptance(
+pub(crate) fn refinement_acceptance(
     state: &MentionState,
     key: &str,
     shift: bool,
@@ -345,7 +362,7 @@ fn refinement_acceptance(
     state.refinement(mention_refinement_marker(key, shift)?)
 }
 
-fn scope_breadcrumb(scope: &app::MentionScope) -> SharedString {
+pub(crate) fn scope_breadcrumb(scope: &app::MentionScope) -> SharedString {
     match scope {
         app::MentionScope::Templates => {
             SharedString::from(t!("agent.mention.group.templates").into_owned())
@@ -371,6 +388,355 @@ fn scope_breadcrumb(scope: &app::MentionScope) -> SharedString {
         }
         _ => SharedString::from(t!("doc.mention.title").into_owned()),
     }
+}
+
+pub(crate) fn pending_mention_for_template(entry: &app::TemplateEntry) -> PendingMention {
+    let key = format!("template:{}", entry.id());
+    let label = if entry.scope() == app::TemplateScope::Builtin {
+        builtin_template_name(entry.id(), entry.display_name())
+    } else {
+        entry.display_name().to_owned()
+    };
+    PendingMention {
+        key,
+        label,
+        reference: Some(app::MentionCandidateRef::Template {
+            id: entry.id().to_owned(),
+            kind: entry.kind(),
+            scope: entry.scope(),
+        }),
+        template_kind: Some(entry.kind()),
+        default_source: None,
+        restored: None,
+    }
+}
+
+pub(crate) fn pending_mention_from_candidate(candidate: &MentionCandidate) -> Option<PendingMention> {
+    match candidate.kind().clone() {
+        MentionCandidateKind::Template { id, kind, scope } => Some(PendingMention {
+            key: format!("template:{id}"),
+            label: candidate.label().to_owned(),
+            reference: Some(app::MentionCandidateRef::Template { id, kind, scope }),
+            template_kind: Some(kind),
+            default_source: None,
+            restored: None,
+        }),
+        MentionCandidateKind::CanvasOutput { reference }
+        | MentionCandidateKind::AssetFile { reference } => Some(PendingMention {
+            key: candidate.address().to_owned(),
+            label: candidate.label().to_owned(),
+            reference: Some(reference),
+            template_kind: None,
+            default_source: None,
+            restored: None,
+        }),
+        MentionCandidateKind::Symbol(_)
+        | MentionCandidateKind::Category { .. }
+        | MentionCandidateKind::CanvasFile { .. }
+        | MentionCandidateKind::CanvasImage { .. }
+        | MentionCandidateKind::AssetDirectory { .. } => None,
+    }
+}
+
+pub(crate) enum MentionPickOutcome {
+    Reference,
+    Pending,
+    ScopeChanged,
+    CanvasFile(app::WorkspacePath),
+    AssetDirectory(app::AssetPath),
+}
+
+pub(crate) fn apply_mention_candidate(
+    mention: &mut MentionState,
+    pending: &mut Vec<PendingMention>,
+    editor: &gpui_kit::Entity<rich_text::RichTextEditor>,
+    snapshot: Option<&app::SemanticSnapshot>,
+    index: Option<usize>,
+    record_recent: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<MentionPickOutcome> {
+    if let Some(index) = index {
+        mention.select(index);
+    }
+    let candidate = mention.selected()?.clone();
+    if record_recent
+        && !matches!(
+            candidate.kind(),
+            MentionCandidateKind::Category { .. }
+                | MentionCandidateKind::CanvasFile { .. }
+                | MentionCandidateKind::AssetDirectory { .. }
+        )
+        && let Some(snapshot) = snapshot
+    {
+        record_recent_mention(snapshot.project_id(), candidate.address());
+    }
+    let range = mention.range().clone();
+    let outcome = match candidate.kind().clone() {
+        MentionCandidateKind::Symbol(_) | MentionCandidateKind::CanvasImage { .. } => {
+            let acceptance = mention.acceptance()?;
+            match apply_mention(editor, &acceptance, window, cx) {
+                Ok(()) => MentionPickOutcome::Reference,
+                Err(error) => {
+                    logging::warn!(reason = ?error, "composer reference insertion refused");
+                    return None;
+                }
+            }
+        }
+        MentionCandidateKind::Category { scope } => {
+            let replacement = format!("@{scope}:");
+            if let Err(error) = editor.update(cx, |editor, cx| {
+                editor.replace_caret_source_range(range, &replacement, window, cx)
+            }) {
+                logging::warn!(reason = ?error, "composer scope insertion refused");
+                return None;
+            }
+            MentionPickOutcome::ScopeChanged
+        }
+        MentionCandidateKind::CanvasFile { path } => {
+            if let Err(error) = editor.update(cx, |editor, cx| {
+                editor.replace_caret_source_range(range, "@canvas:", window, cx)
+            }) {
+                logging::warn!(reason = ?error, "composer canvas drilldown refused");
+                return None;
+            }
+            MentionPickOutcome::CanvasFile(path)
+        }
+        MentionCandidateKind::AssetDirectory { path } => {
+            if let Err(error) = editor.update(cx, |editor, cx| {
+                editor.replace_caret_source_range(range, "@asset:", window, cx)
+            }) {
+                logging::warn!(reason = ?error, "composer asset drilldown refused");
+                return None;
+            }
+            MentionPickOutcome::AssetDirectory(path)
+        }
+        MentionCandidateKind::Template { .. }
+        | MentionCandidateKind::CanvasOutput { .. }
+        | MentionCandidateKind::AssetFile { .. } => {
+            if let Err(error) = editor.update(cx, |editor, cx| {
+                editor.replace_caret_source_range(range, "", window, cx)
+            }) {
+                logging::warn!(reason = ?error, "composer mention trigger clear refused");
+                return None;
+            }
+            let pending_mention = pending_mention_from_candidate(&candidate)?;
+            push_pending_mention(pending, pending_mention);
+            MentionPickOutcome::Pending
+        }
+    };
+    Some(outcome)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MentionKeyAction {
+    Consumed,
+    Escape {
+        restore: Option<MentionAcceptance>,
+    },
+    AcceptSelected,
+    Refine(MentionAcceptance),
+    StepBack(MentionAcceptance),
+    Unhandled,
+}
+
+pub(crate) fn active_mention_key_action(
+    mention: &mut MentionState,
+    key: &str,
+    shift: bool,
+    window: &Window,
+    cx: &App,
+) -> MentionKeyAction {
+    if key == "up" {
+        mention.move_up();
+        return MentionKeyAction::Consumed;
+    }
+    if key == "down" {
+        mention.move_down();
+        return MentionKeyAction::Consumed;
+    }
+    if key == "pageup" {
+        mention.move_page_up(mention_page_size(window, cx));
+        return MentionKeyAction::Consumed;
+    }
+    if key == "pagedown" {
+        mention.move_page_down(mention_page_size(window, cx));
+        return MentionKeyAction::Consumed;
+    }
+    if key == "home" {
+        mention.move_to_first();
+        return MentionKeyAction::Consumed;
+    }
+    if key == "end" {
+        mention.move_to_last();
+        return MentionKeyAction::Consumed;
+    }
+    if key == "escape" {
+        let restore = mention.escape_restore();
+        return MentionKeyAction::Escape { restore };
+    }
+    if key == "enter" || key == "tab" {
+        return MentionKeyAction::AcceptSelected;
+    }
+    if key == "right" {
+        let kind = mention.selected().map(|candidate| candidate.kind().clone());
+        return match kind {
+            Some(MentionCandidateKind::Symbol(_)) => {
+                let has_children = mention
+                    .selected()
+                    .is_some_and(|candidate| candidate.child_count() > 0);
+                if has_children && let Some(acceptance) = mention.refinement('/') {
+                    MentionKeyAction::Refine(acceptance)
+                } else {
+                    MentionKeyAction::Unhandled
+                }
+            }
+            Some(
+                MentionCandidateKind::Category { .. }
+                | MentionCandidateKind::CanvasFile { .. }
+                | MentionCandidateKind::AssetDirectory { .. },
+            ) => MentionKeyAction::AcceptSelected,
+            _ => MentionKeyAction::Unhandled,
+        };
+    }
+    if key == "left" {
+        if mention.can_step_back_on_left()
+            && let Some(acceptance) = mention.step_back()
+        {
+            return MentionKeyAction::StepBack(acceptance);
+        }
+        return MentionKeyAction::Unhandled;
+    }
+    if mention_refinement_marker(key, shift).is_some() {
+        if let Some(acceptance) = refinement_acceptance(mention, key, shift) {
+            return MentionKeyAction::Refine(acceptance);
+        }
+        if mention
+            .selected()
+            .is_some_and(|candidate| matches!(candidate.kind(), MentionCandidateKind::Symbol(_)))
+        {
+            return MentionKeyAction::Consumed;
+        }
+    }
+    MentionKeyAction::Unhandled
+}
+
+pub(crate) fn render_pending_mention_tray<T: 'static>(
+    id_prefix: &'static str,
+    pending: &[PendingMention],
+    cx: &mut Context<T>,
+    on_remove: impl Fn(&mut T, &str, &mut Context<T>) + 'static,
+    on_preview: Option<Rc<dyn Fn(&mut T, &str, &mut Context<T>)>>,
+) -> Option<AnyElement> {
+    if pending.is_empty() {
+        return None;
+    }
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    let secondary = theme.colors.text.secondary;
+    let muted = theme.colors.text.muted;
+    let on_remove = Rc::new(on_remove);
+    Some(
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap_1()
+            .children(pending.iter().map(|item| {
+                let icon = match item.reference.as_ref() {
+                    Some(app::MentionCandidateRef::Template { .. }) => concept(Concept::Document),
+                    Some(app::MentionCandidateRef::CanvasOutput { .. })
+                    | Some(app::MentionCandidateRef::CanvasFile { .. }) => concept(Concept::Canvas),
+                    Some(app::MentionCandidateRef::AssetFile { .. })
+                    | Some(app::MentionCandidateRef::AssetDirectory { .. }) => {
+                        concept(Concept::AssetLibrary)
+                    }
+                    Some(_) => concept(Concept::Document),
+                    None => match item.restored.as_ref().map(|mention| &mention.source) {
+                        Some(app::MentionSource::Canvas { .. }) => concept(Concept::Canvas),
+                        Some(app::MentionSource::Asset { .. }) => concept(Concept::AssetLibrary),
+                        Some(app::MentionSource::Template { .. }) => concept(Concept::Document),
+                        None => concept(Concept::Personalization),
+                    },
+                };
+                let kind_badge = item.template_kind.map(|kind| match kind {
+                    app::TemplateKind::Drafting => {
+                        t!("file_tree.template.kind.drafting").into_owned()
+                    }
+                    app::TemplateKind::Fragment => {
+                        t!("file_tree.template.kind.fragment").into_owned()
+                    }
+                });
+                let remove_key = item.key.clone();
+                let remove_label =
+                    t!("agent.mention.remove", label = item.label.as_str()).into_owned();
+                let template_id = match item.reference.as_ref() {
+                    Some(app::MentionCandidateRef::Template { id, .. }) => Some(id.clone()),
+                    _ => None,
+                };
+                let label_el = h_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(Icon::new(icon).with_size(Size::XSmall))
+                    .child(
+                        typography(div(), TypographyRole::Metadata, size, cx)
+                            .text_color(secondary)
+                            .child(SharedString::from(item.label.clone())),
+                    )
+                    .when_some(kind_badge, |row, badge| {
+                        row.child(
+                            typography(div(), TypographyRole::Caption, size, cx)
+                                .text_color(muted)
+                                .child(SharedString::from(badge)),
+                        )
+                    });
+                let body: AnyElement = match (template_id, on_preview.as_ref()) {
+                    (Some(id), Some(handler)) => {
+                        let handler = handler.clone();
+                        action_button(
+                            ElementId::Name(format!("{id_prefix}-mention-open-{}", item.key).into()),
+                            true,
+                            cx,
+                        )
+                        .ghost()
+                        .xsmall()
+                        .p_0()
+                        .accessibility_label(item.label.clone())
+                        .on_click(cx.listener(move |this: &mut T, _, _, cx| {
+                            handler(this, &id, cx);
+                        }))
+                        .child(label_el)
+                        .into_any_element()
+                    }
+                    _ => label_el.into_any_element(),
+                };
+                let on_remove_handler = on_remove.clone();
+                Tag::new().outline().with_size(Size::Small).child(
+                    h_flex()
+                        .id(ElementId::Name(
+                            format!("{id_prefix}-mention-chip-{}", item.key).into(),
+                        ))
+                        .items_center()
+                        .gap_1()
+                        .child(body)
+                        .child(
+                            icon_button(
+                                ElementId::Name(
+                                    format!("{id_prefix}-mention-remove-{}", item.key).into(),
+                                ),
+                                Icon::new(concept(Concept::Close)).xsmall(),
+                                remove_label,
+                                true,
+                                cx,
+                            )
+                            .xsmall()
+                            .on_click(cx.listener(move |this: &mut T, _, _, cx| {
+                                on_remove_handler(this, &remove_key, cx);
+                            })),
+                        ),
+                )
+            }))
+            .into_any_element(),
+    )
 }
 
 pub struct Composer {
@@ -534,26 +900,9 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let key = format!("template:{}", entry.id());
-        let label = if entry.scope() == app::TemplateScope::Builtin {
-            builtin_template_name(entry.id(), entry.display_name())
-        } else {
-            entry.display_name().to_owned()
-        };
         push_pending_mention(
             &mut self.pending_mentions,
-            PendingMention {
-                key: key.clone(),
-                label,
-                reference: Some(app::MentionCandidateRef::Template {
-                    id: entry.id().to_owned(),
-                    kind: entry.kind(),
-                    scope: entry.scope(),
-                }),
-                template_kind: Some(entry.kind()),
-                default_source: None,
-                restored: None,
-            },
+            pending_mention_for_template(entry),
         );
         self.focus(window, cx);
         cx.notify();
@@ -741,7 +1090,7 @@ impl Composer {
                 AtTriggerKind::Templates => {
                     self.mention_request_id = self.mention_request_id.wrapping_add(1);
                     self.active_scope = Some(app::MentionScope::Templates);
-                    let candidates = matching_templates(&self.templates, &trigger.query);
+                    let candidates = matches_template(&self.templates, &trigger.query);
                     if candidates.is_empty() {
                         self.dismiss_mention();
                     } else {
@@ -805,9 +1154,13 @@ impl Composer {
                             }
                         })
                         .unwrap_or_default();
-                    let template_matches = matching_templates(&self.templates, &trigger.query);
-                    let candidates =
-                        unified_candidates(&symbols, &template_matches, trigger.query.is_empty());
+                    let template_matches = matches_template(&self.templates, &trigger.query);
+                    let candidates = unified_candidates(
+                        MentionSurface::Composer,
+                        &symbols,
+                        &template_matches,
+                        trigger.query.is_empty(),
+                    );
                     if candidates.is_empty() {
                         self.mention.clear();
                         self.mention_context = None;
@@ -882,104 +1235,46 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(index) = index {
-            self.mention.select(index);
-        }
-        let Some(candidate) = self.mention.selected().cloned() else {
-            return;
-        };
         if !self.mention_is_current(cx) {
             self.dismiss_mention();
             cx.notify();
             return;
         }
-        if !matches!(
-            candidate.kind(),
-            MentionCandidateKind::Category { .. }
-                | MentionCandidateKind::CanvasFile { .. }
-                | MentionCandidateKind::AssetDirectory { .. }
-        ) && let Some(snapshot) = self.snapshot.as_ref()
-        {
-            record_recent_mention(snapshot.project_id(), candidate.address());
-        }
-        let range = self.mention.range().clone();
         let Some(input) = self.input.clone() else {
             return;
         };
-        match candidate.kind().clone() {
-            MentionCandidateKind::Symbol(_) | MentionCandidateKind::CanvasImage { .. } => {
-                if let Some(acceptance) = self.mention.acceptance() {
-                    self.apply_mention(acceptance, window, cx);
-                }
-            }
-            MentionCandidateKind::Category { scope } => {
-                let replacement = format!("@{scope}:");
-                if let Err(error) = input.update(cx, |editor, cx| {
-                    editor.replace_caret_source_range(range, &replacement, window, cx)
-                }) {
-                    logging::warn!(reason = ?error, "composer scope insertion refused");
-                }
+        let snapshot = self.snapshot.clone();
+        let outcome = apply_mention_candidate(
+            &mut self.mention,
+            &mut self.pending_mentions,
+            &input,
+            snapshot.as_deref().map(|snapshot| snapshot.as_ref()),
+            index,
+            true,
+            window,
+            cx,
+        );
+        match outcome {
+            Some(MentionPickOutcome::Reference) => {
+                self.refresh_references(cx);
                 self.refresh_mention(cx);
             }
-            MentionCandidateKind::CanvasFile { path } => {
-                self.active_scope = Some(app::MentionScope::CanvasFile { path });
-                if let Err(error) = input.update(cx, |editor, cx| {
-                    editor.replace_caret_source_range(range, "@canvas:", window, cx)
-                }) {
-                    logging::warn!(reason = ?error, "composer canvas drilldown refused");
-                }
-                self.refresh_mention(cx);
-            }
-            MentionCandidateKind::AssetDirectory { path } => {
-                self.active_scope = Some(app::MentionScope::Assets { directory: path });
-                if let Err(error) = input.update(cx, |editor, cx| {
-                    editor.replace_caret_source_range(range, "@asset:", window, cx)
-                }) {
-                    logging::warn!(reason = ?error, "composer asset drilldown refused");
-                }
-                self.refresh_mention(cx);
-            }
-            MentionCandidateKind::Template {
-                id, kind, scope, ..
-            } => {
-                if let Err(error) = input.update(cx, |editor, cx| {
-                    editor.replace_caret_source_range(range, "", window, cx)
-                }) {
-                    logging::warn!(reason = ?error, "composer template trigger clear refused");
-                }
-                let key = format!("template:{id}");
-                push_pending_mention(
-                    &mut self.pending_mentions,
-                    PendingMention {
-                        key: key.clone(),
-                        label: candidate.label().to_owned(),
-                        reference: Some(app::MentionCandidateRef::Template { id, kind, scope }),
-                        template_kind: Some(kind),
-                        default_source: None,
-                        restored: None,
-                    },
-                );
+            Some(MentionPickOutcome::Pending) => {
                 self.dismiss_mention();
                 cx.notify();
             }
-            MentionCandidateKind::CanvasOutput { reference }
-            | MentionCandidateKind::AssetFile { reference } => {
-                if let Err(error) = input.update(cx, |editor, cx| {
-                    editor.replace_caret_source_range(range, "", window, cx)
-                }) {
-                    logging::warn!(reason = ?error, "composer mention trigger clear refused");
-                }
-                push_pending_mention(
-                    &mut self.pending_mentions,
-                    PendingMention {
-                        key: candidate.address().to_owned(),
-                        label: candidate.label().to_owned(),
-                        reference: Some(reference),
-                        template_kind: None,
-                        default_source: None,
-                        restored: None,
-                    },
-                );
+            Some(MentionPickOutcome::ScopeChanged) => {
+                self.refresh_mention(cx);
+            }
+            Some(MentionPickOutcome::CanvasFile(path)) => {
+                self.active_scope = Some(app::MentionScope::CanvasFile { path });
+                self.refresh_mention(cx);
+            }
+            Some(MentionPickOutcome::AssetDirectory(path)) => {
+                self.active_scope = Some(app::MentionScope::Assets { directory: path });
+                self.refresh_mention(cx);
+            }
+            None => {
                 self.dismiss_mention();
                 cx.notify();
             }
@@ -1044,107 +1339,34 @@ impl Composer {
         let key = event.keystroke.key.as_str();
         let shift = event.keystroke.modifiers.shift;
         if self.mention.is_active() {
-            if key == "up" {
-                self.mention.move_up();
-                cx.notify();
-                return true;
-            }
-            if key == "down" {
-                self.mention.move_down();
-                cx.notify();
-                return true;
-            }
-            if key == "pageup" {
-                self.mention
-                    .move_page_up(mention_page_size(window, cx));
-                cx.notify();
-                return true;
-            }
-            if key == "pagedown" {
-                self.mention
-                    .move_page_down(mention_page_size(window, cx));
-                cx.notify();
-                return true;
-            }
-            if key == "home" {
-                self.mention.move_to_first();
-                cx.notify();
-                return true;
-            }
-            if key == "end" {
-                self.mention.move_to_last();
-                cx.notify();
-                return true;
-            }
-            if key == "escape" {
-                let restore = self.mention.escape_restore();
-                if let Some(restore) = restore {
-                    if self.mention_is_current(cx)
-                        && let Some(input) = self.input.clone()
-                        && let Err(error) = apply_mention(&input, &restore, window, cx)
-                    {
-                        logging::warn!(reason = ?error, "composer mention restore refused");
-                    }
-                    self.refresh_references(cx);
+            match active_mention_key_action(&mut self.mention, key, shift, window, cx) {
+                MentionKeyAction::Consumed => {
+                    cx.notify();
+                    return true;
                 }
-                self.dismiss_mention();
-                cx.notify();
-                return true;
-            }
-            if key == "enter" || key == "tab" {
-                self.accept_selected_mention(None, window, cx);
-                return true;
-            }
-            if key == "right" {
-                let kind = self
-                    .mention
-                    .selected()
-                    .map(|candidate| candidate.kind().clone());
-                return match kind {
-                    Some(MentionCandidateKind::Symbol(_)) => {
-                        let has_children = self
-                            .mention
-                            .selected()
-                            .is_some_and(|candidate| candidate.child_count() > 0);
-                        if has_children
-                            && let Some(acceptance) = self.mention.refinement('/')
+                MentionKeyAction::Escape { restore } => {
+                    if let Some(restore) = restore {
+                        if self.mention_is_current(cx)
+                            && let Some(input) = self.input.clone()
+                            && let Err(error) = apply_mention(&input, &restore, window, cx)
                         {
-                            self.apply_mention(acceptance, window, cx);
-                            true
-                        } else {
-                            false
+                            logging::warn!(reason = ?error, "composer mention restore refused");
                         }
+                        self.refresh_references(cx);
                     }
-                    Some(
-                        MentionCandidateKind::Category { .. }
-                        | MentionCandidateKind::CanvasFile { .. }
-                        | MentionCandidateKind::AssetDirectory { .. },
-                    ) => {
-                        self.accept_selected_mention(None, window, cx);
-                        true
-                    }
-                    _ => false,
-                };
-            }
-            if key == "left" {
-                if self.mention.can_step_back_on_left()
-                    && let Some(acceptance) = self.mention.step_back()
-                {
+                    self.dismiss_mention();
+                    cx.notify();
+                    return true;
+                }
+                MentionKeyAction::AcceptSelected => {
+                    self.accept_selected_mention(None, window, cx);
+                    return true;
+                }
+                MentionKeyAction::Refine(acceptance) | MentionKeyAction::StepBack(acceptance) => {
                     self.apply_mention(acceptance, window, cx);
                     return true;
                 }
-                return false;
-            }
-            if mention_refinement_marker(key, shift).is_some() {
-                if let Some(acceptance) = refinement_acceptance(&self.mention, key, shift) {
-                    self.apply_mention(acceptance, window, cx);
-                    return true;
-                }
-                if self.mention.selected().is_some_and(|candidate| {
-                    matches!(candidate.kind(), MentionCandidateKind::Symbol(_))
-                }) {
-                    return true;
-                }
+                MentionKeyAction::Unhandled => {}
             }
         }
         if !self.mention.is_active()
@@ -1493,117 +1715,16 @@ impl Composer {
     }
 
     fn render_pending_mentions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.pending_mentions.is_empty() {
-            return None;
-        }
-        let theme = cx.global::<AppTheme>();
-        let size = theme.style.default_size;
-        let secondary = theme.colors.text.secondary;
-        let muted = theme.colors.text.muted;
-        Some(
-            h_flex()
-                .w_full()
-                .flex_wrap()
-                .gap_1()
-                .children(self.pending_mentions.iter().map(|item| {
-                    let icon = match item.reference.as_ref() {
-                        Some(app::MentionCandidateRef::Template { .. }) => {
-                            concept(Concept::Document)
-                        }
-                        Some(app::MentionCandidateRef::CanvasOutput { .. })
-                        | Some(app::MentionCandidateRef::CanvasFile { .. }) => {
-                            concept(Concept::Canvas)
-                        }
-                        Some(app::MentionCandidateRef::AssetFile { .. })
-                        | Some(app::MentionCandidateRef::AssetDirectory { .. }) => {
-                            concept(Concept::AssetLibrary)
-                        }
-                        Some(_) => concept(Concept::Document),
-                        None => match item.restored.as_ref().map(|mention| &mention.source) {
-                            Some(app::MentionSource::Canvas { .. }) => concept(Concept::Canvas),
-                            Some(app::MentionSource::Asset { .. }) => {
-                                concept(Concept::AssetLibrary)
-                            }
-                            Some(app::MentionSource::Template { .. }) => concept(Concept::Document),
-                            None => concept(Concept::Personalization),
-                        },
-                    };
-                    let kind_badge = item.template_kind.map(|kind| match kind {
-                        app::TemplateKind::Drafting => {
-                            t!("file_tree.template.kind.drafting").into_owned()
-                        }
-                        app::TemplateKind::Fragment => {
-                            t!("file_tree.template.kind.fragment").into_owned()
-                        }
-                    });
-                    let remove_key = item.key.clone();
-                    let remove_label =
-                        t!("agent.mention.remove", label = item.label.as_str()).into_owned();
-                    let template_id = match item.reference.as_ref() {
-                        Some(app::MentionCandidateRef::Template { id, .. }) => Some(id.clone()),
-                        _ => None,
-                    };
-                    let label_el = h_flex()
-                        .items_center()
-                        .gap_1()
-                        .child(Icon::new(icon).with_size(Size::XSmall))
-                        .child(
-                            typography(div(), TypographyRole::Metadata, size, cx)
-                                .text_color(secondary)
-                                .child(SharedString::from(item.label.clone())),
-                        )
-                        .when_some(kind_badge, |row, badge| {
-                            row.child(
-                                typography(div(), TypographyRole::Caption, size, cx)
-                                    .text_color(muted)
-                                    .child(SharedString::from(badge)),
-                            )
-                        });
-                    let body: AnyElement = match template_id {
-                        Some(id) => action_button(
-                            ElementId::Name(format!("composer-mention-open-{}", item.key).into()),
-                            true,
-                            cx,
-                        )
-                        .ghost()
-                        .xsmall()
-                        .p_0()
-                        .accessibility_label(item.label.clone())
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(ComposerEvent::PreviewTemplate { id: id.clone() });
-                        }))
-                        .child(label_el)
-                        .into_any_element(),
-                        None => label_el.into_any_element(),
-                    };
-                    Tag::new().outline().with_size(Size::Small).child(
-                        h_flex()
-                            .id(ElementId::Name(
-                                format!("composer-mention-chip-{}", item.key).into(),
-                            ))
-                            .items_center()
-                            .gap_1()
-                            .child(body)
-                            .child(
-                                icon_button(
-                                    ElementId::Name(
-                                        format!("composer-mention-remove-{}", item.key).into(),
-                                    ),
-                                    Icon::new(concept(Concept::Close)).xsmall(),
-                                    remove_label,
-                                    true,
-                                    cx,
-                                )
-                                .xsmall()
-                                .on_click(cx.listener(
-                                    move |composer, _, _, cx| {
-                                        composer.remove_pending_mention(&remove_key, cx);
-                                    },
-                                )),
-                            ),
-                    )
-                }))
-                .into_any_element(),
+        render_pending_mention_tray(
+            "composer",
+            &self.pending_mentions,
+            cx,
+            |composer, key, cx| composer.remove_pending_mention(key, cx),
+            Some(Rc::new(|composer: &mut Composer, id: &str, cx: &mut Context<Composer>| {
+                cx.emit(ComposerEvent::PreviewTemplate {
+                    id: id.to_owned(),
+                });
+            })),
         )
     }
 
@@ -2404,7 +2525,7 @@ mod tests {
         EnterAction, MentionContext, PendingMention, RemoteMentionRequest, SendButtonStyle,
         context_usage_summary, context_warning, enter_action, has_real_input, outgoing_text,
         parse_at_trigger, permission_color, permission_icon_concept, push_pending_mention,
-        refinement_acceptance, send_button_style, unified_candidates,
+        refinement_acceptance, send_button_style, unified_candidates, MentionSurface,
     };
 
     #[test]
@@ -2903,7 +3024,7 @@ mod tests {
             })
             .collect();
 
-        let candidates = unified_candidates(&symbols, &templates, true);
+        let candidates = unified_candidates(MentionSurface::Composer, &symbols, &templates, true);
         assert_eq!(candidates.len(), 13);
         let categories: Vec<&str> = candidates
             .iter()
@@ -2913,6 +3034,38 @@ mod tests {
             })
             .collect();
         assert_eq!(categories, vec!["template", "canvas", "asset"]);
+    }
+
+    #[test]
+    fn unified_prompt_help_surface_omits_global_asset_scope() {
+        let symbols = vec![MentionCandidate::symbol_fixture("Hero", "entity/hero")];
+        let templates: Vec<MentionCandidate> = (0..3)
+            .map(|idx| {
+                MentionCandidate::template_fixture(
+                    &format!("prompt/portrait-{idx}"),
+                    app::TemplateKind::Fragment,
+                    app::TemplateScope::Project,
+                )
+            })
+            .collect();
+        let candidates =
+            unified_candidates(MentionSurface::PromptHelp, &symbols, &templates, true);
+        assert_eq!(candidates.len(), 5);
+        let categories: Vec<&str> = candidates
+            .iter()
+            .filter_map(|candidate| match candidate.kind() {
+                MentionCandidateKind::Category { scope } => Some(*scope),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(categories, vec!["template"]);
+        assert!(candidates.iter().any(|candidate| matches!(
+            candidate.kind(),
+            MentionCandidateKind::Template {
+                scope: app::TemplateScope::Project,
+                ..
+            }
+        )));
     }
 
     #[test]
@@ -2928,7 +3081,7 @@ mod tests {
             })
             .collect();
 
-        let candidates = unified_candidates(&symbols, &templates, false);
+        let candidates = unified_candidates(MentionSurface::Composer, &symbols, &templates, false);
         assert_eq!(candidates.len(), 9);
         assert!(matches!(
             candidates[0].kind(),

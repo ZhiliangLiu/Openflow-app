@@ -1,0 +1,166 @@
+_version: 2
+workspace.inspector.prompt_help.action:
+  en: 'AI help'
+  zh-CN: 'AI 帮写'
+workspace.inspector.prompt_help.locked_reason:
+  en: 'Unlock this node to use AI help'
+  zh-CN: '请先解锁该节点再使用 AI 帮写'
+workspace.inspector.prompt_help.busy_reason:
+  en: 'Finish saving first'
+  zh-CN: '请先完成保存'
+prompt_help.title:
+  en: 'AI help'
+  zh-CN: 'AI 帮写'
+prompt_help.open_in_assistant:
+  en: 'Open in Assistant'
+  zh-CN: '在助手中打开'
+prompt_help.close:
+  en: 'Close AI help'
+  zh-CN: '关闭 AI 帮写'
+prompt_help.placeholder:
+  en: 'Describe the image you want…'
+  zh-CN: '描述你想要的画面…'
+prompt_help.empty_hint:
+  en: 'Describe a change, or pick a quick action below.'
+  zh-CN: '描述你的修改，或选择下方的快捷操作。'
+prompt_help.loading:
+  en: 'Loading conversation…'
+  zh-CN: '正在加载会话…'
+prompt_help.caption:
+  en: 'Enter to send · Esc to close'
+  zh-CN: 'Enter 发送 · Esc 关闭'
+prompt_help.send:
+  en: 'Send'
+  zh-CN: '发送'
+prompt_help.sending:
+  en: 'Sending…'
+  zh-CN: '正在发送…'
+prompt_help.stop:
+  en: 'Stop'
+  zh-CN: '停止'
+prompt_help.stopping:
+  en: 'Stopping…'
+  zh-CN: '正在停止…'
+prompt_help.writing:
+  en: 'Writing…'
+  zh-CN: '正在编写…'
+prompt_help.retry:
+  en: 'Retry'
+  zh-CN: '重试'
+prompt_help.chip.write_fully:
+  en: 'Write it fully'
+  zh-CN: '完整写出'
+prompt_help.chip.add_detail:
+  en: 'Add detail'
+  zh-CN: '补充细节'
+prompt_help.chip.more_cinematic:
+  en: 'More cinematic'
+  zh-CN: '更具电影感'
+prompt_help.chip.shorter:
+  en: 'Shorter'
+  zh-CN: '更简短'
+prompt_help.chip.change_scene:
+  en: 'Change scene…'
+  zh-CN: '更换场景…'
+prompt_help.chip.refine:
+  en: 'Refine'
+  zh-CN: '润色'
+prompt_help.accept:
+  en: 'Accept'
+  zh-CN: '采纳'
+prompt_help.apply:
+  en: 'Apply'
+  zh-CN: '应用'
+prompt_help.discard:
+  en: 'Discard'
+  zh-CN: '丢弃'
+prompt_help.refine:
+  en: 'Refine'
+  zh-CN: '继续润色'
+prompt_help.edit_prompt:
+  en: 'Edit prompt'
+  zh-CN: '编辑提示词'
+prompt_help.view_changes:
+  en: 'View changes'
+  zh-CN: '查看更改'
+prompt_help.show_changes:
+  en: 'Show changes'
+  zh-CN: '显示更改'
+prompt_help.hide_changes:
+  en: 'Hide changes'
+  zh-CN: '隐藏更改'
+prompt_help.proposed_caption:
+  en: 'Proposed prompt'
+  zh-CN: '建议的提示词'
+prompt_help.diff.more_lines:
+  en: '… more changes'
+  zh-CN: '… 还有更多更改'
+prompt_help.diff.summary:
+  en: '%{added} added · %{removed} removed'
+  zh-CN: '新增 %{added} 字 · 删除 %{removed} 字'
+prompt_help.stale:
+  en: 'The prompt changed since this proposal. Refine to update it.'
+  zh-CN: '此建议生成后提示词已更改，请继续润色以更新。'
+prompt_help.accepted:
+  en: 'Prompt updated'
+  zh-CN: '提示词已更新'
+prompt_help.undo:
+  en: 'Undo'
+  zh-CN: '撤销'
+prompt_help.status.proposing:
+  en: 'Proposing…'
+  zh-CN: '正在生成建议…'
+prompt_help.status.proposed:
+  en: 'Proposed'
+  zh-CN: '已建议'
+prompt_help.status.invalid:
+  en: 'Needs fixes'
+  zh-CN: '需要修正'
+prompt_help.status.accepted:
+  en: 'Accepted'
+  zh-CN: '已采纳'
+prompt_help.status.discarded:
+  en: 'Discarded'
+  zh-CN: '已丢弃'
+prompt_help.status.superseded:
+  en: 'Superseded'
+  zh-CN: '已被取代'
+prompt_help.status.stopped:
+  en: 'Stopped'
+  zh-CN: '已停止'
+prompt_help.disabled.no_proposal:
+  en: 'No proposal to accept'
+  zh-CN: '没有可采纳的建议'
+prompt_help.disabled.pending:
+  en: 'The proposal is still being prepared'
+  zh-CN: '建议仍在生成中'
+prompt_help.disabled.invalid:
+  en: 'Fix the proposal diagnostics before accepting'
+  zh-CN: '请先修正建议中的问题再采纳'
+prompt_help.disabled.stale:
+  en: 'Edit the prompt back to the proposal base or refine the proposal'
+  zh-CN: '请将提示词改回建议基准或继续润色'
+prompt_help.disabled.locked:
+  en: 'This node is locked'
+  zh-CN: '该节点已锁定'
+prompt_help.disabled.missing:
+  en: 'This node no longer exists'
+  zh-CN: '该节点已不存在'
+prompt_help.disabled.running:
+  en: 'Wait for the current turn to finish'
+  zh-CN: '请等待当前轮次结束'
+prompt_help.disabled.busy:
+  en: 'Applying the proposal…'
+  zh-CN: '正在应用建议…'
+prompt_help.error.no_model_title:
+  en: 'No text model configured'
+  zh-CN: '尚未配置文本模型'
+prompt_help.error.no_model_body:
+  en: 'Configure a text model in Settings or the Assistant to use AI help.'
+  zh-CN: '请在设置或 AI 助手中配置文本模型后再使用 AI 帮写。'
+prompt_help.error.no_model_action:
+  en: 'Configure a text model to use AI help'
+  zh-CN: '请先配置文本模型再使用 AI 帮写'
+prompt_help.error.session_unavailable:
+  en: 'The AI help conversation is not ready yet. Try again.'
+  zh-CN: 'AI 帮写会话尚未就绪，请重试。'
