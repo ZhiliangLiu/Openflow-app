@@ -280,9 +280,17 @@ pub fn logo_mark(points: f32, window: &Window, cx: &gpui_kit::App) -> impl IntoE
         .child(img(path).size(px(points)))
 }
 
-#[cfg(target_os = "macos")]
 pub fn application_icon_png() -> &'static [u8] {
-    include_bytes!("../../../resources/icons/openflow-1024.png")
+    application_icon_png_for_mode(ResolvedMode::Light)
+}
+
+pub fn application_icon_png_for_mode(mode: ResolvedMode) -> &'static [u8] {
+    match mode {
+        ResolvedMode::Light => include_bytes!("../../../resources/icons/openflow-1024.png"),
+        ResolvedMode::Dark => {
+            include_bytes!("../../../resources/logos/macos/AppIcon-dark-1024.png")
+        }
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -299,7 +307,6 @@ pub fn window_icon() -> Option<Arc<image::RgbaImage>> {
 
 #[cfg(target_os = "macos")]
 pub fn window_icon() -> Option<Arc<image::RgbaImage>> {
-    crate::platform::set_application_icon();
     None
 }
 
@@ -311,11 +318,22 @@ pub fn window_icon() -> Option<Arc<image::RgbaImage>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ART_ASSETS, AppAssets, EmptyArtScene, cover_art_path, empty_art_path, logo_mark_path,
-        welcome_art_path,
+        ART_ASSETS, AppAssets, EmptyArtScene, application_icon_png, application_icon_png_for_mode,
+        cover_art_path, empty_art_path, logo_mark_path, welcome_art_path,
     };
     use gpui_kit::AssetSource;
     use theme::ResolvedMode;
+
+    #[test]
+    fn application_icon_pngs_are_valid_and_distinct_per_mode() {
+        const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+        let light = application_icon_png_for_mode(ResolvedMode::Light);
+        let dark = application_icon_png_for_mode(ResolvedMode::Dark);
+        assert!(light.starts_with(PNG_SIGNATURE));
+        assert!(dark.starts_with(PNG_SIGNATURE));
+        assert!(light != dark);
+        assert_eq!(application_icon_png(), light);
+    }
 
     #[test]
     fn logo_mark_picks_the_drawn_size_for_the_device_pixels() {
