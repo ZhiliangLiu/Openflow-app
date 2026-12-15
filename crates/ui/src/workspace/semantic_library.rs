@@ -8,21 +8,24 @@ use gpui_kit::base::Selectable as _;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::DropdownMenu;
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu};
 use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
 
+use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource};
+use crate::design::toast::Toast;
 use crate::design::{
-    DropZone, EmptyState, EmptyStateVariant, SearchField, Surface, SurfaceVariant, action_button,
+    AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, DropZone,
+    EmptyState, EmptyStateVariant, SearchField, Surface, SurfaceVariant, action_button,
     check_menu_item, icon_button, input_style, typography,
 };
-use crate::state::{AppState, AppStateEvent};
+use crate::state::{AppState, AppStateEvent, ErrorCenter};
 
 actions!(
     openflow_semantic_library,
@@ -662,6 +665,7 @@ impl SemanticLibraryDrag {
 pub enum SemanticLibraryEvent {
     Open { address: String },
     Created { address: String },
+    Deleted { address: String },
     DragStarted { address: String },
     AddToCanvas { addresses: Vec<String> },
 }
@@ -718,6 +722,8 @@ pub struct SemanticLibrary {
     search_cleared_notice: Option<SharedString>,
     create_image: Option<PathBuf>,
     saving: bool,
+    delete_generation: u64,
+    deleting_symbol: Option<String>,
     batch: Vec<BatchImage>,
     batch_importing: bool,
     grid_width: Pixels,
@@ -793,6 +799,8 @@ impl SemanticLibrary {
                 event,
                 AppStateEvent::ProjectChanged | AppStateEvent::SnapshotReplaced
             ) {
+                this.delete_generation = this.delete_generation.wrapping_add(1);
+                this.deleting_symbol = None;
                 this.reset_thumbnails(cx);
                 this.refresh(cx);
             }
@@ -830,6 +838,8 @@ impl SemanticLibrary {
             search_cleared_notice: None,
             create_image: None,
             saving: false,
+            delete_generation: 0,
+            deleting_symbol: None,
             batch: Vec::new(),
             batch_importing: false,
             grid_width: Pixels::ZERO,
@@ -1028,6 +1038,233 @@ impl SemanticLibrary {
             return;
         }
         cx.emit(SemanticLibraryEvent::AddToCanvas { addresses });
+    }
+
+    pub fn add_address_to_canvas(&mut self, address: impl Into<String>, cx: &mut Context<Self>) {
+        let address = address.into();
+        if self.entries.iter().any(|entry| entry.address == address) {
+            cx.emit(SemanticLibraryEvent::AddToCanvas {
+                addresses: vec![address],
+            });
+        }
+    }
+
+    fn request_delete_symbol(
+        &mut self,
+        address: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(symbol) = app::SymbolId::parse(&address) else {
+            return;
+        };
+        if self.deleting_symbol.as_deref() == Some(symbol.as_str()) {
+            return;
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        let Ok(origin_epoch) = handle.project_epoch() else {
+            return;
+        };
+        self.delete_generation = self.delete_generation.wrapping_add(1);
+        let generation = self.delete_generation;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle.semantic_symbol_delete_impact(&symbol).await;
+            let updated = this.update_in(cx, |library, window, cx| {
+                if library.delete_generation != generation
+                    || handle.project_epoch().ok().as_ref() != Some(&origin_epoch)
+                {
+                    return;
+                }
+                match result {
+                    Ok(impact) => {
+                        library.open_delete_dialog(impact, origin_epoch.clone(), window, cx)
+                    }
+                    Err(error) => ErrorCenter::report("workspace.library.delete", error, cx),
+                }
+            });
+            if let Err(error) = updated {
+                logging::warn!(reason = ?error, "library delete impact update failed");
+            }
+        })
+        .detach();
+    }
+
+    fn open_delete_dialog(
+        &mut self,
+        impact: app::SemanticSymbolDeleteImpact,
+        origin_epoch: app::ProjectEpoch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = cx.weak_entity();
+        let symbol = impact.symbol().clone();
+        let display_name = impact.display_name().to_owned();
+        let reference_count = impact.reference_count();
+        let canvas_card_count = impact.canvas_card_count();
+        window.open_app_dialog(cx, move |_, dialog_cx| {
+            let panel = panel.clone();
+            let symbol = symbol.clone();
+            let origin_epoch = origin_epoch.clone();
+            let delete_name = display_name.clone();
+            let copy =
+                DeleteConfirmationCopy::new(&display_name, reference_count, canvas_card_count);
+            let theme = dialog_cx.global::<AppTheme>().clone();
+            let references_tone = if reference_count > 0 {
+                theme.colors.status.warning
+            } else {
+                theme.colors.text.secondary
+            };
+            let canvas_cards_tone = if canvas_card_count > 0 {
+                theme.colors.status.warning
+            } else {
+                theme.colors.text.secondary
+            };
+            AppDialog::new("semantic-library-delete")
+                .variant(DialogVariant::Destructive)
+                .size(DialogSize::Small)
+                .title(copy.title)
+                .subtitle(t!("workspace.library.delete.body").into_owned())
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel"))
+                        .primary(t!("workspace.library.delete.confirm")),
+                )
+                .child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap(theme.style.space.control_gap)
+                        .child(
+                            typography(
+                                div().w_full().min_w_0().whitespace_normal(),
+                                TypographyRole::Body,
+                                theme.style.default_size,
+                                dialog_cx,
+                            )
+                            .text_color(references_tone)
+                            .child(copy.references),
+                        )
+                        .child(
+                            typography(
+                                div().w_full().min_w_0().whitespace_normal(),
+                                TypographyRole::Body,
+                                theme.style.default_size,
+                                dialog_cx,
+                            )
+                            .text_color(canvas_cards_tone)
+                            .child(copy.canvas_cards),
+                        ),
+                )
+                .on_confirm(move |_, window, cx| {
+                    if let Some(panel) = panel.upgrade() {
+                        panel.update(cx, |library, cx| {
+                            library.delete_symbol_permanently(
+                                symbol.clone(),
+                                delete_name.clone(),
+                                origin_epoch.clone(),
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                    true
+                })
+        });
+    }
+
+    fn delete_symbol_permanently(
+        &mut self,
+        symbol: app::SymbolId,
+        name: String,
+        origin_epoch: app::ProjectEpoch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let symbol_address = symbol.as_str().to_owned();
+        if self.deleting_symbol.as_deref() == Some(symbol_address.as_str()) {
+            return;
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        if handle.project_epoch().ok().as_ref() != Some(&origin_epoch) {
+            return;
+        }
+        self.deleting_symbol = Some(symbol_address.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle
+                .delete_semantic_symbol_permanently(
+                    origin_epoch.clone(),
+                    symbol.clone(),
+                    app::CancellationToken::new(),
+                )
+                .await;
+            let updated = this.update_in(cx, |library, window, cx| {
+                let same_project = handle.project_epoch().ok().as_ref() == Some(&origin_epoch);
+                if library.deleting_symbol.as_deref() == Some(symbol_address.as_str()) {
+                    library.deleting_symbol = None;
+                }
+                if !same_project {
+                    return;
+                }
+                match result {
+                    Ok(_) => {
+                        library.selection = Rc::new(
+                            library
+                                .selection
+                                .iter()
+                                .filter(|address| address.as_str() != symbol_address.as_str())
+                                .cloned()
+                                .collect::<Vec<_>>(),
+                        );
+                        library.touch_selection();
+                        if library.selected.as_deref() == Some(symbol_address.as_str()) {
+                            library.selected = library.selection.last().cloned();
+                        }
+                        if library.pending_selection.as_deref() == Some(symbol_address.as_str()) {
+                            library.pending_selection = None;
+                        }
+                        library
+                            .entries
+                            .retain(|entry| entry.address.as_str() != symbol_address.as_str());
+                        library.entries_revision = library.entries_revision.wrapping_add(1);
+                        library.rebuild_visible_cache();
+                        let undo_handle = handle.clone();
+                        Toast::success(t!("workspace.library.delete.success", name = name.clone()))
+                            .action(t!("workspace.library.delete.undo"), move |_, cx| {
+                                let handle = undo_handle.clone();
+                                cx.spawn(async move |cx| {
+                                    if let Err(error) = handle.undo_project().await {
+                                        cx.update(|cx| {
+                                            ErrorCenter::report(
+                                                "workspace.library.delete.undo",
+                                                error,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                })
+                                .detach();
+                            })
+                            .push(window, cx);
+                        cx.emit(SemanticLibraryEvent::Deleted {
+                            address: symbol_address.clone(),
+                        });
+                        window.refresh();
+                    }
+                    Err(error) => {
+                        logging::warn!(
+                            error.code = %error.code(),
+                            "library symbol delete failed"
+                        );
+                        ErrorCenter::report("workspace.library.delete", error, cx);
+                    }
+                }
+                cx.notify();
+            });
+            if let Err(error) = updated {
+                logging::warn!(reason = ?error, "library delete update failed");
+            }
+        })
+        .detach();
     }
 
     pub fn visible_entries(&self, _cx: &App) -> Vec<LibraryEntry> {
@@ -1621,6 +1858,102 @@ fn thumbnail_requests_for_rows(
     }
 }
 
+struct DeleteConfirmationCopy {
+    title: SharedString,
+    references: SharedString,
+    canvas_cards: SharedString,
+}
+
+impl DeleteConfirmationCopy {
+    fn new(name: &str, reference_count: usize, canvas_card_count: usize) -> Self {
+        Self {
+            title: t!("workspace.library.delete.title", name = name.to_owned())
+                .into_owned()
+                .into(),
+            references: delete_reference_summary(reference_count),
+            canvas_cards: delete_canvas_card_summary(canvas_card_count),
+        }
+    }
+}
+
+fn delete_reference_summary(reference_count: usize) -> SharedString {
+    if reference_count == 0 {
+        t!("workspace.library.delete.references_none")
+            .into_owned()
+            .into()
+    } else if reference_count == 1 {
+        t!("workspace.library.delete.references_one")
+            .into_owned()
+            .into()
+    } else {
+        t!(
+            "workspace.library.delete.references",
+            count = crate::format::integer(reference_count as i64)
+        )
+        .into_owned()
+        .into()
+    }
+}
+
+fn delete_canvas_card_summary(canvas_card_count: usize) -> SharedString {
+    if canvas_card_count == 0 {
+        t!("workspace.library.delete.canvas_cards_none")
+            .into_owned()
+            .into()
+    } else if canvas_card_count == 1 {
+        t!("workspace.library.delete.canvas_cards_one")
+            .into_owned()
+            .into()
+    } else {
+        t!(
+            "workspace.library.delete.canvas_cards",
+            count = crate::format::integer(canvas_card_count as i64)
+        )
+        .into_owned()
+        .into()
+    }
+}
+
+fn library_entry_menu(
+    menu: PopupMenu,
+    panel: WeakEntity<SemanticLibrary>,
+    address: String,
+    deletable: bool,
+) -> PopupMenu {
+    let add_panel = panel.clone();
+    let add_address = address.clone();
+    let app_menu = AppMenu::new().item(
+        AppMenuItem::new(t!("workspace.library.context_menu.add_to_canvas"))
+            .concept(Concept::Add)
+            .on_select(move |_, _, cx| {
+                if let Some(panel) = add_panel.upgrade() {
+                    panel.update(cx, |library, cx| {
+                        library.add_address_to_canvas(add_address.clone(), cx);
+                    });
+                }
+            }),
+    );
+    let app_menu = if deletable {
+        let delete_panel = panel;
+        let delete_address = address;
+        app_menu.separator().item(
+            AppMenuItem::new(t!("workspace.library.delete.menu_item"))
+                .concept(Concept::Delete)
+                .danger()
+                .on_select(move |_, window, cx| {
+                    if let Some(panel) = delete_panel.upgrade() {
+                        panel.update(cx, |library, cx| {
+                            library.request_delete_symbol(delete_address.clone(), window, cx);
+                        });
+                    }
+                }),
+        )
+    } else {
+        app_menu
+    };
+    app_menu.build(menu)
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "Card construction threads the grid's thumbnail cache, panel and drag payload through one call."
@@ -1701,8 +2034,60 @@ fn library_card(
             )
             .into_any_element(),
     };
+    let deletable = matches!(
+        entry.group,
+        LibraryEntryGroup::Entity | LibraryEntryGroup::GenerationNode
+    );
+    let more_group = SharedString::from(format!(
+        "semantic-library-card-group-{}",
+        entry.address
+    ));
+    let more_panel = panel.downgrade();
+    let more_address = entry.address.clone();
+    let more_button = icon_button(
+        ElementId::from(format!("semantic-library-more-{}", entry.address)),
+        Icon::new(concept(Concept::More)),
+        t!("workspace.library.context_menu.more"),
+        true,
+        cx,
+    )
+    .xsmall()
+    .rounded(theme.style.radius.md)
+    .bg(theme.colors.surface.raised)
+    .when(selected, |button| button.opacity(1.))
+    .when(!selected, |button| {
+        button
+            .opacity(0.)
+            .group_hover(more_group.clone(), |style| style.opacity(1.))
+            .focus(|style| style.opacity(1.))
+    })
+    .dropdown_menu(move |menu, _, _cx| {
+        library_entry_menu(menu, more_panel.clone(), more_address.clone(), deletable)
+    });
+    let preview_frame = div()
+        .relative()
+        .w_full()
+        .min_w_0()
+        .flex_shrink_0()
+        .child(preview)
+        .child(
+            div()
+                .id(ElementId::from(format!(
+                    "semantic-library-more-wrap-{}",
+                    entry.address
+                )))
+                .absolute()
+                .top(theme.style.space.control_gap)
+                .right(theme.style.space.control_gap)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(more_button),
+        )
+        .into_any_element();
     let click_panel = panel.clone();
     let click_address = entry.address.clone();
+    let context_panel = panel.downgrade();
+    let context_address = entry.address.clone();
     let card = Surface::new()
         .variant(SurfaceVariant::Card)
         .padding(theme.style.space.control_gap)
@@ -1712,7 +2097,7 @@ fn library_card(
         .min_h(height)
         .min_w_0()
         .gap(theme.style.space.control_gap)
-        .child(preview)
+        .child(preview_frame)
         .child(
             typography(div().truncate(), TypographyRole::Body, size, cx)
                 .flex_shrink_0()
@@ -1754,8 +2139,17 @@ fn library_card(
         .id(entry.drag_id.clone())
         .w_full()
         .min_w_0()
+        .group(more_group)
         .child(card)
         .on_drag(payload, drag_handler)
+        .context_menu(move |menu, _, _cx| {
+            library_entry_menu(
+                menu,
+                context_panel.clone(),
+                context_address.clone(),
+                deletable,
+            )
+        })
         .into_any_element()
 }
 
@@ -2713,7 +3107,318 @@ fn filter_key(filter: LibraryFilter) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::visible_row_range;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+
+    use app::test_support::TestAppHarness;
+    use app::{AppHandle, CreativeDefaults, NewSemanticProject, WorkspacePath};
+    use gpui_kit::component::{Root, WindowExt as _};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Entity, TestAppContext};
+    use theme::{ThemePreference, ThemeRegistry};
+
+    use super::{
+        DeleteConfirmationCopy, SemanticLibrary, SemanticLibraryEvent, visible_row_range,
+    };
+    use crate::i18n::{LocalePreference, scope_locale};
+    use crate::state::AppState;
+
+    const ENTITY_XML: &str = r#"<entity id="hero" kind="character" name="Hero">
+  <variant id="default" name="Base">
+    <desc>Calm</desc>
+  </variant>
+</entity>
+"#;
+
+    const SHOT_XML: &str = r#"<image-gen id="shot" name="Shot">
+  <params provider="studio" model="image-preview" />
+  <prompt>paint a doorway</prompt>
+</image-gen>
+"#;
+
+    const REFERENCE_XML: &str = r#"<entity id="inn" kind="location" name="Inn">
+  <variant id="default" name="Base">
+    <desc>@{hero}</desc>
+  </variant>
+</entity>
+"#;
+
+    struct LibraryProject {
+        runtime: tokio::runtime::Runtime,
+        harness: TestAppHarness,
+        state: Entity<AppState>,
+        _directory: tempfile::TempDir,
+    }
+
+    fn start_library_project(cx: &mut TestAppContext) -> LibraryProject {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        crate::state::runtime::install(runtime.handle().clone());
+        let harness = runtime
+            .block_on(TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(handle.create_semantic_project(
+                NewSemanticProject::new(directory.path().to_path_buf(), "Library")
+                    .with_creative_defaults(CreativeDefaults::default()),
+            ))
+            .expect("project created");
+        write_file(&handle, &runtime, "entities/hero.xml", ENTITY_XML);
+        write_file(&handle, &runtime, "nodes/shot.xml", SHOT_XML);
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        LibraryProject {
+            runtime,
+            harness,
+            state,
+            _directory: directory,
+        }
+    }
+
+    fn write_file(handle: &AppHandle, runtime: &tokio::runtime::Runtime, path: &str, text: &str) {
+        let path = WorkspacePath::parse(path).expect("workspace path");
+        runtime
+            .block_on(handle.write_project_file(&path, text, None))
+            .expect("project file written");
+    }
+
+    fn add_library_window<'a>(
+        cx: &'a mut TestAppContext,
+        state: Entity<AppState>,
+    ) -> (Entity<SemanticLibrary>, &'a mut gpui_kit::VisualTestContext) {
+        let captured: Rc<RefCell<Option<Entity<SemanticLibrary>>>> =
+            Rc::new(RefCell::new(None));
+        let slot = captured.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let library = cx.new(|cx| SemanticLibrary::new(state, window, cx));
+            *slot.borrow_mut() = Some(library.clone());
+            Root::new(library, window, cx)
+        });
+        let library = captured
+            .borrow()
+            .clone()
+            .expect("library view attached");
+        (library, window)
+    }
+
+    fn render_library(window: &mut gpui_kit::VisualTestContext) {
+        for _ in 0..4 {
+            window.update(|window, cx| window.render_frame(cx));
+            window.run_until_parked();
+        }
+    }
+
+    fn pump(runtime: &tokio::runtime::Runtime) {
+        runtime.block_on(async {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        });
+    }
+
+    #[gpui_kit::test]
+    fn library_entries_offer_context_menu_and_more_actions_for_entities_and_generation_nodes(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = scope_locale(LocalePreference::En, None);
+        let project = start_library_project(cx);
+        let (library, window) = add_library_window(cx, project.state.clone());
+        render_library(window);
+        window.update(|window, _| {
+            for address in ["hero", "shot"] {
+                assert!(
+                    window
+                        .try_find(format!("semantic-library-more-{address}"))
+                        .is_some(),
+                    "more action missing for {address}"
+                );
+                assert!(
+                    window
+                        .try_find(format!("semantic-library-card-{address}"))
+                        .is_some(),
+                    "card missing for {address}"
+                );
+            }
+        });
+        for address in ["hero", "shot"] {
+            window.update(|window, cx| {
+                window.right_click(format!("semantic-library-card-{address}"), cx);
+            });
+            window.run_until_parked();
+            window.update(|window, cx| {
+                window.render_frame(cx);
+                let mut menu = window.within("popup-menu");
+                assert!(
+                    menu.try_find_by_label("Add to canvas").is_some(),
+                    "context menu missing add-to-canvas for {address}"
+                );
+                assert!(
+                    menu.try_find_by_label("Delete from library…").is_some(),
+                    "context menu missing delete for {address}"
+                );
+                menu.press("escape", cx);
+            });
+            window.run_until_parked();
+            window.update(|window, cx| {
+                window.click(format!("semantic-library-more-{address}"), cx);
+            });
+            window.run_until_parked();
+            window.update(|window, cx| {
+                window.render_frame(cx);
+                let mut menu = window.within("popup-menu");
+                assert!(
+                    menu.try_find_by_label("Delete from library…").is_some(),
+                    "more menu missing delete for {address}"
+                );
+                menu.press("escape", cx);
+            });
+            window.run_until_parked();
+        }
+        window.update(|_, cx| assert_eq!(library.read(cx).selected_address(), None));
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[test]
+    fn delete_confirmation_copy_names_target_and_counts() {
+        {
+            let _locale = scope_locale(LocalePreference::En, None);
+            let empty = DeleteConfirmationCopy::new("Hero", 0, 0);
+            assert_eq!(empty.title.as_ref(), "Delete \"Hero\" from the library?");
+            assert_eq!(empty.references.as_ref(), "No other items reference it.");
+            assert_eq!(
+                empty.canvas_cards.as_ref(),
+                "No canvas cards will be removed."
+            );
+            let referenced = DeleteConfirmationCopy::new("Hero", 3, 2);
+            assert_eq!(
+                referenced.references.as_ref(),
+                "3 references point to it and will become broken."
+            );
+            assert_eq!(
+                referenced.canvas_cards.as_ref(),
+                "2 canvas cards will also be removed."
+            );
+            let single = DeleteConfirmationCopy::new("Hero", 1, 1);
+            assert_eq!(
+                single.references.as_ref(),
+                "1 reference points to it and will become broken."
+            );
+            assert_eq!(
+                single.canvas_cards.as_ref(),
+                "1 canvas card will also be removed."
+            );
+        }
+        let _locale = scope_locale(LocalePreference::ZhCn, None);
+        let chinese = DeleteConfirmationCopy::new("林霄", 2, 4);
+        assert_eq!(chinese.title.as_ref(), "从库中彻底删除“林霄”？");
+        assert_eq!(
+            chinese.references.as_ref(),
+            "有 2 处引用指向它，删除后这些引用将失效。"
+        );
+        assert_eq!(
+            chinese.canvas_cards.as_ref(),
+            "同时会移除画布上的 4 张卡片。"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn confirming_library_delete_removes_symbol_clears_selection_and_emits_deleted(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = scope_locale(LocalePreference::En, None);
+        let project = start_library_project(cx);
+        let handle = project.harness.handle();
+        write_file(&handle, &project.runtime, "entities/inn.xml", REFERENCE_XML);
+        project
+            .runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        project.state.update(cx, |state, cx| state.resync(cx));
+        let (library, window) = add_library_window(cx, project.state.clone());
+        render_library(window);
+        let deleted = Rc::new(RefCell::new(Vec::new()));
+        let captured = deleted.clone();
+        let subscription = window.update(|_, cx| {
+            cx.subscribe(&library, move |_, event: &SemanticLibraryEvent, _| {
+                if let SemanticLibraryEvent::Deleted { address } = event {
+                    captured.borrow_mut().push(address.clone());
+                }
+            })
+        });
+        window.update(|_, cx| {
+            library.update(cx, |library, cx| {
+                library.select("hero", cx);
+            });
+        });
+        window.update(|window, cx| {
+            library.update(cx, |library, cx| {
+                library.request_delete_symbol("hero".to_owned(), window, cx);
+            });
+        });
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            window.run_until_parked();
+            let active = window.update(|window, cx| {
+                window.render_frame(cx);
+                window.has_active_dialog(cx)
+            });
+            if active {
+                break;
+            }
+            assert!(Instant::now() < deadline, "delete dialog never opened");
+            pump(&project.runtime);
+        }
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("semantic-library-delete-primary", cx);
+        });
+        let hero_path = WorkspacePath::parse("entities/hero.xml").expect("hero path");
+        loop {
+            window.run_until_parked();
+            let removed = project
+                .runtime
+                .block_on(handle.read_project_file(&hero_path))
+                .is_err();
+            if removed && !deleted.borrow().is_empty() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "deleted hero was not wired");
+            pump(&project.runtime);
+        }
+        window.run_until_parked();
+        assert_eq!(deleted.borrow().len(), 1);
+        assert_eq!(deleted.borrow().first().map(String::as_str), Some("hero"));
+        window.update(|_, cx| {
+            assert_eq!(library.read(cx).selected_address(), None);
+            assert!(
+                library
+                    .read(cx)
+                    .visible_entries(cx)
+                    .iter()
+                    .all(|entry| entry.address() != "hero")
+            );
+        });
+        drop(subscription);
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
 
     #[test]
     fn visible_row_range_uses_measured_uniform_row_height() {

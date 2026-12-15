@@ -266,6 +266,48 @@ workspace.library.batch_retry:
 workspace.library.open_command:
   en: 'Open library'
   zh-CN: '打开库'
+workspace.library.context_menu.add_to_canvas:
+  en: 'Add to canvas'
+  zh-CN: '添加到画布'
+workspace.library.context_menu.more:
+  en: 'More actions'
+  zh-CN: '更多操作'
+workspace.library.delete.menu_item:
+  en: 'Delete from library…'
+  zh-CN: '从库中彻底删除…'
+workspace.library.delete.title:
+  en: 'Delete "%{name}" from the library?'
+  zh-CN: '从库中彻底删除“%{name}”？'
+workspace.library.delete.body:
+  en: 'The file is deleted from the project. You can undo this right away.'
+  zh-CN: '文件会从项目中删除，操作后可以立即撤销。'
+workspace.library.delete.references_none:
+  en: 'No other items reference it.'
+  zh-CN: '没有其他对象引用它。'
+workspace.library.delete.references:
+  en: '%{count} references point to it and will become broken.'
+  zh-CN: '有 %{count} 处引用指向它，删除后这些引用将失效。'
+workspace.library.delete.references_one:
+  en: '1 reference points to it and will become broken.'
+  zh-CN: '有 1 处引用指向它，删除后该引用将失效。'
+workspace.library.delete.canvas_cards_none:
+  en: 'No canvas cards will be removed.'
+  zh-CN: '不会移除任何画布卡片。'
+workspace.library.delete.canvas_cards:
+  en: '%{count} canvas cards will also be removed.'
+  zh-CN: '同时会移除画布上的 %{count} 张卡片。'
+workspace.library.delete.canvas_cards_one:
+  en: '1 canvas card will also be removed.'
+  zh-CN: '同时会移除画布上的 1 张卡片。'
+workspace.library.delete.confirm:
+  en: 'Delete'
+  zh-CN: '彻底删除'
+workspace.library.delete.success:
+  en: 'Deleted "%{name}" from the library'
+  zh-CN: '已从库中彻底删除“%{name}”'
+workspace.library.delete.undo:
+  en: 'Undo'
+  zh-CN: '撤销'
 workspace.inspector.open_command:
   en: 'Open inspector'
   zh-CN: '打开检查器'
