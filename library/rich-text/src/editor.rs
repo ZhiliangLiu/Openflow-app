@@ -22,7 +22,8 @@ use gpui_kit::{
     AbsoluteLength, AnyElement, App, AppContext as _, Bounds, ClipboardEntry, ClipboardItem,
     Context, DefiniteLength, Element, ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle,
     Focusable, GlobalElementId, Hsla, Image, ImageSource, InspectorElementId,
-    InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, ListAlignment, ListState,
+    InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, ListAlignment, ListOffset,
+    ListState,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
     Rems, Render, Role, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription,
     Toggled, TouchPhase, Window, div, fill, list, point, px, size,
@@ -90,6 +91,7 @@ pub struct RichTextEditor {
     content_sized: bool,
     caret_scroll: Option<ScrollHandle>,
     caret_scroll_pending: bool,
+    list_caret_scroll_pending: bool,
     paragraph_gap: Option<Rems>,
     geometry: HashMap<u64, LeafGeometry>,
     dragging: bool,
@@ -366,6 +368,7 @@ impl RichTextEditor {
                 content_sized: false,
                 caret_scroll: None,
                 caret_scroll_pending: false,
+                list_caret_scroll_pending: false,
                 paragraph_gap: None,
                 geometry: HashMap::new(),
                 dragging: false,
@@ -1642,10 +1645,7 @@ impl RichTextEditor {
                     &theme,
                 );
                 for update in updates {
-                    match update {
-                        RowUpdate::Splice { range, count } => self.list_state.splice(range, count),
-                        RowUpdate::Remeasure(range) => self.list_state.remeasure_items(range),
-                    }
+                    self.apply_row_update(update);
                 }
                 true
             }
@@ -1675,10 +1675,7 @@ impl RichTextEditor {
                         )
                     });
                 if let Some(update) = update {
-                    match update {
-                        RowUpdate::Splice { range, count } => self.list_state.splice(range, count),
-                        RowUpdate::Remeasure(range) => self.list_state.remeasure_items(range),
-                    }
+                    self.apply_row_update(update);
                 }
                 true
             }
@@ -1701,13 +1698,62 @@ impl RichTextEditor {
         self.install_rendered(rendered);
     }
 
+    fn apply_row_update(&mut self, update: RowUpdate) {
+        match update {
+            RowUpdate::Splice { range, count } => {
+                let previous_top = self.list_state.logical_scroll_top();
+                let restored = if range.contains(&previous_top.item_ix) && count > 0 {
+                    if previous_top.item_ix < range.start + count {
+                        Some(previous_top)
+                    } else {
+                        Some(ListOffset {
+                            item_ix: range.start + count - 1,
+                            offset_in_item: Pixels::ZERO,
+                        })
+                    }
+                } else {
+                    None
+                };
+                self.list_state.splice(range, count);
+                if let Some(offset) = restored
+                    && (offset.item_ix > 0 || offset.offset_in_item > Pixels::ZERO)
+                {
+                    self.restore_scroll_offset(offset);
+                }
+            }
+            RowUpdate::Remeasure(range) => self.list_state.remeasure_items(range),
+        }
+    }
+
+    fn restore_scroll_offset(&self, offset: ListOffset) {
+        let count = self.list_state.item_count();
+        if count == 0 {
+            return;
+        }
+        let item_ix = offset.item_ix.min(count - 1);
+        let offset_in_item = if offset.item_ix < count {
+            offset.offset_in_item.max(Pixels::ZERO)
+        } else {
+            Pixels::ZERO
+        };
+        if item_ix == 0 && offset_in_item == Pixels::ZERO {
+            return;
+        }
+        self.list_state.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item,
+        });
+    }
+
     fn install_rendered(&mut self, rendered: RenderedDocument) {
         let count = rendered.rows.len();
         self.rendered = Rc::new(rendered);
         if self.list_state.item_count() == count {
             self.list_state.remeasure();
         } else {
+            let previous_top = self.list_state.logical_scroll_top();
             self.list_state.reset(count);
+            self.restore_scroll_offset(previous_top);
         }
     }
 
@@ -1743,13 +1789,71 @@ impl RichTextEditor {
     }
 
     fn scroll_to_caret(&mut self) {
-        if let Some(row) = self.row_for_position(self.session.selection().head) {
-            self.list_state.scroll_to_reveal_item(row);
+        self.list_caret_scroll_pending = false;
+        if !self.content_sized
+            && let Some(row) = self.row_for_position(self.session.selection().head)
+        {
+            let top = self.list_state.logical_scroll_top();
+            let above = row < top.item_ix;
+            let below = row > top.item_ix
+                && self.list_state.item_is_below_viewport(row) == Some(true);
+            if above || below {
+                self.list_state.scroll_to_reveal_item(row);
+            }
+            self.list_caret_scroll_pending = true;
         }
         self.caret_scroll_pending = self.caret_scroll.is_some();
     }
 
     fn reveal_caret_in_scroll(&mut self) -> bool {
+        if !self.content_sized && self.list_caret_scroll_pending {
+            let viewport = self.list_state.viewport_bounds();
+            if viewport.size.height > Pixels::ZERO {
+                if let Some(caret) = self.caret_rect() {
+                    self.list_caret_scroll_pending = false;
+                    let distance = if caret.top() < viewport.top() {
+                        caret.top() - viewport.top()
+                    } else if caret.bottom() > viewport.bottom() {
+                        caret.bottom() - viewport.bottom()
+                    } else {
+                        Pixels::ZERO
+                    };
+                    if distance.abs() > px(0.5) {
+                        let current = -self.list_state.scroll_px_offset_for_scrollbar().y;
+                        let max = self
+                            .list_state
+                            .max_offset_for_scrollbar()
+                            .y
+                            .max(current)
+                            .max(Pixels::ZERO);
+                        let target = (current + distance).clamp(Pixels::ZERO, max);
+                        let delta = target - current;
+                        if delta.abs() > px(0.5) {
+                            self.list_state.scroll_by(delta);
+                            return true;
+                        }
+                    }
+                } else if let Some(row) = self.row_for_position(self.session.selection().head) {
+                    let top = self.list_state.logical_scroll_top();
+                    let above = row < top.item_ix
+                        || (row > top.item_ix
+                            && self.list_state.item_is_above_viewport(row) == Some(true));
+                    let below = row > top.item_ix
+                        && self.list_state.item_is_below_viewport(row) == Some(true);
+                    let unrendered_below = row > top.item_ix
+                        && self.list_state.bounds_for_item(row).is_none();
+                    if above || below || unrendered_below {
+                        self.list_state.scroll_to_reveal_item(row);
+                        if self.list_state.logical_scroll_top() != top {
+                            return true;
+                        }
+                    }
+                    self.list_caret_scroll_pending = false;
+                } else {
+                    self.list_caret_scroll_pending = false;
+                }
+            }
+        }
         if !self.caret_scroll_pending {
             return false;
         }
@@ -4808,6 +4912,219 @@ mod tests {
         assert!(
             host.read_with(window, |host, _| host.outer.offset().y) < px(0.),
             "the outer container receives the scroll"
+        );
+    }
+
+    fn editor_scroll_top(
+        host: &Entity<NestedEditorHost>,
+        window: &mut VisualTestContext,
+    ) -> ListOffset {
+        host.editor
+            .read_with(window, |editor, _| editor.list_state.logical_scroll_top())
+    }
+
+    fn editor_scroll_pixels(
+        host: &Entity<NestedEditorHost>,
+        window: &mut VisualTestContext,
+    ) -> Pixels {
+        -host
+            .editor
+            .read_with(window, |editor, _| {
+                editor.list_state.scroll_px_offset_for_scrollbar().y
+            })
+    }
+
+    fn scroll_editor_to_end(host: &Entity<NestedEditorHost>, window: &mut VisualTestContext) {
+        for _ in 0..200 {
+            let at_end = host
+                .editor
+                .read_with(window, |editor, _| editor.list_state.is_scrolled_to_end());
+            if at_end == Some(true) {
+                return;
+            }
+            scroll_over_editor(window, -600.);
+        }
+        panic!("the editor reaches its bottom");
+    }
+
+    fn focus_editor_at_end(host: &Entity<NestedEditorHost>, window: &mut VisualTestContext) {
+        host.editor.update_in(window, |editor, window, cx| {
+            editor.focus_handle.focus(window, cx);
+            let end = editor
+                .session
+                .document()
+                .last_position()
+                .expect("document has an end");
+            editor.set_head(end, false, window, cx);
+        });
+        settle_editor(window);
+    }
+
+    fn assert_caret_in_viewport(
+        host: &Entity<NestedEditorHost>,
+        window: &mut VisualTestContext,
+    ) {
+        let (caret, viewport) = host.editor.read_with(window, |editor, _| {
+            (editor.caret_rect(), editor.list_state.viewport_bounds())
+        });
+        let caret = caret.expect("the caret is laid out");
+        assert!(
+            caret.top() >= viewport.top() - px(0.5)
+                && caret.bottom() <= viewport.bottom() + px(0.5),
+            "caret {caret:?} stays inside the viewport {viewport:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn editing_long_paragraph_preserves_scroll_offset(cx: &mut TestAppContext) {
+        let source = (0..800)
+            .map(|index| format!("word{index} "))
+            .collect::<String>();
+        let (host, window) = mount_nested_editor(cx, &source);
+        settle_editor(window);
+        scroll_editor_to_end(&host, window);
+        focus_editor_at_end(&host, window);
+        assert_caret_in_viewport(&host, window);
+        let before = editor_scroll_top(&host, window);
+        assert_eq!(before.item_ix, 0);
+        assert!(
+            before.offset_in_item > px(0.),
+            "the tall paragraph scrolls within its row: {before:?}"
+        );
+
+        window.simulate_input("x");
+        settle_editor(window);
+        let after_insert = editor_scroll_top(&host, window);
+        assert!(
+            after_insert.offset_in_item > px(0.),
+            "typing keeps the paragraph scrolled: {after_insert:?}"
+        );
+        assert!(
+            after_insert.offset_in_item > before.offset_in_item - px(60.),
+            "typing stays near the bottom: {after_insert:?} vs {before:?}"
+        );
+        assert_caret_in_viewport(&host, window);
+
+        window.simulate_keystrokes("backspace");
+        settle_editor(window);
+        let after_delete = editor_scroll_top(&host, window);
+        assert!(
+            after_delete.offset_in_item > px(0.),
+            "deleting keeps the paragraph scrolled: {after_delete:?}"
+        );
+        assert!(
+            after_delete.offset_in_item > before.offset_in_item - px(60.),
+            "deleting stays near the bottom: {after_delete:?} vs {before:?}"
+        );
+        assert_caret_in_viewport(&host, window);
+    }
+
+    #[gpui_kit::test]
+    fn editing_tall_final_paragraph_keeps_bottom_scroll(cx: &mut TestAppContext) {
+        let mut source = (0..30)
+            .map(|index| format!("paragraph {index}\n\n"))
+            .collect::<String>();
+        source.push_str(
+            &(0..600)
+                .map(|index| format!("tail{index} "))
+                .collect::<String>(),
+        );
+        let (host, window) = mount_nested_editor(cx, &source);
+        settle_editor(window);
+        scroll_editor_to_end(&host, window);
+        focus_editor_at_end(&host, window);
+        assert_caret_in_viewport(&host, window);
+        let before = editor_scroll_top(&host, window);
+        assert_eq!(before.item_ix, 30);
+        assert!(
+            before.offset_in_item > px(0.),
+            "the final paragraph is partially scrolled: {before:?}"
+        );
+
+        window.simulate_input("x");
+        settle_editor(window);
+        let after_insert = editor_scroll_top(&host, window);
+        assert_eq!(after_insert.item_ix, before.item_ix);
+        assert!(
+            after_insert.offset_in_item > px(0.),
+            "typing keeps the bottom paragraph scrolled: {after_insert:?}"
+        );
+        assert_caret_in_viewport(&host, window);
+
+        window.simulate_keystrokes("backspace");
+        settle_editor(window);
+        let after_delete = editor_scroll_top(&host, window);
+        assert_eq!(after_delete.item_ix, before.item_ix);
+        assert!(
+            after_delete.offset_in_item > px(0.),
+            "deleting keeps the bottom paragraph scrolled: {after_delete:?}"
+        );
+        assert_caret_in_viewport(&host, window);
+    }
+
+    #[gpui_kit::test]
+    fn caret_movement_scrolls_list_minimally(cx: &mut TestAppContext) {
+        let source = (0..800)
+            .map(|index| format!("word{index} "))
+            .collect::<String>();
+        let (host, window) = mount_nested_editor(cx, &source);
+        settle_editor(window);
+        scroll_editor_to_end(&host, window);
+        focus_editor_at_end(&host, window);
+        assert_caret_in_viewport(&host, window);
+        let bottom_scroll = editor_scroll_pixels(&host, window);
+        assert!(bottom_scroll > px(0.));
+
+        let mut scrolled_up = false;
+        for _ in 0..40 {
+            window.simulate_keystrokes("up");
+            settle_editor(window);
+            assert_caret_in_viewport(&host, window);
+            let scroll = editor_scroll_pixels(&host, window);
+            assert!(
+                scroll <= bottom_scroll + px(0.5),
+                "moving the caret up never scrolls down: {scroll:?} vs {bottom_scroll:?}"
+            );
+            scrolled_up |= scroll < bottom_scroll - px(0.5);
+        }
+        assert!(scrolled_up, "moving the caret above scrolls up");
+        let up_scroll = editor_scroll_pixels(&host, window);
+
+        let mut scrolled_down = false;
+        for _ in 0..80 {
+            window.simulate_keystrokes("down");
+            settle_editor(window);
+            assert_caret_in_viewport(&host, window);
+            let scroll = editor_scroll_pixels(&host, window);
+            assert!(
+                scroll >= up_scroll - px(0.5),
+                "moving the caret down never scrolls up: {scroll:?} vs {up_scroll:?}"
+            );
+            scrolled_down |= scroll > up_scroll + px(0.5);
+        }
+        assert!(scrolled_down, "moving the caret below scrolls down");
+        let end_scroll = editor_scroll_pixels(&host, window);
+
+        let rows_before = host
+            .editor
+            .read_with(window, |editor, _| editor.list_state.item_count());
+        for _ in 0..4 {
+            window.simulate_keystrokes("enter");
+            settle_editor(window);
+            assert_caret_in_viewport(&host, window);
+            let scroll = editor_scroll_pixels(&host, window);
+            assert!(
+                scroll >= end_scroll - px(0.5),
+                "inserting newlines at the bottom never scrolls up: {scroll:?} vs {end_scroll:?}"
+            );
+        }
+        let rows_after = host
+            .editor
+            .read_with(window, |editor, _| editor.list_state.item_count());
+        assert!(rows_after > rows_before);
+        assert!(
+            editor_scroll_pixels(&host, window) > end_scroll,
+            "inserting newlines at the bottom scrolls down"
         );
     }
 }
