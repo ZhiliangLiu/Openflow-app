@@ -280,7 +280,7 @@ fn transcript_row(
             let summary = div().child(SharedString::from(match duration {
                 Some(duration) => format!(
                     "Thought for {}",
-                    crate::format::thinking_duration(*duration)
+                    ui::format::thinking_duration(*duration)
                 ),
                 None => "Thought".to_owned(),
             }));

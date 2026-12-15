@@ -420,7 +420,7 @@ pub fn render_thinking_pulse(entry_id: &SharedString, cx: &App, window: &Window)
 pub(crate) fn thinking_label(duration: Option<Duration>, streaming: bool) -> String {
     if streaming {
         match duration {
-            Some(duration) if duration >= Duration::from_secs(1) => t!(
+            Some(duration) if duration.as_secs() >= 1 => t!(
                 "agent.thinking.active_duration",
                 duration = crate::format::thinking_duration(duration)
             )

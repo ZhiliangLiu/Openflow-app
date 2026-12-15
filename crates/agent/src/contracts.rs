@@ -1669,6 +1669,7 @@ pub enum MessagePart {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PersistedThinking {
     #[serde(default)]
     pub thinking: String,
