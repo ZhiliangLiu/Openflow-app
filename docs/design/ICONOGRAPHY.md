@@ -115,6 +115,7 @@ One concept maps to exactly one icon, consistently across the app. The "Current 
 | Fork conversation | `GitFork` | — |
 | Copy | `Copy`, `Check` after confirmation | — |
 | Attachment | `Paperclip` | — |
+| Preview | `Eye` | — |
 | Share | `Share2` | — |
 | Show in Finder | `FolderOpen` | — |
 | Terminal, developer | `SquareTerminal` | — |

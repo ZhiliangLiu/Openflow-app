@@ -42,6 +42,7 @@ pub enum Concept {
     Copy,
     Copied,
     Expand,
+    Preview,
     Attachment,
     Share,
     Reveal,
@@ -118,6 +119,7 @@ pub fn concept(concept: Concept) -> IconName {
         Concept::Copy => IconName::Copy,
         Concept::Copied => IconName::Check,
         Concept::Expand => IconName::ChevronRight,
+        Concept::Preview => IconName::Eye,
         Concept::Attachment => IconName::Paperclip,
         Concept::Share => IconName::Share2,
         Concept::Reveal => IconName::FolderOpen,
@@ -229,6 +231,7 @@ mod tests {
         assert_eq!(concept(Concept::MediaModels), IconName::Clapperboard);
         assert_eq!(concept(Concept::Copied), IconName::Check);
         assert_eq!(concept(Concept::Expand), IconName::ChevronRight);
+        assert_eq!(concept(Concept::Preview), IconName::Eye);
         assert_eq!(concept(Concept::Reveal), IconName::FolderOpen);
         assert_eq!(concept(Concept::Personalization), IconName::UserPen);
         assert_eq!(concept(Concept::About), IconName::Info);
