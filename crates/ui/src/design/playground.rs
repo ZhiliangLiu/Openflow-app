@@ -10,7 +10,6 @@ use gpui_kit::component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
-use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -19,6 +18,7 @@ use gpui_kit::{
     Styled as _, Subscription, Window, WindowAppearance, div, point, px, size,
 };
 use project_model::{SemanticUpdate, SourceFile, parse_source, update_snapshot};
+use rich_text::ReferenceCategory;
 use rust_i18n::t;
 use theme::{
     AppTheme, AppearanceMode, MediaBackdrop, ResolvedMode, StyleTheme, ThemePreference,
@@ -46,8 +46,9 @@ use super::{
     SegmentedItem, SelectionBar, SelectField, SettingRow, SimpleTable, SplitPanel, StageProgress,
     StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant, SwitchField,
     TableColumn, TableRow, TaskCenterButton, TextStateSwap, TextareaField, ThemePreview,
-    ToggleChip, ToggleGroup, ToolbarSeparator, action_button, button_state, category_name,
-    completion, diagnostic_message, list_row, tab_style, typography,
+    TabItem, Tabs, TabsVariant, ToggleChip, ToggleGroup, ToolbarSeparator, ReferenceChip,
+    action_button, button_state, category_name, completion, diagnostic_message, list_row,
+    typography,
 };
 
 pub fn init(cx: &mut App) {
@@ -340,7 +341,7 @@ pub const CATALOG: &[StoryEntry] = &[
         category: StoryCategory::Layout,
         origin: ComponentOrigin::Custom,
         module_path: "design::feature_row::{FeatureRow, HorizontalScroller}",
-        summary: "Responsive feature-plus-grid row and keyboard-scrollable horizontal strip.",
+        summary: "Responsive feature-plus-grid row (featured at regular width with up to four items) and keyboard-scrollable horizontal strip.",
         icon: Concept::AutoArrange,
     },
     StoryEntry {
@@ -372,11 +373,11 @@ pub const CATALOG: &[StoryEntry] = &[
     },
     StoryEntry {
         id: StoryId::Tabs,
-        name: "TabBar & Tab",
+        name: "Tabs",
         category: StoryCategory::Layout,
         origin: ComponentOrigin::KitWrapped,
-        module_path: "design::tab_style",
-        summary: "Segmented tab switcher styled with AppTheme pressed and disabled states.",
+        module_path: "design::tabs::{Tabs, TabItem, TabsVariant}",
+        summary: "Solid and underline tabs with explicit Button typography, labeled overflow menu, context menu and item suffixes.",
         icon: Concept::Sidebar,
     },
     StoryEntry {
@@ -752,6 +753,9 @@ struct PlaygroundProps {
     selection_count: usize,
     filter_choice: &'static str,
     tab_index: usize,
+    tabs_variant: TabsVariant,
+    tabs_menu: bool,
+    tabs_icons: bool,
     menu_checked: bool,
     menu_disabled: bool,
     row_depth: usize,
@@ -868,6 +872,9 @@ impl Default for PlaygroundProps {
             selection_count: 3,
             filter_choice: "all",
             tab_index: 0,
+            tabs_variant: TabsVariant::Solid,
+            tabs_menu: true,
+            tabs_icons: true,
             menu_checked: true,
             menu_disabled: false,
             row_depth: 0,
@@ -1667,14 +1674,40 @@ impl ComponentGalleryView {
                 } else {
                     picker
                 };
-                div()
+                v_flex()
                     .w_full()
                     .max_w(if p.mention_compact {
                         px(220.)
                     } else {
                         px(520.)
                     })
+                    .gap(theme.style.space.control_gap)
                     .child(picker)
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(theme.style.space.control_gap)
+                            .child(
+                                ReferenceChip::new(
+                                    "demo-reference-chip",
+                                    "林霄 · 少年",
+                                    "Entity 林霄 · 少年",
+                                    ReferenceCategory::Entity,
+                                )
+                                .preview("主角，左眉尾有一道浅疤"),
+                            )
+                            .child(
+                                ReferenceChip::new(
+                                    "demo-reference-chip-invalid",
+                                    "missing",
+                                    "Invalid reference: missing",
+                                    ReferenceCategory::Unknown,
+                                )
+                                .invalid(true)
+                                .preview("Invalid reference: missing"),
+                            ),
+                    )
                     .into_any_element()
             }
             StoryId::ReferenceDetails => {
@@ -2287,19 +2320,42 @@ impl ComponentGalleryView {
                     .child(bar)
                     .into_any_element()
             }
-            StoryId::Tabs => TabBar::new("demo-tab-bar")
-                .segmented()
-                .with_size(p.size)
-                .selected_index(p.tab_index)
-                .on_click(cx.listener(|this, index: &usize, _, cx| {
-                    this.props.tab_index = *index;
-                    this.props.last_event = SharedString::from(format!("tab index = {index}"));
-                    cx.notify();
-                }))
-                .child(tab_style(Tab::new(), p.size, !p.disabled, cx).label("Canvas"))
-                .child(tab_style(Tab::new(), p.size, !p.disabled, cx).label("Document"))
-                .child(tab_style(Tab::new(), p.size, !p.disabled, cx).label("Split"))
-                .into_any_element(),
+            StoryId::Tabs => {
+                let mut tabs = Tabs::new("demo-tabs")
+                    .variant(p.tabs_variant)
+                    .menu(p.tabs_menu)
+                    .menu_label("All tabs")
+                    .selected_index(Some(p.tab_index))
+                    .max_width(px(200.))
+                    .on_select(cx.processor(|this, index: usize, _, cx| {
+                        this.props.tab_index = index;
+                        this.props.last_event =
+                            SharedString::from(format!("tab index = {index}"));
+                        cx.notify();
+                    }));
+                let canvas = if p.tabs_icons {
+                    TabItem::new("Canvas").icon(Icon::new(concept(Concept::Canvas)))
+                } else {
+                    TabItem::new("Canvas")
+                };
+                let document = if p.tabs_icons {
+                    TabItem::new("Document")
+                        .icon(Icon::new(concept(Concept::Document)))
+                        .suffix(StatusDot::new(StatusTone::Warning))
+                } else {
+                    TabItem::new("Document").suffix(StatusDot::new(StatusTone::Warning))
+                };
+                let split = if p.tabs_icons {
+                    TabItem::new("Split").icon(Icon::new(concept(Concept::Group)))
+                } else {
+                    TabItem::new("Split")
+                };
+                tabs = tabs
+                    .item(canvas)
+                    .item(document)
+                    .item(split.disabled(p.disabled));
+                tabs.into_any_element()
+            }
             StoryId::Menu => {
                 let gallery = cx.entity().downgrade();
                 let checked = p.menu_checked;
@@ -3746,7 +3802,23 @@ impl ComponentGalleryView {
                 ),
             ],
             StoryId::Tabs => vec![
-                self.size_control_row("prop-tab-size", cx),
+                self.prop_row(
+                    "Variant",
+                    SegmentedControl::new("prop-tab-variant", p.tabs_variant)
+                        .small()
+                        .item(SegmentedItem::text(TabsVariant::Solid, "Solid"))
+                        .item(SegmentedItem::text(TabsVariant::Underline, "Underline"))
+                        .on_change(cx.listener(|this, value: &TabsVariant, _, cx| {
+                            this.props.tabs_variant = *value;
+                            cx.notify();
+                        })),
+                ),
+                self.bool_control_row("Menu", "prop-tab-menu", p.tabs_menu, cx, |p, v| {
+                    p.tabs_menu = v;
+                }),
+                self.bool_control_row("Icons", "prop-tab-icons", p.tabs_icons, cx, |p, v| {
+                    p.tabs_icons = v;
+                }),
                 self.bool_control_row("Disabled", "prop-tab-dis", p.disabled, cx, |p, v| {
                     p.disabled = v;
                 }),

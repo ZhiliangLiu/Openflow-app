@@ -913,7 +913,7 @@ impl RenderOnce for CompareView {
                                     .rounded(theme.style.radius.full)
                                     .bg(handle_color)
                                     .child(
-                                        Icon::new(concept(Concept::Pause))
+                                        Icon::new(concept(Concept::Compare))
                                             .with_size(ControlSize::Small)
                                             .text_color(theme.colors.text.on_accent),
                                     ),

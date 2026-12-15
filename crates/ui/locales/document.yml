@@ -152,18 +152,24 @@ doc.search.file_count_one:
 doc.mention.title:
   en: 'Insert reference'
   zh-CN: '插入引用'
-doc.mention.hint:
-  en: '↑↓ preview · / or → expand · # selector · Enter insert · Esc close'
-  zh-CN: '↑↓ 预览 · / 或 → 展开下级 · # 选择器 · Enter 插入 · Esc 关闭'
-doc.mention.hint_selector:
-  en: '↑↓ preview · Enter insert · ← back · Esc close'
-  zh-CN: '↑↓ 预览 · Enter 插入 · ← 返回 · Esc 关闭'
-doc.mention.hint_leaf:
-  en: '↑↓ preview · # selector · Enter insert · Esc close'
-  zh-CN: '↑↓ 预览 · # 选择器 · Enter 插入 · Esc 关闭'
-doc.mention.hint_plain:
-  en: '↑↓ preview · Enter insert · Esc close'
-  zh-CN: '↑↓ 预览 · Enter 插入 · Esc 关闭'
+doc.mention.hint.preview:
+  en: 'preview'
+  zh-CN: '预览'
+doc.mention.hint.expand:
+  en: 'expand'
+  zh-CN: '展开下级'
+doc.mention.hint.selector:
+  en: 'selector'
+  zh-CN: '选择器'
+doc.mention.hint.insert:
+  en: 'insert'
+  zh-CN: '插入'
+doc.mention.hint.close:
+  en: 'close'
+  zh-CN: '关闭'
+doc.mention.hint.back:
+  en: 'back'
+  zh-CN: '返回'
 doc.mention.back:
   en: 'Back'
   zh-CN: '返回'

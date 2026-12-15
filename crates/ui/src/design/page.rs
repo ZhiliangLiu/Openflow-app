@@ -24,6 +24,14 @@ pub enum PageWidth {
 }
 
 impl PageWidth {
+    pub fn centered(self) -> bool {
+        match self {
+            Self::Reading => false,
+            Self::Wide | Self::Browse => true,
+            Self::Full => false,
+        }
+    }
+
     fn max_width(self, theme: &AppTheme) -> Option<Pixels> {
         match self {
             Self::Reading => Some(theme.style.layout.reading_width),
@@ -222,6 +230,7 @@ impl RenderOnce for PageScaffold {
             WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => layout.page_padding_x,
         };
         let max_width = self.width.max_width(theme);
+        let centered = self.width.centered();
         let header = self.header(theme, cx);
         let hero = self.hero.map(IntoElement::into_any_element);
         let toolbar = self.toolbar;
@@ -234,10 +243,10 @@ impl RenderOnce for PageScaffold {
             .px(padding_x)
             .gap(layout.section_gap)
             .when_some(hero.or(header), |page, header| {
-                page.child(page_column(max_width, header))
+                page.child(page_column(max_width, centered, header))
             })
             .when_some(toolbar, |page, toolbar| {
-                page.child(page_column(max_width, toolbar))
+                page.child(page_column(max_width, centered, toolbar))
             })
             .child(
                 div()
@@ -247,6 +256,7 @@ impl RenderOnce for PageScaffold {
                     .overflow_y_scroll()
                     .child(page_column(
                         max_width,
+                        centered,
                         v_flex()
                             .w_full()
                             .min_w_0()
@@ -256,17 +266,18 @@ impl RenderOnce for PageScaffold {
                     )),
             )
             .when_some(footer, |page, footer| {
-                page.child(page_column(max_width, footer))
+                page.child(page_column(max_width, centered, footer))
             })
             .refine_style(&layout_style(style))
     }
 }
 
-fn page_column(max_width: Option<Pixels>, child: AnyElement) -> Div {
+fn page_column(max_width: Option<Pixels>, centered: bool, child: AnyElement) -> Div {
     let column = div().w_full().min_w_0().child(child);
-    match max_width {
-        Some(width) => column.max_w(width).mx_auto(),
-        None => column,
+    match (max_width, centered) {
+        (Some(width), true) => column.max_w(width).mx_auto(),
+        (Some(width), false) => column.max_w(width),
+        (None, _) => column,
     }
 }
 
@@ -394,7 +405,15 @@ impl RenderOnce for ToolbarSeparator {
 
 #[cfg(test)]
 mod tests {
-    use super::PageWidth;
+    extern crate gpui_kit as gpui;
+
+    use super::{PageScaffold, PageWidth};
+    use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, IntoElement, ParentElement as _, Render, TestAppContext,
+        TestSupportExt as _, Window, div, px, size,
+    };
     use theme::{ThemePreference, ThemeRegistry};
 
     #[test]
@@ -411,5 +430,45 @@ mod tests {
             Some(layout.browse_max_width)
         );
         assert_eq!(PageWidth::Full.max_width(&theme), None);
+        assert!(!PageWidth::Reading.centered());
+        assert!(PageWidth::Wide.centered());
+        assert!(PageWidth::Browse.centered());
+        assert!(!PageWidth::Full.centered());
+    }
+
+    struct ReadingHost;
+
+    impl Render for ReadingHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            PageScaffold::new("reading-page")
+                .title("Settings")
+                .width(PageWidth::Reading)
+                .child(
+                    div()
+                        .id("reading-content")
+                        .test_support()
+                        .w(px(80.))
+                        .h(px(12.)),
+                )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn reading_page_stays_left_aligned_with_the_content_padding(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+            theme::install(theme, cx);
+        });
+        let (_, window) = cx.add_window_view(|window, cx| {
+            window.resize(size(px(1280.), px(800.)));
+            Root::new(cx.new(|_| ReadingHost), window, cx)
+        });
+        let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let content = window.find("reading-content").bounds();
+            assert_eq!(content.origin.x, theme.style.layout.page_padding_x);
+        });
     }
 }

@@ -148,13 +148,17 @@ SegmentedControl::new("projects-view", self.view)
 | DialogActions | Toggle `primary_disabled` and open AppDialog. A disabled primary with `primary_disabled_reason(Some(reason))` has a caption, a hover tooltip and a keyboard focus stop that announces the reason. |
 | InlineAlert | Clear Title and Detail to center the message and dismiss button. Add either to align them at the top. |
 | MediaFrame | Use the short filmstrip thumbnail with `show_state_copy(false)`, then enable the copy and compare placeholder states. |
-| SegmentedControl | Toggle `full_width` to compare a start-aligned track with equal-width segments across the parent. |
-| MentionPicker | Use compact width and move through candidates. The list scrolls independently of the title and wrapping shortcut footer. |
+| SegmentedControl | Toggle `full_width` to compare a start-aligned track with equal-width segments across the parent; confirm the 38 px Medium track, 2 px item gap and exact sliding indicator. |
+| Tabs | Switch Solid and Underline, toggle Menu, Icons and Disabled, select a tab, and open the labeled overflow menu; confirm 32/36 heights, 14 px labels and independent suffixes. |
+| MentionPicker | Use compact width and move through candidates. The list scrolls independently of the title and wrapping keycap footer; check the valid and invalid ReferenceChip previews. |
+| Row | Place rows over the Inset preview and toggle hover/selection; the rest state shows the parent surface with no opaque panel band. |
+| FeatureRow | Change the item count: at Regular width a feature card with up to four items is featured; five items return to the regular grid. |
 | Surface | Enable clipping and compare static and interactive variants. The inner radius subtracts the painted border width. |
 | SimpleTable | Toggle `mono` on the Kind column. Only the font family changes. Body size and line height stay aligned across columns. |
 | CountBadge | Enable RollingNumber and change the count from one digit to the capped value. The badge follows the current label width. |
 | Disclosure | Toggle `bordered`. The borderless summary sits flush with its container. |
-| ChoiceCard | Select either style with previews visible or hidden. The unselected option uses a sunken surface and hairline. |
+| ChoiceCard | Select either style with previews visible or hidden. The unselected option uses a sunken surface and 1 px hairline; the selected option uses a 2 px accent stroke without shifting content. |
+| DialogActions | Toggle `primary_disabled` and open AppDialog; check the dialog tokens and the 20/14 alert density. |
 | HeroHeader | Toggle the subtitle and compare both variants. The subtitle uses Body at the theme’s default size. |
 | NavSection | Toggle the Recent title and collapse the sidebar. Expanded titles align with the row icons. |
 
@@ -179,7 +183,7 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | Purpose | Skeleton for all routes except home: header, optional tool row, content column, optional footer |
 | API | `PageScaffold::new(id).title(…).count(…).description(…).back(label, on_click).actions(…).toolbar(…).width(PageWidth::{Reading, Wide, Browse, Full}).child(…)`; E3 pages use `.hero(HeroHeader)` instead of the standard header |
 | Tokens | `style.layout.page_padding_*`, `reading_width`, `wide_width`, `section_gap`; `TypographyRole::PageTitle`, `Body` |
-| Rules | Header buttons are vertically centered with the title; the right edge of header actions aligns with the right edge of the content column; the content area scrolls vertically and the header does not scroll; the footer hint sticks to the bottom of the content area |
+| Rules | Header buttons are vertically centered with the title; the right edge of header actions aligns with the right edge of the content column; the content area scrolls vertically and the header does not scroll; the footer hint sticks to the bottom of the content area. `PageWidth::Reading` is left-aligned (`centered() == false`), `Wide`/`Browse` center (`centered() == true`), and `Full` has no cap |
 | Replaces | `settings.rs:24` `page_header`, `settings.rs:22` `SETTINGS_COLUMN_MAX_WIDTH`, page padding and widths in `home/home.rs:1490`, `home/projects.rs:1191`, `home/plugins.rs:36`, `home/assets.rs:1612`, `settings/shell_and_general.rs:1699` |
 
 #### SectionHeader
@@ -261,10 +265,10 @@ Each component lists the tokens it reads, its states and motion, and the existin
 
 | Item | Content |
 | --- | --- |
-| Purpose | Feature rows that break the default grid (one large, up to three small) and horizontally scrolling rows |
+| Purpose | Feature rows that break the default grid (a 2 × 2 feature with up to four small cards) and horizontally scrolling rows |
 | API | `FeatureRow::new(id).feature(…).items(Vec<…>)`; `HorizontalScroller::new(id).item_width(px).fade_color(Hsla).children(…)` (**NEW** `.fade_color`) |
 | Implementation | `grid_cols(4)` + `col_span(2)` / `row_span(2)` (`gpui-pre-0.3.15/src/styled.rs:752`, `:836`, `:878`); 24-wide fade masks on both ends of horizontal rows. The fade color defaults to `surface.canvas`; `.fade_color(Hsla)` sets it to the containing surface, such as `AppTheme::home_background()` for the Compact Home row, so the masks disappear into the backdrop |
-| Rules | Home uses a horizontal scroller for Continue creating under Compact. Projects always uses a uniform grid. |
+| Rules | `resolve_grid` uses only `WindowClass`, `has_feature` and `item_count`: Compact uses 2 regular columns; non-Compact with a feature and 0 items uses 1 column; non-Compact with a feature and ≤ 4 items uses `Featured`; otherwise regular columns = `(items + feature).clamp(2, 4)`. There is no measured-width threshold. Home uses a horizontal scroller for Continue creating under Compact. Projects always uses a uniform grid. |
 
 ### Buttons and Controls
 
@@ -315,9 +319,20 @@ Size projection passes `Size::Size(metrics.icon / 0.75)` to Kit so the icon size
 | --- | --- |
 | Purpose | 2–4 mutually exclusive options; view switching |
 | API | `SegmentedItem::text(value, label)` and `SegmentedItem::icon(value, icon, label)` accept labels. Use `.full_width(true)` for equal segments across the available width. |
-| Tokens | Track with a 2 px inset and `surface.sunken` + 1 px `border.hairline()`; selected item L3 `surface.raised` tinted by `state.selected` + `Elevation::Control` + `text.primary` 500; unselected `text.secondary`; `radius.md` / `radius.sm`; `size_metrics(size).tab_height` |
-| Motion | Equal-width items use `spring_move` for the selected block position; unequal widths switch immediately |
+| Tokens | Track `radius.md`, `surface.sunken` + 1 px `border.hairline()`, padding 2 (`border.width × 2`), border 1 and item gap 2 (`border.width × 2`); item height `size_metrics(size).tab_height` (20/28/32/36), track height = item height + 2 × (padding + border) = 26/34/38/42; item `radius.sm`; selected item `surface.raised` tinted by `state.selected` + `border.control_width` hairline + `Elevation::Control` + `text.primary` 500; unselected `text.secondary`; hover `state.hover`; active `state.pressed`; inset focus ring; `icon` uses `metrics.icon`; disabled applies `disabled_opacity()` once |
+| Measurement and motion | Equal-width/full-width indicator uses the measured content width (`on_prepaint`, keyed state) so its left is the slot start and its width is the slot minus the item gap exactly; position uses `spring_move`, and unequal items switch immediately |
 | Replaces | `settings.rs:115` `segmented`, `home/home.rs:1240` activity segmented, `workspace/workspace.rs:924` mode segmented, `home/projects.rs:648` view switch |
+
+#### Tabs
+
+| Item | Content |
+| --- | --- |
+| Purpose | Solid document/panel tabs and underline sibling-content tabs, with optional labeled overflow menu |
+| API | `Tabs::new(id).variant(TabsVariant::{Solid, Underline}).item(TabItem::new(label).icon(…).suffix(…).disabled(bool).on_click(…)).selected_index(Option<usize>).prefix(…).suffix(…).max_width(…).menu(bool).menu_label(…).on_select(handler).context_menu(builder)` |
+| Layout and tokens | Wraps Kit `TabBar`/`Tab` at the fixed theme default size (`Medium`): Solid uses Kit's 32 px `Tab` height, `surface.panel` bar, selected `surface.raised`, 1 px bottom divider; Underline uses Kit's 36 px height, 2 px `accent.default` selected underline, 1 px bottom divider, `text.primary` selected and `text.secondary` otherwise. Labels are explicit `TypographyRole::Button` 14/20 500 children with `aria_label` on the tab (never `Tab::label` for visible text); icons use `metrics.icon` (16); disabled uses `disabled_opacity()`. Kit paints the bottom divider from its projected `border.default` |
+| Overflow menu | `menu(true)` renders a trailing Small Ghost button with `Concept::More`, accessible label and tooltip from `menu_label` (default localized `design.tabs.more`); it opens a `PopupMenu` listing every item with selected checks and disabled state and invoking item `on_click` or `on_select`. It never renders an unlabeled caret |
+| Interactions | Prefix, suffix, `max_width`, horizontal scroll/reveal and `context_menu(index, menu, window, cx)` map to Kit; suffixes (close buttons, dirty dots) stay independent of the label; `on_select(index)` runs on non-middle clicks, while `TabItem::on_click` receives the full event (including middle click) |
+| Migration | Keep `design::tab_style` until step 6 migrates the workspace, file tree, inspector and gallery sites to `Tabs` |
 
 #### Form and Selection Controls
 
@@ -336,7 +351,7 @@ All controls below read `cx.global::<AppTheme>()` only, implement `Sizable` with
 
 #### Command Keycaps
 
-Command rows and footer hints share Kit `Kbd` styling through `shell/command_palette.rs` · `shortcut_keycap`. Follow the [keycap tokens](DESIGN_SPEC.md#keycap-tokens).
+Command rows and footer hints share Kit `Kbd` styling through `design::controls::shortcut_keycap` (re-exported as `design::shortcut_keycap`): `TypographyRole::Shortcut` at the default size, `text.primary`, `space.control_padding_x` horizontal padding, `border.width` vertical padding, `radius.xs`, `border.default`, `surface.raised`. Follow the [keycap tokens](DESIGN_SPEC.md#keycap-tokens).
 
 #### SearchField
 
@@ -349,9 +364,9 @@ Command rows and footer hints share Kit `Kbd` styling through `shell/command_pal
 
 #### MentionPicker, MentionState and ReferenceChip
 
-`MentionPicker::new(id, &MentionState)` renders the `@` reference completion for the document, prompt and Assistant editors: a virtualized `uniform_list` of up to `MENTION_LIMIT` (200) name-first candidates inside a max-height container (40% of the viewport), the selected candidate's preview, a back button and clickable breadcrumb when drilled into a parent or selector, trailing child-count drill buttons, and context-specific keyboard hints for `/` or `→` members, `#` selectors, Enter insert and Esc close. Group headers are non-selectable rows. When results hit `MENTION_LIMIT`, the list ends with a non-selectable localized “More results, keep typing to narrow down” row. Up and Down keep the selection scrolled into view; PageUp and PageDown move by one visible page; Home and End jump to the first and last candidate. Matched label characters use the result match highlight style (`TypographyRole::Control` weight 500 and `text.primary`, remaining text `text.secondary`, no background highlight) from the reported char ranges; pinyin-only matches show a small localized Pinyin tag instead of label ranges. “This canvas” image candidates and description-only items flow through the same virtualized list, scrolling, highlighting and pinyin tag. `MentionState` owns the candidate list up to the limit, selection wrap, acceptance range, breadcrumb, step-back navigation, Escape restore for reopened closed chips, and the gated `@{address/` and `@{address#` refinements; `completion(snapshot, source, cursor)` and `completion_with_recency(snapshot, source, cursor, recency)` turn the project snapshot into enriched candidates through `project_model::complete`. The host keeps the state, calls `refresh_with_navigation` after each edit, applies an `MentionAcceptance` with `apply_mention`, and records accepted canonical addresses in the per-project in-memory session recency list that the picker passes back into completion. The picker reads `surface.raised`, `border.default`, `radius.md`, `space.*` and the popover elevation.
+`MentionPicker::new(id, &MentionState)` renders the `@` reference completion for the document, prompt and Assistant editors: a virtualized `uniform_list` of up to `MENTION_LIMIT` (200) name-first candidates inside a max-height container (40% of the viewport), the selected candidate's preview, a back button and clickable breadcrumb when drilled into a parent or selector, trailing child-count drill buttons, and a wrapping keycap footer with `Caption` labels grouped by `·`: `↑↓` preview, `/` `→` expand, `#` selector, Enter insert, Esc close and `←` back chosen from the candidate state (`doc.mention.hint.{preview,expand,selector,insert,close,back}`). Group headers are non-selectable rows. When results hit `MENTION_LIMIT`, the list ends with a non-selectable localized “More results, keep typing to narrow down” row. Up and Down keep the selection scrolled into view; PageUp and PageDown move by one visible page; Home and End jump to the first and last candidate. Matched label characters use the result match highlight style (`TypographyRole::Control` weight 500 and `text.primary`, remaining text `text.secondary`, no background highlight) from the reported char ranges; pinyin-only matches show a small localized Pinyin tag instead of label ranges. “This canvas” image candidates and description-only items flow through the same virtualized list, scrolling, highlighting and pinyin tag. `MentionState` owns the candidate list up to the limit, selection wrap, acceptance range, breadcrumb, step-back navigation, Escape restore for reopened closed chips, and the gated `@{address/` and `@{address#` refinements; `completion(snapshot, source, cursor)` and `completion_with_recency(snapshot, source, cursor, recency)` turn the project snapshot into enriched candidates through `project_model::complete`. The host keeps the state, calls `refresh_with_navigation` after each edit, applies an `MentionAcceptance` with `apply_mention`, and records accepted canonical addresses in the per-project in-memory session recency list that the picker passes back into completion. The picker reads `surface.raised`, `border.default`, `radius.md`, `space.*` and the popover elevation.
 
-`ReferenceChip::new(id, label, accessibility_label, category)` is the read-only chip used in Assistant replies and other reference rows. It shows the category icon and label, exposes the accessible name, and accepts `.preview(...)` for a tooltip and `.on_click(...)` for a preview action. `reference_catalog(snapshot)` builds the chip catalog from the semantic snapshot, `reference_catalog_for(snapshot, sources)` adds the selector labels and broken states of the references in an edited buffer, and `reference_chips(id_prefix, sources, snapshot, on_click)` renders a wrapping row with previews.
+`ReferenceChip::new(id, label, accessibility_label, category)` is the read-only chip used in Assistant replies and other reference rows. It shows the category icon and label, exposes the accessible name, and accepts `.preview(...)` for a tooltip, `.invalid(bool)` for unresolved references and `.on_click(...)` for a preview action. An invalid chip renders the `status.danger` `CircleAlert` icon and danger label text, keeps or generates an invalid accessible label, and falls back to an invalid tooltip preview. `reference_catalog(snapshot)` builds the chip catalog from the semantic snapshot, `reference_catalog_for(snapshot, sources)` adds the selector labels and broken states of the references in an edited buffer, and `reference_chips(id_prefix, sources, snapshot, on_click)` renders a wrapping row with previews, setting `invalid` when a snapshot exists but the source does not resolve.
 
 #### ReferenceDetails, ReferenceDetailsState and ReferenceDetailsPanel
 
@@ -366,7 +381,7 @@ Command rows and footer hints share Kit `Kbd` styling through `shell/command_pal
 | `FormSection` | `FormSection::new(id).title(…).description(…).collapsible(bool).child(…)` | 20 between groups; when collapsible it is an "Advanced" group using the expand/collapse pattern |
 | `SettingRow` | `SettingRow::new(title).description(…).control(…)` | Label + description on the left, control on the right; `border.hairline()` between rows; control moves below at narrow widths |
 | `FormActions` | `FormActions::new().secondary(…).primary(…).leading(…)` | Right-aligned at the bottom of the card, with `leading` holding a dangerous action |
-| `FormActionsBand` | `FormActionsBand::new(actions)` | Bottom page footer sized to the default button plus panel padding: `surface.canvas`, `border.subtle` top hairline, pinned to the bottom of the page |
+| `FormActionsBand` | `FormActionsBand::new(actions)` | Bottom page footer at `layout.form_actions_height` 56: `surface.canvas`, `border.subtle` top hairline, pinned to the bottom of the page |
 
 Use `Field::id(id)` to reveal an error line in a single form container. The error fades in with `motion.fast` while its line expands with `motion.emphasis`. Increment `rejection_generation` on each rejected submission to shake the input slot while the label and error stay in place. Reduced motion keeps the error fade and expands the height immediately. Omit the motion ID for fields in virtualized rows.
 
@@ -376,9 +391,9 @@ Tokens: `TypographyRole::FieldLabel`, `Caption`, `Body`; `style.space.section_ga
 
 | Component | Purpose | API | Tokens |
 | --- | --- | --- | --- |
-| `ChoiceCard` | Visual options: style (Precision / Tactile), palette (Graphite / Paper / Tide), appearance | `ChoiceCard::new(id, label).preview(impl IntoElement).selected(bool).on_click(…)` | `Surface` Interactive; selected 2 px `accent.default` stroke + check at the top right |
+| `ChoiceCard` | Visual options: style (Precision / Tactile), palette (Graphite / Paper / Tide), appearance | `ChoiceCard::new(id, label).preview(impl IntoElement).selected(bool).on_click(…)` | `Surface` Interactive; selected 2 px `accent.default` stroke, unselected 1 px `border_hairline()`, padding compensates by `(border_width − border.width)` so content does not shift, check at the top right |
 | `ThemePreview` | Miniature interface inside a ChoiceCard: sidebar bar, card, primary button swatch, drawn with the target theme's tokens | `ThemePreview::new(&AppTheme)`, 120 × 80 | Target theme's `surface.*`, `accent.default`, `radius.*` |
-| `ColorSwatch` | Accent color selection | `ColorSwatch::new(id, color: Hsla, label).selected(bool).on_click(…)` | 20 px circle; selected outer ring 2 px `text.primary` + 2 px gap |
+| `ColorSwatch` | Accent color selection | `ColorSwatch::new(id, color: Hsla, label).selected(bool).with_size(Size).preview_only(bool).on_click(…)` | Hit target square `button_height` (32 Medium / 28 Small); 20 px color fill; selected outer ring 2 px `text.primary` with 2 px gap (28 px visual); unselected hover ring `border.default`; outset focus ring around the hit target; disabled `disabled_opacity()`; `preview_only` keeps the 20 px fill with no interaction styling |
 
 Replaces: the text segmented control and accent color text buttons in `settings/shell_and_general.rs:642` `render_appearance`.
 
@@ -390,8 +405,8 @@ Replaces: the text segmented control and accent color text buttons in `settings/
 | --- | --- |
 | Purpose | All interactive list rows: inside nav items, file tree, search results, recent projects, table rows, menu-style lists |
 | API | `Row::new(id).leading(…).child(…).trailing(…).trailing_actions(…).reserve_trailing_actions().depth(usize).selected(bool).disabled(bool).instant_selection().on_click(…)` |
-| Tokens | `size_metrics(size).list_row_height`; `state.hover/pressed/selected` through `state_layer()`; `accent.text`; inset focus ring; `radius.sm` |
-| Rules | Selected list rows show an indicator and `FontWeight::MEDIUM`. `.multiline()` lets the row grow with its content. Trailing actions overlay the trailing edge on hover, focus or selection, so they add no resting width and cover the trailing metadata underneath. `.reserve_trailing_actions()` keeps a flowing placeholder instead, for rows whose trailing columns must not move, such as project list tables.  A focused row with `on_click` activates on Enter and Space; disabled rows ignore both. |
+| Tokens | `size_metrics(size).list_row_height` (Medium 32); rest background `theme.transparent()`; hover, pressed, selected, selected+hover and selected+pressed are translucent `state_layer(theme.transparent(), …)` overlays; `accent.text`; inset focus ring; `radius.sm` |
+| Rules | Rows paint no opaque `surface.panel` at rest, so they inherit panel, raised or sunken parents. Selection animates the alpha of the translucent selected overlay; hover and active stack on top; the trailing action backdrop uses the matching translucent overlay. Selected list rows show an indicator and `FontWeight::MEDIUM`. `.multiline()` lets the row grow with its content. Trailing actions overlay the trailing edge on hover, focus or selection, so they add no resting width and cover the trailing metadata underneath. `.reserve_trailing_actions()` keeps a flowing placeholder instead, for rows whose trailing columns must not move, such as project list tables. A focused row with `on_click` activates on Enter and Space; disabled rows ignore both. |
 
 | Motion | Persistent click-selected lists use the default `motion.normal` selection mix. Keyboard-highlight lists call `.instant_selection()` so the background, text color and indicator change in the same frame, as [Interaction Guidelines · Interaction States](UX_GUIDELINES.md#interaction-states) requires. |
 | Replaces | `design.rs:262` `list_row`, `design.rs:284` `focusable_row`, `settings.rs:233` `table_row`, `workspace/file_tree.rs:819` `file_row`, `workspace/search.rs:345` `result_row`, the two hand-written hover usages in `shell/root.rs` (`:235-236`, `:330-331`), `agent/panel.rs:544-545`, `home/home.rs:834-835`, and all `.blend(state.*)` overlays |
@@ -529,8 +544,8 @@ Use for short state labels such as the workspace save indicator and the RunBar p
 | --- | --- |
 | Purpose | All Dialogs and AlertDialogs |
 | API | `AppDialog::new(id).variant(DialogVariant::{Form, Confirm, Destructive}).size(DialogSize::{Small, Medium, Large, Preview}).title(…).subtitle(…).hint(…).max_h(px).child(…).actions(DialogActions::new().cancel(…).primary(…).leading(…)).dirty(bool)`; `window.open_app_dialog(move \|window, cx\| AppDialog::new(…))`. `Preview` takes the widest overlay width for media, below `layout.browse_max_width` and inside `layout.overlay_edge_margin`. |
-| Implementation | A form with body content draws a subtle divider above it. `hint` adds supporting text. `max_h` caps the dialog and constrains its scrolling body (`design/dialog.rs`). |
-| Tokens | `surface.raised`, `radius.overlay`, `shadow(Elevation::Overlay)` + `floating_shadow`, `surface.scrim`, `ModalTitle`, `Body`, `layout.dialog_*`; the 32 px icon container of Destructive is `danger_surface()` |
+| Implementation | A form uses `DialogTokens`: root horizontal padding `header_padding_x` 16, top `header_padding_y` 12, bottom 0; `border.default` stroke; the body is full-bleed (`mx(-header_padding_x)`, `px`/`py dialog.body_padding` 16, top `border.width` `border.subtle`, `space.section_gap` between children); the footer band is full-bleed (`mx(-header_padding_x)`, `px dialog.footer_padding_x` 16, `py dialog.footer_padding_y` 12, `dialog.action_gap` 8, `surface.sunken`, top `border.width` `border.subtle`, bottom `radius.overlay`); cancel/primary gap is `dialog.action_gap`. Alert variants use uniform `dialog.alert_padding` 20, block gap `dialog.alert_gap` 14 and a plain right-aligned footer without the band. `hint` adds supporting text; `max_h` caps the dialog and constrains its scrolling body; `dialog_chrome_size`/`dialog_body_max_height_within` compute the chrome from header/footer/body tokens and border widths. |
+| Tokens | `surface.raised`, `radius.overlay`, `shadow(Elevation::Overlay)` + `floating_shadow`, `surface.scrim`, `ModalTitle`, `Body`, `DialogTokens`, `layout.dialog_*`; the 32 px icon container of Destructive is `danger_surface()` |
 | Replaces | `design.rs:359` `dialog_style`, `:365` `dialog_close_button`, `:376` `closable_dialog`, `:387` `alert_dialog_style`, `:393` `dialog_width`, `:399` `dialog_footer`, `:414` `confirm_footer`, `settings.rs:317` `styled_dialog`, `:321` `styled_alert`, `:330` `modal_title`; preferred-width literals 360 / 392 / 420 / 440 / 456 in various places |
 
 ### Media

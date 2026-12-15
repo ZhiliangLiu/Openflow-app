@@ -12,6 +12,7 @@ gpui_kit::assets::icon_assets!(
         AudioLines,
         Box,
         Brain,
+        ChevronsLeftRight,
         Circle,
         Clapperboard,
         Clock,

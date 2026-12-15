@@ -1,13 +1,15 @@
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, TextRun, Toggled, Window, div, relative,
+    TestSupportExt as _, TextRun, Toggled, Window, div,
 };
 use theme::{AppTheme, Elevation, FocusRingPlacement, Interaction, TypographyRole};
 
@@ -121,20 +123,42 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 .map(|item| item_glyph_width(item, size, window, cx)),
         );
         let share_width = full_width || equal;
-        let indicator = index.filter(|_| share_width).map(|index| {
-            let position = if cx.reduce_motion() || !window.is_window_active() {
-                index as f32
-            } else {
-                motion::spring(
-                    (self.id.clone(), "indicator"),
-                    index as f32,
-                    MotionSpring::Move,
-                    window,
-                    cx,
-                )
-            };
-            position.clamp(0., (count - 1) as f32) / count as f32
-        });
+        let border = theme.style.border.width;
+        let inset = border * 2.;
+        let gap = border * 2.;
+        let item_height = scaled(metrics.tab_height, cx);
+        let track_height = item_height + (inset + border) * 2.;
+        let measurement = window
+            .use_keyed_state(
+                (self.id.clone(), "slot-width"),
+                cx,
+                |_, _| Rc::new(RefCell::new(None::<Pixels>)),
+            )
+            .read(cx)
+            .clone();
+        let measured_width = *measurement.borrow();
+        let indicator = index
+            .filter(|_| share_width && count > 0)
+            .and_then(|index| {
+                let width = measured_width?;
+                let position = if cx.reduce_motion() || !window.is_window_active() {
+                    index as f32
+                } else {
+                    motion::spring(
+                        (self.id.clone(), "indicator"),
+                        index as f32,
+                        MotionSpring::Move,
+                        window,
+                        cx,
+                    )
+                };
+                let slot_width = (width + gap) / count as f32;
+                Some((
+                    position.clamp(0., (count - 1) as f32),
+                    slot_width,
+                    (slot_width - gap).max(Pixels::ZERO),
+                ))
+            });
         let selection = self.selected.clone();
         let disabled = self.disabled;
         let handler = self.on_change.clone();
@@ -144,11 +168,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             .flex()
             .flex_row()
             .items_center()
-            .h(scaled(metrics.tab_height, cx))
-            .p(theme.style.border.width * 2.)
+            .h(track_height)
+            .p(inset)
             .bg(theme.colors.surface.sunken)
             .rounded(theme.style.radius.md)
-            .border(theme.style.border.width)
+            .border(border)
             .border_color(theme.border_hairline())
             .cursor_default()
             .when(full_width, |track| track.w_full())
@@ -158,8 +182,25 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             .size_full()
             .flex()
             .flex_row()
-            .items_center();
-        if let Some(left) = indicator {
+            .items_center()
+            .gap(gap)
+            .on_prepaint(move |bounds, window, _| {
+                let width = bounds.size.width;
+                let changed = {
+                    let mut current = measurement.borrow_mut();
+                    if *current == Some(width) {
+                        false
+                    } else {
+                        *current = Some(width);
+                        true
+                    }
+                };
+                if changed {
+                    let view = window.current_view();
+                    window.on_next_frame(move |_, cx| cx.notify(view));
+                }
+            });
+        if let Some((position, slot_width, width)) = indicator {
             content = content.child(
                 div()
                     .id(indicator_id(&self.id))
@@ -167,8 +208,8 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                     .absolute()
                     .top_0()
                     .bottom_0()
-                    .left(relative(left))
-                    .w(relative(1. / count as f32))
+                    .left(slot_width * position)
+                    .w(width)
                     .child(
                         div()
                             .size_full()
@@ -449,10 +490,34 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn track_height_and_item_gap_use_the_border_tokens(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let theme = theme();
+        let gap = theme.style.border.width * 2.;
+        let track_height = theme.style.size_metrics(Size::Medium).tab_height
+            + (theme.style.border.width * 2. + theme.style.border.width) * 2.;
+        let (_, window) = cx.add_window_view(|_, _| SegmentedHost);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let equal_track = window.find("segmented-equal").bounds();
+            let equal_first = window.find("equal-one").bounds();
+            let equal_second = window.find("equal-two").bounds();
+            let fit_track = window.find("segmented-fit").bounds();
+            let fit_first = window.find("fit-one").bounds();
+            let fit_second = window.find("fit-two").bounds();
+            assert_eq!(equal_track.size.height, track_height);
+            assert_eq!(fit_track.size.height, track_height);
+            assert_eq!(equal_second.origin.x - equal_first.right(), gap);
+            assert_eq!(fit_second.origin.x - fit_first.right(), gap);
+        });
+    }
+
+    #[gpui_kit::test]
     fn full_width_tracks_fill_the_parent_and_share_the_indicator(cx: &mut TestAppContext) {
         cx.update(install_theme);
         let (_, window) = cx.add_window_view(|_, _| SegmentedHost);
         window.update(|window, cx| {
+            window.render_frame(cx);
             window.render_frame(cx);
             let full_track = window.find("segmented-full").bounds();
             let first = window.find("full-one").bounds();
@@ -461,14 +526,12 @@ mod tests {
                 .find(indicator_id(&ElementId::Name("segmented-full".into())))
                 .bounds();
             assert_eq!(full_track.size.width, px(320.));
-            let item_gap = first.size.width - second.size.width;
-            assert!((item_gap / px(1.)).abs() < 0.5);
+            let gap = theme().style.border.width * 2.;
+            assert_eq!(second.origin.x - first.right(), gap);
             let share = first.size.width / px(1.);
             assert!(share > 100.);
-            let origin_gap = indicator.origin.x - second.origin.x;
-            let width_gap = indicator.size.width - second.size.width;
-            assert!((origin_gap / px(1.)).abs() < 0.5);
-            assert!((width_gap / px(1.)).abs() < 0.5);
+            assert_eq!(indicator.origin.x, second.origin.x);
+            assert_eq!(indicator.size.width, second.size.width);
         });
     }
 

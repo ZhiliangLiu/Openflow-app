@@ -9,12 +9,13 @@ use std::time::Instant;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::Theme as KitTheme;
 use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, IconName, Sizable as _, Size};
 use gpui_kit::base::text::editor_host::{
     BlockNode, CodeBlock, ColumnAlign, FlowPosition, ImageNode, InlineNode, LeafGeometry, LinkMark,
     Paragraph, RenderContext, Table, TextMark, collect_leaf_geometry, parse_markdown,
 };
 use gpui_kit::base::{
-    MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast,
+    MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, h_flex, markdown_ast,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -4696,6 +4697,7 @@ impl MarkdownPlugin for ReferenceChipPlugin {
         let max_width = self.widths.width_for(data.key);
         let wrapped = reference_chip_wrapping_text(node.as_text());
         let tooltip_text = reference_chip_tooltip_text(node, data.open_hint.as_deref());
+        let broken = data.disposition == ReferenceDisposition::Broken;
         div()
             .id(ElementId::NamedInteger(
                 "rich-text-reference".into(),
@@ -4717,7 +4719,20 @@ impl MarkdownPlugin for ReferenceChipPlugin {
                     Tooltip::new(tooltip_text.clone()).build(window, cx)
                 })
             })
-            .child(wrapped)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .when(broken, |row| {
+                        row.child(
+                            Icon::new(IconName::CircleAlert)
+                                .with_size(Size::Small)
+                                .text_color(theme.colors.status.danger)
+                                .flex_shrink_0(),
+                        )
+                    })
+                    .child(div().min_w_0().whitespace_normal().child(wrapped)),
+            )
             .test_support()
             .into_any_element()
     }

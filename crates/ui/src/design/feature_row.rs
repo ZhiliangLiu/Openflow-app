@@ -1,12 +1,10 @@
 extern crate gpui_kit as gpui;
-use std::sync::Arc;
 
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Bounds, Canvas, ElementId, Hsla, InteractiveElement as _, IntoElement,
     KeyDownEvent, ParentElement, Pixels, Point, RenderOnce, ScrollHandle, Size,
-    StatefulInteractiveElement as _, Styled as _, Window, canvas, container_query, div, fill,
-    point, px,
+    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, fill, point, px,
 };
 use theme::AppTheme;
 
@@ -52,62 +50,25 @@ impl RenderOnce for FeatureRow {
         let has_feature = self.feature.is_some();
         let item_count = self.items.len();
         let window_class = WindowClass::from_width(window.viewport_size().width);
-        let (threshold, gutter) = {
+        let gutter = {
             let theme = cx.global::<AppTheme>();
             let layout = theme.style.layout;
-            (
-                layout.reading_width + layout.grid_gutter_compact * 3.0,
-                if window_class == WindowClass::Compact {
-                    layout.grid_gutter_compact
-                } else {
-                    layout.grid_gutter
-                },
-            )
+            if window_class == WindowClass::Compact {
+                layout.grid_gutter_compact
+            } else {
+                layout.grid_gutter
+            }
         };
-        let measure =
-            has_feature && item_count <= FEATURE_MAX_ITEMS && window_class != WindowClass::Compact;
-        let measured = if measure {
-            Some(window.use_keyed_state(
-                ElementId::NamedChild(Arc::new(self.id.clone()), "measure".into()),
-                cx,
-                |_, _| MeasuredWidth(None),
-            ))
-        } else {
-            None
-        };
-        let available = measured.as_ref().and_then(|state| state.read(cx).0);
-        let grid = resolve_grid(window_class, available, has_feature, item_count, threshold);
+        let grid = resolve_grid(window_class, has_feature, item_count);
 
         let cells = render_grid(&grid, gutter, self.feature, self.items);
-        let probe = measured.map(|state| {
-            let width = available;
-            container_query(move |size, window, cx| {
-                if width != Some(size.width) && state.read(cx).0 != Some(size.width) {
-                    let measured = size.width;
-                    window.defer(cx, move |_, cx| {
-                        state.update(cx, |state, cx| {
-                            if state.0 != Some(measured) {
-                                state.0 = Some(measured);
-                                cx.notify();
-                            }
-                        });
-                    });
-                }
-                div()
-            })
-            .absolute()
-            .top_0()
-            .left_0()
-            .w_full()
-            .h_0()
-        });
 
         div()
+            .id(self.id)
             .relative()
             .w_full()
             .min_w_0()
             .child(cells)
-            .when_some(probe, |wrapper, probe| wrapper.child(probe))
     }
 }
 
@@ -162,13 +123,7 @@ enum GridLayout {
     Regular { columns: u16 },
 }
 
-fn resolve_grid(
-    window_class: WindowClass,
-    available: Option<Pixels>,
-    has_feature: bool,
-    item_count: usize,
-    threshold: Pixels,
-) -> GridLayout {
+fn resolve_grid(window_class: WindowClass, has_feature: bool, item_count: usize) -> GridLayout {
     if window_class == WindowClass::Compact {
         return GridLayout::Regular {
             columns: COMPACT_COLUMNS,
@@ -177,10 +132,7 @@ fn resolve_grid(
     if has_feature && item_count == 0 {
         return GridLayout::Regular { columns: 1 };
     }
-    if has_feature
-        && item_count <= FEATURE_MAX_ITEMS
-        && available.is_some_and(|width| width >= threshold)
-    {
+    if has_feature && item_count <= FEATURE_MAX_ITEMS {
         return GridLayout::Featured;
     }
     let total = item_count + usize::from(has_feature);
@@ -219,9 +171,6 @@ fn cell_spans(grid: &GridLayout, has_feature: bool, item_count: usize) -> Vec<Ce
     }
     spans
 }
-
-#[derive(Clone, Copy)]
-struct MeasuredWidth(Option<Pixels>);
 
 #[derive(IntoElement)]
 pub struct HorizontalScroller {
@@ -434,16 +383,20 @@ fn step_offset(current: Pixels, max: Pixels, stride: Pixels, direction: f32) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        GridLayout, cell_spans, edge_fades, resolve_grid, scroller_fade_color, step_offset,
+        FeatureRow, GridLayout, cell_spans, edge_fades, resolve_grid, scroller_fade_color,
+        step_offset,
     };
     use crate::layout::WindowClass;
-    use gpui_kit::point;
-    use gpui_kit::px;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, IntoElement, ParentElement as _, Render, TestAppContext,
+        TestSupportExt as _, Window, div, point, px, size,
+    };
     use theme::{ThemePreference, ThemeRegistry};
 
     #[test]
     fn compact_uses_equal_spans_in_order() {
-        let grid = resolve_grid(WindowClass::Compact, None, true, 3, px(800.));
+        let grid = resolve_grid(WindowClass::Compact, true, 3);
         assert_eq!(grid, GridLayout::Regular { columns: 2 });
         let spans = cell_spans(&grid, true, 3);
         assert_eq!(spans.len(), 4);
@@ -453,23 +406,78 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_row_keeps_feature_and_available_cards() {
-        let grid = resolve_grid(WindowClass::Regular, Some(px(400.)), true, 2, px(800.));
-        assert_eq!(grid, GridLayout::Regular { columns: 3 });
-        let spans = cell_spans(&grid, true, 2);
+    fn featured_rows_do_not_depend_on_a_width_threshold() {
+        let featured = resolve_grid(WindowClass::Regular, true, 2);
+        assert_eq!(featured, GridLayout::Featured);
+        let spans = cell_spans(&featured, true, 2);
         assert_eq!(spans.len(), 3);
         assert!(spans[0].feature);
-        assert!(spans[1..].iter().all(|span| !span.feature));
-
-        let featured = resolve_grid(WindowClass::Regular, Some(px(900.)), true, 4, px(800.));
-        assert_eq!(featured, GridLayout::Featured);
-        let spans = cell_spans(&featured, true, 4);
         assert_eq!(spans[0].columns, 2);
         assert_eq!(spans[0].rows, 2);
+        assert!(spans[1..].iter().all(|span| !span.feature));
 
-        let extras = resolve_grid(WindowClass::Regular, Some(px(900.)), true, 5, px(800.));
+        assert_eq!(
+            resolve_grid(WindowClass::Regular, true, 4),
+            GridLayout::Featured
+        );
+        let extras = resolve_grid(WindowClass::Regular, true, 5);
         assert_eq!(extras, GridLayout::Regular { columns: 4 });
         assert_eq!(cell_spans(&extras, true, 5).len(), 6);
+        assert_eq!(
+            resolve_grid(WindowClass::Regular, false, 2),
+            GridLayout::Regular { columns: 2 }
+        );
+    }
+
+    struct FeatureRowHost;
+
+    impl Render for FeatureRowHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            FeatureRow::new("home-continue-creating")
+                .feature(
+                    div()
+                        .id("feature-card")
+                        .test_support()
+                        .w_full()
+                        .h(px(120.)),
+                )
+                .items(vec![
+                    div()
+                        .id("small-card-0")
+                        .test_support()
+                        .w_full()
+                        .h(px(56.)),
+                    div()
+                        .id("small-card-1")
+                        .test_support()
+                        .w_full()
+                        .h(px(56.)),
+                ])
+        }
+    }
+
+    #[gpui_kit::test]
+    fn home_continue_creating_renders_a_feature_card_and_small_cards_at_1280(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+            theme::install(theme, cx);
+        });
+        let (_, window) = cx.add_window_view(|window, _| {
+            window.resize(size(px(1280.), px(800.)));
+            FeatureRowHost
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let feature = window.find("feature-card").bounds();
+            let first = window.find("small-card-0").bounds();
+            let second = window.find("small-card-1").bounds();
+            assert!(feature.size.width > first.size.width);
+            assert_eq!(first.origin.y, second.origin.y);
+            assert!(first.origin.x > feature.origin.x + feature.size.width);
+        });
     }
 
     #[test]

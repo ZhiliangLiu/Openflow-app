@@ -34,6 +34,7 @@ pub enum Concept {
     Run,
     Stop,
     Pause,
+    Compare,
     Add,
     Minus,
     Delete,
@@ -116,6 +117,7 @@ pub fn concept(concept: Concept) -> IconName {
         Concept::Run => IconName::Play,
         Concept::Stop => IconName::Square,
         Concept::Pause => IconName::Pause,
+        Concept::Compare => IconName::ChevronsLeftRight,
         Concept::Add => IconName::Plus,
         Concept::Minus => IconName::Minus,
         Concept::Delete => IconName::Trash,
@@ -243,6 +245,7 @@ mod tests {
         assert_eq!(concept(Concept::PermissionFull), IconName::ShieldAlert);
         assert_eq!(concept(Concept::MediaModels), IconName::Clapperboard);
         assert_eq!(concept(Concept::Copied), IconName::Check);
+        assert_eq!(concept(Concept::Compare), IconName::ChevronsLeftRight);
         assert_eq!(concept(Concept::Minus), IconName::Minus);
         assert_eq!(concept(Concept::Expand), IconName::ChevronRight);
         assert_eq!(concept(Concept::Preview), IconName::Eye);
@@ -281,6 +284,7 @@ mod tests {
             concept(Concept::PermissionAuto),
             concept(Concept::PermissionFull),
             concept(Concept::Generate),
+            concept(Concept::Compare),
             concept(Concept::Video),
             status(StatusTone::Running),
             IconName::Ban,

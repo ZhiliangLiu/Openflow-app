@@ -86,9 +86,16 @@ impl DialogActions {
             .unwrap_or_else(|| SharedString::from(t!("shell.action.cancel").into_owned()))
     }
 
-    fn element(self, id: &ElementId, destructive: bool, window: &mut Window, cx: &mut App) -> Div {
+    fn element(
+        self,
+        id: &ElementId,
+        destructive: bool,
+        alert: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Div {
         let theme = cx.global::<AppTheme>().clone();
-        let metrics = theme.style.size_metrics(theme.style.default_size);
+        let dialog = &theme.style.dialog;
         let primary_disabled = self.primary_disabled;
         let cancel_anchor = window
             .use_keyed_state((id.clone(), "cancel-anchor"), cx, |_, cx| {
@@ -162,20 +169,24 @@ impl DialogActions {
                 button
             }
         });
-        h_flex()
+        let mut footer = h_flex()
             .flex_none()
             .flex_wrap()
             .items_center()
-            .gap(metrics.gap)
-            .px(theme.style.space.panel_padding)
-            .py(theme.style.space.panel_padding)
-            .mx(-theme.style.space.panel_padding)
-            .bg(theme.colors.surface.sunken)
-            .border_t(theme.style.border.divider_width)
-            .border_color(theme.border_hairline())
-            .rounded_b(theme.style.radius.overlay)
+            .gap(dialog.action_gap)
             .when(leading.is_some(), |footer| footer.justify_between())
-            .when(leading.is_none(), |footer| footer.justify_end())
+            .when(leading.is_none(), |footer| footer.justify_end());
+        if !alert {
+            footer = footer
+                .px(dialog.footer_padding_x)
+                .py(dialog.footer_padding_y)
+                .mx(-dialog.header_padding_x)
+                .bg(theme.colors.surface.sunken)
+                .border_t(theme.style.border.width)
+                .border_color(theme.colors.border.subtle)
+                .rounded_b(theme.style.radius.overlay);
+        }
+        footer
             .when_some(disabled_reason, |footer, reason| {
                 footer.child(
                     styled_text(
@@ -197,7 +208,7 @@ impl DialogActions {
             .when_some(leading, |footer, leading| footer.child(leading))
             .child(
                 h_flex()
-                    .gap(theme.style.space.control_padding_x)
+                    .gap(dialog.action_gap)
                     .flex_wrap()
                     .child(cancel)
                     .when_some(primary, |actions, primary| actions.child(primary)),
@@ -325,7 +336,7 @@ impl AppDialog {
             on_cancel,
         } = self;
         let primary_enabled = actions.primary_enabled();
-        let footer = actions.element(&id, false, window, cx);
+        let footer = actions.element(&id, false, false, window, cx);
         let viewport = window.viewport_size();
         let has_body = subtitle.is_some() || hint.is_some() || !children.is_empty();
         let body = has_body.then(|| {
@@ -333,8 +344,8 @@ impl AppDialog {
             v_flex()
                 .id((id.clone(), "body"))
                 .test_support()
-                .mx(-theme.style.space.panel_padding)
-                .px(theme.style.space.panel_padding)
+                .mx(-theme.style.dialog.header_padding_x)
+                .px(theme.style.dialog.body_padding)
                 .max_h(dialog_body_max_height_within(
                     &theme,
                     viewport.height,
@@ -349,8 +360,8 @@ impl AppDialog {
                 .gap(theme.style.space.section_gap)
                 .border_t(theme.style.border.width)
                 .border_color(theme.colors.border.subtle)
-                .pt(theme.style.space.panel_padding)
-                .pb(theme.style.space.panel_padding)
+                .pt(theme.style.dialog.body_padding)
+                .pb(theme.style.dialog.body_padding)
                 .when_some(subtitle, |body, subtitle| {
                     body.child(
                         styled_text(div(), TypographyRole::Body, theme.style.default_size, cx)
@@ -382,11 +393,11 @@ impl AppDialog {
             .overlay_closable(!dirty)
             .bg(theme.colors.surface.raised)
             .border(theme.style.border.width)
-            .border_color(theme.colors.border.subtle)
+            .border_color(theme.colors.border.default)
             .rounded(theme.style.radius.overlay)
             .shadow(theme.floating_shadow(Elevation::Overlay))
-            .px(theme.style.space.panel_padding)
-            .pt(theme.style.space.panel_padding)
+            .px(theme.style.dialog.header_padding_x)
+            .pt(theme.style.dialog.header_padding_y)
             .pb(Pixels::ZERO)
             .when_some(max_height, |dialog, max_height| dialog.max_h(max_height))
             .footer(footer)
@@ -445,7 +456,7 @@ impl AppDialog {
         } = self;
         let destructive = variant == DialogVariant::Destructive;
         let primary_enabled = actions.primary_enabled();
-        let footer = actions.element(&id, destructive, window, cx);
+        let footer = actions.element(&id, destructive, true, window, cx);
         let viewport = window.viewport_size();
         let icon = destructive.then(|| {
             let size = theme.style.size_metrics(Size::Medium).button_height;
@@ -468,11 +479,11 @@ impl AppDialog {
             .entrance(DialogEntrance::FadeSlide)
             .bg(theme.colors.surface.raised)
             .border(theme.style.border.width)
-            .border_color(theme.colors.border.subtle)
+            .border_color(theme.colors.border.default)
             .rounded(theme.style.radius.overlay)
             .shadow(theme.floating_shadow(Elevation::Overlay))
-            .px(theme.style.space.panel_padding)
-            .pb(Pixels::ZERO)
+            .p(theme.style.dialog.alert_padding)
+            .gap(theme.style.dialog.alert_gap)
             .when_some(max_height, |alert, max_height| alert.max_h(max_height))
             .footer(footer)
             .when_some(title, |alert, title| alert.title(title))
@@ -616,15 +627,23 @@ fn clamp_dialog_width(
 
 pub(crate) fn dialog_chrome_size(theme: &AppTheme) -> gpui_kit::Size<Pixels> {
     let size = theme.style.default_size;
-    let padding = theme.style.space.panel_padding;
+    let dialog = &theme.style.dialog;
+    let border = theme.style.border.width;
+    let gap = theme.style.space.control_gap;
     let title = theme
         .style
         .typography(TypographyRole::ModalTitle, size)
         .line_height;
-    let footer = theme.style.size_metrics(size).button_height + padding * 2.;
+    let footer =
+        theme.style.size_metrics(size).button_height + dialog.footer_padding_y * 2. + border;
     gpui_kit::Size {
-        width: padding * 2.,
-        height: padding * 3. + title + footer,
+        width: dialog.header_padding_x * 2.,
+        height: border * 2.
+            + dialog.header_padding_y
+            + title
+            + gap
+            + dialog.header_padding_y.max(gap)
+            + footer,
     }
 }
 
@@ -675,8 +694,9 @@ mod tests {
     extern crate gpui_kit as gpui;
 
     use super::{
-        AppDialog, AppDialogWindowExt, CancelOutcome, DialogActions, DialogSize, cancel_outcome,
-        clamp_dialog_width, dialog_body_max_height_within, dialog_max_height, dialog_top_margin,
+        AppDialog, AppDialogWindowExt, CancelOutcome, DialogActions, DialogSize, DialogVariant,
+        cancel_outcome, clamp_dialog_width, dialog_body_max_height_within, dialog_max_height,
+        dialog_top_margin,
     };
     use crate::design::action_button;
     use gpui_kit::component::{Root, WindowExt as _};
@@ -1094,7 +1114,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn form_body_keeps_the_header_divider_and_panel_padding(cx: &mut TestAppContext) {
+    fn form_body_uses_the_dialog_padding_tokens(cx: &mut TestAppContext) {
         cx.update(install_theme);
         let (_, window) =
             cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
@@ -1110,7 +1130,7 @@ mod tests {
         window.update(|window, cx| window.draw(cx).clear(cx));
         window.run_until_parked();
         let theme = theme();
-        let padding = theme.style.space.panel_padding;
+        let padding = theme.style.dialog.body_padding;
         let border = theme.style.border.width;
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
@@ -1126,6 +1146,65 @@ mod tests {
             assert!(((top_gap - border - padding) / px(1.)).abs() < 0.5);
             assert!(((bottom_gap - padding) / px(1.)).abs() < 0.5);
         });
+    }
+
+    #[gpui_kit::test]
+    fn alert_dialog_uses_the_alert_padding_and_gap(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        window.update(|window, cx| {
+            window.open_app_dialog(cx, move |_, _| {
+                AppDialog::new("padded-alert")
+                    .variant(DialogVariant::Confirm)
+                    .title("Delete")
+                    .subtitle("This cannot be undone")
+                    .actions(DialogActions::new().cancel("Cancel").primary("Delete"))
+                    .child(div().w_full().id("alert-probe").test_support().h(px(20.)))
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        let theme = theme();
+        let padding = theme.style.dialog.alert_padding;
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let probe = window.find("alert-probe").bounds();
+            let primary = window.find("padded-alert-primary").bounds();
+            let surface = window.find("surface").bounds();
+            let border = theme.style.border.width;
+            assert!(
+                ((probe.origin.x - surface.origin.x - border - padding) / px(1.)).abs() < 0.5
+            );
+            assert!(
+                ((surface.origin.x + surface.size.width - border - padding
+                    - primary.origin.x
+                    - primary.size.width)
+                    / px(1.))
+                    .abs()
+                    < 0.5
+            );
+            assert!(
+                ((surface.origin.y + surface.size.height
+                    - border
+                    - padding
+                    - primary.origin.y
+                    - primary.size.height)
+                    / px(1.))
+                    .abs()
+                    < 0.5
+            );
+        });
+        let tokens = theme.style.dialog.clone();
+        assert_eq!(tokens.alert_padding, px(20.));
+        assert_eq!(tokens.alert_gap, px(14.));
+        assert_eq!(tokens.header_padding_x, px(16.));
+        assert_eq!(tokens.header_padding_y, px(12.));
+        assert_eq!(tokens.body_padding, px(16.));
+        assert_eq!(tokens.footer_padding_x, px(16.));
+        assert_eq!(tokens.footer_padding_y, px(12.));
+        assert_eq!(tokens.action_gap, px(8.));
     }
 
     #[gpui_kit::test]

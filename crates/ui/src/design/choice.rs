@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui_kit::base::h_flex;
-use gpui_kit::component::{Disableable, Icon, Selectable, Sizable as _, Size};
+use gpui_kit::component::{Disableable, Icon, Selectable, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
@@ -79,6 +79,19 @@ impl Selectable for ChoiceCard {
     }
 }
 
+fn choice_border_width(theme: &AppTheme, selected: bool) -> gpui_kit::Pixels {
+    if selected {
+        theme.style.focus_ring_width()
+    } else {
+        theme.style.border.width
+    }
+}
+
+fn choice_card_padding(theme: &AppTheme, selected: bool) -> gpui_kit::Pixels {
+    let border = choice_border_width(theme, selected);
+    (theme.style.space.control_padding_x - (border - theme.style.border.width)).max(gpui_kit::Pixels::ZERO)
+}
+
 impl RenderOnce for ChoiceCard {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
@@ -108,11 +121,11 @@ impl RenderOnce for ChoiceCard {
             .flex()
             .flex_col()
             .gap(theme.style.space.control_gap)
-            .p(theme.style.space.control_padding_x)
+            .p(choice_card_padding(theme, self.selected))
             .when(self.fill_width, |card| card.w_full())
             .bg(background)
             .rounded(theme.style.radius.card)
-            .border(theme.style.border.width)
+            .border(choice_border_width(theme, self.selected))
             .border_color(border_color)
             .role(Role::RadioButton)
             .aria_label(self.label.clone())
@@ -184,6 +197,7 @@ pub struct ColorSwatch {
     selected: bool,
     disabled: bool,
     preview_only: bool,
+    size: Option<Size>,
     on_click: Option<Rc<ClickHandler>>,
 }
 
@@ -196,6 +210,7 @@ impl ColorSwatch {
             selected: false,
             disabled: false,
             preview_only: false,
+            size: None,
             on_click: None,
         }
     }
@@ -232,6 +247,31 @@ impl Selectable for ColorSwatch {
     }
 }
 
+impl Sizable for ColorSwatch {
+    fn with_size(mut self, size: impl Into<Size>) -> Self {
+        self.size = Some(size.into());
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SwatchMetrics {
+    hit: gpui_kit::Pixels,
+    diameter: gpui_kit::Pixels,
+    gap: gpui_kit::Pixels,
+    ring: gpui_kit::Pixels,
+}
+
+fn swatch_metrics(style: &StyleTokens, size: Size) -> SwatchMetrics {
+    let ring = style.focus_ring_width();
+    SwatchMetrics {
+        hit: style.size_metrics(size).button_height,
+        diameter: px(20.),
+        gap: ring,
+        ring,
+    }
+}
+
 impl RenderOnce for ColorSwatch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus = window
@@ -244,27 +284,57 @@ impl RenderOnce for ColorSwatch {
             .clone()
             .tab_stop(!self.disabled && !self.preview_only);
         let theme = cx.global::<AppTheme>();
-        let border_width = if self.preview_only {
-            theme.style.border.width
+        let size = self.size.unwrap_or(theme.style.default_size);
+        let metrics = swatch_metrics(&theme.style, size);
+        let interactive = !self.preview_only;
+        let ring_width = if interactive {
+            metrics.ring
         } else {
-            theme.style.focus_ring_width()
+            gpui_kit::Pixels::ZERO
         };
-        let border_color = if self.selected {
+        let ring_gap = if interactive {
+            metrics.gap
+        } else {
+            gpui_kit::Pixels::ZERO
+        };
+        let visual_size = if interactive {
+            metrics.diameter + (metrics.gap + metrics.ring) * 2.
+        } else {
+            metrics.diameter
+        };
+        let ring_color = if self.selected && interactive {
             theme.colors.text.primary
-        } else if self.preview_only {
-            theme.colors.border.default
         } else {
             theme.colors.border.default.alpha(0.)
         };
+        let group = SharedString::from(format!("{}-swatch", self.id));
+        let ring = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(visual_size)
+            .rounded_full()
+            .border(ring_width)
+            .border_color(ring_color)
+            .p(ring_gap)
+            .when(interactive && !self.disabled && !self.selected, |ring| {
+                ring.group_hover(group.clone(), move |style| {
+                    style.border_color(theme.colors.border.default)
+                })
+            })
+            .child(div().size_full().rounded_full().bg(self.color));
         let mut swatch = div()
             .id(self.id.clone())
             .test_support()
             .track_focus(&focus)
-            .size(px(20.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(metrics.hit)
             .rounded_full()
-            .border(border_width)
-            .border_color(border_color)
-            .p_0p5()
+            .when(interactive && !self.disabled && !self.selected, |swatch| {
+                swatch.group(group.clone())
+            })
             .tab_stop(!self.disabled && !self.preview_only)
             .role(Role::RadioButton)
             .aria_label(self.label.clone())
@@ -283,17 +353,13 @@ impl RenderOnce for ColorSwatch {
             swatch = swatch.opacity(theme.style.disabled_opacity());
         } else if !self.preview_only {
             let handler = self.on_click;
-            swatch = swatch
-                .on_click(move |event, window, cx| {
-                    if let Some(handler) = handler.as_ref() {
-                        handler.as_ref()(event, window, cx);
-                    }
-                })
-                .when(!self.selected, |swatch| {
-                    swatch.hover(|style| style.border_color(theme.colors.border.default))
-                });
+            swatch = swatch.on_click(move |event, window, cx| {
+                if let Some(handler) = handler.as_ref() {
+                    handler.as_ref()(event, window, cx);
+                }
+            });
         }
-        swatch.child(div().size_full().rounded_full().bg(self.color))
+        swatch.child(ring)
     }
 }
 
@@ -450,9 +516,37 @@ fn theme_preview_pane(theme: &AppTheme) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChoiceCard, ColorSwatch, ThemePreview};
-    use gpui_kit::component::Selectable as _;
+    use super::{
+        ChoiceCard, ColorSwatch, ThemePreview, choice_border_width, choice_card_padding,
+        swatch_metrics,
+    };
+    use gpui_kit::component::{Selectable as _, Size};
+    use gpui_kit::px;
     use theme::{AppearanceMode, ResolvedMode, ThemePreference, ThemeRegistry};
+
+    #[test]
+    fn choice_card_selected_border_is_two_pixels_without_shifting_padding() {
+        let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+        assert_eq!(choice_border_width(&theme, true), px(2.));
+        assert_eq!(choice_border_width(&theme, false), px(1.));
+        assert_eq!(
+            choice_card_padding(&theme, true) + px(2.),
+            choice_card_padding(&theme, false) + px(1.)
+        );
+    }
+
+    #[test]
+    fn swatch_metrics_use_the_hit_target_and_visual_ring_tokens() {
+        let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+        let medium = swatch_metrics(&theme.style, Size::Medium);
+        assert_eq!(medium.hit, px(32.));
+        assert_eq!(medium.diameter, px(20.));
+        assert_eq!(medium.gap, px(2.));
+        assert_eq!(medium.ring, px(2.));
+        let small = swatch_metrics(&theme.style, Size::Small);
+        assert_eq!(small.hit, px(28.));
+        assert_eq!(small.diameter, px(20.));
+    }
 
     #[test]
     fn a_choice_card_is_selected_only_when_asked() {

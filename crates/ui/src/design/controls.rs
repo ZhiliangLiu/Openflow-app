@@ -5,6 +5,7 @@ use gpui_kit::base::{
     Switch, SwitchThumb, SwitchTrack, TestSupportExt as _, Toggle,
 };
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::select::{Select, SelectDelegate, SelectItem, SelectState};
 use gpui_kit::component::{
     Disableable, FocusableExt as _, Icon, Selectable, Sizable, Size,
@@ -24,6 +25,24 @@ use crate::motion::{self, MotionSpring};
 use super::icons::{Concept, concept};
 use super::surface::layout_style;
 use super::{projected_kit_size, scaled, typography};
+
+pub fn shortcut_keycap(shortcut: Kbd, cx: &App) -> Kbd {
+    let theme = cx.global::<AppTheme>();
+    typography(
+        shortcut,
+        TypographyRole::Shortcut,
+        theme.style.default_size,
+        cx,
+    )
+    .text_color(theme.colors.text.primary)
+    .flex_shrink_0()
+    .px(theme.style.space.control_padding_x)
+    .py(theme.style.border.width)
+    .rounded(theme.style.radius.xs)
+    .border(theme.style.border.width)
+    .border_color(theme.colors.border.default)
+    .bg(theme.colors.surface.raised)
+}
 
 type BoolChangeHandler = dyn Fn(&bool, &mut Window, &mut App);
 type BoolCallback = dyn Fn(bool, &mut Window, &mut App);

@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, Size};
@@ -27,7 +28,7 @@ use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
 
 use super::icons::{Concept, concept};
 use super::scroll_region::contain_vertical_scroll;
-use super::{IconButton, Row, action_button, typography};
+use super::{IconButton, Row, StatusTone, action_button, shortcut_keycap, typography};
 use crate::builtin_names::{builtin_template_description, builtin_template_name};
 
 pub const MENTION_LIMIT: usize = 200;
@@ -1778,6 +1779,68 @@ fn picker_candidate_row(
         .into_any_element()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MentionHintAction {
+    Preview,
+    Expand,
+    Selector,
+    Insert,
+    Close,
+    Back,
+}
+
+impl MentionHintAction {
+    fn keys(self) -> &'static [&'static str] {
+        match self {
+            Self::Preview => &["↑↓"],
+            Self::Expand => &["/", "→"],
+            Self::Selector => &["#"],
+            Self::Insert => &["Enter"],
+            Self::Close => &["Esc"],
+            Self::Back => &["←"],
+        }
+    }
+
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Preview => "doc.mention.hint.preview",
+            Self::Expand => "doc.mention.hint.expand",
+            Self::Selector => "doc.mention.hint.selector",
+            Self::Insert => "doc.mention.hint.insert",
+            Self::Close => "doc.mention.hint.close",
+            Self::Back => "doc.mention.hint.back",
+        }
+    }
+}
+
+fn mention_hint_actions(candidate: Option<&MentionCandidate>) -> Vec<MentionHintAction> {
+    let Some(candidate) = candidate else {
+        return vec![
+            MentionHintAction::Preview,
+            MentionHintAction::Insert,
+            MentionHintAction::Close,
+        ];
+    };
+    if candidate.is_selector() {
+        return vec![
+            MentionHintAction::Preview,
+            MentionHintAction::Insert,
+            MentionHintAction::Back,
+            MentionHintAction::Close,
+        ];
+    }
+    let mut actions = vec![MentionHintAction::Preview];
+    if candidate.child_count() > 0 && candidate.has_selectors() {
+        actions.push(MentionHintAction::Expand);
+    }
+    if candidate.has_selectors() {
+        actions.push(MentionHintAction::Selector);
+    }
+    actions.push(MentionHintAction::Insert);
+    actions.push(MentionHintAction::Close);
+    actions
+}
+
 #[derive(IntoElement)]
 pub struct MentionPicker {
     id: ElementId,
@@ -1865,17 +1928,7 @@ impl RenderOnce for MentionPicker {
             .xsmall()
             .on_click(move |_, window, cx| (handler.as_ref())(window, cx))
         });
-        let hint = if self.state.selected().is_some_and(MentionCandidate::is_selector) {
-            t!("doc.mention.hint_selector").into_owned()
-        } else if self.state.selected().is_some_and(|candidate| {
-            candidate.child_count() > 0 && candidate.has_selectors()
-        }) {
-            t!("doc.mention.hint").into_owned()
-        } else if self.state.selected().is_some_and(MentionCandidate::has_selectors) {
-            t!("doc.mention.hint_leaf").into_owned()
-        } else {
-            t!("doc.mention.hint_plain").into_owned()
-        };
+        let hint_actions = mention_hint_actions(self.state.selected());
         let candidates = self.state.candidates();
         let distinct_groups = candidates
             .iter()
@@ -2064,19 +2117,58 @@ impl RenderOnce for MentionPicker {
                     .border_t(theme.style.border.divider_width)
                     .border_color(theme.border_hairline())
                     .child(
-                        typography(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .whitespace_normal()
-                                .id(hint_id)
-                                .test_support(),
-                            TypographyRole::Caption,
-                            size,
-                            cx,
-                        )
-                        .text_color(muted)
-                        .child(hint),
+                        h_flex()
+                            .id(hint_id)
+                            .test_support()
+                            .w_full()
+                            .min_w_0()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(theme.style.space.control_gap)
+                            .children(
+                                hint_actions
+                                    .into_iter()
+                                    .enumerate()
+                                    .flat_map(|(index, action)| {
+                                        let mut parts = Vec::new();
+                                        if index > 0 {
+                                            parts.push(
+                                                typography(
+                                                    div(),
+                                                    TypographyRole::Caption,
+                                                    size,
+                                                    cx,
+                                                )
+                                                .text_color(muted)
+                                                .child(SharedString::from("·"))
+                                                .into_any_element(),
+                                            );
+                                        }
+                                        parts.push(
+                                            h_flex()
+                                                .items_center()
+                                                .gap(theme.style.space.field_label_gap)
+                                                .children(action.keys().iter().map(|key| {
+                                                    shortcut_keycap(Kbd::label(*key), cx)
+                                                        .into_any_element()
+                                                }))
+                                                .child(
+                                                    typography(
+                                                        div(),
+                                                        TypographyRole::Caption,
+                                                        size,
+                                                        cx,
+                                                    )
+                                                    .text_color(muted)
+                                                    .child(SharedString::from(
+                                                        t!(action.label_key()).into_owned(),
+                                                    )),
+                                                )
+                                                .into_any_element(),
+                                        );
+                                        parts
+                                    }),
+                            ),
                     ),
             )
     }
@@ -2089,6 +2181,7 @@ pub struct ReferenceChip {
     accessibility_label: SharedString,
     preview: Option<SharedString>,
     category: ReferenceCategory,
+    invalid: bool,
     on_click: Option<Rc<ChipClick>>,
 }
 
@@ -2107,6 +2200,7 @@ impl ReferenceChip {
             accessibility_label: accessibility_label.into(),
             preview: None,
             category,
+            invalid: false,
             on_click: None,
         }
     }
@@ -2114,6 +2208,26 @@ impl ReferenceChip {
     pub fn preview(mut self, preview: impl Into<SharedString>) -> Self {
         self.preview = Some(preview.into());
         self
+    }
+
+    pub fn invalid(mut self, invalid: bool) -> Self {
+        self.invalid = invalid;
+        self
+    }
+
+    fn effective_accessibility_label(&self) -> SharedString {
+        if self.invalid && self.accessibility_label.is_empty() {
+            SharedString::from(invalid_reference_label(&self.label))
+        } else {
+            self.accessibility_label.clone()
+        }
+    }
+
+    fn effective_preview(&self) -> Option<SharedString> {
+        self.preview.clone().or_else(|| {
+            self.invalid
+                .then(|| SharedString::from(invalid_reference_label(&self.label)))
+        })
     }
 
     pub fn on_click(
@@ -2129,25 +2243,41 @@ impl RenderOnce for ReferenceChip {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
-        let icon = concept(reference_concept(self.category));
+        let icon = if self.invalid {
+            super::icons::status(StatusTone::Danger)
+        } else {
+            concept(reference_concept(self.category))
+        };
+        let icon_color = self.invalid.then_some(theme.colors.status.danger);
+        let label_color = if self.invalid {
+            theme.colors.status.danger
+        } else {
+            theme.colors.text.secondary
+        };
         let chip = Tag::new().outline().with_size(Size::Small).child(
             h_flex()
                 .items_center()
                 .gap(theme.style.space.control_gap)
-                .child(Icon::new(icon).with_size(Size::XSmall))
+                .child(
+                    Icon::new(icon)
+                        .with_size(Size::XSmall)
+                        .when_some(icon_color, |icon, color| icon.text_color(color)),
+                )
                 .child(
                     typography(div(), TypographyRole::Caption, size, cx)
-                        .text_color(theme.colors.text.secondary)
+                        .text_color(label_color)
                         .child(self.label),
                 ),
         );
         let interactive = self.on_click.clone();
         let clickable = interactive.is_some();
+        let accessibility_label = self.effective_accessibility_label();
+        let preview = self.effective_preview();
         div()
             .id(self.id)
             .test_support()
             .role(if clickable { Role::Button } else { Role::Label })
-            .aria_label(self.accessibility_label)
+            .aria_label(accessibility_label)
             .when(clickable, |element| element.tab_index(0))
             .when(clickable, |element| {
                 element.focus_visible(|style| {
@@ -2156,7 +2286,7 @@ impl RenderOnce for ReferenceChip {
                     )
                 })
             })
-            .when_some(self.preview, |element, preview| {
+            .when_some(preview, |element, preview| {
                 element.tooltip(move |window, cx| Tooltip::new(preview.clone()).build(window, cx))
             })
             .when_some(interactive, |element, handler| {
@@ -2306,6 +2436,10 @@ pub fn reference_chips(
         } else {
             format!("{id_prefix}-{address}-{occurrence}")
         };
+        let invalid = snapshot.is_some() && resolved.is_none();
+        let preview = snapshot
+            .and_then(|snapshot| reference_preview(snapshot, source))
+            .or_else(|| invalid.then(|| invalid_reference_label(address)));
         let chip = ReferenceChip::new(
             ElementId::Name(identifier.into()),
             label,
@@ -2315,10 +2449,8 @@ pub fn reference_chips(
                 .unwrap_or_else(|| invalid_reference_label(address)),
             category,
         )
-        .when_some(
-            snapshot.and_then(|snapshot| reference_preview(snapshot, source)),
-            |chip, preview| chip.preview(preview),
-        );
+        .invalid(invalid)
+        .when_some(preview, |chip, preview| chip.preview(preview));
         match on_click.clone() {
             Some(handler) => {
                 let address = address.to_owned();
@@ -2374,16 +2506,17 @@ mod tests {
         CreativeDefaults, Diagnostic, DiagnosticCode, SemanticSnapshot, SemanticUpdate, Severity,
         SourceFile, SymbolCategory, parse_source, update_snapshot,
     };
+    use rich_text::ReferenceCategory;
     use rust_i18n::t;
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{
         MENTION_LIMIT, MentionAcceptance, MentionCandidate, MentionCandidateKind, MentionPicker,
-        MentionState, ReferenceSelectorMode, candidate_badge, candidate_group_label, completion,
-        diagnostic_key, diagnostic_message, format_diagnostic, format_diagnostic_error,
-        reopen_closed_chip_for_refinement, reference_addresses, reference_at_offset,
-        reference_catalog_for, reference_display_name, rewrite_reference_selector,
-        with_description_only,
+        MentionState, ReferenceChip, ReferenceSelectorMode, candidate_badge,
+        candidate_group_label, completion, diagnostic_key, diagnostic_message, format_diagnostic,
+        format_diagnostic_error, mention_hint_actions, reopen_closed_chip_for_refinement,
+        reference_addresses, reference_at_offset, reference_catalog_for, reference_display_name,
+        rewrite_reference_selector, with_description_only,
     };
 
     const LINXIAO: &str = r#"<entity id="linxiao" kind="character" name="林霄">
@@ -3316,6 +3449,67 @@ mod tests {
             ReferenceSelectorMode::from_reference("@hero"),
             ReferenceSelectorMode::FullAsset
         );
+    }
+
+    #[test]
+    fn mention_hint_actions_follow_the_candidate_state() {
+        use super::MentionHintAction::*;
+        assert_eq!(mention_hint_actions(None), vec![Preview, Insert, Close]);
+        let plain = symbol_candidate("Plain", "entity/plain", 0, false);
+        assert_eq!(
+            mention_hint_actions(Some(&plain)),
+            vec![Preview, Insert, Close]
+        );
+        let selectable = symbol_candidate("Selectable", "entity/selectable", 0, true);
+        assert_eq!(
+            mention_hint_actions(Some(&selectable)),
+            vec![Preview, Selector, Insert, Close]
+        );
+        let branch = symbol_candidate("Branch", "entity/branch", 2, true);
+        assert_eq!(
+            mention_hint_actions(Some(&branch)),
+            vec![Preview, Expand, Selector, Insert, Close]
+        );
+        let mut selector = symbol_candidate("#name", "entity/branch#name", 0, false);
+        selector.is_selector = true;
+        assert_eq!(
+            mention_hint_actions(Some(&selector)),
+            vec![Preview, Insert, Back, Close]
+        );
+        assert_eq!(Expand.keys(), &["/", "→"]);
+        assert_eq!(Back.keys(), &["←"]);
+    }
+
+    #[gpui_kit::test]
+    fn invalid_reference_chip_keeps_its_invalid_label(cx: &mut TestAppContext) {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        install_theme(cx);
+        struct ChipHost;
+        impl Render for ChipHost {
+            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                ReferenceChip::new(
+                    "invalid-chip",
+                    "missing",
+                    "Invalid reference: missing",
+                    ReferenceCategory::Unknown,
+                )
+                .invalid(true)
+            }
+        }
+        let (_, window) = cx.add_window_view(|_, _| ChipHost);
+        window.update(|window, cx| window.render_frame(cx));
+        let chip = window.update(|window, _| window.find("invalid-chip"));
+        assert_eq!(chip.label(), Some("Invalid reference: missing"));
+        assert_eq!(
+            ReferenceChip::new("chip", "missing", "", ReferenceCategory::Unknown)
+                .invalid(true)
+                .effective_accessibility_label(),
+            SharedString::from("Invalid reference: missing")
+        );
+        assert!(ReferenceChip::new("chip", "missing", "", ReferenceCategory::Unknown)
+            .invalid(true)
+            .effective_preview()
+            .is_some());
     }
 
     #[test]

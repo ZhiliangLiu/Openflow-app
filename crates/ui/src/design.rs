@@ -37,6 +37,7 @@ pub mod stage_progress;
 pub mod status;
 pub mod surface;
 pub mod table;
+pub mod tabs;
 pub mod task_center;
 pub(crate) mod toast;
 
@@ -48,7 +49,7 @@ pub use celebration::{
 pub use choice::{ChoiceCard, ColorSwatch, ThemePreview};
 pub use controls::{
     CheckboxField, FilterChip, InputField, NumberField, SelectField, SwitchField, TextareaField,
-    ToggleChip, ToggleGroup,
+    ToggleChip, ToggleGroup, shortcut_keycap,
 };
 pub use count_badge::CountBadge;
 pub use dialog::{AppDialog, DialogActions, DialogSize, DialogVariant};
@@ -93,6 +94,7 @@ pub use stage_progress::StageProgress;
 pub use status::{StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, TextStateSwap};
 pub use surface::{InteractiveSurface, Surface, SurfaceVariant};
 pub use table::{ColumnAlign, ColumnWidth, SimpleTable, TableColumn, TableRow};
+pub use tabs::{TabItem, Tabs, TabsVariant};
 pub use task_center::{TaskCenterButton, TaskCenterPopover};
 
 use gpui_kit::base::{LogicalStyledExt as _, Switch};

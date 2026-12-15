@@ -293,6 +293,31 @@ fn selection_factor(animate: bool, selected: bool, transitioned: impl FnOnce() -
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct RowSurfaces {
+    rest: Hsla,
+    selected: Hsla,
+    hover: Hsla,
+    pressed: Hsla,
+    selected_hover: Hsla,
+    selected_pressed: Hsla,
+}
+
+fn row_surfaces(theme: &AppTheme) -> RowSurfaces {
+    let base = theme.transparent();
+    RowSurfaces {
+        rest: base,
+        selected: theme.state_layer(base, Interaction::Selected),
+        hover: theme.state_layer(base, Interaction::Hover),
+        pressed: theme.state_layer(base, Interaction::Pressed),
+        selected_hover: theme.state_layer(base, Interaction::SelectedHover),
+        selected_pressed: theme.state_layer(
+            theme.state_layer(base, Interaction::Selected),
+            Interaction::Pressed,
+        ),
+    }
+}
+
 fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) -> AnyElement {
     let theme = cx.global::<AppTheme>().clone();
     let disabled = row.disabled;
@@ -326,8 +351,7 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
             .as_ref()
             .is_some_and(|handle| handle.contains_focused(window, cx));
     let group = SharedString::from(format!("{}-group", row.id));
-    let base = theme.colors.surface.panel;
-    let selected_base = theme.state_layer(base, Interaction::Selected);
+    let surfaces = row_surfaces(&theme);
     let factor = selection_factor(
         profile.animate_selection && !row.instant_selection,
         selected,
@@ -343,18 +367,26 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
             )
         },
     );
-    let background = crate::motion::mix(&theme, base, selected_base, factor);
-    let hover = if selected {
-        theme.state_layer(selected_base, Interaction::Hover)
+    let background = if factor <= 0. {
+        surfaces.rest
     } else {
-        theme.state_layer(base, Interaction::Hover)
+        surfaces.selected.opacity(factor)
+    };
+    let hover = if selected {
+        surfaces.selected_hover
+    } else {
+        surfaces.hover
     };
     let pressed = if selected {
-        theme.state_layer(selected_base, Interaction::Pressed)
+        surfaces.selected_pressed
     } else {
-        theme.state_layer(base, Interaction::Pressed)
+        surfaces.pressed
     };
-    let action_backdrop = if selected { selected_base } else { hover };
+    let action_backdrop = if selected {
+        surfaces.selected
+    } else {
+        surfaces.hover
+    };
     let text_color = if disabled {
         theme.colors.text.muted
     } else if selected {
@@ -523,6 +555,7 @@ mod tests {
 
     use super::Row;
     use super::list_profile;
+    use super::row_surfaces;
     use super::navigation_profile;
     use super::selected_foreground;
     use super::selection_factor;
@@ -543,7 +576,7 @@ mod tests {
     };
     use std::cell::Cell;
     use std::rc::Rc;
-    use theme::{AppTheme, StyleTheme, ThemePreference, ThemeRegistry, TypographyRole};
+    use theme::{AppTheme, Interaction, StyleTheme, ThemePreference, ThemeRegistry, TypographyRole};
 
     fn theme() -> AppTheme {
         ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)
@@ -692,6 +725,32 @@ mod tests {
                         .render_profile(navigation_profile(&theme, false, false), window, cx),
                 )
         }
+    }
+
+    #[test]
+    fn row_state_backgrounds_stay_translucent_over_any_parent_surface() {
+        let theme = theme();
+        let surfaces = row_surfaces(&theme);
+        assert_eq!(surfaces.rest.a, 0.);
+        assert_eq!(surfaces.rest, theme.transparent());
+        for (interaction, background) in [
+            ("selected", surfaces.selected),
+            ("hover", surfaces.hover),
+            ("pressed", surfaces.pressed),
+            ("selected_hover", surfaces.selected_hover),
+            ("selected_pressed", surfaces.selected_pressed),
+        ] {
+            assert!(background.a < 1., "{interaction} must stay translucent");
+            assert_ne!(background, theme.colors.surface.panel);
+        }
+        assert_eq!(
+            surfaces.selected,
+            theme.state_layer(theme.transparent(), Interaction::Selected)
+        );
+        assert_eq!(
+            surfaces.selected_hover,
+            theme.state_layer(theme.transparent(), Interaction::SelectedHover)
+        );
     }
 
     #[test]

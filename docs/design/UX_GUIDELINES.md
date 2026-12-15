@@ -96,7 +96,7 @@ The same event goes through only one channel. Error text first states the locali
 | Field width | Name, path, key, URL, multiline text: fill the column. Select: natural width, minimum 200, maximum 320. Numbers: 120 (with a unit suffix). Path row: the path input fills elastically with `min_w_0()`, the "选择…" (Choose…) button keeps its natural width, and wraps to the next row when narrow. |
 | Multiline | Values explicitly needing multiple lines (parameters, environment variables, prompts) use Textarea, at least 3 lines, never a single-line input. |
 | Placeholder text | An example value or format (`例如 npx -y @modelcontextprotocol/server` (for example npx -y @modelcontextprotocol/server)), not repeating the label. Empty optional numbers show "继承" (Inherit) or a unit hint. |
-| Read-only values | Display with `Body` or Code text, not a disabled input. Empty values show `—`. |
+| Read-only values | Display with `Body` or Code text, not a disabled input. `InputField::read_only` and `read_only_value` render static non-focusable `Role::Label` text skipped by Tab order; empty values show `—`. |
 | Width cap | Page forms stay within the `layout.reading_width` 720 column; dialog forms fill the dialog's inner width. |
 
 ### Validation Timing
@@ -130,8 +130,9 @@ A screen has only one solid primary button: when several cards on a settings pag
 | Region | Rule |
 | --- | --- |
 | Title area | Title `ModalTitle` 16/22 600, plain text (Kit derives the accessible name from the `.title()` text); optional subtitle `Body` `text.secondary` for the object name or consequence; for destructive confirmations, a 32 px `status.danger_surface` circular icon container sits left of the title. No two-line titles. |
-| Body | Padding 20 (Precision) / 24 (Tactile); 16 from title to first field; 12 between fields |
-| Footer | Unified DialogActions: background `surface.sunken`, top edge `border.subtle`, padding 12 × 16 (Tactile 12 × 20), buttons 8 apart, right-aligned; the left may hold one secondary or dangerous action |
+| Body | Padding `dialog.body_padding` 16 in both styles; `space.section_gap` between fields; `Field` supplies the 6 px label gap and 4 px detail gap |
+| Footer | Unified DialogActions: background `surface.sunken`, top edge `border.subtle`, padding `dialog.footer_padding_y` 12 × `dialog.footer_padding_x` 16, buttons and actions `dialog.action_gap` 8 apart, right-aligned; the left may hold one secondary or dangerous action |
+| AlertDialog | Uniform `dialog.alert_padding` 20 and block gap `dialog.alert_gap` 14, `border.default`, plain right-aligned actions without the footer band |
 
 ## Navigation and Sidebars
 
@@ -160,7 +161,7 @@ The workspace left file panel and the AI sidebar follow the same collapse rules:
 ### Tabs and Breadcrumbs
 
 - Workspace top bar breadcrumbs: `project name / file name`, `Control` 13, project name 500, file name 400, clickable segments in link style.
-- Document tabs: solid rounded variant ([Design Spec · Choices, Navigation, and Toolbars](DESIGN_SPEC.md#choices-navigation-and-toolbars)), each tab has a close button; when unsaved, a dot appears where the close button would be, becoming a close button on hover.
+- Document tabs: solid rounded variant ([Design Spec · Choices, Navigation, and Toolbars](DESIGN_SPEC.md#choices-navigation-and-toolbars)) at the Medium 32 px height with explicit 14 px labels; each tab keeps an independent suffix for a close button, and when unsaved a dot appears where the close button would be, becoming a close button on hover. Overflow tabs reveal a labeled More tabs menu at the far right, never an unlabeled caret.
 
 ## Lists, Tables, and Cards
 
@@ -224,7 +225,7 @@ Focus rings are uniform: width `focus_ring_width()` 2 px, color `border.focus`; 
 - Primary commands use `Cmd` (macOS) / `Ctrl` (other) + letter; shortcuts appear at the end of menu items and in Tooltips, using Kit `Kbd` with the modifier symbols of the current platform; do not mix `⌘` and `Ctrl` on the same screen.
 - Menu items show the registered shortcut for the command; fill in missing bindings for common commands: duplicate node `Cmd/Ctrl+D`, rename `F2`, delete `Delete`, close tab `Cmd/Ctrl+W`, reopen tab `Cmd/Ctrl+Shift+T`. Before adding a binding, check for conflicts with existing bindings and text editing shortcuts.
 - In a Dialog, Enter triggers the primary action (when focus is not in a Textarea), and Esc equals cancel; focus enters the first field on open and returns to the trigger after close.
-- Icon buttons must have an accessible name; state must not be conveyed by color alone, and a status dot must have text or a Tooltip beside it.
+- Icon buttons must have an accessible name; state must not be conveyed by color alone, and a status dot must have text or a Tooltip beside it. Broken or invalid references keep the `CircleAlert` icon, `status.danger` text and an invalid accessible label/tooltip in both editors and chips.
 - Text contrast: body text ≥ 4.5:1, `text.muted` only for supporting text (theme contrast tests live in `library/theme/src/contrast.rs`).
 - Respect the system reduce motion setting, see [Design Language · Reduced Motion](DESIGN_LANGUAGE.md#reduced-motion).
 - All visible text is localized (`t!(...)`); accessible names may stay in English (`crates/AGENTS.md` component design rule 5).

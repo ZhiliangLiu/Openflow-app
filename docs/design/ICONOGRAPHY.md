@@ -107,6 +107,7 @@ One concept maps to exactly one icon, consistently across the app. The "Current 
 | Run, play | `Play` | — |
 | Stop | `Square` | — |
 | Pause | `Pause` | — |
+| Compare (media comparison handle) | `ChevronsLeftRight` | — |
 | New / add | `Plus` | — |
 | Delete | `Trash` | Node cards use `Delete` (`canvas/node_card.rs:403`); Lucide's `delete` is a backspace-key shape |
 | Close, remove | `Close` | `workspace/workspace.rs:782`, `:880` use `X` |

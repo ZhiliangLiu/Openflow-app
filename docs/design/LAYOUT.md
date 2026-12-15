@@ -94,7 +94,7 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 │ │ Greeting area (Display)                                 │        │ Get started checklist    │    │
 │ │ Composer input (≥ 120 high)                             │        │ Task queue               │    │
 │ │ Quick start: 4 equal cards (2 when narrow)              │        │ Assistant activity panel │    │
-│ │ Continue creating: recent project large cover + 3       │        │                          │    │
+│ │ Continue creating: recent project large cover + small   │        │                          │    │
 │ │ small cards                                             │        │                          │    │
 │ └─────────────────────────────────────────────────────────┘        └─────────────────────────┘    │
 ```
@@ -138,7 +138,7 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 
 ### D Settings
 
-- Settings sidebar + reading column `layout.reading_width` 720; the reading column is left-aligned to the content area's left padding, not centered (forming a stable left edge with the sidebar).
+- Settings sidebar + reading column `layout.reading_width` 720; `PageScaffold` with `PageWidth::Reading` keeps the reading column left-aligned to the content area's left padding, not centered (forming a stable left edge with the sidebar); `Wide` and `Browse` keep centered columns.
 - One FormSection per section; section spacing `section_gap` 28.
 - Form pages with explicit saving fix FormActions at the bottom (height 56, top edge `border.subtle`, background `surface.canvas`); settings that apply immediately have no save button ([Interaction Guidelines · Saving and Applying](UX_GUIDELINES.md#saving-and-applying)).
 
@@ -292,7 +292,7 @@ Browse pages, home, and generation results may break the regular grid, and only 
 
 | Composition | When | Rule |
 | --- | --- | --- |
-| Feature row | Home, Continue creating | One large cover with up to three smaller projects alongside it. Under Compact use a horizontal scroller. |
+| Feature row | Home, Continue creating | At Regular width a feature with up to four small projects renders the 2 × 2 feature plus small cards; five or more projects return to the regular 4-column grid. Under Compact use a horizontal scroller. There is no measured-width threshold. |
 | Cross-column card | Recommended templates | `col_span(2)`; at most one per row |
 | Asymmetric split | Home main column + activity column, detail page 8 + 4, generation result 8 + 4 (large image + variant column) | Primary/secondary ratio is fixed; never 6 + 6 |
 | Horizontally scrolling row | Home "Continue creating" under Compact, template collections | Row height fixed, left and right fade masks hint that it scrolls; the mask color is set with `HorizontalScroller::fade_color(Hsla)` and matches the containing surface, such as `home_background()`; keyboard ←/→ moves within the row |

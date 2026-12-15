@@ -660,11 +660,7 @@ impl FormActionsBand {
 impl RenderOnce for FormActionsBand {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
-        let height = theme
-            .style
-            .size_metrics(theme.style.default_size)
-            .button_height
-            + theme.style.space.panel_padding * 2.;
+        let height = theme.style.layout.form_actions_height;
         div()
             .w_full()
             .h(height)
@@ -680,7 +676,7 @@ impl RenderOnce for FormActionsBand {
 mod tests {
     use std::time::Instant;
 
-    use theme::MotionTokens;
+    use theme::{MotionTokens, ThemePreference, ThemeRegistry};
 
     use super::{Field, Rejection, SettingRow, rejection_offset};
 
@@ -689,6 +685,12 @@ mod tests {
         assert!(SettingRow::new("Language").divider);
         assert!(!SettingRow::new("Language").divider(false).divider);
         assert!(SettingRow::new("Language").divider(true).divider);
+    }
+
+    #[test]
+    fn form_actions_band_uses_the_layout_height_token() {
+        let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+        assert_eq!(theme.style.layout.form_actions_height, gpui_kit::px(56.));
     }
 
     #[test]

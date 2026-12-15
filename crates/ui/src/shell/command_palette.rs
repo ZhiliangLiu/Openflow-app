@@ -19,7 +19,7 @@ use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use crate::design::icons::{Concept, concept};
-use crate::design::{Surface, SurfaceVariant, typography};
+use crate::design::{Surface, SurfaceVariant, shortcut_keycap, typography};
 use crate::motion::{MotionChannel, MotionDuration, MotionEasing, transition_policy};
 use crate::shell::menu_and_window::{
     CycleRegionBackward, CycleRegionForward, NewProject, OpenProject, OpenSettings, QuickOpen,
@@ -208,23 +208,6 @@ struct PaletteEntry {
     disabled_reason: Option<SharedString>,
 }
 
-fn shortcut_keycap(shortcut: Kbd, theme: &AppTheme, cx: &App) -> Kbd {
-    typography(
-        shortcut,
-        TypographyRole::Shortcut,
-        theme.style.default_size,
-        cx,
-    )
-    .text_color(theme.colors.text.primary)
-    .flex_shrink_0()
-    .px(theme.style.space.control_padding_x)
-    .py(theme.style.border.width)
-    .rounded(theme.style.radius.xs)
-    .border(theme.style.border.width)
-    .border_color(theme.colors.border.default)
-    .bg(theme.colors.surface.raised)
-}
-
 fn footer_label(text: SharedString, theme: &AppTheme, cx: &App) -> Div {
     typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
         .text_color(theme.colors.text.muted)
@@ -362,7 +345,7 @@ impl PaletteEntry {
                         )
                     })
                     .when_some(shortcut, |row, shortcut| {
-                        row.child(shortcut_keycap(shortcut, theme, cx))
+                        row.child(shortcut_keycap(shortcut, cx))
                     })
             });
         let item = item.disabled(disabled);
@@ -1262,7 +1245,7 @@ impl Render for CommandPalette {
                                 h_flex()
                                     .items_center()
                                     .gap(theme.style.space.control_gap)
-                                    .child(shortcut_keycap(Kbd::label("↑↓"), theme, cx))
+                                    .child(shortcut_keycap(Kbd::label("↑↓"), cx))
                                     .child(footer_label(
                                         t!("command.footer.select").into_owned().into(),
                                         theme,
@@ -1273,7 +1256,7 @@ impl Render for CommandPalette {
                                 h_flex()
                                     .items_center()
                                     .gap(theme.style.space.control_gap)
-                                    .child(shortcut_keycap(Kbd::label("↵"), theme, cx))
+                                    .child(shortcut_keycap(Kbd::label("↵"), cx))
                                     .child(footer_label(
                                         t!("command.footer.open").into_owned().into(),
                                         theme,
@@ -1284,7 +1267,7 @@ impl Render for CommandPalette {
                                 h_flex()
                                     .items_center()
                                     .gap(theme.style.space.control_gap)
-                                    .child(shortcut_keycap(Kbd::label("Esc"), theme, cx))
+                                    .child(shortcut_keycap(Kbd::label("Esc"), cx))
                                     .child(footer_label(
                                         t!("command.footer.close").into_owned().into(),
                                         theme,
