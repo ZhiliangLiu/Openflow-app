@@ -363,8 +363,9 @@ mod tests {
     use gpui_kit::component::{Icon, IconName, Root};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
-        App, AppContext as _, Context, ElementId, IntoElement, ParentElement as _, Render,
-        TestAppContext, TestSupportExt as _, Window, div, px,
+        App, AppContext as _, Context, ElementId, InteractiveElement as _, IntoElement,
+        ParentElement as _, Render, Styled as _, TestAppContext, TestSupportExt as _, Window, div,
+        px,
     };
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
 

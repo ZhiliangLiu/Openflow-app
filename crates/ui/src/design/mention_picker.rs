@@ -3504,7 +3504,7 @@ mod tests {
             ReferenceChip::new("chip", "missing", "", ReferenceCategory::Unknown)
                 .invalid(true)
                 .effective_accessibility_label(),
-            SharedString::from("Invalid reference: missing")
+            SharedString::from("Invalid reference missing")
         );
         assert!(ReferenceChip::new("chip", "missing", "", ReferenceCategory::Unknown)
             .invalid(true)

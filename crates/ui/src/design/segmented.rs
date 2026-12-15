@@ -388,7 +388,7 @@ mod tests {
     use super::{
         SegmentedControl, SegmentedItem, equal_widths, indicator_id, selected_surface_border,
     };
-    use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
+    use gpui_kit::component::{Icon, IconName, Size, h_flex, v_flex};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         App, Context, ElementId, IntoElement, ParentElement as _, Render, Styled as _,

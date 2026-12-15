@@ -389,8 +389,8 @@ mod tests {
     use crate::layout::WindowClass;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Context, IntoElement, ParentElement as _, Render, TestAppContext,
-        TestSupportExt as _, Window, div, point, px, size,
+        AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+        Render, Styled as _, TestAppContext, TestSupportExt as _, Window, div, point, px, size,
     };
     use theme::{ThemePreference, ThemeRegistry};
 
