@@ -1251,6 +1251,7 @@ fn resolved_display(
         | SymbolCategory::Document
         | SymbolCategory::Section
         | SymbolCategory::TimeMarker => None,
+        _ => None,
     };
     let mut name = resolved.display_path().to_owned();
     if let Some(selector) = resolved.selector_label() {

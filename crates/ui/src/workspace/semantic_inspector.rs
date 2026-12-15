@@ -1247,6 +1247,7 @@ impl SemanticInspector {
                 | app::SymbolCategory::Document
                 | app::SymbolCategory::Section
                 | app::SymbolCategory::TimeMarker => {}
+                _ => {}
             }
         }
         None
