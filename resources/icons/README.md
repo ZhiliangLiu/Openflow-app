@@ -1,11 +1,11 @@
 # macOS application icon
 
-The macOS app icon ships in Light and Dark variants:
+The macOS app icon ships in Light and Dark variants for the runtime Dock icon:
 
-- Light Dock icon and asset catalog primary: `resources/icons/openflow-1024.png` (same image as `resources/logos/macos/logo.iconset/icon_512x512@2x.png`).
-- Dark Dock icon and asset catalog dark appearance: `resources/logos/macos/AppIcon-dark-1024.png`.
+- Light Dock icon: `resources/icons/openflow-1024.png` (same image as `resources/logos/macos/logo.iconset/icon_512x512@2x.png`).
+- Dark Dock icon: `resources/logos/macos/AppIcon-dark-1024.png`.
 
-`resources/icons/openflow.icns` remains the universal bundle fallback. It is copied from `resources/logos/macos/logo.icns`.
+`resources/icons/openflow.icns` is the only bundle icon. It is copied from `resources/logos/macos/logo.icns`.
 
 ## Runtime Dock icon
 
@@ -13,7 +13,7 @@ At window creation and whenever the macOS system appearance changes, the app map
 
 ## Bundle icon
 
-`scripts/build-app.sh` always copies `openflow.icns` to `Contents/Resources/openflow.icns` and sets `CFBundleIconFile` to `openflow`. On macOS hosts with `actool` from full Xcode, it compiles a temporary `AppIcon.xcassets` containing the Light image and the Dark (`luminosity` = `dark`) image into `Contents/Resources/Assets.car` and adds `CFBundleIconName` = `AppIcon` to `Contents/Info.plist`. If `actool` is unavailable (for example with Command Line Tools only), the script prints a note and keeps the `.icns` fallback.
+`scripts/build-app.sh` builds the whole bundle in `dist/.Openflow.app.staging` on the same filesystem, copying `openflow.icns` to `Contents/Resources/openflow.icns` and setting `CFBundleIconFile` to `openflow`. Only after the bundle is complete and signed does it replace `dist/Openflow.app`, touch the bundle and run `lsregister -f` on it so Finder refreshes the icon instead of keeping a placeholder cached from a half-built bundle. The script ships only the `.icns`; a dark bundle icon for Finder and Launchpad is not supported yet ([issue](../../issues/ui-macos-dark-bundle-icon.md)).
 
 Regenerate the icns from that iconset on macOS with:
 

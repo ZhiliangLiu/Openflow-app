@@ -39,6 +39,7 @@ Each file in this directory records one migration gap that is not yet implemente
 | [`ui-real-window-performance.md`](ui-real-window-performance.md) | ui | There are no records of real-window performance and resource reclamation for large canvases, million-character sessions, continuous video and off-screen previews. |
 | [`ui-prototype-verification.md`](ui-prototype-verification.md) | ui | There is no light/dark screenshot record of the first round of 114 frames; the two C6 frames must be checked after real video playback is wired up. |
 | [`ui-platform-verification.md`](ui-platform-verification.md) | ui | There are no real-machine records for macOS, Windows and Linux covering input methods, DPI, menus, protocol forwarding, single instance and installation lifecycle. |
+| [`ui-macos-dark-bundle-icon.md`](ui-macos-dark-bundle-icon.md) | ui | Finder, Launchpad and the pre-launch Dock show only the light bundle icon under Dark appearance because the packaging toolchain cannot compile a dark-capable Icon Composer bundle icon. |
 | [`workspace-performance.md`](workspace-performance.md) | workspace | The cost of enumerating 100,000 entries, reading 1 GB and linear alias scanning is unmeasured. |
 | [`workspace-platform-coverage.md`](workspace-platform-coverage.md) | workspace | Windows/Linux, case-sensitive APFS, ACLs, power loss and external-modification races are unverified. |
 
