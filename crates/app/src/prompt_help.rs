@@ -884,7 +884,7 @@ fn build_prompt_help_pack(input: &PromptHelpPackInput) -> BuiltPack {
         &mut budget,
         &mut notes,
     );
-    let mut notes_budget = reserve.min(PROMPT_HELP_OMISSION_RESERVE).saturating_sub(20);
+    let mut notes_budget = reserve.min(PROMPT_HELP_OMISSION_RESERVE).saturating_sub(64);
     let mut kept_notes = Vec::new();
     for note in notes {
         let cost = note.len() + 1;
@@ -2448,7 +2448,10 @@ impl AppHandle {
                 .list_sessions(&workspace_id)
                 .await
                 .map_err(AppError::from)?;
-            let session = if sessions.iter().any(|summary| summary.file == file) {
+            let session = if sessions
+                .iter()
+                .any(|summary| summary.file.as_str() == file.as_str())
+            {
                 manager
                     .runtime()
                     .open_session(workspace_id, Some(file))
@@ -2511,9 +2514,6 @@ impl AppHandle {
                 .subscribe(&session)
                 .await
                 .map_err(AppError::from)?;
-            if snapshot.running {
-                return Err(app_error("app.prompt_help_session_running"));
-            }
             let proposals = Self::prompt_proposals_from_snapshot(&snapshot, &node);
             let Some(proposal) = proposals
                 .iter()
@@ -2535,6 +2535,9 @@ impl AppHandle {
                     return Err(app_error("app.prompt_help_proposal_invalid"));
                 }
                 PromptProposalStatus::Valid => {}
+            }
+            if snapshot.running {
+                return Err(app_error("app.prompt_help_session_running"));
             }
             let mut blocking = Vec::new();
             validate_target(&handle, Some(&session), &node, &mut blocking)?;
@@ -2688,7 +2691,7 @@ impl AppHandle {
             .map_err(AppError::from)?;
         if sessions
             .iter()
-            .any(|summary| summary.file == from_file && summary.running)
+            .any(|summary| summary.file.as_str() == from_file.as_str() && summary.running)
         {
             logging::warn!("app.prompt_help_session_rename_skipped_running");
             return Ok(());
@@ -2759,7 +2762,7 @@ impl AppHandle {
             .map_err(AppError::from)?;
         if sessions
             .iter()
-            .any(|summary| summary.file == file && summary.running)
+            .any(|summary| summary.file.as_str() == file.as_str() && summary.running)
         {
             logging::warn!("app.prompt_help_session_detach_skipped_running");
             return Ok(());

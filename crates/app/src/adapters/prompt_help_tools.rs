@@ -95,7 +95,9 @@ impl Tool for ProposePromptTool {
                     "app.prompt_help_tool_context_missing".to_owned(),
                 ));
             };
-            if context.session.file().prompt_help_node() != Some(prompt_help.node.as_str()) {
+            if binding.session.file() != context.session.file()
+                || context.session.file().prompt_help_node() != Some(prompt_help.node.as_str())
+            {
                 return Err(ToolError::Failed(
                     "app.prompt_help_tool_context_missing".to_owned(),
                 ));

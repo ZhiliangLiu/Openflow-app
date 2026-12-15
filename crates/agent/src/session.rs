@@ -1896,6 +1896,62 @@ mod tests {
     }
 
     #[test]
+    fn prompt_decisions_project_last_wins_in_first_seen_order_and_survive_compaction() {
+        let mut document = document();
+        document
+            .append_custom(
+                "openflowPromptDecision",
+                json!({"callId": "call-1", "node": "shot", "decision": "accepted"}),
+                TS1,
+            )
+            .unwrap();
+        let user = document
+            .append_message("user", Value::String("hello".to_owned()), TS1)
+            .unwrap();
+        document
+            .append_custom(
+                "openflowPromptDecision",
+                json!({"callId": "call-2", "node": "shot", "decision": "accepted"}),
+                TS1,
+            )
+            .unwrap();
+        document
+            .append_custom(
+                "openflowPromptDecision",
+                json!({"callId": "call-1", "node": "shot", "decision": "discarded"}),
+                TS2,
+            )
+            .unwrap();
+        let decisions = document.prompt_decisions();
+        assert_eq!(decisions.len(), 2);
+        assert_eq!(decisions[0].call_id, "call-1");
+        assert_eq!(decisions[0].decision, crate::contracts::PromptDecision::Discarded);
+        assert_eq!(decisions[1].call_id, "call-2");
+        assert_eq!(decisions[1].decision, crate::contracts::PromptDecision::Accepted);
+
+        document
+            .append_compaction("summary", &user, 10, None, TS2)
+            .unwrap();
+        let carried = document
+            .compaction_replacement()
+            .unwrap()
+            .iter()
+            .filter(|item| {
+                item.get("openflowCustomEntry")
+                    .and_then(|custom| custom.get("customType"))
+                    .and_then(Value::as_str)
+                    == Some("openflowPromptDecision")
+            })
+            .count();
+        assert!(carried >= 2);
+        let projected = document.prompt_decisions();
+        assert_eq!(projected.len(), 2);
+        assert_eq!(projected[0].call_id, "call-1");
+        assert_eq!(projected[0].decision, crate::contracts::PromptDecision::Discarded);
+        assert_eq!(projected[1].call_id, "call-2");
+    }
+
+    #[test]
     fn branch_creates_a_document_with_parent_and_without_controls() {
         let mut source = document();
         let user = source

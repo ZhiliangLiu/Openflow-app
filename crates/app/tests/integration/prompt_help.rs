@@ -3,25 +3,36 @@ use crate::common;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use agent::AgentMention;
 use app::{
     AgentMessage, CompileResult, CreativeDefaults, NewSemanticProject, PromptHelpIntent,
-    PromptHelpTurn, PromptProposalStatus, RenameSubject, RunOptions, RunOutcome, SessionFile,
-    SettingsPatch, SymbolId, Target, UserMessage, WorkspacePath,
+    PromptHelpTurn, PromptProposalStatus, RenameSubject, RunOptions, RunOutcome, SettingsPatch,
+    SymbolId, Target, UserMessage, WorkspacePath,
 };
 use serde_json::{Value, json};
 use types::CancellationToken;
 
 struct ScriptedResponse {
     chunks: Vec<String>,
+    hold_until: Option<std::sync::mpsc::Receiver<()>>,
 }
 
 impl ScriptedResponse {
     fn sse(chunks: Vec<String>) -> Self {
-        Self { chunks }
+        Self {
+            chunks,
+            hold_until: None,
+        }
+    }
+
+    fn held_sse(chunks: Vec<String>, release: std::sync::mpsc::Receiver<()>) -> Self {
+        Self {
+            chunks,
+            hold_until: Some(release),
+        }
     }
 }
 
@@ -75,6 +86,11 @@ impl FakeProviderServer {
                             return;
                         }
                         drop(stream.flush());
+                    }
+                    if let Some(release) = response.hold_until {
+                        match release.recv() {
+                            Ok(()) | Err(_) => {}
+                        }
                     }
                     drop(stream.write_all(b"data: [DONE]\n\n"));
                     drop(stream.flush());
@@ -390,6 +406,7 @@ async fn prompt_help_session_keying_rename_and_delete_detach() {
     assert!(decoded.contains("<skill name=\"image-prompting\" scope=\"builtin\">"));
     assert!(decoded.contains("<proposal_decisions>"));
     assert!(decoded.contains("<references>"));
+    assert!(decoded.contains("binds_primary_image_slot=\"true\""));
     assert!(decoded.contains("林霄"));
     assert!(decoded.contains("黑发微乱，穿青色布衣。"));
     assert!(decoded.contains("<creative_defaults"));
@@ -408,7 +425,7 @@ async fn prompt_help_session_keying_rename_and_delete_detach() {
         "read_skill",
         "read_template",
         "semantic_query",
-        "semantic_canvas_query",
+        "getCanvas",
         "read",
         "ls",
         "find",
@@ -521,8 +538,9 @@ async fn prompt_help_proposals_validate_accept_as_one_undo_step_and_discard() {
         .preview_compilation_for_prompt(shot.clone(), "@{linxiao#desc} in rain".to_owned())
         .expect("preview task");
     let preview = preview.result().await.expect("preview result");
-    let CompileResult::Ready(plan) = preview else {
-        panic!("preview should compile");
+    let plan = match preview {
+        CompileResult::Ready(plan) => plan,
+        _ => panic!("preview should compile"),
     };
     assert!(plan
         .diagnostics()
@@ -789,11 +807,91 @@ async fn prompt_help_context_expands_template_mentions_once() {
         .expect("send");
     assert_eq!(task.result().await.expect("run").outcome(), &RunOutcome::Completed);
     let requests = server.recorded_requests();
-    let request = &request_text(&requests[0]);
+    let request = request_text(&requests[0]);
     assert!(request.contains("<template id=\"character/profile\" kind=\"drafting\">"));
     assert!(request.contains(body));
     assert_eq!(request.matches("TEMPLATE_BODY_MARKER").count(), 1);
     assert!(request.contains("<template_ids>character/profile</template_ids>"));
     assert!(request.contains("<templates total_bytes="));
+    app.shutdown().await.expect("shutdown");
+}
+
+
+#[tokio::test]
+async fn prompt_help_accept_rejects_running_session() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response(
+            "call-valid",
+            "propose_prompt",
+            json!({"prompt": "@{linxiao#desc} at dusk", "summary": "dusk"}),
+        ),
+        sse_text_response("Proposed."),
+        ScriptedResponse::held_sse(Vec::new(), release_rx),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_test_provider(&handle, &server.base_url).await;
+    let (_directory, shot) = prepare_project(&handle, &temp).await;
+    let session = handle
+        .open_prompt_help_session(shot.clone())
+        .await
+        .expect("session");
+    let first = handle
+        .send_agent_message(
+            AgentMessage::new(
+                session.clone(),
+                UserMessage::new("Write it fully"),
+                RunOptions::new(selection.clone()),
+            )
+            .with_prompt_help(PromptHelpTurn::new(
+                shot.clone(),
+                "@{linxiao}".to_owned(),
+                PromptHelpIntent::WriteFully,
+            )),
+        )
+        .await
+        .expect("first send");
+    assert_eq!(first.result().await.expect("first run").outcome(), &RunOutcome::Completed);
+    let proposals = handle
+        .prompt_help_proposals(&session, &shot)
+        .await
+        .expect("proposals");
+    assert_eq!(proposals.len(), 1);
+    assert_eq!(proposals[0].status(), PromptProposalStatus::Valid);
+
+    let second = handle
+        .send_agent_message(
+            AgentMessage::new(
+                session.clone(),
+                UserMessage::new("Second turn"),
+                RunOptions::new(selection),
+            )
+            .with_prompt_help(PromptHelpTurn::new(
+                shot.clone(),
+                "@{linxiao}".to_owned(),
+                PromptHelpIntent::Refine,
+            )),
+        )
+        .await
+        .expect("second send");
+    let running = handle
+        .accept_prompt_help_proposal(
+            &session,
+            shot.clone(),
+            "call-valid".to_owned(),
+            "@{linxiao}".to_owned(),
+        )
+        .await
+        .expect_err("running session rejects accept");
+    assert_eq!(running.code().as_str(), "app.prompt_help_session_running");
+    let task_id = second.id().clone();
+    handle.cancel(&task_id).expect("cancel running task");
+    drop(release_tx);
+    let output = second.result().await.expect("second run");
+    assert!(matches!(
+        output.outcome(),
+        RunOutcome::Cancelled | RunOutcome::Completed
+    ));
     app.shutdown().await.expect("shutdown");
 }

@@ -2331,7 +2331,7 @@ impl AppHandle {
             return Err(app_error("app.cancelled"));
         }
         self.ensure_semantic_scope_current(scope)?;
-        let mut extra_diagnostics = Vec::new();
+        let mut extra_diagnostics: Vec<Diagnostic> = Vec::new();
         let resolved = match self
             .resolve_semantic_node_schema(scope, node, cancel)
             .await?

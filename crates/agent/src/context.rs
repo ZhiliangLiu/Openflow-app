@@ -1054,7 +1054,7 @@ fn select_project_data(
             continue;
         };
         let prompt_help_turn = frozen.prompt_help_context().is_some();
-        let current_turn = !task_id.is_empty() && entry.id == task_id;
+        let current_turn = !task_id.is_empty() && entry.id.as_str() == task_id;
         let mut text =
             project_data_block(frozen, remaining_bytes, &mut remaining_cards).unwrap_or_default();
         remaining_bytes = remaining_bytes.saturating_sub(text.len());
