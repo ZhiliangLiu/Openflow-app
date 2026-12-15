@@ -3526,7 +3526,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
         }
         TranscriptRow::ThinkingCard {
             entry_id,
-            elapsed_seconds,
+            duration,
             streaming,
             expanded,
             ..
@@ -3534,7 +3534,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             let weak = transcript.downgrade();
             cards::render_thinking_row(
                 entry_id,
-                *elapsed_seconds,
+                *duration,
                 *streaming,
                 *expanded,
                 &weak,

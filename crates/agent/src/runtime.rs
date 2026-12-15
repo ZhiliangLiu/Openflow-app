@@ -4438,6 +4438,7 @@ fn partial_message(streaming: &StreamingMessage) -> SessionMessage {
                 id: id.clone(),
                 content: content.clone(),
                 collapsed: true,
+                duration_ms: None,
             }),
             StreamingPart::Tool { id, call } => parts.push(MessagePart::Tool {
                 id: id.clone(),
@@ -4659,15 +4660,22 @@ fn project_messages(document: &SessionDocument) -> Vec<SessionMessage> {
                         }
                     }
                     "thinking" => {
-                        let text = part
-                            .get("thinking")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned();
+                        let thinking = serde_json::from_value::<
+                            crate::contracts::PersistedThinking,
+                        >(part.clone())
+                        .unwrap_or_else(|_| crate::contracts::PersistedThinking {
+                            thinking: part
+                                .get("thinking")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_owned(),
+                            duration_ms: part.get("durationMs").and_then(Value::as_u64),
+                        });
                         parts.push(MessagePart::Thinking {
                             id,
-                            content: text,
+                            content: thinking.thinking,
                             collapsed: true,
+                            duration_ms: thinking.duration_ms,
                         });
                     }
                     "toolCall" => {

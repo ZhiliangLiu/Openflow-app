@@ -35,6 +35,33 @@ format.elapsed.seconds:
 format.elapsed.minutes_seconds:
   en: '%{minutes} min %{seconds} s'
   zh-CN: '%{minutes} 分 %{seconds} 秒'
+format.thinking_duration.zero:
+  en: '< 1 ms'
+  zh-CN: '< 1 毫秒'
+format.thinking_duration.ms:
+  en: '%{count} ms'
+  zh-CN: '%{count} 毫秒'
+format.thinking_duration.seconds:
+  en: '%{seconds} s'
+  zh-CN: '%{seconds} 秒'
+format.thinking_duration.minutes:
+  en: '%{minutes}m'
+  zh-CN: '%{minutes} 分'
+format.thinking_duration.minutes_seconds:
+  en: '%{minutes}m %{seconds}s'
+  zh-CN: '%{minutes} 分 %{seconds} 秒'
+format.thinking_duration.hours:
+  en: '%{hours}h'
+  zh-CN: '%{hours} 小时'
+format.thinking_duration.hours_minutes:
+  en: '%{hours}h %{minutes}m'
+  zh-CN: '%{hours} 小时 %{minutes} 分'
+format.thinking_duration.hours_seconds:
+  en: '%{hours}h %{seconds}s'
+  zh-CN: '%{hours} 小时 %{seconds} 秒'
+format.thinking_duration.hours_minutes_seconds:
+  en: '%{hours}h %{minutes}m %{seconds}s'
+  zh-CN: '%{hours} 小时 %{minutes} 分 %{seconds} 秒'
 format.relative.just_now:
   en: 'just now'
   zh-CN: '刚刚'

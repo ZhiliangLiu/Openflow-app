@@ -1660,11 +1660,24 @@ pub enum MessagePart {
         id: String,
         content: String,
         collapsed: bool,
+        duration_ms: Option<u64>,
     },
     Tool {
         id: String,
         call: ToolCallView,
     },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedThinking {
+    #[serde(default)]
+    pub thinking: String,
+    #[serde(
+        rename = "durationMs",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -1777,6 +1790,7 @@ pub enum AgentEvent {
         delta: Option<String>,
         content: Option<String>,
         done: bool,
+        duration_ms: Option<u64>,
     },
     Retry {
         block_prefix: String,

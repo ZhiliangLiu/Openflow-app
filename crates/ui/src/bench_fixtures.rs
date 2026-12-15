@@ -226,6 +226,7 @@ pub fn build_million_char_session_fixture() -> MillionCharFixture {
         id: "thinking-1".to_owned(),
         content: thinking,
         collapsed: false,
+        duration_ms: None,
     });
     parts.push(MessagePart::Text {
         id: "text-1".to_owned(),
@@ -305,6 +306,7 @@ pub fn million_char_stream(fixture: &MillionCharFixture, rate: usize) -> Vec<Age
                         delta: Some(content.clone()),
                         content: None,
                         done: false,
+                        duration_ms: None,
                     });
                     block += 1;
                 }

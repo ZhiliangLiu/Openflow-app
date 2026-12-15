@@ -1,6 +1,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use app::{AppHandle, AssetType, WorkspacePath};
 use gpui_kit::Size as GeometrySize;
@@ -416,9 +417,31 @@ pub fn render_thinking_pulse(entry_id: &SharedString, cx: &App, window: &Window)
         .into_any_element()
 }
 
+pub(crate) fn thinking_label(duration: Option<Duration>, streaming: bool) -> String {
+    if streaming {
+        match duration {
+            Some(duration) if duration >= Duration::from_secs(1) => t!(
+                "agent.thinking.active_duration",
+                duration = crate::format::thinking_duration(duration)
+            )
+            .into_owned(),
+            _ => t!("agent.thinking.active").into_owned(),
+        }
+    } else {
+        match duration {
+            Some(duration) => t!(
+                "agent.thinking.done",
+                duration = crate::format::thinking_duration(duration)
+            )
+            .into_owned(),
+            None => t!("agent.thinking.done_unknown").into_owned(),
+        }
+    }
+}
+
 pub(crate) fn render_thinking_row(
     entry_id: &SharedString,
-    elapsed_seconds: u32,
+    duration: Option<Duration>,
     streaming: bool,
     expanded: bool,
     transcript: &WeakEntity<TranscriptModel>,
@@ -427,11 +450,7 @@ pub(crate) fn render_thinking_row(
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
-    let label = if streaming {
-        t!("agent.thinking.active", seconds = elapsed_seconds).into_owned()
-    } else {
-        t!("agent.thinking.done", seconds = elapsed_seconds).into_owned()
-    };
+    let label = thinking_label(duration, streaming);
     let leading = if streaming {
         render_thinking_pulse(entry_id, cx, window)
     } else {
@@ -1256,6 +1275,8 @@ fn directory_row(id: impl Into<ElementId>, path: String, cx: &App) -> AnyElement
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use gpui_kit::SharedString;
 
     use super::{
@@ -1413,6 +1434,67 @@ mod tests {
         let fenced = fenced_markdown(command);
         assert!(fenced.starts_with("````\n"));
         assert!(fenced.ends_with("\n````"));
+    }
+
+    #[test]
+    fn thinking_labels_adapt_to_duration_and_locale() {
+        let english = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        assert_eq!(super::thinking_label(None, true), "Thinking…");
+        assert_eq!(
+            super::thinking_label(Some(Duration::from_millis(350)), true),
+            "Thinking…"
+        );
+        assert_eq!(
+            super::thinking_label(Some(Duration::from_secs(12)), true),
+            "Thinking for 12 s"
+        );
+        assert_eq!(super::thinking_label(None, false), "Thought");
+        assert_eq!(
+            super::thinking_label(Some(Duration::from_millis(350)), false),
+            "Thought for 350 ms"
+        );
+        assert_eq!(
+            super::thinking_label(Some(Duration::from_secs(12)), false),
+            "Thought for 12 s"
+        );
+        assert_eq!(
+            super::thinking_label(Some(Duration::from_secs(125)), false),
+            "Thought for 2m 5s"
+        );
+        assert_eq!(
+            super::thinking_label(Some(Duration::from_secs(3725)), false),
+            "Thought for 1h 2m 5s"
+        );
+        drop(english);
+
+        let chinese = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+        assert_eq!(super::thinking_label(None, true), "正在思考…");
+        assert_eq!(
+            super::thinking_label(Some(Duration::from_millis(350)), true),
+            "正在思考…"
+        );
+        assert_eq!(
+            super::thinking_label(Some(Duration::from_secs(12)), true),
+            "正在思考 12 秒"
+        );
+        assert_eq!(super::thinking_label(None, false), "已思考");
+        assert_eq!(
+            super::thinking_label(Some(Duration::from_millis(350)), false),
+            "已思考 350 毫秒"
+        );
+        assert_eq!(
+            super::thinking_label(Some(Duration::from_secs(12)), false),
+            "已思考 12 秒"
+        );
+        assert_eq!(
+            super::thinking_label(Some(Duration::from_secs(125)), false),
+            "已思考 2 分 5 秒"
+        );
+        assert_eq!(
+            super::thinking_label(Some(Duration::from_secs(3725)), false),
+            "已思考 1 小时 2 分 5 秒"
+        );
+        drop(chinese);
     }
 
     #[test]

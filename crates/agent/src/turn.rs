@@ -50,6 +50,8 @@ struct TurnBlock {
     arguments: Value,
     name: String,
     done: bool,
+    thinking_started: Option<Instant>,
+    duration_ms: Option<u64>,
 }
 
 pub(crate) struct TurnCall {
@@ -404,6 +406,7 @@ impl RuntimeInner {
                 biased;
                 _ = cancel.cancelled() => {
                     turn.decode_ms = decode_ms(started);
+                    finish_active_thinking(turn, Instant::now(), None);
                     return Err(AgentError::Cancelled);
                 }
                 item = stream.next() => match item {
@@ -415,6 +418,7 @@ impl RuntimeInner {
                 Ok(event) => event,
                 Err(error) => {
                     turn.decode_ms = decode_ms(started);
+                    finish_active_thinking(turn, Instant::now(), None);
                     return Err(AgentError::from(error));
                 }
             };
@@ -433,6 +437,7 @@ impl RuntimeInner {
             match event {
                 providers::TextEvent::TextDelta { block_id, text } => {
                     let block_id = format!("{turn_index}:{block_id}");
+                    finish_active_thinking(turn, Instant::now(), None);
                     if !text.is_empty() {
                         started.get_or_insert_with(Instant::now);
                     }
@@ -458,11 +463,14 @@ impl RuntimeInner {
                 }
                 providers::TextEvent::ThinkingDelta { block_id, text } => {
                     let block_id = format!("{turn_index}:{block_id}");
+                    let now = Instant::now();
                     if !text.is_empty() {
-                        started.get_or_insert_with(Instant::now);
+                        started.get_or_insert(now);
                     }
                     let position = ensure_block(turn, &block_id, TurnBlockKind::Thinking, "");
+                    finish_active_thinking(turn, now, Some(&block_id));
                     if let Some(block) = turn.blocks.get_mut(position) {
+                        block.thinking_started.get_or_insert(now);
                         block.text.push_str(&text);
                     }
                     self.update_streaming_text(
@@ -478,6 +486,7 @@ impl RuntimeInner {
                             delta: Some(text.clone()),
                             content: None,
                             done: false,
+                            duration_ms: None,
                         },
                     );
                 }
@@ -494,6 +503,7 @@ impl RuntimeInner {
                     name,
                 } => {
                     let block_id = format!("{turn_index}:{block_id}");
+                    finish_active_thinking(turn, Instant::now(), None);
                     ensure_call(turn, &call_id, &name, Value::Null);
                     let position = ensure_block(turn, &block_id, TurnBlockKind::ToolCall, &name);
                     if let Some(block) = turn.blocks.get_mut(position) {
@@ -525,6 +535,7 @@ impl RuntimeInner {
                     );
                 }
                 providers::TextEvent::ToolCallArguments { delta, .. } => {
+                    finish_active_thinking(turn, Instant::now(), None);
                     if !delta.is_empty() {
                         started.get_or_insert_with(Instant::now);
                     }
@@ -535,6 +546,7 @@ impl RuntimeInner {
                     arguments,
                 } => {
                     let block_id = format!("{turn_index}:{block_id}");
+                    finish_active_thinking(turn, Instant::now(), None);
                     let name = turn
                         .calls
                         .iter()
@@ -588,6 +600,7 @@ impl RuntimeInner {
             }
         }
         turn.decode_ms = decode_ms(started);
+        finish_active_thinking(turn, Instant::now(), None);
         for block in &mut turn.blocks {
             if (block.kind == TurnBlockKind::Text || block.kind == TurnBlockKind::Thinking)
                 && !block.done
@@ -606,6 +619,7 @@ impl RuntimeInner {
                         delta: None,
                         content: Some(content),
                         done: true,
+                        duration_ms: block.duration_ms,
                     }),
                     TurnBlockKind::ToolCall => {}
                 }
@@ -769,6 +783,22 @@ impl RuntimeInner {
     }
 }
 
+fn finish_active_thinking(turn: &mut Turn, now: Instant, keep_block: Option<&str>) {
+    for block in &mut turn.blocks {
+        if block.kind != TurnBlockKind::Thinking || keep_block == Some(block.id.as_str()) {
+            continue;
+        }
+        finish_thinking_block(block, now);
+    }
+}
+
+fn finish_thinking_block(block: &mut TurnBlock, now: Instant) {
+    if let Some(started) = block.thinking_started.take() {
+        let elapsed = now.saturating_duration_since(started);
+        block.duration_ms = Some(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
+    }
+}
+
 fn ensure_block(turn: &mut Turn, id: &str, kind: TurnBlockKind, name: &str) -> usize {
     if let Some(position) = turn
         .blocks
@@ -786,6 +816,8 @@ fn ensure_block(turn: &mut Turn, id: &str, kind: TurnBlockKind, name: &str) -> u
         arguments: Value::Null,
         name: name.to_owned(),
         done: false,
+        thinking_started: None,
+        duration_ms: None,
     });
     turn.blocks.len() - 1
 }
@@ -835,6 +867,9 @@ impl RuntimeInner {
                     let mut part = Map::new();
                     part.insert("type".to_owned(), Value::String("thinking".to_owned()));
                     part.insert("thinking".to_owned(), Value::String(block.text.clone()));
+                    if let Some(duration_ms) = block.duration_ms {
+                        part.insert("durationMs".to_owned(), Value::from(duration_ms));
+                    }
                     if !failed
                         && matches!(
                             turn.reason,
@@ -996,5 +1031,24 @@ fn provider_retry_after(error: &providers::ProviderError) -> Option<Duration> {
             retry_after_seconds: Some(seconds),
         } => Some(Duration::from_secs(*seconds)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thinking_duration_is_recorded_once_until_the_block_finishes() {
+        let mut turn = Turn::default();
+        let started = Instant::now();
+        let now = started + Duration::from_millis(350);
+        let position = ensure_block(&mut turn, "0:think", TurnBlockKind::Thinking, "");
+        turn.blocks[position].thinking_started = Some(started);
+        finish_active_thinking(&mut turn, now, Some("0:next"));
+        assert_eq!(turn.blocks[position].duration_ms, Some(350));
+        assert!(turn.blocks[position].thinking_started.is_none());
+        finish_active_thinking(&mut turn, now + Duration::from_secs(1), None);
+        assert_eq!(turn.blocks[position].duration_ms, Some(350));
     }
 }

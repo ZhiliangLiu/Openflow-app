@@ -38,6 +38,10 @@ pub fn elapsed(duration: Duration) -> String {
     elapsed_in(duration, &rust_i18n::locale())
 }
 
+pub fn thinking_duration(duration: Duration) -> String {
+    thinking_duration_in(duration, &rust_i18n::locale())
+}
+
 pub fn relative_time(then: u64, now: u64) -> String {
     relative_time_in(then, now, &rust_i18n::locale())
 }
@@ -169,6 +173,66 @@ fn elapsed_in(duration: Duration, locale: &str) -> String {
         )
         .into_owned()
     }
+}
+
+fn thinking_duration_in(duration: Duration, locale: &str) -> String {
+    if duration.as_secs() == 0 {
+        let millis = duration.as_millis();
+        return if millis == 0 {
+            t!("format.thinking_duration.zero", locale = locale).into_owned()
+        } else {
+            t!(
+                "format.thinking_duration.ms",
+                locale = locale,
+                count = millis
+            )
+            .into_owned()
+        };
+    }
+    let total = duration.as_secs();
+    if total < 60 {
+        return t!(
+            "format.thinking_duration.seconds",
+            locale = locale,
+            seconds = total
+        )
+        .into_owned();
+    }
+    let seconds = total % 60;
+    let minutes = (total / 60) % 60;
+    let hours = total / 3600;
+    if hours == 0 {
+        return if seconds == 0 {
+            t!(
+                "format.thinking_duration.minutes",
+                locale = locale,
+                minutes = minutes
+            )
+            .into_owned()
+        } else {
+            t!(
+                "format.thinking_duration.minutes_seconds",
+                locale = locale,
+                minutes = minutes,
+                seconds = seconds
+            )
+            .into_owned()
+        };
+    }
+    let key = match (minutes == 0, seconds == 0) {
+        (true, true) => "format.thinking_duration.hours",
+        (false, true) => "format.thinking_duration.hours_minutes",
+        (true, false) => "format.thinking_duration.hours_seconds",
+        (false, false) => "format.thinking_duration.hours_minutes_seconds",
+    };
+    t!(
+        key,
+        locale = locale,
+        hours = hours,
+        minutes = minutes,
+        seconds = seconds
+    )
+    .into_owned()
 }
 
 fn relative_time_in(then: u64, now: u64, locale: &str) -> String {
@@ -398,6 +462,27 @@ mod tests {
         assert_eq!(elapsed_in(Duration::from_secs(59), ZH), "59 秒");
         assert_eq!(elapsed_in(Duration::from_secs(60), ZH), "1 分 0 秒");
         assert_eq!(elapsed_in(Duration::from_secs(125), ZH), "2 分 5 秒");
+    }
+
+    #[test]
+    fn thinking_duration_adapts_from_milliseconds_to_hours() {
+        for (duration, english, chinese) in [
+            (Duration::ZERO, "< 1 ms", "< 1 毫秒"),
+            (Duration::from_millis(1), "1 ms", "1 毫秒"),
+            (Duration::from_millis(350), "350 ms", "350 毫秒"),
+            (Duration::from_millis(999), "999 ms", "999 毫秒"),
+            (Duration::from_secs(1), "1 s", "1 秒"),
+            (Duration::from_secs(59), "59 s", "59 秒"),
+            (Duration::from_secs(60), "1m", "1 分"),
+            (Duration::from_secs(125), "2m 5s", "2 分 5 秒"),
+            (Duration::from_secs(3600), "1h", "1 小时"),
+            (Duration::from_secs(3605), "1h 5s", "1 小时 5 秒"),
+            (Duration::from_secs(3660), "1h 1m", "1 小时 1 分"),
+            (Duration::from_secs(3725), "1h 2m 5s", "1 小时 2 分 5 秒"),
+        ] {
+            assert_eq!(thinking_duration_in(duration, EN), english);
+            assert_eq!(thinking_duration_in(duration, ZH), chinese);
+        }
     }
 
     #[test]
