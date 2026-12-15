@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::Theme as KitTheme;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::base::text::editor_host::{
     BlockNode, CodeBlock, ColumnAlign, FlowPosition, ImageNode, InlineNode, LeafGeometry, LinkMark,
     Paragraph, RenderContext, Table, TextMark, collect_leaf_geometry, parse_markdown,
@@ -25,8 +26,8 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, ListAlignment, ListOffset,
     ListState,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
-    Rems, Render, Role, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Toggled, TouchPhase, Window, div, fill, list, point, px, size,
+    Rems, Render, Role, ScrollEvent, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Toggled, TouchPhase, Window, div, fill, list, point, px, size,
 };
 use theme::{AppTheme, ResolvedMode, ThemePreference, ThemeRegistry};
 
@@ -89,6 +90,10 @@ pub struct RichTextEditor {
     list_state: ListState,
     rendered: Rc<RenderedDocument>,
     content_sized: bool,
+    table_scroll_x: HashMap<BlockId, Pixels>,
+    viewport_width: Pixels,
+    viewport_bounds: Option<Bounds<Pixels>>,
+    chip_widths: table_view::ReferenceChipWidths,
     caret_scroll: Option<ScrollHandle>,
     caret_scroll_pending: bool,
     list_caret_scroll_pending: bool,
@@ -339,20 +344,23 @@ impl RichTextEditor {
 
     pub fn open_session(
         session: RichTextSession,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
         let RichTextSession { session } = session;
+        let initial_viewport_width = window.viewport_size().width;
         cx.new(|cx| {
             let focus_handle = cx.focus_handle();
             let theme = app_theme(cx);
             let rendered = Rc::new(build_rendered(&session, &theme));
             let list_state = ListState::new(rendered.rows.len(), ListAlignment::Top, px(240.));
             let active_chip = Arc::new(Mutex::new(None));
+            let chip_widths = table_view::ReferenceChipWidths::default();
             let extensions = Arc::new(
                 MarkdownExtensions::default()
                     .plugin(ReferenceChipPlugin {
                         active: active_chip.clone(),
+                        widths: chip_widths.clone(),
                     })
                     .plugin(HeadingAnchorPlugin),
             );
@@ -366,6 +374,10 @@ impl RichTextEditor {
                 list_state,
                 rendered,
                 content_sized: false,
+                table_scroll_x: HashMap::new(),
+                viewport_width: initial_viewport_width,
+                viewport_bounds: None,
+                chip_widths,
                 caret_scroll: None,
                 caret_scroll_pending: false,
                 list_caret_scroll_pending: false,
@@ -1593,6 +1605,7 @@ impl RichTextEditor {
         if !handled {
             return;
         }
+        self.prune_table_scroll_x();
         match &change {
             SessionChange::Content(_) => {
                 cx.emit(EditorEvent::Changed);
@@ -1623,6 +1636,7 @@ impl RichTextEditor {
         if !handled {
             return;
         }
+        self.prune_table_scroll_x();
         match &change {
             SessionChange::Content(_) => cx.emit(EditorEvent::Changed),
             SessionChange::Selection | SessionChange::Projection => {
@@ -1696,6 +1710,104 @@ impl RichTextEditor {
         // a rebuild of the projected rows.
         self.caret_coordinate.borrow_mut().take();
         self.install_rendered(rendered);
+        self.prune_table_scroll_x();
+    }
+
+    fn prune_table_scroll_x(&mut self) {
+        let document = self.session.document();
+        self.table_scroll_x.retain(|block_id, _| {
+            document
+                .block(*block_id)
+                .is_some_and(|block| matches!(block.content(), BlockContent::Table(_)))
+        });
+        self.clamp_table_scroll_x();
+    }
+
+    fn clamp_table_scroll_x(&mut self) {
+        let viewport_width = self.viewport_width;
+        let block_ids: Vec<BlockId> = self.table_scroll_x.keys().copied().collect();
+        for block_id in block_ids {
+            let Some(layout) = self.table_layout_for_block(block_id) else {
+                self.table_scroll_x.remove(&block_id);
+                continue;
+            };
+            let resolved = layout.resolve(viewport_width);
+            let max_scroll = (resolved.total_width - viewport_width).max(Pixels::ZERO);
+            if let Some(scroll_x) = self.table_scroll_x.get_mut(&block_id) {
+                *scroll_x = scroll_x.clamp(Pixels::ZERO, max_scroll);
+            }
+        }
+    }
+
+    fn table_layout_for_block(&self, block_id: BlockId) -> Option<Arc<table_view::TableColumnLayout>> {
+        let index = self.session.document().index_of(block_id)?;
+        let range = self.rendered.block_rows.get(index)?.clone();
+        for row_index in range {
+            let row = self.rendered.rows.get(row_index)?;
+            match &row.kind {
+                DisplayRowKind::TableRow(table) => return Some(table.layout.clone()),
+                DisplayRowKind::TableBand(band) => return Some(band.layout.clone()),
+                DisplayRowKind::Kit { .. }
+                | DisplayRowKind::ListItem { .. }
+                | DisplayRowKind::TaskItem { .. } => {}
+            }
+        }
+        None
+    }
+
+    fn set_viewport_bounds(&mut self, bounds: Bounds<Pixels>) -> bool {
+        self.viewport_bounds = Some(bounds);
+        let width = bounds.size.width;
+        if (self.viewport_width - width).abs() > px(1.0) {
+            self.viewport_width = width;
+            self.clamp_table_scroll_x();
+            return true;
+        }
+        self.viewport_width = width;
+        false
+    }
+
+    fn reveal_caret_table_horizontal(&mut self) -> bool {
+        let Some(bounds) = self.viewport_bounds else {
+            return false;
+        };
+        let viewport_width = bounds.size.width;
+        if viewport_width <= Pixels::ZERO {
+            return false;
+        }
+        let block = self.session.selection().head.block;
+        let Some(layout) = self.table_layout_for_block(block) else {
+            return false;
+        };
+        let resolved = layout.resolve(viewport_width);
+        let max_scroll = (resolved.total_width - viewport_width).max(Pixels::ZERO);
+        if max_scroll <= px(0.5) {
+            return false;
+        }
+        let Some(caret) = self.caret_rect() else {
+            return false;
+        };
+        let current = self
+            .table_scroll_x
+            .get(&block)
+            .copied()
+            .unwrap_or(Pixels::ZERO)
+            .clamp(Pixels::ZERO, max_scroll);
+        let left = bounds.left();
+        let right = left + viewport_width;
+        let delta = if caret.left() < left {
+            caret.left() - left
+        } else if caret.right() > right {
+            caret.right() - right
+        } else {
+            return false;
+        };
+        let target = (current + delta).clamp(Pixels::ZERO, max_scroll);
+        if (target - current).abs() <= px(0.5) {
+            return false;
+        }
+        self.table_scroll_x.insert(block, target);
+        true
     }
 
     fn apply_row_update(&mut self, update: RowUpdate) {
@@ -1806,6 +1918,12 @@ impl RichTextEditor {
     }
 
     fn reveal_caret_in_scroll(&mut self) -> bool {
+        let vertical = self.reveal_caret_vertical();
+        let horizontal = self.reveal_caret_table_horizontal();
+        vertical || horizontal
+    }
+
+    fn reveal_caret_vertical(&mut self) -> bool {
         if !self.content_sized && self.list_caret_scroll_pending {
             let viewport = self.list_state.viewport_bounds();
             if viewport.size.height > Pixels::ZERO {
@@ -2748,12 +2866,16 @@ impl Focusable for RichTextEditor {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_display_row(
     row: &DisplayRow,
     render_context: &RenderContext,
     theme: &AppTheme,
     editor: &gpui_kit::WeakEntity<RichTextEditor>,
     table_selection: &Option<(BlockId, Vec<u32>)>,
+    viewport_width: Pixels,
+    table_scroll: &HashMap<BlockId, Pixels>,
+    chip_widths: &table_view::ReferenceChipWidths,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -2761,6 +2883,10 @@ fn render_display_row(
         Some((block, leaves)) if *block == row.block => leaves,
         Some(_) | None => &[],
     };
+    let scroll_x = table_scroll
+        .get(&row.block)
+        .copied()
+        .unwrap_or(Pixels::ZERO);
     match &row.kind {
         DisplayRowKind::Kit { node, flow, .. } => node.render_with_id(
             ("rich-text-block", row.block.0),
@@ -2770,10 +2896,58 @@ fn render_display_row(
             cx,
         ),
         DisplayRowKind::TableRow(table_row) => {
-            table_view::render_table_row(table_row, selected, render_context, theme, window, cx)
+            let resolved = table_row.layout.resolve(viewport_width);
+            let max_scroll = (resolved.total_width - viewport_width).max(Pixels::ZERO);
+            let scroll_x = scroll_x.clamp(Pixels::ZERO, max_scroll);
+            let content = table_view::render_table_row(
+                table_row,
+                selected,
+                render_context,
+                theme,
+                viewport_width,
+                scroll_x,
+                chip_widths,
+                window,
+                cx,
+            );
+            render_table_viewport(
+                content,
+                row.block,
+                (row.block.0 << 32) | table_row.row_index as u64,
+                viewport_width,
+                resolved.total_width,
+                scroll_x,
+                table_row.row_index + 1 == table_row.row_count,
+                theme,
+                editor,
+            )
         }
         DisplayRowKind::TableBand(band) => {
-            table_view::render_table_band(band, selected, render_context, theme, window, cx)
+            let resolved = band.layout.resolve(viewport_width);
+            let max_scroll = (resolved.total_width - viewport_width).max(Pixels::ZERO);
+            let scroll_x = scroll_x.clamp(Pixels::ZERO, max_scroll);
+            let content = table_view::render_table_band(
+                band,
+                selected,
+                render_context,
+                theme,
+                viewport_width,
+                scroll_x,
+                chip_widths,
+                window,
+                cx,
+            );
+            render_table_viewport(
+                content,
+                row.block,
+                (row.block.0 << 32) | band.start_row as u64,
+                viewport_width,
+                resolved.total_width,
+                scroll_x,
+                band.end_row == band.row_count,
+                theme,
+                editor,
+            )
         }
         DisplayRowKind::ListItem { node, flow, spaced } => div()
             .when(*spaced, |this| this.pt(px(4.)))
@@ -2803,6 +2977,68 @@ fn render_display_row(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_table_viewport(
+    content: AnyElement,
+    block: BlockId,
+    key: u64,
+    viewport_width: Pixels,
+    total_width: Pixels,
+    scroll_x: Pixels,
+    show_scroll_indicator: bool,
+    theme: &AppTheme,
+    editor: &gpui_kit::WeakEntity<RichTextEditor>,
+) -> AnyElement {
+    let max_scroll = (total_width - viewport_width).max(Pixels::ZERO);
+    let scroll_x = scroll_x.clamp(Pixels::ZERO, max_scroll);
+    let scroll_editor = editor.clone();
+    let mut viewport = div()
+        .id(("rich-text-table-viewport", key))
+        .relative()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .on_scroll(move |event: &ScrollEvent, window, cx| {
+            let delta = event.delta.pixel_delta(window.line_height());
+            let horizontal_delta = if delta.x != Pixels::ZERO && delta.x.abs() > delta.y.abs() {
+                -delta.x
+            } else if event.modifiers.shift && delta.y != Pixels::ZERO {
+                -delta.y
+            } else {
+                return;
+            };
+            if max_scroll <= px(0.5) {
+                return;
+            }
+            let result = scroll_editor.update(cx, |editor, cx| {
+                let current = editor
+                    .table_scroll_x
+                    .get(&block)
+                    .copied()
+                    .unwrap_or(Pixels::ZERO)
+                    .clamp(Pixels::ZERO, max_scroll);
+                let target = (current + horizontal_delta).clamp(Pixels::ZERO, max_scroll);
+                editor.table_scroll_x.insert(block, target);
+                if (target - current).abs() > px(0.5) {
+                    cx.notify();
+                }
+            });
+            if let Err(error) = result {
+                tracing::trace!(error = %error, "rich text table scroll ignored");
+                return;
+            }
+            cx.stop_propagation();
+        })
+        .child(content);
+    if show_scroll_indicator
+        && let Some(indicator) =
+            table_view::render_table_scroll_indicator(viewport_width, total_width, scroll_x, theme)
+    {
+        viewport = viewport.child(indicator);
+    }
+    viewport.into_any_element()
+}
+
 impl Render for RichTextEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let revision = self.session.revision();
@@ -2818,6 +3054,12 @@ impl Render for RichTextEditor {
                 }
             }
         }
+        let default_chip_max_width = if self.viewport_width > Pixels::ZERO {
+            Some((self.viewport_width - px(16.)).max(px(80.)))
+        } else {
+            None
+        };
+        self.chip_widths.set_default(default_chip_max_width);
         let (render_context, theme) = self.render_context(cx);
         let selected_cells =
             table::cell_selection(self.session.document(), &self.session.selection());
@@ -2828,6 +3070,9 @@ impl Render for RichTextEditor {
         let rendered = self.rendered.clone();
         let selected_cells = Rc::new(selected_cells);
         let table_selection = selected_cells.clone();
+        let viewport_width = self.viewport_width;
+        let table_scroll = self.table_scroll_x.clone();
+        let chip_widths = self.chip_widths.clone();
         let content = if self.content_sized {
             let mut column = div().w_full().flex().flex_col();
             for row in rendered.rows.iter() {
@@ -2837,6 +3082,9 @@ impl Render for RichTextEditor {
                     &theme,
                     &weak,
                     table_selection.as_ref(),
+                    viewport_width,
+                    &table_scroll,
+                    &chip_widths,
                     window,
                     cx,
                 ));
@@ -2858,6 +3106,9 @@ impl Render for RichTextEditor {
                     &list_theme,
                     &list_weak,
                     &list_selection,
+                    viewport_width,
+                    &table_scroll,
+                    &chip_widths,
                     window,
                     cx,
                 )
@@ -2964,9 +3215,10 @@ impl Element for EditorElement {
         let clip = window.content_mask().bounds.intersect(&bounds);
         let needs_notify = self.editor.update(cx, |editor, cx| {
             editor.geometry = geometry;
+            let width_changed = editor.set_viewport_bounds(bounds);
             editor.update_caret_bounds(clip, cx);
             editor.update_tracked_reference_bounds(clip, cx);
-            editor.reveal_caret_in_scroll()
+            width_changed || editor.reveal_caret_in_scroll()
         });
         if needs_notify {
             let editor = self.editor.clone();
@@ -3209,6 +3461,63 @@ fn build_task_rows(
     rows
 }
 
+fn projected_table_paragraph(
+    session: &EditSession,
+    block_id: BlockId,
+    grid: &TableGrid,
+    offsets: &[u32],
+    row_index: usize,
+    cell_index: usize,
+    paragraph_index: usize,
+) -> String {
+    let Some(row) = grid.rows.get(row_index) else {
+        return String::new();
+    };
+    let Some(cell) = row.cells.get(cell_index) else {
+        return String::new();
+    };
+    let Some(paragraph) = cell.paragraphs.get(paragraph_index) else {
+        return String::new();
+    };
+    let prior: u32 = row
+        .cells
+        .iter()
+        .take(cell_index)
+        .map(|cell| cell.paragraphs.len() as u32)
+        .sum();
+    let leaf = offsets
+        .get(row_index)
+        .copied()
+        .unwrap_or(0)
+        .saturating_add(prior)
+        .saturating_add(paragraph_index as u32);
+    session
+        .projection_for(block_id, leaf, paragraph, false, false)
+        .visual
+}
+
+fn table_column_layout(
+    session: &EditSession,
+    block_id: BlockId,
+    grid: &TableGrid,
+    offsets: &[u32],
+) -> table_view::TableColumnLayout {
+    table_view::TableColumnLayout::from_grid_projected(
+        grid,
+        |row_index, cell_index, paragraph_index, _| {
+            projected_table_paragraph(
+                session,
+                block_id,
+                grid,
+                offsets,
+                row_index,
+                cell_index,
+                paragraph_index,
+            )
+        },
+    )
+}
+
 fn build_table_rows(
     session: &EditSession,
     block_id: BlockId,
@@ -3216,8 +3525,8 @@ fn build_table_rows(
     is_last_block: bool,
     theme: &AppTheme,
 ) -> Vec<Rc<DisplayRow>> {
-    let layout = Arc::new(table_view::TableColumnLayout::from_grid(grid));
     let offsets = table_row_leaf_offsets(grid);
+    let layout = Arc::new(table_column_layout(session, block_id, grid, &offsets));
     let row_count = grid.rows.len();
     grid.rows
         .iter()
@@ -3355,13 +3664,39 @@ fn build_table_bands(
     };
     let columns = table_view::table_cell_columns(grid, &map);
     let offsets = table_row_leaf_offsets(grid);
+    let layout = Arc::new(table_view::TableColumnLayout::from_grid_mapped(
+        grid,
+        map.width,
+        &columns,
+        |row_index, cell_index, paragraph_index, _| {
+            projected_table_paragraph(
+                session,
+                block.id,
+                grid,
+                &offsets,
+                row_index,
+                cell_index,
+                paragraph_index,
+            )
+        },
+    ));
     let bands = table_view::table_bands(grid);
     bands
         .into_iter()
         .enumerate()
         .map(|(band_index, (start, end))| {
             build_table_band(
-                session, block.id, grid, &map, &columns, &offsets, start, end, band_index, theme,
+                session,
+                block.id,
+                grid,
+                &map,
+                &columns,
+                &offsets,
+                start,
+                end,
+                band_index,
+                layout.clone(),
+                theme,
             )
         })
         .collect()
@@ -3378,6 +3713,7 @@ fn build_table_band(
     start: usize,
     end: usize,
     band_index: usize,
+    layout: Arc<table_view::TableColumnLayout>,
     theme: &AppTheme,
 ) -> Rc<DisplayRow> {
     let leaf_start = offsets.get(start).copied().unwrap_or(0);
@@ -3435,6 +3771,7 @@ fn build_table_band(
             start_row: start,
             end_row: end,
             fingerprint: table_band_fingerprint(grid, start, end),
+            layout,
             cells,
         }),
     })
@@ -3466,6 +3803,11 @@ fn rebuild_table_rows_incremental(
     if layout.columns() != columns {
         return None;
     }
+    let offsets = table_row_leaf_offsets(grid);
+    let expected_layout = table_column_layout(session, block.id, grid, &offsets);
+    if layout.as_ref() != &expected_layout {
+        return None;
+    }
     let mut fingerprints = Vec::with_capacity(old_rows.len());
     for row in old_rows {
         let DisplayRowKind::TableRow(table) = &row.kind else {
@@ -3478,7 +3820,6 @@ fn rebuild_table_rows_incremental(
             table.bottom_gap,
         ));
     }
-    let offsets = table_row_leaf_offsets(grid);
     let mut updates = Vec::new();
     for (row_index, (fingerprint, cell_count, leaf_count, bottom_gap)) in
         fingerprints.iter().enumerate()
@@ -3527,6 +3868,10 @@ fn rebuild_table_bands_incremental(
         return None;
     }
     let old_rows = rendered.rows.get(old_range.clone())?;
+    let old_layout = match &old_rows.first()?.kind {
+        DisplayRowKind::TableBand(band) => band.layout.clone(),
+        _ => return None,
+    };
     let mut fingerprints = Vec::with_capacity(old_rows.len());
     for row in old_rows {
         let DisplayRowKind::TableBand(band) = &row.kind else {
@@ -3543,6 +3888,25 @@ fn rebuild_table_bands_incremental(
     let map = table::table_map(grid).ok()?;
     let columns = table_view::table_cell_columns(grid, &map);
     let offsets = table_row_leaf_offsets(grid);
+    let expected_layout = table_view::TableColumnLayout::from_grid_mapped(
+        grid,
+        map.width,
+        &columns,
+        |row_index, cell_index, paragraph_index, _| {
+            projected_table_paragraph(
+                session,
+                block.id,
+                grid,
+                &offsets,
+                row_index,
+                cell_index,
+                paragraph_index,
+            )
+        },
+    );
+    if old_layout.as_ref() != &expected_layout {
+        return None;
+    }
     let mut updates = Vec::new();
     for (band_index, ((start, end), old)) in bands.iter().zip(&fingerprints).enumerate() {
         let (fingerprint, old_start, old_end, old_width, old_leaf_count) = *old;
@@ -3558,7 +3922,17 @@ fn rebuild_table_bands_incremental(
             continue;
         }
         let replacement = build_table_band(
-            session, block.id, grid, &map, &columns, &offsets, *start, *end, band_index, theme,
+            session,
+            block.id,
+            grid,
+            &map,
+            &columns,
+            &offsets,
+            *start,
+            *end,
+            band_index,
+            old_layout.clone(),
+            theme,
         );
         let slot = old_range.start + band_index;
         rendered.rows[slot] = replacement;
@@ -3688,6 +4062,7 @@ fn rebuild_table_display_row(
                 band.start_row,
                 band.end_row,
                 old.slot as usize,
+                band.layout.clone(),
                 theme,
             );
             rendered.rows[slot] = replacement;
@@ -4056,6 +4431,33 @@ struct ReferenceChipData {
 
 struct ReferenceChipPlugin {
     active: Arc<Mutex<Option<ChipSelection>>>,
+    widths: table_view::ReferenceChipWidths,
+}
+
+fn reference_chip_wrapping_text(text: &str) -> String {
+    let mut wrapped = String::with_capacity(text.len() + 4);
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        wrapped.push(character);
+        if matches!(character, '/' | '-' | '_' | '·')
+            && characters
+                .peek()
+                .is_some_and(|next| !next.is_whitespace() && *next != '\u{200B}')
+        {
+            wrapped.push('\u{200B}');
+        }
+    }
+    wrapped
+}
+
+fn reference_chip_tooltip_text(node: &MarkdownNode) -> String {
+    let display = node.as_text();
+    let raw = node.as_markdown();
+    if raw.is_empty() || raw == display {
+        display.to_string()
+    } else {
+        format!("{display}\n{raw}")
+    }
 }
 
 impl MarkdownPlugin for ReferenceChipPlugin {
@@ -4116,6 +4518,9 @@ impl MarkdownPlugin for ReferenceChipPlugin {
         } else {
             Role::Label
         };
+        let max_width = self.widths.width_for(data.key);
+        let wrapped = reference_chip_wrapping_text(node.as_text());
+        let tooltip_text = reference_chip_tooltip_text(node);
         div()
             .id(ElementId::NamedInteger(
                 "rich-text-reference".into(),
@@ -4124,12 +4529,20 @@ impl MarkdownPlugin for ReferenceChipPlugin {
             .role(role)
             .aria_label(node.accessibility_name())
             .px(px(3.))
+            .py(px(1.))
             .rounded(px(4.))
             .border_1()
             .border_color(border)
             .bg(background)
             .text_color(foreground)
-            .child(node.as_text().to_string())
+            .whitespace_normal()
+            .when_some(max_width, |this, width| this.max_w(width))
+            .when(!tooltip_text.is_empty(), |this| {
+                this.tooltip(move |window, cx| {
+                    Tooltip::new(tooltip_text.clone()).build(window, cx)
+                })
+            })
+            .child(wrapped)
             .test_support()
             .into_any_element()
     }
@@ -4790,6 +5203,9 @@ mod tests {
         );
     }
 
+    use crate::contracts::{ReferenceDisplay, ReferenceSpan};
+    use crate::document::SourceDocument;
+    use gpui_kit::base::test_support::{snapshots, texts};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext};
 
@@ -5126,5 +5542,248 @@ mod tests {
             editor_scroll_pixels(&host, window) > end_scroll,
             "inserting newlines at the bottom scrolls down"
         );
+    }
+
+    fn wide_table_source() -> &'static str {
+        "| 镜号 | 角色 | 场景描述 | 备注 |\n| --- | --- | --- | --- |\n| 1 | 林霄 | 很长的场景描述文字用于撑开宽表格的列宽 | 很长的备注文字用于撑开最后一列宽度 |\n"
+    }
+
+    fn table_block(document: &SourceDocument) -> BlockId {
+        document
+            .blocks
+            .iter()
+            .find(|block| matches!(block.content(), BlockContent::Table(_)))
+            .map(|block| block.id)
+            .expect("document has a table")
+    }
+
+    #[gpui_kit::test]
+    fn table_horizontal_scroll_clamps_and_prunes(cx: &mut TestAppContext) {
+        let (host, window) = mount_nested_editor(cx, wide_table_source());
+        window.simulate_resize(size(px(360.), px(600.)));
+        settle_editor(window);
+        let (block, viewport_width, max_scroll) = host.read_with(window, |host, cx| {
+            let editor = host.editor.read(cx);
+            let block = table_block(editor.session.document());
+            let layout = editor
+                .table_layout_for_block(block)
+                .expect("table has a layout");
+            let viewport_width = editor.viewport_width;
+            let resolved = layout.resolve(viewport_width);
+            (
+                block,
+                viewport_width,
+                (resolved.total_width - viewport_width).max(px(0.)),
+            )
+        });
+        assert!(viewport_width > px(0.));
+        assert!(max_scroll > px(0.), "the wide table must overflow");
+        let position = window.update(|window, _| {
+            texts(window)
+                .into_iter()
+                .find(|snapshot| snapshot.text() == "镜号")
+                .map(|snapshot| snapshot.bounds().center())
+                .expect("header cell text")
+        });
+        window.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(-75.), px(0.))),
+            modifiers: Modifiers::default(),
+            ..Default::default()
+        });
+        settle_editor(window);
+        let scrolled = host.read_with(window, |host, cx| {
+            host.editor
+                .read(cx)
+                .table_scroll_x
+                .get(&block)
+                .copied()
+                .unwrap_or(px(0.))
+        });
+        assert!((scrolled - px(75.)).abs() <= px(0.5), "{scrolled:?}");
+        window.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(-100000.), px(0.))),
+            modifiers: Modifiers::default(),
+            ..Default::default()
+        });
+        settle_editor(window);
+        let clamped_right = host.read_with(window, |host, cx| {
+            host.editor
+                .read(cx)
+                .table_scroll_x
+                .get(&block)
+                .copied()
+                .unwrap_or(px(0.))
+        });
+        assert!((clamped_right - max_scroll).abs() <= px(0.5), "{clamped_right:?}");
+        window.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(100000.), px(0.))),
+            modifiers: Modifiers::default(),
+            ..Default::default()
+        });
+        settle_editor(window);
+        let clamped_left = host.read_with(window, |host, cx| {
+            host.editor
+                .read(cx)
+                .table_scroll_x
+                .get(&block)
+                .copied()
+                .unwrap_or(px(0.))
+        });
+        assert_eq!(clamped_left, px(0.));
+        window.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-60.))),
+            modifiers: Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+            ..Default::default()
+        });
+        settle_editor(window);
+        let shifted = host.read_with(window, |host, cx| {
+            host.editor
+                .read(cx)
+                .table_scroll_x
+                .get(&block)
+                .copied()
+                .unwrap_or(px(0.))
+        });
+        assert!((shifted - px(60.)).abs() <= px(0.5), "{shifted:?}");
+        host.editor.update_in(window, |editor, window, cx| {
+            editor
+                .set_source_text("plain paragraph\n", window, cx)
+                .expect("source resets");
+        });
+        assert!(
+            host.read_with(window, |host, cx| host.editor.read(cx).table_scroll_x.is_empty())
+        );
+    }
+
+    #[gpui_kit::test]
+    fn caret_moves_into_wide_table_cell_pans_horizontally(cx: &mut TestAppContext) {
+        let (host, window) = mount_nested_editor(cx, wide_table_source());
+        window.simulate_resize(size(px(360.), px(600.)));
+        settle_editor(window);
+        let (block, last_leaf) = host.read_with(window, |host, cx| {
+            let editor = host.editor.read(cx);
+            let block = table_block(editor.session.document());
+            let leaves = editor
+                .session
+                .document()
+                .block(block)
+                .expect("table block")
+                .content
+                .leaves();
+            (block, leaves.len().saturating_sub(1) as u32)
+        });
+        host.editor.update_in(window, |editor, window, cx| {
+            editor.focus_handle.focus(window, cx);
+            editor.set_head(
+                Position {
+                    block,
+                    leaf: last_leaf,
+                    offset: 0,
+                },
+                false,
+                window,
+                cx,
+            );
+        });
+        settle_editor(window);
+        let (scroll_x, caret, bounds) = host.read_with(window, |host, cx| {
+            let editor = host.editor.read(cx);
+            (
+                editor
+                    .table_scroll_x
+                    .get(&block)
+                    .copied()
+                    .unwrap_or(px(0.)),
+                editor.caret_rect().expect("caret is laid out"),
+                editor.viewport_bounds.expect("viewport is measured"),
+            )
+        });
+        assert!(scroll_x > px(0.), "caret reveal pans the table: {scroll_x:?}");
+        assert!(caret.left() >= bounds.left() - px(1.));
+        assert!(caret.right() <= bounds.right() + px(1.));
+    }
+
+    #[test]
+    fn reference_chip_display_text_adds_zero_width_breaks() {
+        let text = "苏白·阳墓村白衣特写 wang-xiulan/base/media_name";
+        let wrapped = reference_chip_wrapping_text(text);
+        assert_eq!(wrapped.replace('\u{200B}', ""), text);
+        assert!(wrapped.contains("苏白·\u{200B}阳墓村白衣特写"));
+        assert!(wrapped.contains("wang-\u{200B}xiulan/\u{200B}base/\u{200B}media_\u{200B}name"));
+    }
+
+    fn chip_catalog() -> ReferenceCatalog {
+        ReferenceCatalog::from_spans([
+            ReferenceSpan::new(
+                "@{entity/short}",
+                ReferenceDisplay::new("短")
+                    .category(ReferenceCategory::Entity)
+                    .accessibility_label("chip short"),
+            ),
+            ReferenceSpan::new(
+                "@{entity/cjk}",
+                ReferenceDisplay::new("苏白 · 阳墓村白衣特写镜头旁白与随身器物清单")
+                    .category(ReferenceCategory::Entity)
+                    .accessibility_label("chip cjk"),
+            ),
+            ReferenceSpan::new(
+                "@{entity/ascii}",
+                ReferenceDisplay::new("wang-xiulan/base/media-name-with-long-segment")
+                    .category(ReferenceCategory::Entity)
+                    .accessibility_label("chip ascii"),
+            ),
+        ])
+    }
+
+    #[gpui_kit::test]
+    fn reference_chips_wrap_within_narrow_table_cell(cx: &mut TestAppContext) {
+        let source = "| 标记 | 长引用 |\n| --- | --- |\n| @{entity/short} | @{entity/cjk} @{entity/ascii} |\n";
+        let (host, window) = mount_nested_editor(cx, source);
+        window.simulate_resize(size(px(360.), px(600.)));
+        window.update(|_, cx| {
+            host.editor.update(cx, |editor, cx| {
+                editor.set_references(chip_catalog(), cx);
+            });
+        });
+        settle_editor(window);
+        let chips = window.update(|window, _| {
+            snapshots(window)
+                .into_iter()
+                .filter_map(|snapshot| {
+                    snapshot
+                        .label()
+                        .map(|label| (label.to_string(), snapshot.bounds()))
+                })
+                .collect::<Vec<_>>()
+        });
+        let find = |label: &str| {
+            chips
+                .iter()
+                .find(|(candidate, _)| candidate == label)
+                .map(|(_, bounds)| *bounds)
+                .expect("chip rendered")
+        };
+        let short = find("chip short");
+        let cjk = find("chip cjk");
+        let ascii = find("chip ascii");
+        let viewport_width = host.read_with(window, |host, cx| host.editor.read(cx).viewport_width);
+        assert!(viewport_width > px(0.));
+        assert!(
+            cjk.size.height > short.size.height + px(2.),
+            "CJK chip should wrap onto multiple lines: {cjk:?} vs {short:?}"
+        );
+        assert!(
+            ascii.size.height > short.size.height + px(2.),
+            "slash/hyphen chip should wrap onto multiple lines: {ascii:?} vs {short:?}"
+        );
+        assert!(cjk.size.width <= viewport_width);
+        assert!(ascii.size.width <= viewport_width);
     }
 }
