@@ -2787,6 +2787,8 @@ async fn prompt_help_session_file_materializes_on_first_message_and_rejects_exis
     let listed = runtime.list_sessions(&workspace()).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].file, file);
+    let (before_decisions, _) = runtime.subscribe(&session).await.unwrap();
+    assert!(before_decisions.prompt_decisions.is_empty());
 
     let duplicate = runtime.create_session_with_file(workspace(), file).await;
     assert!(matches!(duplicate, Err(AgentError::SessionWriteConflict)));

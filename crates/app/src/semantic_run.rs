@@ -1137,6 +1137,42 @@ impl AppHandle {
         }
     }
 
+    pub(crate) async fn preview_compilation_for_prompt_inner(
+        &self,
+        node: SymbolId,
+        prompt: String,
+        cancel: CancellationToken,
+    ) -> Result<CompileResult, AppError> {
+        let scope = self.capture_semantic_scope()?;
+        let Some(row) = scope.snapshot().core().row(node.as_str()) else {
+            return Ok(CompileResult::Invalid(vec![Diagnostic::new(
+                DiagnosticCode::new("project_model.ref.root_missing"),
+                Severity::Error,
+                0..0,
+                String::new(),
+            )]));
+        };
+        if row.category() != SymbolCategory::GenerationNode {
+            return Ok(CompileResult::Invalid(vec![Diagnostic::new(
+                DiagnosticCode::INVALID_PARAMETER,
+                Severity::Error,
+                0..0,
+                String::new(),
+            )]));
+        }
+        match self
+            .preview_semantic_generation_with_prompt(&scope, &node, &cancel, Some(&prompt))
+            .await?
+        {
+            PreparedSemanticGeneration::Invalid(diagnostics) => {
+                Ok(CompileResult::Invalid(diagnostics))
+            }
+            PreparedSemanticGeneration::Ready(prepared) => {
+                Ok(CompileResult::Ready(prepared.plan().clone()))
+            }
+        }
+    }
+
     async fn semantic_quote_media_client(&self) -> Result<MediaClient, AppError> {
         let snapshot = self.media_snapshot().await?;
         MediaClient::from_registry(
@@ -2114,6 +2150,22 @@ pub(crate) fn spawn_preview_compilation(
         "Preview compilation",
         move |app, _task_id, _execution_id, cancel| async move {
             app.preview_compilation_inner(node, cancel).await
+        },
+    )
+}
+
+pub(crate) fn spawn_preview_compilation_for_prompt(
+    app: &AppHandle,
+    node: SymbolId,
+    prompt: String,
+) -> Result<TaskHandle<CompileResult>, AppError> {
+    app.spawn_semantic_task(
+        TaskType::Other,
+        "Preview compilation",
+        move |app, _task_id, _execution_id, cancel| async move {
+            app.flush_project_edits().await?;
+            app.preview_compilation_for_prompt_inner(node, prompt, cancel)
+                .await
         },
     )
 }

@@ -4,9 +4,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use project_model::{
-    Diagnostic, FileDelta, GenerationRecipeAttribute, GenerationRecipeSource, SourceFile,
-    SymbolCategory, SymbolId, escape_xml_attribute, escape_xml_text, is_generation_parameter_name,
-    parse_generation_recipe_source, parse_source,
+    Diagnostic, DiagnosticCode, FileDelta, GenerationRecipeAttribute, GenerationRecipeSource,
+    Severity, SourceFile, SymbolCategory, SymbolId, escape_xml_attribute, escape_xml_text,
+    is_generation_parameter_name, parse_generation_recipe_source, parse_source,
 };
 use types::CancellationToken;
 use workspace::{FileRevision, WorkspacePath};
@@ -102,59 +102,138 @@ impl AppHandle {
     ) -> Result<SemanticGenerationRecipeReceipt, AppError> {
         let handle = self.clone();
         self.on_runtime(async move {
-            handle.state().available()?;
-            let epoch = handle.project_epoch()?;
-            let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
-            let lane = semantic.lane.lock().await;
-            handle.validate_epoch(&semantic, Some(&epoch))?;
-            let snapshot = semantic.snapshot();
-            let row = snapshot
-                .row(node.as_str())
-                .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
-            if row.category() != SymbolCategory::GenerationNode
-                || row.root() != &node
-                || !row.members().is_empty()
-            {
-                return Err(app_error("project_model.ref.selector_forbidden"));
-            }
-            let path = WorkspacePath::parse(row.file())?;
-            let cancel = CancellationToken::new();
-            let content = workspace.read(&path, &cancel).await?;
-            let (bytes, revision) = content.into_parts();
-            if revision != expected_revision {
-                return Err(app_error("project_model.revision_conflict"));
-            }
-            let source = std::str::from_utf8(&bytes)
-                .map_err(|_| app_error("project_model.invalid_schema"))?;
-            let parsed = parse_generation_recipe_source(path.as_str(), source, revision.as_str());
-            let recipe = parsed
-                .value()
-                .ok_or_else(|| diagnostics_error(parsed.diagnostics()))?;
-            let mut edits = recipe_edits(source, recipe, &edit)?;
-            edits.sort_by_key(|edit| Reverse(edit.range.start));
-            if edits.is_empty() {
-                return Ok(SemanticGenerationRecipeReceipt {
-                    revision,
-                    diagnostics: Vec::new(),
-                });
-            }
-            let updated = apply_descending_edits(source, &edits)?;
-            let diagnostics = checked_diagnostics(&path, &revision, source, &updated)?;
-            let transaction = ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
-                path.clone(),
-                updated.into_bytes(),
-                Some(revision.clone()),
-            ));
-            handle.commit_locked(transaction, cancel).await?;
-            let updated_revision = semantic.source_revision(&path).unwrap_or(revision);
-            drop(lane);
-            Ok(SemanticGenerationRecipeReceipt {
-                revision: updated_revision,
-                diagnostics,
-            })
+            update_semantic_generation_recipe_in_runtime(&handle, node, edit, expected_revision)
+                .await
         })
         .await
     }
+}
+
+pub(crate) async fn update_semantic_generation_recipe_in_runtime(
+    handle: &AppHandle,
+    node: SymbolId,
+    edit: SemanticGenerationRecipeEdit,
+    expected_revision: FileRevision,
+) -> Result<SemanticGenerationRecipeReceipt, AppError> {
+    handle.state().available()?;
+    let epoch = handle.project_epoch()?;
+    let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
+    let lane = semantic.lane.lock().await;
+    handle.validate_epoch(&semantic, Some(&epoch))?;
+    let snapshot = semantic.snapshot();
+    let row = snapshot
+        .row(node.as_str())
+        .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
+    if row.category() != SymbolCategory::GenerationNode
+        || row.root() != &node
+        || !row.members().is_empty()
+    {
+        return Err(app_error("project_model.ref.selector_forbidden"));
+    }
+    let path = WorkspacePath::parse(row.file())?;
+    let cancel = CancellationToken::new();
+    let content = workspace.read(&path, &cancel).await?;
+    let (bytes, revision) = content.into_parts();
+    if revision != expected_revision {
+        return Err(app_error("project_model.revision_conflict"));
+    }
+    let source = std::str::from_utf8(&bytes)
+        .map_err(|_| app_error("project_model.invalid_schema"))?;
+    let parsed = parse_generation_recipe_source(path.as_str(), source, revision.as_str());
+    let recipe = parsed
+        .value()
+        .ok_or_else(|| diagnostics_error(parsed.diagnostics()))?;
+    let mut edits = recipe_edits(source, recipe, &edit)?;
+    edits.sort_by_key(|edit| Reverse(edit.range.start));
+    if edits.is_empty() {
+        return Ok(SemanticGenerationRecipeReceipt {
+            revision,
+            diagnostics: Vec::new(),
+        });
+    }
+    let updated = apply_descending_edits(source, &edits)?;
+    let diagnostics = checked_diagnostics(&path, &revision, source, &updated)?;
+    let transaction = ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
+        path.clone(),
+        updated.into_bytes(),
+        Some(revision.clone()),
+    ));
+    handle.commit_locked(transaction, cancel).await?;
+    let updated_revision = semantic.source_revision(&path).unwrap_or(revision);
+    drop(lane);
+    Ok(SemanticGenerationRecipeReceipt {
+        revision: updated_revision,
+        diagnostics,
+    })
+}
+
+pub(crate) fn validate_generation_prompt_edit(
+    snapshot: &project_model::SemanticSnapshot,
+    node: &SymbolId,
+    prompt: &str,
+) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
+    let Some(row) = snapshot.row(node.as_str()) else {
+        return Err(vec![Diagnostic::new(
+            DiagnosticCode::new("project_model.ref.root_missing"),
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("node")
+        .with_expected("a generation node")]);
+    };
+    if row.category() != SymbolCategory::GenerationNode {
+        return Err(vec![
+            Diagnostic::new(
+                DiagnosticCode::INVALID_PARAMETER,
+                Severity::Error,
+                row.definition().clone(),
+                row.revision().to_owned(),
+            )
+            .with_field("node")
+            .with_expected("a generation node"),
+        ]);
+    }
+    let Ok(path) = WorkspacePath::parse(row.file()) else {
+        return Err(vec![prompt_edit_diagnostic(row)]);
+    };
+    let source = snapshot.text(row.file()).unwrap_or_default();
+    let revision = FileRevision::from_bytes(source.as_bytes());
+    let parsed = parse_generation_recipe_source(path.as_str(), source, revision.as_str());
+    let Some(recipe) = parsed.value() else {
+        return Err(parsed.diagnostics().to_vec());
+    };
+    let edit = prompt_edit(source, recipe, prompt).map_err(|_| vec![prompt_edit_diagnostic(row)])?;
+    let updated = apply_descending_edits(source, std::slice::from_ref(&edit))
+        .map_err(|_| vec![prompt_edit_diagnostic(row)])?;
+    let before = generation_delta(&path, &revision, source);
+    let after = generation_delta(&path, &revision, &updated);
+    if !after.is_valid() {
+        return Err(after.diagnostics().to_vec());
+    }
+    let new_diagnostics = after
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| {
+            !before.diagnostics().iter().any(|existing| {
+                existing.code() == diagnostic.code() && existing.field() == diagnostic.field()
+            })
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    if !new_diagnostics.is_empty() {
+        return Err(new_diagnostics);
+    }
+    Ok(after.diagnostics().to_vec())
+}
+
+fn prompt_edit_diagnostic(row: &project_model::SymbolRow) -> Diagnostic {
+    Diagnostic::new(
+        DiagnosticCode::INVALID_SCHEMA,
+        Severity::Error,
+        row.definition().clone(),
+        row.revision().to_owned(),
+    )
 }
 
 struct RecipeTextEdit {

@@ -3457,6 +3457,22 @@ impl AppHandle {
             }
             SemanticRenameRequest::Rename { .. } => None,
         };
+        let prompt_help_move = match &request {
+            SemanticRenameRequest::Rename {
+                from: RenameSubject::Reference(target),
+                to,
+            } if target.members().is_empty() => target
+                .root()
+                .filter(|root| {
+                    *root != to
+                        && snapshot.row(root.as_str()).is_some_and(|row| {
+                            row.category() == project_model::SymbolCategory::GenerationNode
+                        })
+                })
+                .map(|root| (root.clone(), to.clone())),
+            SemanticRenameRequest::RepairLast { .. }
+            | SemanticRenameRequest::Rename { .. } => None,
+        };
         if let Some((from, to)) = rekey {
             crate::media_generation::rekey_generation_ownership(
                 &workspace,
@@ -3470,6 +3486,16 @@ impl AppHandle {
             .map_err(AgentEditError::from)?;
         }
         drop(lane);
+        if let Some((from, to)) = prompt_help_move
+            && let Err(error) = self
+                .rename_prompt_help_session_in_runtime(&from, &to)
+                .await
+        {
+            logging::warn!(
+                error.code = %error.code(),
+                "app.prompt_help_session_rename_failed"
+            );
+        }
         if let SemanticRenameRequest::Rename {
             from: RenameSubject::Canvas(canvas),
             to,

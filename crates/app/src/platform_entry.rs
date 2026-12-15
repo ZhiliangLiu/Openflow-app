@@ -20,7 +20,8 @@ use project_model::{
     MediaFacts as SemanticMediaFacts, MediaType as SemanticMediaType, ModelSchema, ModelTask,
     ParameterRule, ParameterValueType, PromptPart, SelectorValue,
     SemanticSnapshot as CoreSemanticSnapshot, Severity, SlotSource, SlotTransform, SymbolId,
-    Target, TimeMilliseconds, TypedParams, compile_with_mode, resolve,
+    Target, TimeMilliseconds, TypedParams, compile_prompt_for_preview, compile_with_mode,
+    resolve,
 };
 use providers::{
     CreativeField, CreativeValues, ExclusiveRolePair, InputRoleSpec, MediaInput, MediaSelection,
@@ -1502,25 +1503,87 @@ fn resolve_neutral_semantic_node_schema(
         .with_expected("a generation node");
         return Err(vec![diagnostic]);
     }
-    let schema = ModelSchema::new("plugin.neutral", "bridge")
+    let kind = row.generation_kind().unwrap_or(GenerationKind::Text);
+    let parameters = row.generation_params();
+    let defaults = snapshot.manifest().model_defaults().get(model_task(kind));
+    let provider = parameters
+        .and_then(|parameters| parameters.provider())
+        .map(str::to_owned)
+        .or_else(|| defaults.map(|selection| selection.provider().to_owned()))
+        .unwrap_or_else(|| "plugin.neutral".to_owned());
+    let model = parameters
+        .and_then(|parameters| parameters.model())
+        .map(str::to_owned)
+        .or_else(|| defaults.map(|selection| selection.model().to_owned()))
+        .unwrap_or_else(|| "bridge".to_owned());
+    let mut schema = ModelSchema::new(provider.clone(), model.clone())
         .with_role(InputRole::ReferenceImage)
         .with_role(InputRole::StyleReference)
         .with_role(InputRole::FirstFrame)
         .with_role(InputRole::LastFrame)
+        .with_role(InputRole::InpaintMask)
+        .with_role(InputRole::ControlDepth)
+        .with_role(InputRole::ControlPose)
         .with_role(InputRole::ReferenceVideo)
         .with_role(InputRole::AudioReference)
         .with_role(InputRole::VoiceReference)
+        .with_role(InputRole::BackgroundAudio)
+        .with_role(InputRole::LipSyncAudio)
+        .with_role(InputRole::SystemContext)
         .with_role(InputRole::Attachment)
         .with_capacity(8, 2, 2)
         .with_style_slots(4);
+    if let Some(parameters) = parameters {
+        for name in parameters.attributes().keys() {
+            if !matches!(
+                name.as_str(),
+                "provider" | "model" | "mode" | "vision" | "doc-glossary"
+            ) {
+                schema = schema.with_parameter(
+                    name.clone(),
+                    ParameterRule::new(ParameterValueType::Text),
+                );
+            }
+        }
+    }
     Ok(SemanticNodeSchema {
         schema,
         provider_schema: None,
-        identity: SemanticProviderIdentity::new("plugin.neutral", "bridge", "0"),
+        identity: SemanticProviderIdentity::new(provider, "bridge", "0"),
         explicit_parameters: BTreeSet::new(),
         revision: row.revision().to_owned(),
         definition: row.definition().clone(),
     })
+}
+
+fn compile_with_mode_and_prompt(
+    core: &CoreSemanticSnapshot,
+    node: &SymbolId,
+    schema: &ModelSchema,
+    facts: &SemanticMediaFacts,
+    mode: CompileMode,
+    prompt_override: Option<&str>,
+) -> CompileResult {
+    match prompt_override {
+        Some(prompt) => compile_prompt_for_preview(core, node, schema, facts, prompt),
+        None => compile_with_mode(core, node, schema, facts, mode),
+    }
+}
+
+fn model_warning(diagnostic: &Diagnostic) -> Diagnostic {
+    let mut warning = Diagnostic::new(
+        diagnostic.code(),
+        Severity::Warning,
+        diagnostic.range().clone(),
+        diagnostic.revision(),
+    );
+    if let Some(field) = diagnostic.field() {
+        warning = warning.with_field(field);
+    }
+    if let Some(expected) = diagnostic.expected() {
+        warning = warning.with_expected(expected);
+    }
+    warning
 }
 
 fn provider_input_role(role: ReferenceRole) -> InputRole {
@@ -2174,6 +2237,21 @@ impl AppHandle {
         .await
     }
 
+    pub(crate) async fn semantic_node_schema_in_runtime(
+        &self,
+        node: &SymbolId,
+    ) -> Option<SemanticModelSchema> {
+        let scope = self.capture_semantic_run_scope().ok()?;
+        let cancel = CancellationToken::new();
+        match self.resolve_semantic_node_schema(&scope, node, &cancel).await {
+            Ok(Ok(resolved)) => resolved
+                .provider_schema
+                .as_ref()
+                .map(SemanticModelSchema::from_provider),
+            _ => None,
+        }
+    }
+
     pub fn capture_semantic_run_scope(&self) -> Result<SemanticRunScope, AppError> {
         let (workspace, semantic) = self.semantic_workspace()?;
         let snapshot = semantic.snapshot();
@@ -2224,6 +2302,8 @@ impl AppHandle {
                 resolved,
                 &cancel,
                 CompileMode::Execution,
+                None,
+                Vec::new(),
             )
             .await
         })
@@ -2236,15 +2316,41 @@ impl AppHandle {
         node: &SymbolId,
         cancel: &CancellationToken,
     ) -> Result<PreparedSemanticGeneration, AppError> {
+        self.preview_semantic_generation_with_prompt(scope, node, cancel, None)
+            .await
+    }
+
+    pub(crate) async fn preview_semantic_generation_with_prompt(
+        &self,
+        scope: &SemanticRunScope,
+        node: &SymbolId,
+        cancel: &CancellationToken,
+        prompt_override: Option<&str>,
+    ) -> Result<PreparedSemanticGeneration, AppError> {
         if cancel.is_cancelled() {
             return Err(app_error("app.cancelled"));
         }
         self.ensure_semantic_scope_current(scope)?;
+        let mut extra_diagnostics = Vec::new();
         let resolved = match self
             .resolve_semantic_node_schema(scope, node, cancel)
             .await?
         {
             Ok(resolved) => resolved,
+            Err(diagnostics)
+                if prompt_override.is_some()
+                    && diagnostics
+                        .iter()
+                        .any(|diagnostic| diagnostic.code() == DiagnosticCode::MODEL_UNAVAILABLE) =>
+            {
+                extra_diagnostics = diagnostics.iter().map(model_warning).collect();
+                match resolve_neutral_semantic_node_schema(scope, node) {
+                    Ok(resolved) => resolved,
+                    Err(diagnostics) => {
+                        return Ok(PreparedSemanticGeneration::Invalid(diagnostics));
+                    }
+                }
+            }
             Err(diagnostics) => return Ok(PreparedSemanticGeneration::Invalid(diagnostics)),
         };
         self.prepare_semantic_generation_with_resolved(
@@ -2253,6 +2359,8 @@ impl AppHandle {
             resolved,
             cancel,
             CompileMode::Preview,
+            prompt_override,
+            extra_diagnostics,
         )
         .await
     }
@@ -2277,10 +2385,16 @@ impl AppHandle {
             resolved,
             cancel,
             CompileMode::Execution,
+            None,
+            Vec::new(),
         )
         .await
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "preview compilation carries explicit mode, prompt override and warnings"
+    )]
     async fn prepare_semantic_generation_with_resolved(
         &self,
         scope: &SemanticRunScope,
@@ -2288,6 +2402,8 @@ impl AppHandle {
         resolved: SemanticNodeSchema,
         cancel: &CancellationToken,
         mode: CompileMode,
+        prompt_override: Option<&str>,
+        extra_diagnostics: Vec<Diagnostic>,
     ) -> Result<PreparedSemanticGeneration, AppError> {
         let snapshot = scope.snapshot();
         let core = snapshot.core();
@@ -2299,7 +2415,14 @@ impl AppHandle {
         }
         let mut attempted = HashSet::new();
         for _ in 0..MAX_FACT_ROUNDS {
-            let result = compile_with_mode(core, node, &resolved.schema, &facts, mode);
+            let result = compile_with_mode_and_prompt(
+                core,
+                node,
+                &resolved.schema,
+                &facts,
+                mode,
+                prompt_override,
+            );
             match result {
                 CompileResult::Invalid(diagnostics) => {
                     return Ok(PreparedSemanticGeneration::Invalid(diagnostics));
@@ -2376,6 +2499,11 @@ impl AppHandle {
                         continue;
                     }
                     if mode == CompileMode::Preview {
+                        let plan = if extra_diagnostics.is_empty() {
+                            plan
+                        } else {
+                            plan.with_diagnostics(extra_diagnostics.iter().cloned())
+                        };
                         let rendered_prompt = resolved
                             .provider_schema
                             .as_ref()

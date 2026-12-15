@@ -825,7 +825,7 @@ fn asset_type_for_mime(mime: &str) -> AssetType {
     }
 }
 
-const CHEAT_SHEET: &str = "V2: entities/*.xml, nodes/*.xml, docs/*.md, canvases/*.json (layout only, no semantic edges), openflow.toml. Use @{id} IDs; exactly one <variant id=\"default\">. read_skill protocol/* before edits. semantic_query, write with expectedRevision, fix diagnostics.";
+pub(crate) const CHEAT_SHEET: &str = "V2: entities/*.xml, nodes/*.xml, docs/*.md, canvases/*.json (layout only, no semantic edges), openflow.toml. Use @{id} IDs; exactly one <variant id=\"default\">. read_skill protocol/* before edits. semantic_query, write with expectedRevision, fix diagnostics.";
 const MAX_CARD_DESCRIPTION_BYTES: usize = 512;
 const MAX_CARD_TEXT_BYTES: usize = 2_000;
 const MAX_CARDS: usize = 20;
@@ -870,6 +870,16 @@ impl ProjectAgentContext for AppProjectAgentContext {
             };
             if session.workspace() != &expected_workspace {
                 return Err(agent::AgentError::SessionNotFound);
+            }
+            if let Some(node_id) = session.file().prompt_help_node() {
+                return crate::prompt_help::freeze_prompt_help_context(
+                    &handle,
+                    &session,
+                    node_id,
+                    message,
+                    cancel,
+                )
+                .await;
             }
             let Ok(semantic) = handle.semantic_project() else {
                 return Ok(None);
@@ -1019,7 +1029,7 @@ fn message_text(message: &SessionMessage) -> String {
         .join("")
 }
 
-fn project_overview_value(snapshot: &SemanticSnapshot) -> Value {
+pub(crate) fn project_overview_value(snapshot: &SemanticSnapshot) -> Value {
     let mut counts = BTreeMap::new();
     for row in snapshot.core().root_symbols() {
         let entry = counts
@@ -1036,7 +1046,7 @@ fn project_overview_value(snapshot: &SemanticSnapshot) -> Value {
     })
 }
 
-async fn annotate_media_cards(handle: &AppHandle, cards: &mut [Value]) {
+pub(crate) async fn annotate_media_cards(handle: &AppHandle, cards: &mut [Value]) {
     let Ok((workspace, _)) = handle.semantic_workspace() else {
         return;
     };
@@ -1067,7 +1077,7 @@ async fn annotate_media_cards(handle: &AppHandle, cards: &mut [Value]) {
     }
 }
 
-async fn frozen_images(handle: &AppHandle, message: &UserMessage) -> Vec<ImageReference> {
+pub(crate) async fn frozen_images(handle: &AppHandle, message: &UserMessage) -> Vec<ImageReference> {
     let Ok((workspace, _)) = handle.semantic_workspace() else {
         return Vec::new();
     };
@@ -1105,7 +1115,7 @@ async fn frozen_images(handle: &AppHandle, message: &UserMessage) -> Vec<ImageRe
     images
 }
 
-fn agent_cards(snapshot: &SemanticSnapshot, message: &UserMessage) -> Vec<Value> {
+pub(crate) fn agent_cards(snapshot: &SemanticSnapshot, message: &UserMessage) -> Vec<Value> {
     let mut seen = BTreeSet::new();
     let mut cards = Vec::new();
     let mut text_budget = MAX_CARD_TEXT_BYTES;
@@ -1428,7 +1438,7 @@ fn diagnostics_value(diagnostics: &[SemanticAgentDiagnostic]) -> Value {
     )
 }
 
-fn diagnostic_message(diagnostic: &Diagnostic) -> String {
+pub(crate) fn diagnostic_message(diagnostic: &Diagnostic) -> String {
     match (diagnostic.field(), diagnostic.expected()) {
         (Some(field), Some(expected)) => format!("field {field}: expected {expected}"),
         (Some(field), None) => format!("field {field}"),

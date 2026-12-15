@@ -49,6 +49,7 @@ mod project_lifecycle;
 mod project_migration;
 mod project_overview;
 mod project_scope;
+mod prompt_help;
 mod provider_settings;
 mod route_entrypoints;
 mod runtime_bridge;

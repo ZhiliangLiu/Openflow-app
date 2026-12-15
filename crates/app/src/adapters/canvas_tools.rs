@@ -3,6 +3,7 @@ use std::sync::{Arc, Weak};
 use agent::{AgentError, Tool, ToolProvider, ToolRequest, ToolScope};
 use types::CancellationToken;
 
+use crate::adapters::prompt_help_tools::ProposePromptTool;
 use crate::adapters::run_admission::RunRegistry;
 use crate::adapters::semantic_tools::{SemanticToolRun, build_semantic_tools};
 use crate::adapters::skill_tools::{ReadSkillTool, ReadTemplateTool};
@@ -56,7 +57,8 @@ impl ToolProvider for AppCanvasAndWorkspaceToolProvider {
             else {
                 return Ok(Vec::new());
             };
-            let read_only = request.scope == ToolScope::Temporary;
+            let prompt_help = request.scope == ToolScope::PromptHelp;
+            let read_only = matches!(request.scope, ToolScope::Temporary | ToolScope::PromptHelp);
             let migration_source = self
                 .runs
                 .get(&request.run_id)
@@ -73,6 +75,12 @@ impl ToolProvider for AppCanvasAndWorkspaceToolProvider {
             let mut tools = build_semantic_tools(run);
             tools.push(Arc::new(ReadSkillTool::new(Weak::clone(&self.handle))));
             tools.push(Arc::new(ReadTemplateTool::new(Weak::clone(&self.handle))));
+            if prompt_help {
+                tools.push(Arc::new(ProposePromptTool::new(
+                    Weak::clone(&self.handle),
+                    Arc::clone(&self.runs),
+                )));
+            }
             Ok(tools)
         })
     }

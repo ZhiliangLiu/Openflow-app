@@ -1151,8 +1151,8 @@ impl AgentRuntime {
             let frozen = if message.content.trim().is_empty() && message.automation.is_none() {
                 None
             } else {
-                match context {
-                    Some(context) => Some(context),
+                match context.as_ref() {
+                    Some(context) => Some(context.clone()),
                     None => self
                         .inner
                         .freeze_project_context(&state, &message, &cancel)
