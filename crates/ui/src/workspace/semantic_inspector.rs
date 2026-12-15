@@ -951,6 +951,12 @@ impl SemanticInspector {
         self.prefs = Some(prefs);
     }
 
+    pub(crate) fn refresh_prompt_help_session(&mut self, cx: &mut Context<Self>) {
+        if let Some(bar) = self.prompt_help_bar.clone() {
+            bar.update(cx, |bar, cx| bar.refresh_session(cx));
+        }
+    }
+
     fn clear_node_prompt_draft(&mut self, node: &app::SymbolId, cx: &mut Context<Self>) {
         self.app_state.update(cx, |state, cx| {
             state.clear_prompt_draft(node, cx);

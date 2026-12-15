@@ -3704,6 +3704,9 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                                 if this.is_compact() {
                                     this.left_auto_collapsed = true;
                                 }
+                                this.inspector.update(cx, |inspector, cx| {
+                                    inspector.refresh_prompt_help_session(cx);
+                                });
                             }
                             this.persist_local_state(cx);
                             this.reset_columns(cx);
