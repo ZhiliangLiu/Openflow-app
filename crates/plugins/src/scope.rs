@@ -401,6 +401,47 @@ impl PluginScope {
         })
     }
 
+    pub fn has_capture_for_node(&self, binding: &NodeBinding) -> bool {
+        let mut state = self.lock_state();
+        purge_expired(&mut state, Instant::now());
+        state
+            .captures
+            .values()
+            .any(|entry| entry.binding.node() == binding)
+    }
+
+    pub fn take_captures(&self) -> Vec<(CaptureLease, CaptureBinding)> {
+        let mut state = self.lock_state();
+        purge_expired(&mut state, Instant::now());
+        std::mem::take(&mut state.captures)
+            .into_iter()
+            .map(|(token, entry)| (CaptureLease::new(token), entry.binding))
+            .collect()
+    }
+
+    pub fn take_captures_for_node(
+        &self,
+        binding: &NodeBinding,
+    ) -> Vec<(CaptureLease, CaptureBinding)> {
+        let mut state = self.lock_state();
+        purge_expired(&mut state, Instant::now());
+        let tokens: Vec<String> = state
+            .captures
+            .iter()
+            .filter(|(_, entry)| entry.binding.node() == binding)
+            .map(|(token, _)| token.clone())
+            .collect();
+        tokens
+            .into_iter()
+            .filter_map(|token| {
+                state
+                    .captures
+                    .remove(&token)
+                    .map(|entry| (CaptureLease::new(token), entry.binding))
+            })
+            .collect()
+    }
+
     pub fn revoke_tab(&self, lease: &TabLease) {
         let mut state = self.lock_state();
         state.tabs.remove(lease.token());
