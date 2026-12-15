@@ -242,7 +242,7 @@ mod tests {
     fn the_bar_height_follows_the_control_height_and_type_size() {
         assert_eq!(
             f32::from(bar_height(StyleTokens::for_style(StyleTheme::Precision))),
-            40.
+            44.
         );
         assert_eq!(
             f32::from(bar_height(StyleTokens::for_style(StyleTheme::Tactile))),

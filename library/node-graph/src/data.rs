@@ -388,25 +388,27 @@ impl GraphData {
                                                 .any(|rect| rect.intersects(&band)))
                                 })
                         });
-                    let (geometry, rebuilt, sequence_changed) = if structural_same
-                        && old.outgoing_slot == outgoing_slot
-                        && !spans_dirty
-                    {
-                        (old.geometry, false, old.sequence != sequence)
-                    } else if structural_same {
-                        let geometry = self.compute_geometry_with_slot(&edge, outgoing_slot);
-                        if geometry.is_some() {
-                            trace!("edge geometry computed");
-                        }
-                        let geom_changed = geometry != old.geometry;
-                        (geometry, geom_changed, old.sequence != sequence || geom_changed)
-                    } else {
-                        let geometry = self.compute_geometry_with_slot(&edge, outgoing_slot);
-                        if geometry.is_some() {
-                            trace!("edge geometry computed");
-                        }
-                        (geometry, true, true)
-                    };
+                    let (geometry, rebuilt, sequence_changed) =
+                        if structural_same && old.outgoing_slot == outgoing_slot && !spans_dirty {
+                            (old.geometry, false, old.sequence != sequence)
+                        } else if structural_same {
+                            let geometry = self.compute_geometry_with_slot(&edge, outgoing_slot);
+                            if geometry.is_some() {
+                                trace!("edge geometry computed");
+                            }
+                            let geom_changed = geometry != old.geometry;
+                            (
+                                geometry,
+                                geom_changed,
+                                old.sequence != sequence || geom_changed,
+                            )
+                        } else {
+                            let geometry = self.compute_geometry_with_slot(&edge, outgoing_slot);
+                            if geometry.is_some() {
+                                trace!("edge geometry computed");
+                            }
+                            (geometry, true, true)
+                        };
                     let mut edge_changed = false;
                     if rebuilt || sequence_changed {
                         match &geometry {
@@ -442,7 +444,8 @@ impl GraphData {
                         trace!("edge geometry computed");
                     }
                     if let Some(geometry) = &geometry {
-                        self.edge_index.insert(id.clone(), geometry.bounds, sequence);
+                        self.edge_index
+                            .insert(id.clone(), geometry.bounds, sequence);
                     }
                     self.add_edge_adjacency(&edge);
                     let slot = self.allocate_edge_slot();
@@ -746,10 +749,8 @@ impl GraphData {
                     dangling_edges.push(edge_id);
                     continue;
                 }
-                let geometry = self.compute_geometry_with_slot(
-                    &edge_record.edge,
-                    edge_record.outgoing_slot,
-                );
+                let geometry =
+                    self.compute_geometry_with_slot(&edge_record.edge, edge_record.outgoing_slot);
                 let sequence = edge_record.sequence;
                 match &geometry {
                     Some(geometry) => self.edge_index.update(&edge_id, geometry.bounds, sequence),
@@ -827,7 +828,8 @@ impl GraphData {
                 dirty_outgoing_sources.insert(edge.from.node.clone());
                 let geometry = self.compute_geometry_with_slot(&edge, outgoing_slot);
                 if let Some(geometry) = &geometry {
-                    self.edge_index.insert(id.clone(), geometry.bounds, sequence);
+                    self.edge_index
+                        .insert(id.clone(), geometry.bounds, sequence);
                 }
                 self.add_edge_adjacency(&edge);
                 let slot = self.allocate_edge_slot();
@@ -1211,7 +1213,8 @@ impl GraphData {
         detail_for: impl Fn(&GraphEdge) -> EdgeHitDetail,
         predicate: impl Fn(&GraphEdge) -> bool,
     ) -> Option<EdgeId> {
-        if !tolerance.is_finite() || tolerance < 0.0 {
+        if !point.x.is_finite() || !point.y.is_finite() || !tolerance.is_finite() || tolerance < 0.0
+        {
             return None;
         }
         let area = Rect::new(
@@ -1231,7 +1234,7 @@ impl GraphData {
             };
             let detail = detail_for(&record.edge);
             let distance = geometry.distance_to_with_detail(point, detail);
-            if distance > tolerance {
+            if !distance.is_finite() || distance > tolerance {
                 continue;
             }
             let better = match &best {
@@ -1753,7 +1756,9 @@ impl GraphData {
                 let geom_changed = geometry != record.geometry;
                 if geom_changed {
                     match &geometry {
-                        Some(geometry) => self.edge_index.update(&edge_id, geometry.bounds, sequence),
+                        Some(geometry) => {
+                            self.edge_index.update(&edge_id, geometry.bounds, sequence)
+                        }
                         None => self.edge_index.remove(&edge_id),
                     }
                     changed = true;
@@ -2154,7 +2159,10 @@ mod tests {
         data.draw_order(&mut ids, &Selection::default());
         assert_eq!(ids, vec![c.id.clone(), a.id.clone(), b.id.clone()]);
         let area = Rect::new(Point::new(-10.0, -10.0), Size::new(1000.0, 200.0));
-        assert_eq!(data.nodes_in(area), vec![c.id.clone(), a.id.clone(), b.id.clone()]);
+        assert_eq!(
+            data.nodes_in(area),
+            vec![c.id.clone(), a.id.clone(), b.id.clone()]
+        );
         assert_eq!(data.node_sequence(&NodeId::new("c")), Some(0));
         let version = data.version();
         data.replace(vec![b, c, a], Vec::new());
@@ -2361,9 +2369,7 @@ mod tests {
             vec![incoming_edge, outgoing_edge],
         );
         assert!(data.set_node_measured_size(&target_id, Size::new(140.0, 80.0)));
-        let geometry = data
-            .edge_geometry(&outgoing_id)
-            .expect("outgoing geometry");
+        let geometry = data.edge_geometry(&outgoing_id).expect("outgoing geometry");
         assert_eq!(geometry.points.first().map(|point| point.y), Some(25.0));
         assert_eq!(geometry.points.get(1).map(|point| point.y), Some(25.0));
     }
@@ -2390,8 +2396,10 @@ mod tests {
         assert_eq!(data.version(), 1);
 
         let far = node("far", 0.0, 2000.0, 100.0, 50.0);
-        let mut data2 =
-            GraphData::new(vec![a.clone(), b.clone(), far.clone()], vec![graph_edge.clone()]);
+        let mut data2 = GraphData::new(
+            vec![a.clone(), b.clone(), far.clone()],
+            vec![graph_edge.clone()],
+        );
         let initial_arc = data2.edge_geometry(&edge_id).expect("initial far geometry");
         let mut far_moved = far;
         far_moved.position = Point::new(50.0, 2200.0);
@@ -2590,6 +2598,40 @@ mod tests {
         assert!(data.apply_delta(dim_patch).is_ok());
         assert_eq!(data.geometry_version(), geometry_before);
         assert!(data.appearance_version() > appearance_before);
-        assert!(data.edge(&EdgeId::new("e")).expect("edge").dim_when_inactive);
+        assert!(
+            data.edge(&EdgeId::new("e"))
+                .expect("edge")
+                .dim_when_inactive
+        );
+    }
+
+    #[test]
+    fn edge_at_with_detail_returns_none_for_non_finite_point() {
+        let mut source = node("a", 0.0, 0.0, 100.0, 60.0);
+        source.ports = vec![port("out", PortSide::Right)];
+        let mut target = node("b", 200.0, 0.0, 100.0, 60.0);
+        target.ports = vec![port("in", PortSide::Left)];
+        let data = GraphData::new(
+            vec![source, target],
+            vec![edge("e", ("a", "out"), ("b", "in"))],
+        );
+        assert_eq!(
+            data.edge_at_with_detail(
+                Point::new(f32::NAN, 30.0),
+                10.0,
+                |_| EdgeHitDetail::Full,
+                |_| true,
+            ),
+            None
+        );
+        assert_eq!(
+            data.edge_at_with_detail(
+                Point::new(150.0, f32::INFINITY),
+                10.0,
+                |_| EdgeHitDetail::Full,
+                |_| true,
+            ),
+            None
+        );
     }
 }

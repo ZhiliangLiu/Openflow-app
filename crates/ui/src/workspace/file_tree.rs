@@ -27,7 +27,7 @@ use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, EmptyState,
-    EmptyStateVariant, InlineAlert, Row, SearchField, SegmentedControl,
+    EmptyStateVariant, InlineAlert, Row, ScrollRegion, SearchField, SegmentedControl,
     SegmentedItem, StatusTone, action_button, icon_button, input_style, tab_style, typography,
 };
 use crate::i18n::localize_error;
@@ -1400,139 +1400,131 @@ impl LeftSidebarPanel {
             .variant(EmptyStateVariant::Compact)
             .into_any_element()
         } else {
-            let row_count = template_rows.len();
-            uniform_list(
-                "file-tree-templates-scroll",
-                row_count,
-                move |range, _, cx| {
-                    let theme = SharedAppTheme::get(cx);
-                    let muted = theme.colors.text.muted;
-                    range
-                        .filter_map(|index| {
-                            template_rows.get(index).map(|row| match row {
-                                TemplateListRow::Heading { title, first } => {
-                                    sidebar_section_heading(title.clone(), *first, cx)
-                                }
-                                TemplateListRow::Entry {
-                                    id,
-                                    kind,
-                                    scope,
-                                    display_name,
-                                    description,
-                                    edit_tooltip,
-                                } => {
-                                    let preview_id = id.clone();
-                                    let insert_id = id.clone();
-                                    let edit_id = id.clone();
-                                    let preview_panel = panel.clone();
-                                    let insert_panel = panel.clone();
-                                    let edit_panel = panel.clone();
-                                    let scope_tag = template_scope_tag(*scope);
-                                    Row::new(ElementId::Name(format!("template-row-{id}").into()))
-                                        .with_size(row_size)
-                                        .multiline()
-                                        .leading(
-                                            Icon::new(concept(template_icon(id, *kind)))
-                                                .small()
-                                                .text_color(muted),
-                                        )
-                                        .label(display_name.clone())
-                                        .hide_label()
-                                        .child(
-                                            v_flex()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .gap_0p5()
-                                                .child(
+            let list_theme = SharedAppTheme::get(cx);
+            let muted = list_theme.colors.text.muted;
+            ScrollRegion::new("file-tree-templates-scroll")
+                .child(
+                    v_flex()
+                        .w_full()
+                        .children(template_rows.iter().map(|row| match row {
+                            TemplateListRow::Heading { title, first } => {
+                                sidebar_section_heading(title.clone(), *first, cx)
+                            }
+                            TemplateListRow::Entry {
+                                id,
+                                kind,
+                                scope,
+                                display_name,
+                                description,
+                                edit_tooltip,
+                            } => {
+                                let preview_id = id.clone();
+                                let insert_id = id.clone();
+                                let edit_id = id.clone();
+                                let preview_panel = panel.clone();
+                                let insert_panel = panel.clone();
+                                let edit_panel = panel.clone();
+                                let scope_tag = template_scope_tag(*scope);
+                                Row::new(ElementId::Name(format!("template-row-{id}").into()))
+                                    .with_size(row_size)
+                                    .multiline()
+                                    .leading(
+                                        Icon::new(concept(template_icon(id, *kind)))
+                                            .small()
+                                            .text_color(muted),
+                                    )
+                                    .label(display_name.clone())
+                                    .hide_label()
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap_0p5()
+                                            .child(
+                                                typography(
+                                                    div().min_w_0().truncate(),
+                                                    TypographyRole::Navigation,
+                                                    row_size,
+                                                    cx,
+                                                )
+                                                .text_color(list_theme.colors.text.primary)
+                                                .child(display_name.clone()),
+                                            )
+                                            .when(!description.is_empty(), |col| {
+                                                col.child(
                                                     typography(
                                                         div().min_w_0().truncate(),
-                                                        TypographyRole::Navigation,
+                                                        TypographyRole::Caption,
                                                         row_size,
                                                         cx,
                                                     )
-                                                    .text_color(theme.colors.text.primary)
-                                                    .child(display_name.clone()),
+                                                    .text_color(muted)
+                                                    .child(description.clone()),
                                                 )
-                                                .when(!description.is_empty(), |col| {
-                                                    col.child(
-                                                        typography(
-                                                            div().min_w_0().truncate(),
-                                                            TypographyRole::Caption,
-                                                            row_size,
-                                                            cx,
-                                                        )
-                                                        .text_color(muted)
-                                                        .child(description.clone()),
-                                                    )
+                                            }),
+                                    )
+                                    .when_some(scope_tag, |row, tag| row.trailing(tag))
+                                    .reserve_trailing_actions()
+                                    .trailing_actions(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_0p5()
+                                            .child(
+                                                icon_button(
+                                                    ElementId::Name(
+                                                        format!("template-attach-{id}").into(),
+                                                    ),
+                                                    Icon::new(concept(Concept::Add)).xsmall(),
+                                                    t!("file_tree.template.action.attach")
+                                                        .into_owned(),
+                                                    true,
+                                                    cx,
+                                                )
+                                                .xsmall()
+                                                .on_click(move |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                    insert_panel.update(cx, |_, cx| {
+                                                        cx.emit(FileTreeEvent::InsertTemplate(
+                                                            insert_id.clone(),
+                                                        ));
+                                                    });
                                                 }),
-                                        )
-                                        .when_some(scope_tag, |row, tag| row.trailing(tag))
-                                        .reserve_trailing_actions()
-                                        .trailing_actions(
-                                            h_flex()
-                                                .items_center()
-                                                .gap_0p5()
-                                                .child(
-                                                    icon_button(
-                                                        ElementId::Name(
-                                                            format!("template-attach-{id}").into(),
-                                                        ),
-                                                        Icon::new(concept(Concept::Add)).xsmall(),
-                                                        t!("file_tree.template.action.attach")
-                                                            .into_owned(),
-                                                        true,
-                                                        cx,
-                                                    )
-                                                    .xsmall()
-                                                    .on_click(move |_, _, cx| {
-                                                        cx.stop_propagation();
-                                                        insert_panel.update(cx, |_, cx| {
-                                                            cx.emit(FileTreeEvent::InsertTemplate(
-                                                                insert_id.clone(),
-                                                            ));
-                                                        });
-                                                    }),
+                                            )
+                                            .child(
+                                                icon_button(
+                                                    ElementId::Name(
+                                                        format!("template-edit-{id}").into(),
+                                                    ),
+                                                    Icon::new(concept(Concept::Edit)).xsmall(),
+                                                    edit_tooltip.clone(),
+                                                    true,
+                                                    cx,
                                                 )
-                                                .child(
-                                                    icon_button(
-                                                        ElementId::Name(
-                                                            format!("template-edit-{id}").into(),
-                                                        ),
-                                                        Icon::new(concept(Concept::Edit)).xsmall(),
-                                                        edit_tooltip.clone(),
-                                                        true,
-                                                        cx,
-                                                    )
-                                                    .xsmall()
-                                                    .on_click(move |_, _, cx| {
-                                                        cx.stop_propagation();
-                                                        edit_panel.update(cx, |_, cx| {
-                                                            cx.emit(
-                                                                FileTreeEvent::EditTemplateExternal(
-                                                                    edit_id.clone(),
-                                                                ),
-                                                            );
-                                                        });
-                                                    }),
-                                                ),
-                                        )
-                                        .on_click(move |_, _, cx| {
-                                            preview_panel.update(cx, |_, cx| {
-                                                cx.emit(FileTreeEvent::PreviewTemplate(
-                                                    preview_id.clone(),
-                                                ));
-                                            });
-                                        })
-                                        .into_any_element()
-                                }
-                            })
-                        })
-                        .collect::<Vec<AnyElement>>()
-                },
-            )
-            .flex_1()
-            .min_h_0()
-            .into_any_element()
+                                                .xsmall()
+                                                .on_click(move |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                    edit_panel.update(cx, |_, cx| {
+                                                        cx.emit(
+                                                            FileTreeEvent::EditTemplateExternal(
+                                                                edit_id.clone(),
+                                                            ),
+                                                        );
+                                                    });
+                                                }),
+                                            ),
+                                    )
+                                    .on_click(move |_, _, cx| {
+                                        preview_panel.update(cx, |_, cx| {
+                                            cx.emit(FileTreeEvent::PreviewTemplate(
+                                                preview_id.clone(),
+                                            ));
+                                        });
+                                    })
+                                    .into_any_element()
+                            }
+                        })),
+                )
+                .into_any_element()
         };
         let toolbar = v_flex()
             .w_full()
@@ -1637,12 +1629,30 @@ impl LeftSidebarPanel {
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
         match event.keystroke.key.as_str() {
-            "up" => self.move_selection(-1, cx),
-            "down" => self.move_selection(1, cx),
-            "right" => self.expand_selected(cx),
-            "left" => self.collapse_selected(cx),
-            "enter" => self.open_selected(cx),
+            "up" => {
+                self.move_selection(-1, cx);
+                cx.stop_propagation();
+            }
+            "down" => {
+                self.move_selection(1, cx);
+                cx.stop_propagation();
+            }
+            "right" => {
+                self.expand_selected(cx);
+                cx.stop_propagation();
+            }
+            "left" => {
+                self.collapse_selected(cx);
+                cx.stop_propagation();
+            }
+            "enter" => {
+                self.open_selected(cx);
+                cx.stop_propagation();
+            }
             _ => {}
         }
     }
@@ -1741,8 +1751,7 @@ impl LeftSidebarPanel {
         };
         cx.spawn(async move |this, cx| {
             let result =
-                create_unique_entry(&handle, &epoch, &directory, &default_name, is_directory)
-                    .await;
+                create_unique_entry(&handle, &epoch, &directory, &default_name, is_directory).await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {
                     if panel.project_generation != generation {
@@ -3766,7 +3775,10 @@ mod tests {
 
         let range_rows = tree.rows_in_range(95..105, false);
         assert_eq!(range_rows.len(), 10);
-        assert_eq!(range_rows[4].path, tree.row_at(99, false).expect("row 99").path);
+        assert_eq!(
+            range_rows[4].path,
+            tree.row_at(99, false).expect("row 99").path
+        );
 
         let diff = crate::perf::global_counters().diff(baseline);
         assert_eq!(diff.file_tree_full_flattens, 0);

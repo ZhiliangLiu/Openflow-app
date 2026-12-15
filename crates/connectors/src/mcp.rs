@@ -1413,9 +1413,12 @@ struct StdioProcess {
 
 impl StdioProcess {
     async fn terminate(self) {
-        let _ = self
+        if self
             .terminate_until(Instant::now() + Duration::from_secs(2))
-            .await;
+            .await
+        {
+            logging::debug!(status = "timeout", "connectors.request_finished");
+        }
     }
 
     async fn terminate_until(self, deadline: Instant) -> bool {
@@ -1467,6 +1470,16 @@ struct ConnectionInner {
     stderr: Option<Arc<Mutex<StderrRing>>>,
     subscription: Mutex<Option<tokio::task::JoinHandle<()>>>,
     cancel: types::CancellationToken,
+}
+
+impl Drop for ConnectionInner {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        self.cancel.cancel();
+        if let Some(handle) = lock(&self.subscription).take() {
+            handle.abort();
+        }
+    }
 }
 
 impl ConnectionInner {

@@ -197,8 +197,13 @@ fn begin_hold(
     let count = wakes.len();
     state._hold_task = Some(cx.spawn_in(window, async move |weak, cx| {
         for (index, wake) in wakes.into_iter().enumerate() {
-            let delay = wake.saturating_duration_since(cx.background_executor().now());
-            cx.background_executor().timer(delay).await;
+            loop {
+                let remaining = wake.saturating_duration_since(cx.background_executor().now());
+                if remaining.is_zero() {
+                    break;
+                }
+                cx.background_executor().timer(remaining).await;
+            }
             if index + 1 == count {
                 if weak
                     .update_in(cx, |state, window, cx| {
@@ -259,8 +264,15 @@ fn confirm_hold(
     if let Some(confirm) = state.confirm.clone() {
         window.defer(cx, move |window, cx| confirm(window, cx));
     }
+    let reset_at = now + dwell;
     state._reset_task = Some(cx.spawn_in(window, async move |weak, cx| {
-        cx.background_executor().timer(dwell).await;
+        loop {
+            let remaining = reset_at.saturating_duration_since(cx.background_executor().now());
+            if remaining.is_zero() {
+                break;
+            }
+            cx.background_executor().timer(remaining).await;
+        }
         ignore_dropped(weak.update_in(cx, |state, _window, cx| {
             let matches = matches!(
                 state.progress,
@@ -569,9 +581,18 @@ impl RenderOnce for HoldToConfirmButton {
                         state.enabled = enabled;
                         state.confirm = live_confirm;
                         state.cancel = live_cancel;
-                        if !enabled && state.progress.is_holding() {
-                            cancel_hold(state, window, cx);
-                            state._hold_task = None;
+                        if !enabled {
+                            if state.progress.is_holding() {
+                                cancel_hold(state, window, cx);
+                                state._hold_task = None;
+                            } else if let HoldProgress::Confirmed { released, .. } =
+                                &mut state.progress
+                            {
+                                *released = true;
+                                if state.progress.reset(cx.background_executor().now()) {
+                                    cx.notify();
+                                }
+                            }
                         }
                     }));
                 });
@@ -634,7 +655,7 @@ impl RenderOnce for HoldToConfirmButton {
                         }));
                     })
                     .on_key_down(move |event, window, cx| {
-                        if event.is_held {
+                        if event.is_held || event.keystroke.modifiers.modified() {
                             return;
                         }
                         let key = event.keystroke.key.as_str();
@@ -650,6 +671,7 @@ impl RenderOnce for HoldToConfirmButton {
                             ignore_dropped(key_down.update(cx, |state, cx| {
                                 begin_hold(state, source, window, cx);
                             }));
+                            cx.stop_propagation();
                         }
                     })
                     .on_key_up(move |event, window, cx| {

@@ -154,15 +154,15 @@ impl RenderOnce for DropZone {
                     .border_color(colors.border.subtle)
                     .rounded(style.radius.md)
             })
-            .drag_over::<ExternalPaths>(move |style, paths, _, cx| {
-                if accepts_paths(paths.paths(), &accepts) {
-                    highlight(style, cx)
-                } else {
-                    style
-                }
-            })
             .when(has_path_handler, |zone| {
-                zone.on_drop(move |paths: &ExternalPaths, window, cx| {
+                zone.drag_over::<ExternalPaths>(move |style, paths, _, cx| {
+                    if accepts_paths(paths.paths(), &accepts) {
+                        highlight(style, cx)
+                    } else {
+                        style
+                    }
+                })
+                .on_drop(move |paths: &ExternalPaths, window, cx| {
                     let (accepted, skipped) = partition_paths(paths.paths(), &drop_accepts);
                     if let Some(handler) = &on_drop_paths
                         && !accepted.is_empty()
@@ -194,10 +194,9 @@ fn highlight(style: StyleRefinement, cx: &App) -> StyleRefinement {
 }
 
 fn accepts_paths(paths: &[PathBuf], accepts: &[AssetType]) -> bool {
-    !paths.is_empty()
-        && paths
-            .iter()
-            .all(|path| accepts.contains(&asset_type_for_path(path)))
+    paths
+        .iter()
+        .any(|path| accepts.contains(&asset_type_for_path(path)))
 }
 
 fn partition_paths(paths: &[PathBuf], accepts: &[AssetType]) -> (Vec<PathBuf>, Vec<PathBuf>) {
@@ -217,7 +216,7 @@ fn asset_type_for_path(path: &Path) -> AssetType {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "avif" | "heic" | "tif"
         | "tiff" => AssetType::Image,
         "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "mpeg" | "mpg" => AssetType::Video,
-        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus" | "aif" | "aiff" => {
+        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus" | "weba" | "aif" | "aiff" => {
             AssetType::Audio
         }
         "glb" | "gltf" | "obj" | "fbx" | "stl" | "usdz" => AssetType::Model3d,
@@ -263,7 +262,8 @@ mod tests {
         let unsupported = PathBuf::from("b.bin");
         assert!(accepts_paths(std::slice::from_ref(&supported), &accepts));
         assert!(!accepts_paths(std::slice::from_ref(&unsupported), &accepts));
-        assert!(!accepts_paths(
+        assert!(!accepts_paths(&[], &accepts));
+        assert!(accepts_paths(
             &[supported.clone(), unsupported.clone()],
             &accepts
         ));

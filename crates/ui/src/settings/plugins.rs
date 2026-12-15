@@ -331,24 +331,29 @@ impl PluginsSettingsPage {
     ) {
         if view.locale() != self.locale || self.locale != rust_i18n::locale().to_string() {
             self.pending = None;
+            cx.notify();
             return;
         }
         let generation = view.generation().value();
         let current_generation = self.generation.map(|value| value.value()).unwrap_or(0);
         if generation < current_generation {
             self.pending = None;
+            cx.notify();
             return;
         }
         if generation == current_generation && view.revision() < self.revision {
             self.pending = None;
+            cx.notify();
             return;
         }
-        if generation == current_generation
+        if self.snapshot.is_some()
+            && generation == current_generation
             && view.revision() == self.revision
             && !self.locale.is_empty()
             && self.locale == rust_i18n::locale().to_string()
         {
             self.pending = None;
+            cx.notify();
             return;
         }
         let resolved = plugin_ui::ui_tree_text_is_resolved(view.tree().as_ref(), &|key| {
@@ -473,6 +478,8 @@ impl PluginsSettingsPage {
         };
         let revision = view.revision();
         let generation = view.generation();
+        let sequence = self.load_sequence;
+        let expected_plugin = plugin.clone();
         self.pending = Some(component.clone());
         let event = app::UiEvent::new(revision, component, kind, value);
         let settings_event = app::PluginSettingsEvent::new(plugin, generation, revision, event);
@@ -488,12 +495,19 @@ impl PluginsSettingsPage {
                 return;
             };
             if let Err(error) = cx.update_window(window_handle, move |_, window, cx| {
-                this.update(cx, move |page, cx| match result {
-                    Ok(view) => page.accept_snapshot(view, window, cx),
-                    Err(error) => {
-                        page.pending = None;
-                        page.error = Some(PluginPageError::from_app(&error));
-                        cx.notify();
+                this.update(cx, move |page, cx| {
+                    if page.load_sequence != sequence
+                        || page.selected.as_ref() != Some(&expected_plugin)
+                    {
+                        return;
+                    }
+                    match result {
+                        Ok(view) => page.accept_snapshot(view, window, cx),
+                        Err(error) => {
+                            page.pending = None;
+                            page.error = Some(PluginPageError::from_app(&error));
+                            cx.notify();
+                        }
                     }
                 });
             }) {

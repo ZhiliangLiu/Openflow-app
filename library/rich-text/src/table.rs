@@ -12,6 +12,10 @@ use crate::document::{
 use crate::editing::Transaction;
 use crate::html;
 
+const MAX_TABLE_SPAN: u32 = 1024;
+pub(crate) const MAX_TABLE_COLUMNS: usize = 1024;
+pub(crate) const MAX_TABLE_SLOTS: usize = 262_144;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TableMap {
     pub(crate) width: usize,
@@ -204,7 +208,11 @@ pub(crate) fn build_table_layout_index(grid: &TableGrid) -> Result<TableLayoutIn
         let mut row_rects = Vec::with_capacity(row.cells.len());
         let mut row_ranges = Vec::with_capacity(row.cells.len());
         for (cell_index, cell) in row.cells.iter().enumerate() {
-            if cell.col_span == 0 || cell.row_span == 0 {
+            if cell.col_span == 0
+                || cell.row_span == 0
+                || cell.col_span > MAX_TABLE_SPAN
+                || cell.row_span > MAX_TABLE_SPAN
+            {
                 return Err(EditError::InvalidEdit);
             }
             let col_span = cell.col_span as usize;
@@ -222,9 +230,14 @@ pub(crate) fn build_table_layout_index(grid: &TableGrid) -> Result<TableLayoutIn
             {
                 column = column.checked_add(1).ok_or(EditError::InvalidEdit)?;
             }
-            let end = column
-                .checked_add(col_span)
-                .ok_or(EditError::InvalidEdit)?;
+            let end = column.checked_add(col_span).ok_or(EditError::InvalidEdit)?;
+            if end > MAX_TABLE_COLUMNS
+                || height
+                    .checked_mul(end)
+                    .is_none_or(|total| total > MAX_TABLE_SLOTS)
+            {
+                return Err(EditError::InvalidEdit);
+            }
             while slots.len() < bottom {
                 slots.push(Vec::new());
             }
@@ -245,7 +258,8 @@ pub(crate) fn build_table_layout_index(grid: &TableGrid) -> Result<TableLayoutIn
                 bottom,
                 right: end,
             });
-            let leaf_count = u32::try_from(cell.paragraphs.len()).map_err(|_| EditError::InvalidEdit)?;
+            let leaf_count =
+                u32::try_from(cell.paragraphs.len()).map_err(|_| EditError::InvalidEdit)?;
             let next_leaf = current_leaf
                 .checked_add(leaf_count)
                 .ok_or(EditError::InvalidEdit)?;
@@ -498,7 +512,7 @@ pub(crate) fn plan_table_operation(
         removed: vec![block.clone()],
         inserted: vec![block.with_content(BlockContent::Table(result))],
         extra_splices: Vec::new(),
-            selection_before: *selection,
+        selection_before: *selection,
         selection_after,
     })
 }
@@ -564,7 +578,7 @@ fn parse_cell(node: &Handle, header: bool, attrs: &[Attribute]) -> Result<TableC
 
 fn parse_span(value: &str) -> Result<u32, EditError> {
     match value.parse::<u32>() {
-        Ok(span) if span > 0 => Ok(span),
+        Ok(span) if (1..=MAX_TABLE_SPAN).contains(&span) => Ok(span),
         _ => Err(refuse("unknown_markup")),
     }
 }
@@ -1030,16 +1044,16 @@ fn insert_column(
             .ok_or(EditError::InvalidEdit)?
             .cells
             .insert(
-            position,
-            TableCell {
-                header,
-                row_span: 1,
-                col_span: 1,
-                col_widths: None,
-                align: None,
-                paragraphs: vec![Leaf::default()],
-            },
-        );
+                position,
+                TableCell {
+                    header,
+                    row_span: 1,
+                    col_span: 1,
+                    col_widths: None,
+                    align: None,
+                    paragraphs: vec![Leaf::default()],
+                },
+            );
     }
     let position = at.min(grid.column_aligns.len());
     grid.column_aligns.insert(position, None);
@@ -1382,10 +1396,7 @@ mod tests {
     }
 
     fn grid(rows: Vec<Vec<TableCell>>) -> TableGrid {
-        TableGrid::from_rows(
-            rows.into_iter().map(TableRow::new).collect(),
-            Vec::new(),
-        )
+        TableGrid::from_rows(rows.into_iter().map(TableRow::new).collect(), Vec::new())
     }
 
     fn document_with(grid: TableGrid) -> SourceDocument {
@@ -1701,7 +1712,10 @@ mod tests {
         let mut leaves = Vec::new();
         for (row_index, row) in grid.rows.iter().enumerate() {
             for (cell_index, _) in row.cells.iter().enumerate() {
-                if let Some(candidate) = rects.get(row_index).and_then(|r| r.get(cell_index)).and_then(|r| r.as_ref())
+                if let Some(candidate) = rects
+                    .get(row_index)
+                    .and_then(|r| r.get(cell_index))
+                    .and_then(|r| r.as_ref())
                     && candidate.top >= rect.top
                     && candidate.bottom <= rect.bottom
                     && candidate.left >= rect.left
@@ -1751,5 +1765,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn excessive_colspan_is_rejected_without_allocating() {
+        let html_table = "<table><tr><td colspan=\"4294967295\">x</td></tr></table>";
+        assert!(parse_table_html(html_table).is_err());
+
+        let huge_grid = grid(vec![vec![plain_cell(MAX_TABLE_SPAN + 1, 1)]]);
+        assert_eq!(
+            build_table_layout_index(&huge_grid).unwrap_err(),
+            EditError::InvalidEdit
+        );
+
+        let wide_row: Vec<TableCell> = (0..=MAX_TABLE_COLUMNS).map(|_| plain_cell(1, 1)).collect();
+        let wide_grid = grid(vec![wide_row]);
+        assert_eq!(
+            build_table_layout_index(&wide_grid).unwrap_err(),
+            EditError::InvalidEdit
+        );
     }
 }

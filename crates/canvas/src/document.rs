@@ -279,7 +279,8 @@ impl MediaContent {
     }
 
     pub fn inferred_kind(&self) -> MediaNodeKind {
-        self.kind.unwrap_or_else(|| infer_media_node_kind(&self.src))
+        self.kind
+            .unwrap_or_else(|| infer_media_node_kind(&self.src))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -295,7 +296,7 @@ fn infer_media_node_kind(path: &str) -> MediaNodeKind {
         .unwrap_or_default();
     match extension.as_str() {
         "mp4" | "mov" | "webm" | "mkv" | "avi" | "m4v" | "mpeg" | "mpg" => MediaNodeKind::Video,
-        "wav" | "mp3" | "aac" | "flac" | "ogg" | "opus" | "m4a" | "aif" | "aiff" => {
+        "wav" | "mp3" | "aac" | "flac" | "ogg" | "opus" | "weba" | "m4a" | "aif" | "aiff" => {
             MediaNodeKind::Audio
         }
         _ => MediaNodeKind::Image,
@@ -460,10 +461,7 @@ impl CanvasNodeData {
                     data.insert("label".to_owned(), Value::String(label.to_owned()));
                 }
                 if let Some(kind) = media.kind() {
-                    data.insert(
-                        "kind".to_owned(),
-                        Value::String(kind.as_str().to_owned()),
-                    );
+                    data.insert("kind".to_owned(), Value::String(kind.as_str().to_owned()));
                 }
             }
             Self::Note(note) => {
@@ -510,8 +508,7 @@ impl CanvasNodeData {
                 let src = take_string(&mut data, "src")?;
                 let kind = match data.shift_remove("kind") {
                     Some(Value::String(value)) => Some(
-                        MediaNodeKind::parse(&value)
-                            .ok_or(CanvasError::InvalidDocument("data"))?,
+                        MediaNodeKind::parse(&value).ok_or(CanvasError::InvalidDocument("data"))?,
                     ),
                     Some(_) => return Err(CanvasError::InvalidDocument("data")),
                     None => None,
@@ -1006,11 +1003,11 @@ impl CanvasDocumentV2 {
             handled.extend(block.iter().cloned());
             let parent = parents.get(id).cloned().flatten();
             let block_ids = block.iter().cloned().collect::<HashSet<_>>();
-            let mut block_nodes = HashMap::with_capacity(block.len());
+            let mut moved = Vec::with_capacity(block.len());
             let mut remaining = Vec::with_capacity(self.nodes.len().saturating_sub(block.len()));
             for node in self.nodes.drain(..) {
                 if block_ids.contains(node.id()) {
-                    block_nodes.insert(node.id().clone(), node);
+                    moved.push(node);
                 } else {
                     remaining.push(node);
                 }
@@ -1037,10 +1034,6 @@ impl CanvasDocumentV2 {
                     ),
             }
             .min(remaining.len());
-            let moved = block
-                .iter()
-                .filter_map(|id| block_nodes.remove(id))
-                .collect::<Vec<_>>();
             remaining.splice(anchor..anchor, moved);
             self.nodes = remaining;
         }
@@ -1323,5 +1316,49 @@ mod tests {
     fn empty_media_node_without_kind_is_rejected() {
         let input = r#"{"openflowCanvas":true,"version":2,"id":"main","name":"Main","nodes":[{"id":"empty","type":"media","position":{"x":1,"y":2},"data":{"src":""}}]}"#;
         assert!(CanvasDocumentV2::parse(input.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn bring_nodes_to_front_preserves_child_move_when_followed_by_parent() {
+        let parent_id = NodeId::parse("group_p").expect("parent id");
+        let child_a = NodeId::parse("child_a").expect("child a id");
+        let child_b = NodeId::parse("child_b").expect("child b id");
+        let other_id = NodeId::parse("other").expect("other id");
+        let mut document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+            .expect("canvas")
+            .with_nodes(vec![
+                CanvasNode::new(
+                    parent_id.clone(),
+                    CanvasNodeData::Group(super::GroupContent::new()),
+                    Point::new(0.0, 0.0).expect("point"),
+                ),
+                CanvasNode::new(
+                    child_a.clone(),
+                    CanvasNodeData::Media(MediaContent::placeholder(MediaNodeKind::Image)),
+                    Point::new(10.0, 10.0).expect("point"),
+                )
+                .with_parent(parent_id.clone()),
+                CanvasNode::new(
+                    child_b.clone(),
+                    CanvasNodeData::Media(MediaContent::placeholder(MediaNodeKind::Image)),
+                    Point::new(20.0, 20.0).expect("point"),
+                )
+                .with_parent(parent_id.clone()),
+                CanvasNode::new(
+                    other_id.clone(),
+                    CanvasNodeData::Media(MediaContent::placeholder(MediaNodeKind::Image)),
+                    Point::new(30.0, 30.0).expect("point"),
+                ),
+            ])
+            .expect("nodes");
+        document
+            .bring_nodes_to_front(&[child_a.clone(), parent_id.clone()])
+            .expect("bring to front succeeds");
+        let order: Vec<&str> = document
+            .nodes()
+            .iter()
+            .map(|node| node.id().as_str())
+            .collect();
+        assert_eq!(order, vec!["other", "group_p", "child_b", "child_a"]);
     }
 }

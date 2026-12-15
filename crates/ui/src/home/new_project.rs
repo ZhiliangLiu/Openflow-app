@@ -1340,15 +1340,12 @@ impl NewProjectDialog {
                     }
                 }
                 Err(ProjectOpenFailure::IdentityConflict(conflicts)) => {
-                    let dialog_weak = this.clone();
                     if let Err(error) = this.update_in(cx, |dialog, window, cx| {
                         dialog.submitting = false;
-                        let dialog_weak = dialog_weak.clone();
+                        let dialog_entity = cx.entity();
                         let on_opened = Rc::new(move |window: &mut Window, cx: &mut App| {
-                            if let Some(dialog) = dialog_weak.upgrade() {
-                                dialog.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
-                                window.close_dialog(cx);
-                            }
+                            dialog_entity.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
+                            window.close_dialog(cx);
                         });
                         window.close_dialog(cx);
                         show_identity_conflict_dialog(
@@ -1366,15 +1363,12 @@ impl NewProjectDialog {
                     }
                 }
                 Err(ProjectOpenFailure::Legacy(inspection)) => {
-                    let dialog_weak = this.clone();
                     if let Err(error) = this.update_in(cx, |dialog, window, cx| {
                         dialog.submitting = false;
-                        let dialog_weak = dialog_weak.clone();
+                        let dialog_entity = cx.entity();
                         let on_opened = Rc::new(move |window: &mut Window, cx: &mut App| {
-                            if let Some(dialog) = dialog_weak.upgrade() {
-                                dialog.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
-                                window.close_dialog(cx);
-                            }
+                            dialog_entity.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
+                            window.close_dialog(cx);
                         });
                         window.close_dialog(cx);
                         show_legacy_migration_dialog(

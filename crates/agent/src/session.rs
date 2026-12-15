@@ -937,13 +937,23 @@ impl SessionDocument {
             .name()
             .or_else(|| self.first_user_text())
             .unwrap_or_else(|| "新对话".to_owned());
+        let branch_session_id = session_id.clone();
         let mut target = Self::new(session_id, timestamp.clone(), self.cwd());
         target.set_parent_session(&self.header_id());
         for entry in retained {
             if is_branch_control(entry) {
                 continue;
             }
-            target.push_record(entry.raw.clone())?;
+            let mut raw = entry.raw.clone();
+            if entry.custom_type() == Some("openflowProjectContext")
+                && let Some(data) = raw.get_mut("data").and_then(Value::as_object_mut)
+            {
+                data.insert(
+                    "sessionId".to_owned(),
+                    Value::String(branch_session_id.clone()),
+                );
+            }
+            target.push_record(raw)?;
         }
         let name = format!(
             "{} · 分支",

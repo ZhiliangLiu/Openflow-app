@@ -606,10 +606,7 @@ impl SemanticProjection {
 }
 
 fn locate_card<'a>(cards: &'a [SemanticCard], address: &str) -> Option<&'a SemanticCard> {
-    if let Some(card) = cards
-        .iter()
-        .find(|card| card.address() == Some(address))
-    {
+    if let Some(card) = cards.iter().find(|card| card.address() == Some(address)) {
         return Some(card);
     }
     let root = Target::parse(address).ok()?.root()?.clone();
@@ -751,8 +748,7 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
                 id: node.id().clone(),
                 card_type: SemanticCardType::Media,
                 title: SharedString::from(title),
-                address: (!media_empty)
-                    .then(|| Target::media(media.src()).as_str().to_owned()),
+                address: (!media_empty).then(|| Target::media(media.src()).as_str().to_owned()),
                 variant: None,
                 status: SemanticCardStatus::Neutral,
                 locked: false,
@@ -1284,8 +1280,7 @@ fn plain_image_aspect(card: &SemanticCard, cache: &ThumbnailCache) -> Option<f32
         .and_then(|size| {
             let width = f32::from(size.width);
             let height = f32::from(size.height);
-            (width > 0.0 && height > 0.0)
-                .then(|| (width / height).clamp(3.0 / 4.0, 16.0 / 9.0))
+            (width > 0.0 && height > 0.0).then(|| (width / height).clamp(3.0 / 4.0, 16.0 / 9.0))
         })
 }
 
@@ -1345,7 +1340,7 @@ fn media_kind_for_extension(extension: &str) -> Option<MediaNodeKind> {
         "mp4" | "mov" | "webm" | "mkv" | "avi" | "m4v" | "mpeg" | "mpg" => {
             Some(MediaNodeKind::Video)
         }
-        "wav" | "mp3" | "aac" | "flac" | "ogg" | "opus" | "m4a" | "aif" | "aiff" => {
+        "wav" | "mp3" | "aac" | "flac" | "ogg" | "opus" | "weba" | "m4a" | "aif" | "aiff" => {
             Some(MediaNodeKind::Audio)
         }
         _ => None,
@@ -1944,12 +1939,7 @@ impl SemanticCanvasActions {
         let timer = ScopedTimer::start();
         let result = self
             .handle
-            .import_media_as_media_nodes(
-                self.path.clone(),
-                position,
-                sources,
-                Default::default(),
-            )
+            .import_media_as_media_nodes(self.path.clone(), position, sources, Default::default())
             .await;
         if result.is_ok()
             && let Some(perf) = &self.perf
@@ -2353,6 +2343,7 @@ pub struct SemanticCanvasPanel {
     viewport_save: Option<Task<()>>,
     load_sequence: LoadSequence,
     edit_base: Option<CanvasEditBase>,
+    canvas_edit_generation: u64,
     canvas_edit_in_flight: bool,
     in_flight_canvas_edits: Vec<ViewPatch>,
     queued_canvas_edits: Vec<ViewPatch>,
@@ -2362,6 +2353,10 @@ pub struct SemanticCanvasPanel {
     cancelling_statuses: HashSet<app::PluginNodeLease>,
     _subscriptions: Vec<Subscription>,
 }
+
+struct SemanticCanvasKeybindingsRegistered;
+
+impl gpui_kit::Global for SemanticCanvasKeybindingsRegistered {}
 
 #[derive(Clone, Debug, Default)]
 struct CanvasEditBase {
@@ -2490,6 +2485,7 @@ impl SemanticCanvasPanel {
             viewport_save: None,
             load_sequence: LoadSequence::default(),
             edit_base: None,
+            canvas_edit_generation: 0,
             canvas_edit_in_flight: false,
             in_flight_canvas_edits: Vec::new(),
             queued_canvas_edits: Vec::new(),
@@ -2510,6 +2506,10 @@ impl SemanticCanvasPanel {
     }
 
     fn bind_keys(&mut self, cx: &mut Context<Self>) {
+        if cx.has_global::<SemanticCanvasKeybindingsRegistered>() {
+            return;
+        }
+        cx.set_global(SemanticCanvasKeybindingsRegistered);
         cx.bind_keys([
             KeyBinding::new("tab", SemanticCanvasAddNode, Some("SemanticCanvas")),
             KeyBinding::new("alt-shift-f", SemanticCanvasArrange, Some("SemanticCanvas")),
@@ -2679,12 +2679,7 @@ impl SemanticCanvasPanel {
         cx.notify();
     }
 
-    pub fn focus_node(
-        &mut self,
-        node: &app::NodeId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn focus_node(&mut self, node: &app::NodeId, window: &mut Window, cx: &mut Context<Self>) {
         let id = node_graph::NodeId::new(node.as_str().to_owned());
         if self.controller.is_attached() {
             self.controller.focus_node(id.clone(), window);
@@ -2804,6 +2799,7 @@ impl SemanticCanvasPanel {
             viewport_save: None,
             load_sequence: LoadSequence::default(),
             edit_base: None,
+            canvas_edit_generation: 0,
             canvas_edit_in_flight: false,
             in_flight_canvas_edits: Vec::new(),
             queued_canvas_edits: Vec::new(),
@@ -3197,7 +3193,10 @@ impl SemanticCanvasPanel {
     }
 
     pub fn status_metrics_version(&self, cx: &App) -> (u64, Option<u64>) {
-        (self.graph.read(cx).geometry_version(), self.snapshot_version)
+        (
+            self.graph.read(cx).geometry_version(),
+            self.snapshot_version,
+        )
     }
 
     pub fn canvas_media_nodes(&self) -> Vec<CanvasMediaNode> {
@@ -3395,8 +3394,10 @@ impl SemanticCanvasPanel {
         self.document = Some(Arc::new(document));
         self.revision = revision;
         let project = self.project_identity(cx);
+        self.canvas_edit_generation = self.canvas_edit_generation.wrapping_add(1);
+        self.canvas_edit_in_flight = false;
+        self.in_flight_canvas_edits.clear();
         if self.document_project.is_some() && self.document_project != project {
-            self.in_flight_canvas_edits.clear();
             self.queued_canvas_edits.clear();
         }
         if self.document_project != project {
@@ -3452,8 +3453,7 @@ impl SemanticCanvasPanel {
                     let metrics = card_metrics(theme, crate::design::text_scale(cx));
                     let title_width = (width - metrics.em - metrics.gap).max(0.0);
                     let lines = card_title_lines(card.title(), title_width, &metrics, theme, cx);
-                    f32::from(theme.style.space.node_padding)
-                        + metrics.title_line * lines as f32
+                    f32::from(theme.style.space.node_padding) + metrics.title_line * lines as f32
                 });
                 if let Some(header) = header {
                     node.content_size = Some(node_graph::Size::new(width, header));
@@ -3972,7 +3972,11 @@ impl SemanticCanvasPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.rename.as_ref().is_some_and(|rename| rename.node == node) {
+        if self
+            .rename
+            .as_ref()
+            .is_some_and(|rename| rename.node == node)
+        {
             return;
         }
         let input = cx.new(|cx| InputState::new(window, cx).default_value(current.clone()));
@@ -3980,10 +3984,8 @@ impl SemanticCanvasPanel {
             input.set_selected_range(0..current.len(), cx);
         });
         let focus = input.read(cx).focus_handle(cx);
-        let subscription = cx.subscribe_in(
-            &input,
-            window,
-            |this, _, event, window, cx| match event {
+        let subscription =
+            cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => cx.notify(),
                 InputEvent::PressEnter { .. } => {
                     this.commit_media_rename(window, true, cx);
@@ -3992,8 +3994,7 @@ impl SemanticCanvasPanel {
                     this.commit_media_rename(window, false, cx);
                 }
                 InputEvent::Focus => cx.notify(),
-            },
-        );
+            });
         self.rename = Some(CanvasRenameState {
             node,
             original_title: current.to_string(),
@@ -4167,23 +4168,26 @@ impl SemanticCanvasPanel {
                 Ok(_) => {
                     panel.reload(cx);
                     let undo_handle = handle.clone();
-                    Toast::success(t!("canvas.semantic.library_delete.done", name = name.clone()))
-                        .action(t!("shell.action.undo"), move |_, cx| {
-                            let handle = undo_handle.clone();
-                            cx.spawn(async move |cx| {
-                                if let Err(error) = handle.undo_project().await {
-                                    cx.update(|cx| {
-                                        ErrorCenter::report(
-                                            "canvas.semantic.library_delete.undo",
-                                            error,
-                                            cx,
-                                        );
-                                    });
-                                }
-                            })
-                            .detach();
+                    Toast::success(t!(
+                        "canvas.semantic.library_delete.done",
+                        name = name.clone()
+                    ))
+                    .action(t!("shell.action.undo"), move |_, cx| {
+                        let handle = undo_handle.clone();
+                        cx.spawn(async move |cx| {
+                            if let Err(error) = handle.undo_project().await {
+                                cx.update(|cx| {
+                                    ErrorCenter::report(
+                                        "canvas.semantic.library_delete.undo",
+                                        error,
+                                        cx,
+                                    );
+                                });
+                            }
                         })
-                        .push(window, cx);
+                        .detach();
+                    })
+                    .push(window, cx);
                 }
                 Err(error) => ErrorCenter::report("canvas.semantic.library_delete", error, cx),
             }) {
@@ -4441,15 +4445,13 @@ impl SemanticCanvasPanel {
     }
 
     fn group_selection(&mut self, cx: &mut Context<Self>) {
-        let Some(document) = self.document.as_ref() else {
+        let Some(document) = self.effective_document() else {
             return;
         };
-        let positions = world_positions(document);
-        let cards = self
-            .selection
-            .nodes()
-            .iter()
-            .filter_map(|id| NodeId::parse(id.as_str()).ok())
+        let positions = world_positions(&document);
+        let roots = selection_roots(&document, &self.selection);
+        let cards = roots
+            .into_iter()
             .filter_map(|id| {
                 let card = self.projection.card(&id)?;
                 let position = positions
@@ -4644,6 +4646,8 @@ impl SemanticCanvasPanel {
         base_document: Option<Arc<CanvasDocumentV2>>,
         cx: &mut Context<Self>,
     ) {
+        self.canvas_edit_generation = self.canvas_edit_generation.wrapping_add(1);
+        let edit_generation = self.canvas_edit_generation;
         self.canvas_edit_in_flight = true;
         self.in_flight_canvas_edits = patches.clone();
         self.refresh_projection(cx);
@@ -4656,10 +4660,15 @@ impl SemanticCanvasPanel {
             let result = actions.move_nodes(patches, revision).await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {
+                    if panel.canvas_edit_generation != edit_generation {
+                        return;
+                    }
                     panel.canvas_edit_in_flight = false;
                     panel.in_flight_canvas_edits.clear();
                     if panel.project_identity(cx) != project {
                         panel.queued_canvas_edits.clear();
+                        panel.refresh_projection(cx);
+                        cx.notify();
                         return;
                     }
                     match result {
@@ -5095,7 +5104,11 @@ impl SemanticCanvasPanel {
                 let Ok(default_variant) = app::SymbolId::parse("default") else {
                     return;
                 };
-                (row.root().clone(), default_variant, row.display_name().to_owned())
+                (
+                    row.root().clone(),
+                    default_variant,
+                    row.display_name().to_owned(),
+                )
             }
             app::SymbolCategory::Variant => {
                 if snapshot
@@ -5108,7 +5121,11 @@ impl SemanticCanvasPanel {
                 let Some(variant_id) = row.members().first().cloned() else {
                     return;
                 };
-                (row.root().clone(), variant_id, row.display_name().to_owned())
+                (
+                    row.root().clone(),
+                    variant_id,
+                    row.display_name().to_owned(),
+                )
             }
             _ => return,
         };
@@ -5119,7 +5136,11 @@ impl SemanticCanvasPanel {
         };
         let mut request = app::SemanticGenerationNodeRequest::new(
             epoch,
-            format!("{} {}", display_name, t!("canvas.semantic.generation.image")),
+            format!(
+                "{} {}",
+                display_name,
+                t!("canvas.semantic.generation.image")
+            ),
             app::GenerationKind::Image,
         )
         .with_prompt(desc_ref)
@@ -5796,10 +5817,7 @@ impl SemanticCanvasPanel {
             let category = NodeId::parse(id.as_str()).ok().and_then(|node_id| {
                 block_panel.upgrade().and_then(|panel| {
                     panel.read_with(cx, |panel, _| {
-                        panel
-                            .projection
-                            .card(&node_id)
-                            .map(card_category)
+                        panel.projection.card(&node_id).map(card_category)
                     })
                 })
             });
@@ -5818,10 +5836,7 @@ impl SemanticCanvasPanel {
             let node_id = NodeId::parse(id.as_str()).ok()?;
             let panel = category_panel.upgrade()?;
             panel.read_with(cx, |panel, _| {
-                panel
-                    .projection
-                    .card(&node_id)
-                    .map(card_category)
+                panel.projection.card(&node_id).map(card_category)
             })
         })
         .node_renderer(move |id, _detail, zoom, _hovered, _selected, window, cx| {
@@ -5862,16 +5877,14 @@ impl SemanticCanvasPanel {
                                 stage: None,
                             });
                         }
-                        panel
-                            .run_bar
-                            .read(cx)
-                            .node_is_generating(symbol)
-                            .then(|| ActiveGeneration {
+                        panel.run_bar.read(cx).node_is_generating(symbol).then(|| {
+                            ActiveGeneration {
                                 status: GenerationStatus::Running,
                                 elapsed: Duration::ZERO,
                                 progress: None,
                                 stage: None,
-                            })
+                            }
+                        })
                     });
                     let generating = active_generation.is_some();
                     let theme = cx.global::<AppTheme>();
@@ -5947,7 +5960,14 @@ impl SemanticCanvasPanel {
                         .as_ref()
                         .filter(|rename| rename.node == node_id)
                         .map(|rename| rename.input.clone());
-                    Some((card, active_generation, plan, scaled, inner_width, rename_input))
+                    Some((
+                        card,
+                        active_generation,
+                        plan,
+                        scaled,
+                        inner_width,
+                        rename_input,
+                    ))
                 })
             });
             let Some((card, active_generation, plan, metrics, inner_width, rename_input)) = layout
@@ -5996,7 +6016,10 @@ impl SemanticCanvasPanel {
         });
         let margin = theme.style.layout.canvas_edge_margin;
         let minimap_width = minimap_required_width(&theme);
-        let show_minimap = self.surface_size.get().is_some_and(|(width, _)| width >= minimap_width);
+        let show_minimap = self
+            .surface_size
+            .get()
+            .is_some_and(|(width, _)| width >= minimap_width);
         let in_motion = self.viewport_flush_active;
         let panel = cx.weak_entity();
         div()
@@ -6109,27 +6132,31 @@ impl SemanticCanvasPanel {
             })
             .child(
                 div().absolute().top(margin).left(margin).occlude().child(
-                    FloatingToolbar::new("semantic-canvas-toolbar").child(
-                        action_button("semantic-canvas-add", self.document.is_some(), cx)
-                            .ghost()
-                            .label(t!("canvas.semantic.add_node"))
-                            .icon(Icon::new(concept(Concept::Add)).xsmall())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_add_menu(None, window, cx);
-                            })),
-                    ).child(
-                        action_button(
-                            "semantic-canvas-arrange",
-                            self.document.is_some() && !empty,
-                            cx,
+                    FloatingToolbar::new("semantic-canvas-toolbar")
+                        .child(
+                            action_button("semantic-canvas-add", self.document.is_some(), cx)
+                                .ghost()
+                                .label(t!("canvas.semantic.add_node"))
+                                .icon(Icon::new(concept(Concept::Add)).xsmall())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_add_menu(None, window, cx);
+                                })),
                         )
-                        .ghost()
-                        .label(t!("canvas.semantic.arrange"))
-                        .icon(Icon::new(concept(Concept::AutoArrange)).xsmall())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.arrange_canvas(None, Some(window), cx);
-                        })),
-                    ),
+                        .child(
+                            action_button(
+                                "semantic-canvas-arrange",
+                                self.document.is_some() && !empty,
+                                cx,
+                            )
+                            .ghost()
+                            .label(t!("canvas.semantic.arrange"))
+                            .icon(Icon::new(concept(Concept::AutoArrange)).xsmall())
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.arrange_canvas(None, Some(window), cx);
+                                },
+                            )),
+                        ),
                 ),
             )
             .when(!empty, |surface| {
@@ -6241,29 +6268,36 @@ impl SemanticCanvasPanel {
                                 .w(px(MINIMAP_WIDTH))
                                 .h(px(MINIMAP_HEIGHT))
                                 .child(
-                                    MiniMap::new("semantic-minimap", self.graph.clone(), &controller)
-                                        .hide_when_fitted()
-                                        .perf_sink(perf.clone()),
+                                    MiniMap::new(
+                                        "semantic-minimap",
+                                        self.graph.clone(),
+                                        &controller,
+                                    )
+                                    .hide_when_fitted()
+                                    .perf_sink(perf.clone()),
                                 ),
                         )
                     })
-                    .when(self.run_bar.read(cx).phase() != RunBarPhase::Idle, |surface| {
-                        surface.child(
-                            v_flex()
-                                .absolute()
-                                .bottom(bar_bottom)
-                                .left(margin)
-                                .right(margin)
-                                .items_start()
-                                .child(
-                                    div()
-                                        .max_w_full()
-                                        .min_w_0()
-                                        .occlude()
-                                        .child(self.run_bar.clone()),
-                                ),
-                        )
-                    })
+                    .when(
+                        self.run_bar.read(cx).phase() != RunBarPhase::Idle,
+                        |surface| {
+                            surface.child(
+                                v_flex()
+                                    .absolute()
+                                    .bottom(bar_bottom)
+                                    .left(margin)
+                                    .right(margin)
+                                    .items_start()
+                                    .child(
+                                        div()
+                                            .max_w_full()
+                                            .min_w_0()
+                                            .occlude()
+                                            .child(self.run_bar.clone()),
+                                    ),
+                            )
+                        },
+                    )
             })
             .when_some(prompt_preview, |surface, preview| surface.child(preview))
             .when_some(notice, |surface, notice| {
@@ -6294,16 +6328,21 @@ impl SemanticCanvasPanel {
             let margin = f32::from(theme.style.layout.canvas_edge_margin);
             let anchor = self.surface_size.get().map_or(menu.position, |surface| {
                 let visible = surface.0 >= minimap_required_width(&theme)
-                    && self.graph.read(cx).content_bounds(None).is_some_and(|bounds| {
-                        let viewport = node_graph::Rect::from_corners(
-                            self.controller.screen_to_world(node_graph::Point::new(origin_x, origin_y)),
-                            self.controller.screen_to_world(node_graph::Point::new(
-                                origin_x + surface.0,
-                                origin_y + surface.1,
-                            )),
-                        );
-                        !viewport.contains_rect(&bounds)
-                    });
+                    && self
+                        .graph
+                        .read(cx)
+                        .content_bounds(None)
+                        .is_some_and(|bounds| {
+                            let viewport = node_graph::Rect::from_corners(
+                                self.controller
+                                    .screen_to_world(node_graph::Point::new(origin_x, origin_y)),
+                                self.controller.screen_to_world(node_graph::Point::new(
+                                    origin_x + surface.0,
+                                    origin_y + surface.1,
+                                )),
+                            );
+                            !viewport.contains_rect(&bounds)
+                        });
                 menu_anchor(menu.position, surface, margin, visible)
             });
             let position = point(px(origin_x + anchor.x), px(origin_y + anchor.y));
@@ -6481,7 +6520,7 @@ fn media_from_path(path: &str) -> ReferenceMedia {
         Some("mp4" | "mov" | "webm" | "mkv" | "avi" | "m4v" | "mpeg" | "mpg" | "wmv" | "flv") => {
             ReferenceMedia::Video
         }
-        Some("wav" | "mp3" | "aac" | "flac" | "ogg" | "opus" | "aif" | "aiff" | "m4a" | "wma") => {
+        Some("wav" | "mp3" | "aac" | "flac" | "ogg" | "opus" | "weba" | "aif" | "aiff" | "m4a" | "wma") => {
             ReferenceMedia::Audio
         }
         Some(_) => ReferenceMedia::Text,
@@ -6525,7 +6564,11 @@ fn semantic_card_thumbnail(
         .output()
         .and_then(|path| canvas_media_item(Target::media(path).as_str()))
         .filter(|item| item.asset_type() == app::AssetType::Image);
-    match generation_preview(card.generation(), active_generation.is_some(), result.is_some()) {
+    match generation_preview(
+        card.generation(),
+        active_generation.is_some(),
+        result.is_some(),
+    ) {
         GenerationPreview::Hidden => None,
         GenerationPreview::InProgress => {
             let state = active_generation
@@ -6755,11 +6798,13 @@ fn settle_canvas_thumbnails(
         let cache_ref = cache.read(cx);
         !preview_changed
             && current.len() == previous.len()
-            && current.iter().zip(previous.iter()).all(|(current, previous)| {
-                let ((node, thumbnail), (other_node, other)) = (current, previous);
-                node == other_node
-                    && thumbnail.matches_for_motion(other, cache_ref, in_motion)
-            })
+            && current
+                .iter()
+                .zip(previous.iter())
+                .all(|(current, previous)| {
+                    let ((node, thumbnail), (other_node, other)) = (current, previous);
+                    node == other_node && thumbnail.matches_for_motion(other, cache_ref, in_motion)
+                })
     };
     if unchanged {
         let mut previous = thumbnails.borrow_mut();
@@ -6772,11 +6817,7 @@ fn settle_canvas_thumbnails(
         return;
     }
     let mut requests: Vec<ThumbnailRequest> = preview_request.iter().cloned().collect();
-    requests.extend(
-        current
-            .values()
-            .map(|thumbnail| thumbnail.request.clone()),
-    );
+    requests.extend(current.values().map(|thumbnail| thumbnail.request.clone()));
     *applied_preview.borrow_mut() = preview_request;
     thumbnails.replace(current);
     let cache = cache.clone();
@@ -6871,7 +6912,9 @@ fn card_fingerprint(card: &SemanticCard) -> u64 {
         .map(|generation| generation.label_key())
         .hash(&mut hasher);
     card.output().hash(&mut hasher);
-    card.media_kind().map(|kind| kind.as_str()).hash(&mut hasher);
+    card.media_kind()
+        .map(|kind| kind.as_str())
+        .hash(&mut hasher);
     card.media_empty().hash(&mut hasher);
     card.size()
         .map(|size| (size.width.to_bits(), size.height.to_bits()))
@@ -7064,8 +7107,7 @@ fn plain_media_thumbnail(
             }
         })
         .on_skipped_paths(move |_, window, cx| {
-            Toast::error(t!("canvas.semantic.media.kind_mismatch").into_owned())
-                .push(window, cx);
+            Toast::error(t!("canvas.semantic.media.kind_mismatch").into_owned()).push(window, cx);
         })
         .child(
             div().flex().items_center().justify_center().child(
@@ -7296,10 +7338,12 @@ fn semantic_card_element(
                                                 StatusTone::Running,
                                                 generation.status_label(),
                                             )
-                                            .id(semantic_card_element_id(
-                                                "semantic-card-status",
-                                                card.id(),
-                                            )),
+                                            .id(
+                                                semantic_card_element_id(
+                                                    "semantic-card-status",
+                                                    card.id(),
+                                                ),
+                                            ),
                                         )
                                         .when_some(generation.detail(), |row, detail| {
                                             row.child(
@@ -7459,10 +7503,7 @@ fn semantic_card_element(
                     .child(
                         card_typography(
                             div()
-                                .id(semantic_card_element_id(
-                                    "semantic-card-overlay",
-                                    card.id(),
-                                ))
+                                .id(semantic_card_element_id("semantic-card-overlay", card.id()))
                                 .line_clamp(2)
                                 .whitespace_normal(),
                             TypographyRole::Body,
@@ -7478,9 +7519,7 @@ fn semantic_card_element(
             )
         })
         .when(
-            generating
-                && !has_status_row
-                && (!text_generation || plan.tier == CardTier::Glyph),
+            generating && !has_status_row && (!text_generation || plan.tier == CardTier::Glyph),
             |card_element| {
                 let glyph = plan.tier == CardTier::Glyph;
                 card_element.child(
@@ -7503,10 +7542,12 @@ fn semantic_card_element(
                                         StatusTone::Running,
                                         generation.status_label(),
                                     )
-                                    .id(semantic_card_element_id(
-                                        "semantic-card-generating-badge",
-                                        card.id(),
-                                    )),
+                                    .id(
+                                        semantic_card_element_id(
+                                            "semantic-card-generating-badge",
+                                            card.id(),
+                                        ),
+                                    ),
                                 )
                             })
                         }),
@@ -7538,7 +7579,9 @@ fn card_size_signature_with_aspect(card: &SemanticCard, aspect: Option<f32>) -> 
         .map(|generation| generation as u8)
         .hash(&mut hasher);
     card.output().hash(&mut hasher);
-    card.media_kind().map(|kind| kind.as_str()).hash(&mut hasher);
+    card.media_kind()
+        .map(|kind| kind.as_str())
+        .hash(&mut hasher);
     card.media_empty().hash(&mut hasher);
     aspect
         .filter(|aspect| aspect.is_finite() && *aspect > 0.0)
@@ -7986,54 +8029,48 @@ fn node_menu(
                 let desc_addr = address.clone();
                 menu = menu.submenu(
                     label,
-                        AppMenu::new()
-                            .item(
-                                AppMenuItem::new(t!(
-                                    "canvas.semantic.entity_generate.with_default_image"
-                                ))
-                                .on_select(move |_, _, cx| {
-                                    if let Some(panel) = ref_panel.upgrade() {
-                                        panel.update(cx, |panel, cx| {
-                                            panel.generate_image_for_entity(
-                                                ref_addr.clone(),
-                                                true,
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                }),
-                            )
-                            .item(
-                                AppMenuItem::new(t!(
-                                    "canvas.semantic.entity_generate.description_only"
-                                ))
-                                .on_select(move |_, _, cx| {
-                                    if let Some(panel) = desc_panel.upgrade() {
-                                        panel.update(cx, |panel, cx| {
-                                            panel.generate_image_for_entity(
-                                                desc_addr.clone(),
-                                                false,
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                }),
-                            ),
+                    AppMenu::new()
+                        .item(
+                            AppMenuItem::new(t!(
+                                "canvas.semantic.entity_generate.with_default_image"
+                            ))
+                            .on_select(move |_, _, cx| {
+                                if let Some(panel) = ref_panel.upgrade() {
+                                    panel.update(cx, |panel, cx| {
+                                        panel.generate_image_for_entity(ref_addr.clone(), true, cx);
+                                    });
+                                }
+                            }),
+                        )
+                        .item(
+                            AppMenuItem::new(t!(
+                                "canvas.semantic.entity_generate.description_only"
+                            ))
+                            .on_select(move |_, _, cx| {
+                                if let Some(panel) = desc_panel.upgrade() {
+                                    panel.update(cx, |panel, cx| {
+                                        panel.generate_image_for_entity(
+                                            desc_addr.clone(),
+                                            false,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            }),
+                        ),
                 );
             } else {
                 let gen_panel = panel.clone();
                 let gen_addr = address.clone();
-                menu = menu.item(
-                    AppMenuItem::new(label)
-                        .concept(Concept::Image)
-                        .on_select(move |_, _, cx| {
-                            if let Some(panel) = gen_panel.upgrade() {
-                                panel.update(cx, |panel, cx| {
-                                    panel.generate_image_for_entity(gen_addr.clone(), false, cx);
-                                });
-                            }
-                        }),
-                );
+                menu = menu.item(AppMenuItem::new(label).concept(Concept::Image).on_select(
+                    move |_, _, cx| {
+                        if let Some(panel) = gen_panel.upgrade() {
+                            panel.update(cx, |panel, cx| {
+                                panel.generate_image_for_entity(gen_addr.clone(), false, cx);
+                            });
+                        }
+                    },
+                ));
             }
         }
         menu = menu.item(
@@ -8208,14 +8245,8 @@ fn video_wire_menu(panel: WeakEntity<SemanticCanvasPanel>, base: &str) -> AppMen
         false,
     ));
     AppMenu::new()
-        .submenu(
-            t!("canvas.semantic.video_wire.frame_group"),
-            frame_menu,
-        )
-        .submenu(
-            t!("canvas.semantic.video_wire.order_group"),
-            order_menu,
-        )
+        .submenu(t!("canvas.semantic.video_wire.frame_group"), frame_menu)
+        .submenu(t!("canvas.semantic.video_wire.order_group"), order_menu)
 }
 
 fn role_menu(panel: WeakEntity<SemanticCanvasPanel>, options: &[RoleOption]) -> AppMenu {
@@ -8395,10 +8426,7 @@ mod tests {
             )),
             Category::Video
         );
-        assert_eq!(
-            card_category(&reference_card(None, None)),
-            Category::Tool
-        );
+        assert_eq!(card_category(&reference_card(None, None)), Category::Tool);
         assert_eq!(
             card_category(&media_card("image", MediaNodeKind::Image, false)),
             Category::Image
@@ -8588,8 +8616,7 @@ mod tests {
             );
         });
         let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
-        let document =
-            CanvasDocumentV2::new("main".to_owned(), "Main".to_owned()).expect("canvas");
+        let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned()).expect("canvas");
         let panel = cx.update(|cx| {
             cx.new(|cx| {
                 SemanticCanvasPanel::build(
@@ -8856,18 +8883,8 @@ mod tests {
                 SemanticCardType::Reference,
                 Some(SemanticGenerationCategory::Image),
             ),
-            projection_card(
-                &hero,
-                "Hero",
-                SemanticCardType::Media,
-                None,
-            ),
-            projection_card(
-                &hero_two,
-                "Hero two",
-                SemanticCardType::Media,
-                None,
-            ),
+            projection_card(&hero, "Hero", SemanticCardType::Media, None),
+            projection_card(&hero_two, "Hero two", SemanticCardType::Media, None),
             projection_card(&plate, "Plate", SemanticCardType::Note, None),
         ];
         let lines = vec![ProjectionLine::new(
@@ -9412,10 +9429,7 @@ mod tests {
                 .block_on(handle.read_project_file(&path))
                 .expect("canvas read");
             let document = CanvasDocumentV2::parse(&bytes).expect("canvas parsed");
-            let position = document
-                .node(&card_id)
-                .expect("note node")
-                .position();
+            let position = document.node(&card_id).expect("note node").position();
             landed = Some((position.x(), position.y()));
             if landed == Some((240.0, 160.0)) {
                 break;
@@ -9448,7 +9462,10 @@ mod tests {
             )
         });
         assert_eq!(graph_position, Some(node_graph::Point::new(240.0, 160.0)));
-        assert_eq!(card_position, Some(Point::new(240.0, 160.0).expect("point")));
+        assert_eq!(
+            card_position,
+            Some(Point::new(240.0, 160.0).expect("point"))
+        );
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
@@ -10057,9 +10074,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn double_clicking_a_media_card_keeps_focus_in_its_preview_dialog(
-        cx: &mut TestAppContext,
-    ) {
+    fn double_clicking_a_media_card_keeps_focus_in_its_preview_dialog(cx: &mut TestAppContext) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -10129,7 +10144,10 @@ mod tests {
             assert!(!window.has_active_dialog(cx));
             assert!(panel.read(cx).focus_handle.is_focused(window));
         });
-        window.cx.background_executor.advance_clock(Duration::from_secs(1));
+        window
+            .cx
+            .background_executor
+            .advance_clock(Duration::from_secs(1));
         window.run_until_parked();
         window.update(|window, cx| {
             window.render_frame(cx);
@@ -10317,9 +10335,7 @@ mod tests {
                 );
                 panel.handle_event(
                     &node_graph::GraphEvent::ContextMenu {
-                        target: node_graph::GraphTarget::Node(node_graph::NodeId::new(
-                            "hero-card",
-                        )),
+                        target: node_graph::GraphTarget::Node(node_graph::NodeId::new("hero-card")),
                         position: node_graph::Point::new(320.0, 220.0),
                     },
                     window,
@@ -10556,11 +10572,8 @@ mod tests {
             Some(3)
         );
         assert!(
-            accepted_media_paths(&[
-                PathBuf::from("scene.png"),
-                PathBuf::from("notes.txt"),
-            ])
-            .is_none()
+            accepted_media_paths(&[PathBuf::from("scene.png"), PathBuf::from("notes.txt"),])
+                .is_none()
         );
         assert!(accepted_media_paths(&[]).is_none());
         assert_eq!(media_asset_type("clip.m4v"), app::AssetType::Video);
@@ -10637,7 +10650,11 @@ mod tests {
             window.render_frame(cx);
         });
         window.update(|window, _| {
-            for id in ["image-placeholder", "video-placeholder", "audio-placeholder"] {
+            for id in [
+                "image-placeholder",
+                "video-placeholder",
+                "audio-placeholder",
+            ] {
                 assert!(
                     window
                         .try_find(format!("semantic-media-upload-{id}"))
@@ -10667,9 +10684,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn populated_plain_media_cards_trigger_preview_and_close_cleanly(
-        cx: &mut TestAppContext,
-    ) {
+    fn populated_plain_media_cards_trigger_preview_and_close_cleanly(cx: &mut TestAppContext) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -10742,7 +10757,11 @@ mod tests {
         window.update(|window, cx| {
             window.render_frame(cx);
             assert!(window.has_active_dialog(cx));
-            assert!(window.try_find("canvas-image-preview-plain-image-card-cancel").is_some());
+            assert!(
+                window
+                    .try_find("canvas-image-preview-plain-image-card-cancel")
+                    .is_some()
+            );
         });
         window.update(|window, cx| {
             window.click("canvas-image-preview-plain-image-card-cancel", cx);
@@ -10798,10 +10817,7 @@ mod tests {
             window.render_frame(cx);
             window.render_frame(cx);
         });
-        assert_eq!(
-            EMPTY_CANVAS_VARIANT,
-            crate::design::EmptyStateVariant::Page
-        );
+        assert_eq!(EMPTY_CANVAS_VARIANT, crate::design::EmptyStateVariant::Page);
         window.update(|window, _| {
             let surface = window.find("semantic-canvas-surface").bounds();
             let action = window.find("semantic-canvas-empty-add").bounds();
@@ -10941,8 +10957,16 @@ mod tests {
         request_delete(window);
         assert!(wait_for_dialog(window), "delete impact dialog did not open");
         window.update(|window, cx| {
-            assert!(window.try_find("canvas-delete-from-library-cancel").is_some());
-            assert!(window.try_find("canvas-delete-from-library-primary").is_some());
+            assert!(
+                window
+                    .try_find("canvas-delete-from-library-cancel")
+                    .is_some()
+            );
+            assert!(
+                window
+                    .try_find("canvas-delete-from-library-primary")
+                    .is_some()
+            );
             window.click("canvas-delete-from-library-cancel", cx);
         });
         window.run_until_parked();
@@ -10952,7 +10976,10 @@ mod tests {
         });
         assert!(entity_path.exists(), "cancel must keep the library symbol");
         request_delete(window);
-        assert!(wait_for_dialog(window), "delete confirmation dialog did not reopen");
+        assert!(
+            wait_for_dialog(window),
+            "delete confirmation dialog did not reopen"
+        );
         window.update(|window, cx| {
             window.click("canvas-delete-from-library-primary", cx);
         });
@@ -10960,8 +10987,7 @@ mod tests {
         for _ in 0..600 {
             window.run_until_parked();
             window.update(|window, cx| window.render_frame(cx));
-            let has_cards =
-                window.update(|_, cx| !panel.read(cx).projection().cards().is_empty());
+            let has_cards = window.update(|_, cx| !panel.read(cx).projection().cards().is_empty());
             if !entity_path.exists() && !has_cards {
                 deleted = true;
                 break;
@@ -10970,7 +10996,10 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             });
         }
-        assert!(deleted, "confirming delete did not remove the symbol and canvas card");
+        assert!(
+            deleted,
+            "confirming delete did not remove the symbol and canvas card"
+        );
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 

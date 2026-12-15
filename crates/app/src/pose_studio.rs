@@ -793,7 +793,7 @@ fn validate_bindings_against_schema(
         if spec.media_type.or_else(|| spec.role.expected_media_type())
             == Some(providers::MediaType::Image)
         {
-            image_capacity = image_capacity.max(spec.maximum);
+            image_capacity = image_capacity.saturating_add(spec.maximum);
         }
     }
     let mut image_count = 0u16;

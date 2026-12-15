@@ -2913,24 +2913,28 @@ fn comparator_matches(version: &[u64], token: &str) -> Option<bool> {
 fn version_satisfies(version: &str, constraint: &str) -> Option<bool> {
     let version = parse_version(version)?;
     let mut any_branch = false;
+    let mut matched_any = false;
     for branch in constraint.split("||") {
         let branch = branch.trim();
         if branch.is_empty() {
             return None;
         }
-        let mut matches = true;
+        let mut branch_has_tokens = false;
+        let mut branch_matches = true;
         for token in branch.replace(',', " ").split_whitespace() {
-            matches = comparator_matches(&version, token)?;
-            if !matches {
-                break;
-            }
+            branch_has_tokens = true;
+            let token_matches = comparator_matches(&version, token)?;
+            branch_matches &= token_matches;
         }
-        if matches {
-            return Some(true);
+        if !branch_has_tokens {
+            return None;
+        }
+        if branch_matches {
+            matched_any = true;
         }
         any_branch = true;
     }
-    if any_branch { Some(false) } else { None }
+    if any_branch { Some(matched_any) } else { None }
 }
 
 fn validate_file_name(value: &str) -> Result<(), ConnectorError> {

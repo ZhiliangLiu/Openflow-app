@@ -602,13 +602,16 @@ async fn run_loop(inner: &Arc<RuntimeInner>, input: &TemporaryRunInput) -> Tempo
                 }
             }
             Some(providers::FinishReason::Length) => {
+                cancel_remaining_calls(input, &turn.calls, &mut tool_results);
                 return TemporaryOutcome::failed(AgentError::ContextOverflow);
             }
             Some(providers::FinishReason::ContentFilter)
             | Some(providers::FinishReason::Other(_)) => {
+                cancel_remaining_calls(input, &turn.calls, &mut tool_results);
                 return TemporaryOutcome::failed(AgentError::RunFailed);
             }
             Some(providers::FinishReason::Stop) | Some(providers::FinishReason::ToolCalls) => {
+                cancel_remaining_calls(input, &turn.calls, &mut tool_results);
                 return TemporaryOutcome::Completed {
                     text: turn.text,
                     tool_results: if input.include_tool_results {
@@ -978,8 +981,12 @@ async fn execute_tools(
 ) -> Result<(), AgentError> {
     let mut index = 0usize;
     while index < calls.len() {
-        input.run.pause_boundary().await?;
+        if let Err(error) = input.run.pause_boundary().await {
+            cancel_remaining_calls(input, &calls[index..], tool_results);
+            return Err(error);
+        }
         if input.run.cancel.is_cancelled() {
+            cancel_remaining_calls(input, &calls[index..], tool_results);
             return Err(AgentError::Cancelled);
         }
         let mode = tool_mode(&input.session, &input.tools, &calls[index].name);
@@ -995,17 +1002,84 @@ async fn execute_tools(
                 .iter()
                 .map(|call| execute_tool(inner, input, call));
             let executions = futures::future::join_all(futures).await;
+            let mut stop_error = None;
             for (call, execution) in calls[index..end].iter().zip(executions) {
-                finish_tool(input, call, execution, tool_results)?;
+                if let Err(error) = finish_tool(input, call, execution, tool_results)
+                    && stop_error.is_none()
+                {
+                    stop_error = Some(error);
+                }
             }
             index = end;
+            if let Some(error) = stop_error {
+                cancel_remaining_calls(input, &calls[index..], tool_results);
+                return Err(error);
+            }
         } else {
             let execution = execute_tool(inner, input, &calls[index]).await;
-            finish_tool(input, &calls[index], execution, tool_results)?;
+            let result = finish_tool(input, &calls[index], execution, tool_results);
             index += 1;
+            if let Err(error) = result {
+                cancel_remaining_calls(input, &calls[index..], tool_results);
+                return Err(error);
+            }
         }
     }
     Ok(())
+}
+
+fn cancel_remaining_calls(
+    input: &TemporaryRunInput,
+    remaining: &[TemporaryCall],
+    tool_results: &mut Vec<TemporaryToolResult>,
+) {
+    for call in remaining {
+        let output = ToolOutput::failure("已停止生成");
+        append_temporary_tool_result(&input.session, call, &output);
+        input
+            .run
+            .emit(TemporaryEvent::ToolResult(TemporaryToolResult::new(
+                call.id.clone(),
+                call.name.clone(),
+                output.clone(),
+            )));
+        tool_results.push(TemporaryToolResult::new(
+            call.id.clone(),
+            call.name.clone(),
+            output,
+        ));
+    }
+}
+
+fn append_temporary_tool_result(
+    session: &TemporarySession,
+    call: &TemporaryCall,
+    output: &ToolOutput,
+) {
+    let text = output.text_content();
+    let images = output
+        .content
+        .iter()
+        .filter_map(|content| match content {
+            ToolContent::Text(_) => None,
+            ToolContent::Image { mime_type, bytes } => {
+                Some(providers::MediaInput::bytes(mime_type, bytes.clone()))
+            }
+        })
+        .collect();
+    session
+        .history
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(providers::Message::new(
+            providers::MessageRole::Tool,
+            vec![providers::MessageBlock::tool_result(
+                call.id.clone(),
+                text,
+                images,
+                output.failed,
+            )],
+        ));
 }
 
 fn tool_mode(
@@ -1161,32 +1235,7 @@ fn finish_tool(
 ) -> Result<(), AgentError> {
     match execution {
         ToolExecution::Output(output) => {
-            let failed = output.failed;
-            let text = output.text_content();
-            let images = output
-                .content
-                .iter()
-                .filter_map(|content| match content {
-                    ToolContent::Text(_) => None,
-                    ToolContent::Image { mime_type, bytes } => {
-                        Some(providers::MediaInput::bytes(mime_type, bytes.clone()))
-                    }
-                })
-                .collect();
-            input
-                .session
-                .history
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push(providers::Message::new(
-                    providers::MessageRole::Tool,
-                    vec![providers::MessageBlock::tool_result(
-                        call.id.clone(),
-                        text,
-                        images,
-                        failed,
-                    )],
-                ));
+            append_temporary_tool_result(&input.session, call, &output);
             input
                 .run
                 .emit(TemporaryEvent::ToolResult(TemporaryToolResult::new(
@@ -1203,6 +1252,7 @@ fn finish_tool(
         }
         ToolExecution::Cancelled => {
             let output = ToolOutput::failure("已停止生成");
+            append_temporary_tool_result(&input.session, call, &output);
             input
                 .run
                 .emit(TemporaryEvent::ToolResult(TemporaryToolResult::new(
@@ -1219,6 +1269,7 @@ fn finish_tool(
         }
         ToolExecution::Unknown(message) => {
             let output = ToolOutput::failure(format!("工具结果未知：{message}"));
+            append_temporary_tool_result(&input.session, call, &output);
             input
                 .run
                 .emit(TemporaryEvent::ToolResult(TemporaryToolResult::new(
@@ -1243,15 +1294,19 @@ async fn maybe_compact(inner: &Arc<RuntimeInner>, input: &TemporaryRunInput) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone();
-    let Some(split) = messages
+    let split = match messages
         .iter()
         .rposition(|message| message.role == providers::MessageRole::User)
-    else {
-        return;
+    {
+        Some(position) if position > 0 => position,
+        _ => match messages
+            .iter()
+            .rposition(|message| message.role == providers::MessageRole::Assistant)
+        {
+            Some(position) if position > 0 => position,
+            _ => return,
+        },
     };
-    if split == 0 {
-        return;
-    }
     let tokens = messages
         .iter()
         .take(split)
@@ -1316,14 +1371,24 @@ async fn maybe_compact(inner: &Arc<RuntimeInner>, input: &TemporaryRunInput) {
     if summary.trim().is_empty() || input.run.cancel.is_cancelled() {
         return;
     }
-    let mut compacted = vec![providers::Message::new(
-        providers::MessageRole::User,
-        vec![providers::MessageBlock::text(format!(
-            "## 上下文摘要\n{}",
-            summary.trim()
-        ))],
-    )];
-    compacted.extend(messages.into_iter().skip(split));
+    let summary_block = providers::MessageBlock::text(format!("## 上下文摘要\n{}", summary.trim()));
+    let mut tail: Vec<providers::Message> = messages.into_iter().skip(split).collect();
+    let compacted = if tail
+        .first()
+        .is_some_and(|message| message.role == providers::MessageRole::User)
+    {
+        if let Some(first) = tail.first_mut() {
+            first.blocks.insert(0, summary_block);
+        }
+        tail
+    } else {
+        let mut compacted = vec![providers::Message::new(
+            providers::MessageRole::User,
+            vec![summary_block],
+        )];
+        compacted.extend(tail);
+        compacted
+    };
     *input
         .session
         .history

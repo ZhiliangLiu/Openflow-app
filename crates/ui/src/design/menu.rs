@@ -108,6 +108,9 @@ impl AppMenuItem {
             if self.checked {
                 item = item.checked(true);
             }
+            if self.danger {
+                item = item.danger();
+            }
             if self.disabled {
                 item = item.disabled(true);
             }

@@ -126,7 +126,9 @@ impl EditSession {
             .ok_or(EditError::InvalidEdit)?;
         let line_ending = document.line_ending;
         for block in &mut document.blocks {
-            if !block.is_pristine() && !block.is_empty_paragraph() && block.serialized_cache.is_none()
+            if !block.is_pristine()
+                && !block.is_empty_paragraph()
+                && block.serialized_cache.is_none()
             {
                 let written = write_block(&block.content, line_ending)?;
                 block.set_serialized_cache(written);
@@ -329,7 +331,9 @@ impl EditSession {
             move |ordinal| revealed.contains(&(block, leaf, ordinal as u32)),
         ));
         if content_revision != 0 {
-            self.projection_cache.borrow_mut().insert(key, projected.clone());
+            self.projection_cache
+                .borrow_mut()
+                .insert(key, projected.clone());
         }
         projected
     }
@@ -540,7 +544,6 @@ impl EditSession {
             .ok_or(EditError::InvalidEdit)?;
         let range = reference.source.clone();
         self.selection = Selection::caret(position);
-        let replacement_length = source.len();
         let change = self.edit(EditOperation::ReplaceRange {
             block: position.block,
             leaf: position.leaf,
@@ -548,15 +551,13 @@ impl EditSession {
             text: source.to_string(),
         })?;
         if matches!(change, SessionChange::Content(_)) {
+            let head = self.selection.head;
             self.selection = Selection {
                 anchor: Position {
-                    offset: range.start,
-                    ..position
+                    offset: range.start.min(head.offset),
+                    ..head
                 },
-                head: Position {
-                    offset: range.start + replacement_length,
-                    ..position
-                },
+                head,
             };
         }
         Ok(change)
@@ -1230,7 +1231,9 @@ impl EditSession {
             preserve_heading_anchors(&mut transaction)?;
         }
         let line_ending = self.document.line_ending;
-        if let Err(error) = populate_transaction_caches(&mut transaction, &self.document.original, line_ending) {
+        if let Err(error) =
+            populate_transaction_caches(&mut transaction, &self.document.original, line_ending)
+        {
             tracing::warn!(
                 error.code = "rich_text.serialize_failed",
                 "rich text edit rolled back"
@@ -1252,7 +1255,13 @@ impl EditSession {
                 block_entry_hash(&transaction.removed[0], &self.document.original),
                 block_entry_hash(&transaction.inserted[0], &self.document.original),
             ) {
-                (Some(current_len), Some(old_len), Some(new_len), Some(old_hash), Some(new_hash)) => {
+                (
+                    Some(current_len),
+                    Some(old_len),
+                    Some(new_len),
+                    Some(old_hash),
+                    Some(new_hash),
+                ) => {
                     let next_len = current_len.saturating_sub(old_len).saturating_add(new_len);
                     let next_hash = self
                         .output_hash_sum
@@ -2031,5 +2040,34 @@ mod tests {
             ))
             .expect("delete applies");
         assert_eq!(session.edited_source(), Some("甲 乙\n"));
+    }
+
+    #[test]
+    fn replace_reference_source_keeps_selection_within_bounds_when_object_replacement_is_stripped()
+    {
+        let mut session = session("甲 @{linxiao} 乙\n");
+        let catalog = ReferenceCatalog::from_spans([crate::contracts::ReferenceSpan::new(
+            "@{linxiao}",
+            crate::contracts::ReferenceDisplay::new("林霄"),
+        )]);
+        session.set_references(catalog);
+        let block = session.document().blocks[0].id;
+        let position = Position {
+            block,
+            leaf: 0,
+            offset: 4,
+        };
+        let change = session
+            .replace_reference_source(position, "ok\u{FFFC}")
+            .expect("replacement succeeds");
+        assert!(matches!(change, SessionChange::Content(_)));
+        let leaf_len = session.document().blocks[0].content().leaves()[0].len();
+        assert!(session.selection().head.offset <= leaf_len);
+        assert!(
+            session.document().blocks[0].content().leaves()[0]
+                .text
+                .is_char_boundary(session.selection().head.offset)
+        );
+        assert_eq!(session.selected_source_text(), "ok");
     }
 }

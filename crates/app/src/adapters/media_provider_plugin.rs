@@ -611,9 +611,7 @@ async fn build_media_snapshot(
 
 enum RegisteredWasm {
     Ready(ResolvedProviderIdentity),
-    Pending {
-        provider: Box<PendingWasmProvider>,
-    },
+    Pending { provider: Box<PendingWasmProvider> },
 }
 
 #[derive(Clone)]
@@ -1165,7 +1163,12 @@ fn parse_current_catalog(
         return Err(provider_error("providers.invalid_config"));
     }
     let auth = match &document.auth {
-        Some(auth) => Some(parse_auth_document(auth, granted_origins, loopback, settings)?),
+        Some(auth) => Some(parse_auth_document(
+            auth,
+            granted_origins,
+            loopback,
+            settings,
+        )?),
         None => None,
     };
     let timeouts = parse_timeouts(wit_version, &document.timeouts)?;
@@ -1456,12 +1459,7 @@ fn parse_timeouts(
         return Ok(MediaTimeouts::new(submit, task, download));
     }
     let generate = clamp_timeout(document.generate_ms.unwrap_or(60_000), 20 * 60 * 1000)?;
-    let readiness = Duration::from_millis(
-        document
-            .readiness_ms
-            .unwrap_or(0)
-            .min(60 * 60 * 1000),
-    );
+    let readiness = Duration::from_millis(document.readiness_ms.unwrap_or(0).min(60 * 60 * 1000));
     Ok(MediaTimeouts::new(submit, task, download)
         .with_generate(generate)
         .with_readiness(readiness))
@@ -1502,7 +1500,9 @@ fn parse_auth_document(
                     }
                     Some(origin)
                 }
-                Some(Value::Bool(_)) | Some(Value::Number(_)) | Some(Value::Object(_))
+                Some(Value::Bool(_))
+                | Some(Value::Number(_))
+                | Some(Value::Object(_))
                 | Some(Value::Array(_)) => {
                     return Err(provider_error("providers.invalid_config"));
                 }
@@ -2078,7 +2078,6 @@ pub(crate) struct WasmMediaProvider {
     descriptor: ProviderDescriptor,
     schemas: HashMap<String, ModelParameterSchema>,
     identity: String,
-    dispatch: ProviderDispatch,
     granted_origins: BTreeSet<String>,
     legacy_mappings: Vec<LegacyMapping>,
     limits: WasmLimits,
@@ -2116,15 +2115,13 @@ struct WasmProviderTiming {
 impl WasmMediaProvider {
     fn new(
         provider_id: &str,
-        provider: ProviderHandle,
+        mut provider: ProviderHandle,
         catalog: ParsedCatalog,
         secret: String,
         identity: String,
         granted_origins: BTreeSet<String>,
         timing: WasmProviderTiming,
     ) -> Self {
-        let dispatch = ProviderDispatch::new();
-        let mut provider = provider.with_dispatch(dispatch.clone());
         if let Some(auth) = &catalog.auth
             && let Some(origin) = &auth.origin
         {
@@ -2151,7 +2148,6 @@ impl WasmMediaProvider {
             descriptor: catalog.descriptor,
             schemas: catalog.schemas,
             identity,
-            dispatch,
             granted_origins,
             legacy_mappings: catalog.legacy_mappings,
             limits: WasmLimits::default(),
@@ -2292,9 +2288,14 @@ impl WasmMediaProvider {
                     "media reference does not match its role",
                 ));
             }
-            let existing = unique
-                .iter()
-                .position(|(candidate, _, _, _, _)| *candidate == *input);
+            let existing =
+                unique
+                    .iter()
+                    .position(|(candidate, existing_role, existing_type, _, _)| {
+                        *candidate == *input
+                            && existing_role == role
+                            && *existing_type == *media_type
+                    });
             let index = match existing {
                 Some(index) => index,
                 None => {
@@ -2305,16 +2306,15 @@ impl WasmMediaProvider {
                             schema.and_then(|schema| role_max_bytes(schema, role))
                         && bytes.len() as u64 > max_bytes
                     {
-                        let compressed = compress_image_to_fit(&bytes, max_bytes).ok_or_else(
-                            || {
+                        let compressed =
+                            compress_image_to_fit(&bytes, max_bytes).ok_or_else(|| {
                                 ProviderError::request_too_large(
                                     RequestBudget::Images,
                                     max_bytes,
                                     Some(bytes.len() as u64),
                                     None,
                                 )
-                            },
-                        )?;
+                            })?;
                         bytes = compressed;
                         mime_type = "image/jpeg".to_owned();
                     }
@@ -2422,13 +2422,13 @@ impl WasmMediaProvider {
         if let Some(kind) = request.kind {
             plugin_request = plugin_request.with_media_type(plugin_media_type(kind));
         }
-        let started = self.dispatch.started();
-        let response = self
-            .provider
+        let dispatch = ProviderDispatch::new();
+        let provider = self.provider.clone().with_dispatch(dispatch.clone());
+        let response = provider
             .price(plugin_request, cancel.clone())
             .await
             .map_err(|error| {
-                classify_call_error(error, self.dispatch.started() != started, false)
+                classify_call_error(error, dispatch.started() != 0, cancel.is_cancelled())
             })?;
         let Some(response) = response else {
             return Ok(None);
@@ -2460,12 +2460,12 @@ impl providers::MediaProviderPlugin for WasmMediaProvider {
             let mut prepared_at = Instant::now();
             let readiness_deadline = prepared_at + self.readiness;
             loop {
-                let started = self.dispatch.started();
-                let output = self
-                    .provider
+                let dispatch = ProviderDispatch::new();
+                let provider = self.provider.clone().with_dispatch(dispatch.clone());
+                let output = provider
                     .generate(prepared.request.clone(), context.cancel.clone())
                     .await;
-                let dispatched = self.dispatch.started() != started;
+                let dispatched = dispatch.started() != 0;
                 let output = output.map_err(|error| {
                     classify_call_error(error, dispatched, context.cancel.is_cancelled())
                 })?;
@@ -2479,9 +2479,7 @@ impl providers::MediaProviderPlugin for WasmMediaProvider {
                             prepared = self.prepare_generate(&request, &context.cancel).await?;
                             prepared_at = Instant::now();
                         }
-                        let delay = Duration::from_secs_f32(
-                            after.unwrap_or(5.0).clamp(1.0, 30.0),
-                        );
+                        let delay = deferred_retry_delay(after);
                         tokio::select! {
                             () = context.cancel.cancelled() => {
                                 return Err(ProviderError::NotSubmitted);
@@ -2518,12 +2516,10 @@ impl providers::MediaProviderPlugin for WasmMediaProvider {
                 serde_json::to_string(&data.extra)
                     .map_err(|_| ProviderError::bad_response("task data is invalid"))?,
             );
-            let started = self.dispatch.started();
-            let output = self
-                .provider
-                .resume(plugin_data, context.cancel.clone())
-                .await;
-            let dispatched = self.dispatch.started() != started;
+            let dispatch = ProviderDispatch::new();
+            let provider = self.provider.clone().with_dispatch(dispatch.clone());
+            let output = provider.resume(plugin_data, context.cancel.clone()).await;
+            let dispatched = dispatch.started() != 0;
             let output = output.map_err(|error| {
                 let ambiguous = ambiguous_after_accept(&error);
                 if ambiguous || dispatched {
@@ -2558,12 +2554,10 @@ impl providers::MediaProviderPlugin for WasmMediaProvider {
                 serde_json::to_string(&data.extra)
                     .map_err(|_| ProviderError::bad_response("task data is invalid"))?,
             );
-            let started = self.dispatch.started();
-            let outcome = self
-                .provider
-                .cancel(plugin_data, context.cancel.clone())
-                .await;
-            let dispatched = self.dispatch.started() != started;
+            let dispatch = ProviderDispatch::new();
+            let provider = self.provider.clone().with_dispatch(dispatch.clone());
+            let outcome = provider.cancel(plugin_data, context.cancel.clone()).await;
+            let dispatched = dispatch.started() != 0;
             let outcome = outcome.map_err(|error| {
                 classify_call_error(error, dispatched, context.cancel.is_cancelled())
             })?;
@@ -2589,13 +2583,17 @@ impl providers::MediaProviderPlugin for WasmMediaProvider {
         context: providers::PluginContext,
     ) -> BoxFuture<'_, Result<ProviderBalance, ProviderError>> {
         Box::pin(async move {
-            let started = self.dispatch.started();
-            let response = self
-                .provider
+            let dispatch = ProviderDispatch::new();
+            let provider = self.provider.clone().with_dispatch(dispatch.clone());
+            let response = provider
                 .balance(context.cancel.clone())
                 .await
                 .map_err(|error| {
-                    classify_call_error(error, self.dispatch.started() != started, false)
+                    classify_call_error(
+                        error,
+                        dispatch.started() != 0,
+                        context.cancel.is_cancelled(),
+                    )
                 })?;
             let Some(response) = response else {
                 return Err(ProviderError::unsupported(
@@ -2664,6 +2662,14 @@ impl providers::MediaProviderPlugin for WasmMediaProvider {
         }
         None
     }
+}
+
+fn deferred_retry_delay(after: Option<f32>) -> Duration {
+    let seconds = after
+        .filter(|value| value.is_finite())
+        .unwrap_or(5.0)
+        .clamp(1.0, 30.0);
+    Duration::try_from_secs_f32(seconds).unwrap_or(Duration::from_secs(5))
 }
 
 fn role_max_bytes(schema: &ModelParameterSchema, role: &str) -> Option<u64> {
@@ -3127,6 +3133,7 @@ fn infer_mime(url: &Url, media_type: MediaType) -> String {
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
         "ogg" => "audio/ogg",
+        "weba" => "audio/webm",
         "flac" => "audio/flac",
         "aac" => "audio/aac",
         "m4a" => "audio/mp4",
@@ -3160,7 +3167,9 @@ fn media_type_from_url(url: &Url) -> Option<MediaType> {
     match extension.as_str() {
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "avif" | "bmp" | "tiff" => Some(MediaType::Image),
         "mp4" | "webm" | "mov" | "ogv" => Some(MediaType::Video),
-        "mp3" | "wav" | "ogg" | "flac" | "aac" | "m4a" | "opus" | "pcm" => Some(MediaType::Audio),
+        "mp3" | "wav" | "ogg" | "weba" | "flac" | "aac" | "m4a" | "opus" | "pcm" => {
+            Some(MediaType::Audio)
+        }
         _ => None,
     }
 }
@@ -3558,11 +3567,9 @@ fn domain_error(code: &str) -> Option<ProviderError> {
             None,
         )),
         "providers.cancelled" => Some(ProviderError::Cancelled),
-        "providers.audio_conversion_unavailable" => {
-            Some(ProviderError::ConversionUnavailable {
-                tool: "ffmpeg".to_owned(),
-            })
-        }
+        "providers.audio_conversion_unavailable" => Some(ProviderError::ConversionUnavailable {
+            tool: "ffmpeg".to_owned(),
+        }),
         _ => None,
     }
 }
@@ -3572,10 +3579,11 @@ mod tests {
     use super::{
         CONNECTION_KEY_PATH, LEGACY_CONNECTION_KEY_PATH, LoopbackGrant, WasmLimits,
         canonical_auth_origin, canonical_loopback_origin, classify_call_error,
-        compress_image_to_fit, decode_base64, extract_provider_configs, extract_secret,
-        hmac_sha256_hex, load_or_create_connection_key, load_template_bytes, parse_balance,
-        parse_price, parse_provider_catalog, parse_provider_rules, validate_provider_settings,
-        validate_staging_file, valid_auth_header,
+        compress_image_to_fit, decode_base64, deferred_retry_delay, extract_provider_configs,
+        extract_secret, hmac_sha256_hex, infer_mime, load_or_create_connection_key,
+        load_template_bytes, media_type_from_url, parse_balance, parse_price,
+        parse_provider_catalog, parse_provider_rules, valid_auth_header,
+        validate_provider_settings, validate_staging_file,
     };
     use plugins::{PluginError, PluginErrorCode, PluginMediaType, ProviderCatalog, StagingFile};
     use providers::{PromptSlotSyntax, ProviderError, RequestBudget, SlotNumbering};
@@ -4412,8 +4420,7 @@ mod tests {
             Some(PromptSlotSyntax::semantic_omit())
         );
 
-        let template =
-            parse_single_schema(schema_with_syntax(json!({ "template": "<image{n}>" })));
+        let template = parse_single_schema(schema_with_syntax(json!({ "template": "<image{n}>" })));
         assert_eq!(
             template.prompt_slot_syntax,
             Some(PromptSlotSyntax::single_template("<image{n}>".to_owned()))
@@ -4580,6 +4587,41 @@ mod tests {
                 Some(&types::ParamValue::Text(key.to_owned()))
             );
         }
+    }
+
+    #[test]
+    fn deferred_retry_delay_handles_non_finite_and_out_of_range_values() {
+        assert_eq!(
+            deferred_retry_delay(Some(f32::NAN)),
+            std::time::Duration::from_secs(5)
+        );
+        assert_eq!(
+            deferred_retry_delay(Some(f32::INFINITY)),
+            std::time::Duration::from_secs(5)
+        );
+        assert_eq!(
+            deferred_retry_delay(Some(f32::NEG_INFINITY)),
+            std::time::Duration::from_secs(5)
+        );
+        assert_eq!(
+            deferred_retry_delay(Some(-10.0)),
+            std::time::Duration::from_secs(1)
+        );
+        assert_eq!(
+            deferred_retry_delay(Some(120.0)),
+            std::time::Duration::from_secs(30)
+        );
+        assert_eq!(
+            deferred_retry_delay(None),
+            std::time::Duration::from_secs(5)
+        );
+    }
+
+    #[test]
+    fn weba_urls_infer_audio_webm() {
+        let url = url::Url::parse("https://cdn.example.com/clip.weba").expect("url");
+        assert_eq!(media_type_from_url(&url), Some(providers::MediaType::Audio));
+        assert_eq!(infer_mime(&url, providers::MediaType::Audio), "audio/webm");
     }
 }
 

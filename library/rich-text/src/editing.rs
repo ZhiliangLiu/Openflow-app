@@ -6,7 +6,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::contracts::EditError;
 use crate::document::{
     Align, Block, BlockContent, BlockId, Leaf, List, ListItem, Mark, OBJECT_REPLACEMENT, Position,
-    Selection, SourceDocument,
+    Selection, SourceDocument, TableGrid, TableRow,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,7 +88,9 @@ pub(crate) fn plan(
         return Err(EditError::InvalidEdit);
     }
     let (start, end) = document.ordered(selection).ok_or(EditError::InvalidEdit)?;
-    if let Some(result) = try_plan_single_block(document, selection, start, end, stored_marks, &operation) {
+    if let Some(result) =
+        try_plan_single_block(document, selection, start, end, stored_marks, &operation)
+    {
         return result;
     }
     let mut blocks = document.blocks.clone();
@@ -392,7 +394,13 @@ pub(crate) fn apply(
             false,
         )?;
         for splice in &transaction.extra_splices {
-            apply_single_splice(document, splice.at, &splice.removed, &splice.inserted, false)?;
+            apply_single_splice(
+                document,
+                splice.at,
+                &splice.removed,
+                &splice.inserted,
+                false,
+            )?;
         }
     }
     Ok(())
@@ -1072,47 +1080,98 @@ fn delete_range(
 }
 
 fn remove_leaf_range(content: &mut BlockContent, from: u32, to: u32) {
-    for index in (from..=to).rev() {
-        if let Some(leaf) = content.leaf_mut(index) {
-            *leaf = Leaf::default();
-        }
+    if from > to {
+        return;
     }
-    prune_empty_containers(content);
+    let mut cursor = 0u32;
+    let removed_all = remove_leaves_in_range(content, from, to, &mut cursor);
+    if removed_all {
+        *content = BlockContent::Paragraph(Leaf::default());
+    }
 }
 
-fn prune_empty_containers(content: &mut BlockContent) {
+fn remove_leaves_in_range(
+    content: &mut BlockContent,
+    from: u32,
+    to: u32,
+    cursor: &mut u32,
+) -> bool {
     match content {
+        BlockContent::Paragraph(_) => {
+            let index = *cursor;
+            *cursor += 1;
+            (from..=to).contains(&index)
+        }
+        BlockContent::Heading { text, .. } | BlockContent::CodeBlock { text, .. } => {
+            let index = *cursor;
+            *cursor += 1;
+            if (from..=to).contains(&index) {
+                *text = Leaf::default();
+            }
+            false
+        }
         BlockContent::Quote(children) => {
-            for child in children.iter_mut() {
-                prune_empty_containers(child);
+            let mut index = 0;
+            while index < children.len() {
+                if remove_leaves_in_range(&mut children[index], from, to, cursor) {
+                    children.remove(index);
+                } else {
+                    index += 1;
+                }
             }
-            children.retain(
-                |child| !matches!(child, BlockContent::Paragraph(leaf) if leaf.text.is_empty()),
-            );
-            if children.is_empty() {
-                *content = BlockContent::Paragraph(Leaf::default());
-            }
+            children.is_empty()
         }
         BlockContent::List(list) => {
-            for item in &mut list.items {
-                for child in &mut item.children {
-                    prune_empty_containers(child);
+            let mut item_index = 0;
+            while item_index < list.items.len() {
+                let item = &mut list.items[item_index];
+                let mut child_index = 0;
+                while child_index < item.children.len() {
+                    if remove_leaves_in_range(&mut item.children[child_index], from, to, cursor) {
+                        item.children.remove(child_index);
+                    } else {
+                        child_index += 1;
+                    }
                 }
-                item.children.retain(
-                    |child| !matches!(child, BlockContent::Paragraph(leaf) if leaf.text.is_empty()),
-                );
+                if item.children.is_empty() {
+                    list.items.remove(item_index);
+                } else {
+                    item_index += 1;
+                }
             }
-            list.items.retain(|item| !item.children.is_empty());
-            if list.items.is_empty() {
-                *content = BlockContent::Paragraph(Leaf::default());
-            }
+            list.items.is_empty()
         }
-        BlockContent::Paragraph(_)
-        | BlockContent::Heading { .. }
-        | BlockContent::CodeBlock { .. }
-        | BlockContent::Table(_)
-        | BlockContent::ThematicBreak
-        | BlockContent::Opaque(_) => {}
+        BlockContent::Table(grid) => {
+            let mut changed = false;
+            let mut rows = Vec::with_capacity(grid.rows.len());
+            for row in &grid.rows {
+                let mut row_changed = false;
+                let mut cells = Vec::with_capacity(row.cells.len());
+                for cell in &row.cells {
+                    let mut updated_cell = cell.clone();
+                    for paragraph in &mut updated_cell.paragraphs {
+                        let index = *cursor;
+                        *cursor += 1;
+                        if (from..=to).contains(&index) {
+                            *paragraph = Leaf::default();
+                            row_changed = true;
+                        }
+                    }
+                    cells.push(updated_cell);
+                }
+                if row_changed {
+                    changed = true;
+                    rows.push(Arc::new(TableRow::new(cells)));
+                } else {
+                    rows.push(Arc::clone(row));
+                }
+            }
+            if changed {
+                *grid = TableGrid::new(rows, grid.column_aligns.clone());
+            }
+            false
+        }
+        BlockContent::ThematicBreak | BlockContent::Opaque(_) => false,
     }
 }
 
@@ -2049,8 +2108,7 @@ fn same_block(left: &Block, right: &Block) -> bool {
     if !same_gap || left.source != right.source {
         return false;
     }
-    let same_content =
-        Arc::ptr_eq(&left.content, &right.content) || left.content == right.content;
+    let same_content = Arc::ptr_eq(&left.content, &right.content) || left.content == right.content;
     if !same_content {
         return false;
     }
@@ -2827,5 +2885,36 @@ mod tests {
         let output = serialize(&document).expect("document serializes");
         assert_eq!(output, "a\r\n\r\nb\r\n");
         assert!(!output.replace("\r\n", "").contains('\n'));
+    }
+
+    #[test]
+    fn deleting_across_list_items_preserves_prior_empty_item_and_merges_target_leaf() {
+        let mut document = open("- \n- alpha\n- beta\n- gamma\n");
+        let block = document.blocks[0].id;
+        let selection = Selection {
+            anchor: Position {
+                block,
+                leaf: 1,
+                offset: 2,
+            },
+            head: Position {
+                block,
+                leaf: 2,
+                offset: 2,
+            },
+        };
+        run(
+            &mut document,
+            selection,
+            None,
+            EditOperation::Delete(Direction::Backward, Granularity::Grapheme),
+        );
+        let texts: Vec<String> = document.blocks[0]
+            .content()
+            .leaves()
+            .into_iter()
+            .map(|leaf| leaf.text.clone())
+            .collect();
+        assert_eq!(texts, vec!["", "alta", "gamma"]);
     }
 }

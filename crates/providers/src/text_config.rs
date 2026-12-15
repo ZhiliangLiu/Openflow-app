@@ -17,7 +17,7 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct ModelCompat {
     pub(crate) max_tokens_field: String,
     pub(crate) supports_reasoning_effort: bool,
@@ -270,7 +270,17 @@ pub(crate) fn model_reasoning(
 }
 
 fn catalog_matches(id: &str) -> Vec<&'static CatalogEntry> {
-    CATALOG.iter().filter(|entry| entry.id == id).collect()
+    let exact: Vec<&'static CatalogEntry> = CATALOG.iter().filter(|entry| entry.id == id).collect();
+    if !exact.is_empty() {
+        return exact;
+    }
+    if let Some((prefix, suffix)) = id.split_once('/') {
+        return CATALOG
+            .iter()
+            .filter(|entry| entry.id == suffix && entry.provider.eq_ignore_ascii_case(prefix))
+            .collect();
+    }
+    Vec::new()
 }
 
 fn supported_levels(entry: &CatalogEntry) -> Vec<ThinkingLevel> {

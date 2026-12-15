@@ -223,18 +223,29 @@ impl FileManager for DesktopFileManager {
                     )));
                 }
                 let result = if cfg!(target_os = "macos") {
-                    Command::new("open").arg("-R").arg(&path).status()
+                    Command::new("open")
+                        .arg("-R")
+                        .arg(&path)
+                        .status()
+                        .map(|status| status.success())
                 } else if cfg!(target_os = "windows") {
                     Command::new("explorer.exe")
                         .arg(format!("/select,{}", path.display()))
-                        .status()
+                        .spawn()
+                        .map(|_| true)
                 } else {
-                    let parent = path.parent().unwrap_or(path.as_path());
-                    Command::new("xdg-open").arg(parent).status()
+                    let parent = match path.parent() {
+                        Some(parent) if !parent.as_os_str().is_empty() => parent,
+                        _ => Path::new("."),
+                    };
+                    Command::new("xdg-open")
+                        .arg(parent)
+                        .status()
+                        .map(|status| status.success())
                 };
                 match result {
-                    Ok(status) if status.success() => Ok(()),
-                    Ok(_) => Err(AppError::new(app::ErrorCode::from_static(
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(AppError::new(app::ErrorCode::from_static(
                         "app.port_unavailable",
                     ))),
                     Err(error) => Err(AppError::builder(app::ErrorCode::from_static(
@@ -454,12 +465,27 @@ mod tests {
         let mut applied = 0;
         let light = application_icon_mode_code(ResolvedMode::Light);
         let dark = application_icon_mode_code(ResolvedMode::Dark);
-        assert!(application_icon_mode_needs_update(applied, ResolvedMode::Light));
+        assert!(application_icon_mode_needs_update(
+            applied,
+            ResolvedMode::Light
+        ));
         applied = light;
-        assert!(!application_icon_mode_needs_update(applied, ResolvedMode::Light));
-        assert!(application_icon_mode_needs_update(applied, ResolvedMode::Dark));
+        assert!(!application_icon_mode_needs_update(
+            applied,
+            ResolvedMode::Light
+        ));
+        assert!(application_icon_mode_needs_update(
+            applied,
+            ResolvedMode::Dark
+        ));
         applied = dark;
-        assert!(!application_icon_mode_needs_update(applied, ResolvedMode::Dark));
-        assert!(application_icon_mode_needs_update(applied, ResolvedMode::Light));
+        assert!(!application_icon_mode_needs_update(
+            applied,
+            ResolvedMode::Dark
+        ));
+        assert!(application_icon_mode_needs_update(
+            applied,
+            ResolvedMode::Light
+        ));
     }
 }

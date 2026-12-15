@@ -18,7 +18,6 @@ use workspace::WorkspacePath;
 use crate::media_generation::active_semantic_media_inputs;
 use crate::project_history::managed_texts;
 use crate::project_history::mentions_media_path;
-use crate::project_history::task_handle;
 use crate::*;
 
 const TRASH_ENTRY_VERSION: u32 = 1;
@@ -809,7 +808,7 @@ impl AppHandle {
         let cancel = CancellationToken::new();
         let task_cancel = cancel.clone();
         let future = async move { load_trash_page(&workspace, &task_cancel).await };
-        Ok(task_handle(future, Some(cancel)))
+        Ok(self.runtime_task_handle(future, Some(cancel)))
     }
 
     pub async fn restore_trashed_media(
@@ -877,7 +876,7 @@ impl AppHandle {
                 .purge_entries(&workspace, &semantic, approval.entries(), &task_cancel)
                 .await
         };
-        Ok(task_handle(future, Some(cancel)))
+        Ok(self.runtime_task_handle(future, Some(cancel)))
     }
 
     async fn purge_entries(
@@ -981,14 +980,26 @@ impl AppHandle {
                 retained.push(id);
                 continue;
             }
-            if let Err(error) = remove_trash_entry(workspace, stored, &cancel).await {
-                if !purged.is_empty() {
-                    self.emit_trash_changed(semantic);
+            match remove_trash_entry(workspace, stored, &cancel).await {
+                Ok(()) => {
+                    bytes = bytes.saturating_add(stored.entry.size());
+                    purged.push(id);
                 }
-                return Err(error);
+                Err(error) if error.code().as_str() == "app.cancelled" => {
+                    if !purged.is_empty() {
+                        self.emit_trash_changed(semantic);
+                    }
+                    return Err(error);
+                }
+                Err(error) => {
+                    logging::warn!(
+                        target = %id.as_str(),
+                        error.code = %error.code(),
+                        "app.expired_project_trash_entry_purge_failed"
+                    );
+                    retained.push(id);
+                }
             }
-            bytes = bytes.saturating_add(stored.entry.size());
-            purged.push(id);
         }
         if !purged.is_empty() {
             logging::info!(
@@ -1058,7 +1069,7 @@ async fn remove_trash_entry(
     Ok(())
 }
 
-async fn remove_trash_entry_directory(workspace: &Workspace, id: &TrashId) {
+pub(crate) async fn remove_trash_entry_directory(workspace: &Workspace, id: &TrashId) {
     if let Ok(directory) = WorkspacePath::parse(&format!("{TRASH_FILES_DIRECTORY}/{}", id.as_str()))
         && let Ok(target) = workspace.prepare_deletion(&directory, false).await
         && let Err(error) = workspace.remove(target.confirmed_by_user()).await

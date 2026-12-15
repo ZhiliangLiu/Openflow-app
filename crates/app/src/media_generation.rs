@@ -1140,7 +1140,7 @@ fn validate_semantic_record(
         } else {
             return Err(app_error("app.task_not_resumable"));
         }
-        if candidate.size == 0 || candidate.hash.len() != 64 {
+        if (candidate.size == 0 && candidate.text_path.is_none()) || candidate.hash.len() != 64 {
             return Err(app_error("app.task_not_resumable"));
         }
         if let Some(text_path) = &candidate.text_path

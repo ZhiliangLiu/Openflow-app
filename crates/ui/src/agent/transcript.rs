@@ -951,7 +951,15 @@ impl TranscriptModel {
     pub fn resident_text_view_count(&self) -> usize {
         self.rows
             .iter()
-            .filter(|row| matches!(row, TranscriptRow::AssistantChunk { text_view: Some(_), .. }))
+            .filter(|row| {
+                matches!(
+                    row,
+                    TranscriptRow::AssistantChunk {
+                        text_view: Some(_),
+                        ..
+                    }
+                )
+            })
             .count()
     }
 
@@ -968,6 +976,52 @@ impl TranscriptModel {
         cx: &mut Context<Self>,
     ) {
         self.semantic_snapshot = snapshot;
+        let core = self
+            .semantic_snapshot
+            .as_deref()
+            .map(|snapshot| snapshot.core());
+        let mut changed = Vec::new();
+        for (index, row) in self.rows.iter_mut().enumerate() {
+            if let TranscriptRow::AssistantChunk {
+                display,
+                text_view,
+                source,
+                sealed,
+                ..
+            } = row
+                && *sealed
+            {
+                let resolved = readable_references_markdown(source.as_ref(), core);
+                if resolved.as_str() != display.as_ref() {
+                    *display = Arc::<str>::from(resolved.as_str());
+                    if let Some(view) = text_view.as_ref() {
+                        view.update(cx, |state, cx| state.set_text(&resolved, cx));
+                    }
+                    changed.push(index);
+                }
+            }
+        }
+        if self.active_has_references
+            && let Some(index) = self.active_text_row
+        {
+            let display = self.readable_active_text();
+            if display != self.active_display {
+                if let Some(TranscriptRow::AssistantChunk {
+                    text_view: Some(text_view),
+                    ..
+                }) = self.rows.get(index)
+                {
+                    text_view.update(cx, |state, cx| state.set_text(&display, cx));
+                }
+                self.active_display = display;
+                changed.push(index);
+            }
+        }
+        for index in changed {
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.remeasure_items(index..index + 1, cx);
+            });
+        }
         cx.notify();
     }
 
@@ -1607,13 +1661,10 @@ impl TranscriptModel {
                     {
                         return;
                     }
-                    let entry_id = self
-                        .thinking_blocks
-                        .get_mut(&block_id)
-                        .and_then(|block| {
-                            block.done = true;
-                            block.entry_id.clone()
-                        });
+                    let entry_id = self.thinking_blocks.get_mut(&block_id).and_then(|block| {
+                        block.done = true;
+                        block.entry_id.clone()
+                    });
                     if let Some(entry_id) = entry_id {
                         self.update_thinking_duration(&entry_id, reported, cx);
                     }
@@ -1648,9 +1699,7 @@ impl TranscriptModel {
             .thinking_blocks
             .get(&block_id)
             .is_some_and(|block| !block.received_delta);
-        if accepts_full
-            && let Some(content) = content.as_deref().filter(|text| !text.is_empty())
-        {
+        if accepts_full && let Some(content) = content.as_deref().filter(|text| !text.is_empty()) {
             self.pending_thinking.push_str(content);
         }
         self.flush_frame(cx);
@@ -1811,12 +1860,7 @@ impl TranscriptModel {
         }
     }
 
-    fn apply_tool(
-        &mut self,
-        block_id: String,
-        call: app::ToolCallView,
-        cx: &mut Context<Self>,
-    ) {
+    fn apply_tool(&mut self, block_id: String, call: app::ToolCallView, cx: &mut Context<Self>) {
         self.flush_frame(cx);
         self.seal_active_text(cx);
         self.finish_thinking(cx);
@@ -2006,19 +2050,16 @@ impl TranscriptModel {
             }
         } else {
             let display = self.readable_active_text();
-            let display_changed = display != self.active_display;
-            if let Some(TranscriptRow::AssistantChunk {
-                text_view: Some(text_view),
-                ..
-            }) = self.rows.get(index)
-            {
-                if display_changed {
+            if display != self.active_display {
+                if let Some(TranscriptRow::AssistantChunk {
+                    text_view: Some(text_view),
+                    ..
+                }) = self.rows.get(index)
+                {
                     text_view.update(cx, |state, cx| state.set_text(&display, cx));
-                } else {
-                    text_view.update(cx, |state, cx| state.push_str(text, cx));
                 }
+                self.active_display = display;
             }
-            self.active_display = display;
         }
         self.counters.transcript_row_remeasured();
         self.scroller.update(cx, |scroller, cx| {
@@ -2209,7 +2250,10 @@ impl TranscriptModel {
             *row_text = full_text;
             *row_truncated = truncated;
         }
-        if matches!(self.rows.get(index), Some(TranscriptRow::ThinkingCard { expanded: true, .. })) {
+        if matches!(
+            self.rows.get(index),
+            Some(TranscriptRow::ThinkingCard { expanded: true, .. })
+        ) {
             self.refresh_thinking_details(index, cx);
         } else {
             self.scroller.update(cx, |scroller, cx| {
@@ -2225,13 +2269,10 @@ impl TranscriptModel {
         reported: Option<Duration>,
         cx: &mut Context<Self>,
     ) {
-        let entry_id = self
-            .thinking_blocks
-            .get_mut(block_id)
-            .and_then(|block| {
-                block.done = true;
-                block.entry_id.clone()
-            });
+        let entry_id = self.thinking_blocks.get_mut(block_id).and_then(|block| {
+            block.done = true;
+            block.entry_id.clone()
+        });
         if let Some(entry_id) = entry_id {
             self.update_thinking_duration(&entry_id, reported, cx);
         }
@@ -2294,11 +2335,17 @@ impl TranscriptModel {
             truncated,
             full,
             ..
-        }) = self.rows.get_mut(index) else {
+        }) = self.rows.get_mut(index)
+        else {
             return;
         };
         let entry_id = entry_id.clone();
-        let old_count = self.index.thinking_detail_counts.get(&entry_id).copied().unwrap_or(0);
+        let old_count = self
+            .index
+            .thinking_detail_counts
+            .get(&entry_id)
+            .copied()
+            .unwrap_or(0);
         let new_rows = if *expanded {
             let source = if self.active_thinking_row == Some(index) {
                 if *full {
@@ -2824,19 +2871,31 @@ mod tests {
             model.update(cx, |model, cx| {
                 model.pending_thinking.push_str("start");
                 model.flush_frame(cx);
-                let entry_id = model.index.thinking_index.keys().next().cloned().unwrap_or_default();
+                let entry_id = model
+                    .index
+                    .thinking_index
+                    .keys()
+                    .next()
+                    .cloned()
+                    .unwrap_or_default();
                 model.toggle_thinking(&entry_id, cx);
                 model.pending_thinking.push_str(&"a".repeat(9000));
                 model.flush_frame(cx);
-                assert!(matches!(model.rows.last(), Some(TranscriptRow::ThinkingDetailChunk {
-                    show_more: true, ..
-                })));
+                assert!(matches!(
+                    model.rows.last(),
+                    Some(TranscriptRow::ThinkingDetailChunk {
+                        show_more: true,
+                        ..
+                    })
+                ));
                 model.show_more_thinking(&entry_id, cx);
                 model.pending_thinking.push_str("end");
                 model.flush_frame(cx);
-                assert!(matches!(model.rows.last(), Some(TranscriptRow::ThinkingDetailChunk {
+                assert!(
+                    matches!(model.rows.last(), Some(TranscriptRow::ThinkingDetailChunk {
                     content, show_more: false, ..
-                }) if content.ends_with("end")));
+                }) if content.ends_with("end"))
+                );
                 model.finish_thinking(cx);
                 assert_eq!(model.rows.len(), model.scroller.read(cx).item_count());
                 model.toggle_thinking(&entry_id, cx);
@@ -2913,7 +2972,9 @@ mod tests {
             let rows = model.read(cx).rows();
             let card = rows.iter().find_map(|row| match row {
                 TranscriptRow::ThinkingCard {
-                    duration, streaming, ..
+                    duration,
+                    streaming,
+                    ..
                 } => Some((*duration, *streaming)),
                 _ => None,
             });
@@ -2939,7 +3000,9 @@ mod tests {
             let rows = model.read(cx).rows();
             let card = rows.iter().find_map(|row| match row {
                 TranscriptRow::ThinkingCard {
-                    duration, streaming, ..
+                    duration,
+                    streaming,
+                    ..
                 } => Some((*duration, *streaming)),
                 _ => None,
             });
@@ -2992,7 +3055,9 @@ mod tests {
                 .iter()
                 .filter_map(|row| match row {
                     TranscriptRow::ThinkingCard {
-                        duration, streaming, ..
+                        duration,
+                        streaming,
+                        ..
                     } => Some((*duration, *streaming)),
                     _ => None,
                 })
@@ -3066,7 +3131,9 @@ mod tests {
                 .iter()
                 .filter_map(|row| match row {
                     TranscriptRow::ThinkingCard {
-                        duration, streaming, ..
+                        duration,
+                        streaming,
+                        ..
                     } => Some((*duration, *streaming)),
                     _ => None,
                 })

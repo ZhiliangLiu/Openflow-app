@@ -915,8 +915,13 @@ async fn run_child(
         child_run_id = %child_run_id,
         "agent.subagent_started"
     );
-    let mut drop_guard =
-        ForegroundSubagentDropGuard::new(inner.clone(), child_run_id.clone(), forward_stop.clone());
+    let mut drop_guard = ForegroundSubagentDropGuard::new(
+        inner.clone(),
+        parent_state.clone(),
+        record.clone(),
+        child_run_id.clone(),
+        forward_stop.clone(),
+    );
     let run = ChildRun {
         inner: inner.clone(),
         parent_state,
@@ -965,9 +970,10 @@ async fn run_child(
     });
     match select(run_handle.completion(), question_wait).await {
         Either::Left((outcome, _)) => {
-            drop_guard.disarm();
             forward_stop.notify_one();
-            Ok(finalize_child(run, outcome).await)
+            let outcome = finalize_child(run, outcome).await;
+            drop_guard.disarm();
+            Ok(outcome)
         }
         Either::Right((_, completion)) => {
             drop_guard.disarm();
@@ -1005,6 +1011,8 @@ async fn run_child(
 
 struct ForegroundSubagentDropGuard {
     inner: Arc<RuntimeInner>,
+    parent_state: Arc<SessionState>,
+    record: SubAgentRecord,
     child_run_id: types::RunId,
     forward_stop: Arc<tokio::sync::Notify>,
     armed: bool,
@@ -1013,11 +1021,15 @@ struct ForegroundSubagentDropGuard {
 impl ForegroundSubagentDropGuard {
     fn new(
         inner: Arc<RuntimeInner>,
+        parent_state: Arc<SessionState>,
+        record: SubAgentRecord,
         child_run_id: types::RunId,
         forward_stop: Arc<tokio::sync::Notify>,
     ) -> Self {
         Self {
             inner,
+            parent_state,
+            record,
             child_run_id,
             forward_stop,
             armed: true,
@@ -1036,6 +1048,14 @@ impl Drop for ForegroundSubagentDropGuard {
                 control.cancel();
             }
             self.forward_stop.notify_one();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let inner = self.inner.clone();
+                let parent_state = self.parent_state.clone();
+                let record = self.record.clone();
+                handle.spawn(async move {
+                    mark_child_failed(&inner, &parent_state, &record, &AgentError::Cancelled).await;
+                });
+            }
         }
     }
 }

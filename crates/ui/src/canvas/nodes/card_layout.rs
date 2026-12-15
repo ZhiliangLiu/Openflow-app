@@ -313,14 +313,19 @@ fn trim_to_height(plan: &mut CardPlan, limit: f32, metrics: &CardMetrics) {
         if plan.required_height(metrics) <= limit {
             return;
         }
+        let before = plan.rows.len();
         plan.rows.retain(|row| row.kind != kind);
+        let removed = plan.rows.len() != before;
         if kind == CardRowKind::Tags {
             plan.tags_shown = 0;
             plan.tags_more = 0;
         }
         if kind == CardRowKind::Thumbnail {
             plan.title_overlay = false;
-            if plan.tier == CardTier::Minimal {
+            if removed
+                && plan.tier == CardTier::Minimal
+                && !plan.rows.iter().any(|row| row.kind == CardRowKind::Title)
+            {
                 plan.rows.push(CardRow {
                     kind: CardRowKind::Title,
                     height: plan.title_lines as f32 * metrics.title_line,
@@ -681,5 +686,27 @@ mod tests {
         let latin = text_width("Text", 10.0);
         let cjk = text_width("角色面部", 10.0);
         assert!(cjk > latin);
+    }
+
+    #[test]
+    fn minimal_without_thumbnail_does_not_duplicate_title_row_when_trimmed() {
+        let metrics = metrics().scaled(0.5);
+        let mut plain = card(0);
+        plain.thumbnail = false;
+        plain.image = false;
+        let plan = plan_card(
+            CardTier::Minimal,
+            2,
+            &plain,
+            112.0,
+            Some(metrics.title_line),
+            &metrics,
+        );
+        assert_eq!(plan.title_lines, 1);
+        assert_eq!(
+            plan.rows.iter().map(|row| row.kind).collect::<Vec<_>>(),
+            vec![CardRowKind::Title]
+        );
+        assert!(plan.required_height(&metrics) <= metrics.title_line + 0.01);
     }
 }

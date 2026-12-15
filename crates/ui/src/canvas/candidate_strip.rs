@@ -1,11 +1,11 @@
 use std::rc::Rc;
 
+use gpui_kit::Size as GeometrySize;
 use gpui_kit::base::{Selectable as _, h_flex, v_flex};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Sizable as _, Size as ComponentSize};
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::Size as GeometrySize;
 use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, FocusRingPlacement, TypographyRole};
@@ -462,9 +462,7 @@ fn candidate_thumbnail(
                         key_click_handler.as_ref()(&ClickEvent::default(), window, cx);
                     }
                 })
-                .tooltip(move |window, cx| {
-                    Tooltip::new(tooltip_copy.clone()).build(window, cx)
-                })
+                .tooltip(move |window, cx| Tooltip::new(tooltip_copy.clone()).build(window, cx))
         })
         .child(frame);
     Some(trigger.into_any_element())
@@ -505,6 +503,7 @@ pub struct CandidateStrip {
     candidates: Vec<app::CandidateTake>,
     selected: usize,
     phase: CandidateStripPhase,
+    refresh_generation: u64,
     loading: bool,
     adopting: bool,
     stale_choice: Option<app::CandidateTakeId>,
@@ -530,9 +529,8 @@ impl CandidateStrip {
             this.sync_from_state(cx);
         });
         let handle = app_state.read(cx).handle().clone();
-        let thumbnail_cache = cx.new(|cx| {
-            ThumbnailCache::new(handle, CANDIDATE_THUMBNAIL_CACHE_BYTES, cx)
-        });
+        let thumbnail_cache =
+            cx.new(|cx| ThumbnailCache::new(handle, CANDIDATE_THUMBNAIL_CACHE_BYTES, cx));
         let thumbnail_observed = cx.observe(&thumbnail_cache, |_, _, cx| cx.notify());
         let focus_handle = cx.focus_handle().tab_stop(true);
         let mut strip = Self {
@@ -541,6 +539,7 @@ impl CandidateStrip {
             candidates: Vec::new(),
             selected: 0,
             phase: CandidateStripPhase::Idle,
+            refresh_generation: 0,
             loading: false,
             adopting: false,
             stale_choice: None,
@@ -652,17 +651,35 @@ impl CandidateStrip {
                 state.node_is_generating(&self.node),
             )
         };
+        let mut changed = false;
         if let Some(candidates) = candidates {
-            self.ingest(candidates, cx);
+            if self.candidates != candidates {
+                self.refresh_generation = self.refresh_generation.wrapping_add(1);
+                self.loading = false;
+                self.ingest(candidates, cx);
+                changed = true;
+            } else {
+                cx.notify();
+            }
         }
-        let phase = candidate_strip_phase(generating, !self.candidates.is_empty());
-        if self.phase != phase {
-            self.phase = phase;
-            cx.notify();
+        if generating
+            || changed
+            || !matches!(
+                self.phase,
+                CandidateStripPhase::AwaitingVerification | CandidateStripPhase::Failed { .. }
+            )
+        {
+            let phase = candidate_strip_phase(generating, !self.candidates.is_empty());
+            if self.phase != phase {
+                self.phase = phase;
+                cx.notify();
+            }
         }
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_generation = self.refresh_generation.wrapping_add(1);
+        let generation = self.refresh_generation;
         let handle = self.app_state.read(cx).handle().clone();
         let node = self.node.clone();
         self.loading = true;
@@ -674,6 +691,9 @@ impl CandidateStrip {
                 .await
                 .unwrap_or_else(|_| Err(crate::state::runtime::runtime_unavailable()));
             if let Err(error) = this.update(cx, |strip, cx| {
+                if strip.refresh_generation != generation {
+                    return;
+                }
                 strip.loading = false;
                 match result {
                     Ok(candidates) => strip.ingest(candidates, cx),
@@ -805,10 +825,17 @@ impl CandidateStrip {
                     let strip = strip.clone();
                     let epoch = epoch.clone();
                     let transaction = transaction.clone();
-                    strip.update(cx, |strip_state, cx| {
+                    let already_adopting = strip.update(cx, |strip_state, cx| {
+                        if strip_state.adopting {
+                            return true;
+                        }
                         strip_state.adopting = true;
                         cx.notify();
+                        false
                     });
+                    if already_adopting {
+                        return;
+                    }
                     cx.spawn(async move |cx| {
                         let result = handle.undo_project_transaction(epoch, transaction).await;
                         strip.update(cx, |strip_state, cx| {
@@ -838,13 +865,12 @@ impl CandidateStrip {
     }
 
     pub fn recommended_entity_target(&self, cx: &App) -> Option<RecommendedEntityTarget> {
-        let snapshot = self
-            .app_state
-            .read(cx)
-            .handle()
-            .semantic_snapshot()
-            .ok()?;
-        resolve_recommended_entity_target(snapshot.core(), &self.node, self.source_entity_hint.as_ref())
+        let snapshot = self.app_state.read(cx).handle().semantic_snapshot().ok()?;
+        resolve_recommended_entity_target(
+            snapshot.core(),
+            &self.node,
+            self.source_entity_hint.as_ref(),
+        )
     }
 
     fn execute_candidate_action(
@@ -885,7 +911,10 @@ impl CandidateStrip {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "explicit confirmation flags avoid hidden state")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "explicit confirmation flags avoid hidden state"
+    )]
     fn run_entity_save_action(
         &mut self,
         adopt_and_save: bool,
@@ -1088,12 +1117,18 @@ impl CandidateStrip {
 
     fn save_only_clicked(
         &mut self,
-        index: usize,
+        take_id: &app::CandidateTakeId,
         target: RecommendedEntityTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(take) = self.candidates.get(index).cloned() {
+        if let Some((index, take)) = self
+            .candidates
+            .iter()
+            .enumerate()
+            .find(|(_, candidate)| candidate.id() == take_id)
+            .map(|(index, candidate)| (index, candidate.clone()))
+        {
             self.selected = index;
             self.pending_confirmation = None;
             self.execute_candidate_action(
@@ -1151,7 +1186,9 @@ impl CandidateStrip {
                 self.error = Some(t!("node.candidate.viewer_unavailable").into_owned().into());
                 cx.notify();
             }
-            ViewerOpenResult::Opened | ViewerOpenResult::Empty | ViewerOpenResult::OverlayActive => {}
+            ViewerOpenResult::Opened
+            | ViewerOpenResult::Empty
+            | ViewerOpenResult::OverlayActive => {}
         }
     }
 
@@ -1203,7 +1240,8 @@ impl CandidateStrip {
         let Some((before_index, after_index)) = compare_pair_indices(&images, self.selected) else {
             return;
         };
-        let (Some(before), Some(after)) = (images.get(before_index), images.get(after_index)) else {
+        let (Some(before), Some(after)) = (images.get(before_index), images.get(after_index))
+        else {
             return;
         };
         let handle = self.app_state.read(cx).handle().clone();
@@ -1283,11 +1321,10 @@ impl CandidateStrip {
                 })),
             )
             .when(saves_to_entity, |row| {
+                let target_take_id = take.id().clone();
                 row.child(
                     action_button(
-                        SharedString::from(format!(
-                            "candidate-save-entity-{node_str}-{take_id}"
-                        )),
+                        SharedString::from(format!("candidate-save-entity-{node_str}-{take_id}")),
                         !self.adopting,
                         cx,
                     )
@@ -1296,13 +1333,15 @@ impl CandidateStrip {
                     .dropdown_caret(true)
                     .label(t!("node.candidate.save_to_entity"))
                     .dropdown_menu(move |menu, _, cx| {
-                        entity_save_targets(&targets_state, cx).iter().fold(
-                            menu,
-                            |menu, target| {
+                        entity_save_targets(&targets_state, cx)
+                            .iter()
+                            .fold(menu, |menu, target| {
                                 let save_strip = strip_weak.clone();
                                 let save_target = target.clone();
+                                let save_take_id = target_take_id.clone();
                                 let primary_strip = strip_weak.clone();
                                 let mut primary_target = target.clone();
+                                let primary_take_id = target_take_id.clone();
                                 primary_target.placement = app::EntityMediaPlacement::SetPrimary;
                                 let append_label = format!(
                                     "{} ({})",
@@ -1314,29 +1353,27 @@ impl CandidateStrip {
                                     target.display_label,
                                     t!("node.candidate.placement.set_primary")
                                 );
-                                menu.item(
-                                    check_menu_item(append_label, false, None, cx).on_click(
-                                        move |_, window, cx| {
-                                            if let Some(strip) = save_strip.upgrade() {
-                                                strip.update(cx, |this, cx| {
-                                                    this.save_only_clicked(
-                                                        index,
-                                                        save_target.clone(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                });
-                                            }
-                                        },
-                                    ),
-                                )
+                                menu.item(check_menu_item(append_label, false, None, cx).on_click(
+                                    move |_, window, cx| {
+                                        if let Some(strip) = save_strip.upgrade() {
+                                            strip.update(cx, |this, cx| {
+                                                this.save_only_clicked(
+                                                    &save_take_id,
+                                                    save_target.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                    },
+                                ))
                                 .item(
                                     check_menu_item(primary_label, false, None, cx).on_click(
                                         move |_, window, cx| {
                                             if let Some(strip) = primary_strip.upgrade() {
                                                 strip.update(cx, |this, cx| {
                                                     this.save_only_clicked(
-                                                        index,
+                                                        &primary_take_id,
                                                         primary_target.clone(),
                                                         window,
                                                         cx,
@@ -1346,8 +1383,7 @@ impl CandidateStrip {
                                         },
                                     ),
                                 )
-                            },
-                        )
+                            })
                     }),
                 )
             })
@@ -1404,10 +1440,9 @@ impl Render for CandidateStrip {
         let rem_size = window.rem_size();
         let card_width = CANDIDATE_CARD_WIDTH.to_pixels(rem_size);
         let thumbnail_height = CANDIDATE_THUMBNAIL_HEIGHT.to_pixels(rem_size);
-        let thumbnail_width = (card_width
-            - theme.style.space.panel_padding * 2.
-            - theme.style.border.width * 2.)
-            .max(Pixels::ZERO);
+        let thumbnail_width =
+            (card_width - theme.style.space.panel_padding * 2. - theme.style.border.width * 2.)
+                .max(Pixels::ZERO);
         let thumbnail_size = GeometrySize {
             width: thumbnail_width,
             height: thumbnail_height,
@@ -1720,10 +1755,9 @@ impl Render for CandidateStrip {
             })
             .when_some(confirmation_reason, |strip, reason| {
                 let (message, confirm_label) = match reason {
-                    CandidateConfirmationReason::StaleTake => (
-                        t!("node.candidate.stale"),
-                        t!("node.candidate.adopt_stale"),
-                    ),
+                    CandidateConfirmationReason::StaleTake => {
+                        (t!("node.candidate.stale"), t!("node.candidate.adopt_stale"))
+                    }
                     CandidateConfirmationReason::PrimarySelfRead => (
                         t!("node.candidate.self_read_warning"),
                         t!("node.candidate.confirm_primary_change"),
@@ -1854,8 +1888,7 @@ fn extract_desc_entity_targets(
         } else {
             let token_len = after
                 .find(|ch: char| {
-                    !(ch.is_ascii_alphanumeric()
-                        || matches!(ch, '_' | '-' | '/' | '#'))
+                    !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '/' | '#'))
                 })
                 .unwrap_or(after.len());
             (&after[..token_len], token_len)
@@ -1918,8 +1951,8 @@ pub(crate) fn entity_save_targets(
 
 #[cfg(test)]
 mod tests {
-    use ::core::prelude::v1::test;
     use super::*;
+    use ::core::prelude::v1::test;
     use app::{CandidateTakeId, CandidateTakePreview, MediaType, SymbolId, TaskId};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{Context, IntoElement, Render, Role, TestAppContext, Window, div, px};
@@ -2020,8 +2053,8 @@ mod tests {
     #[test]
     fn candidate_media_source_maps_types_and_falls_back_to_missing_placeholder() {
         let image = CandidateTakePreview::media(MediaType::Image, "image/png", 1024);
-        let mapped = candidate_media_source(&image, Some("media/outputs/frame.png"))
-            .expect("image source");
+        let mapped =
+            candidate_media_source(&image, Some("media/outputs/frame.png")).expect("image source");
         assert_eq!(mapped.asset_type, app::AssetType::Image);
         match mapped.source {
             MediaSource::ProjectFile(path) => assert_eq!(path.as_str(), "media/outputs/frame.png"),
@@ -2038,11 +2071,17 @@ mod tests {
             assert!(mapped.is_previewable());
         }
         let missing = candidate_media_source(&image, None).expect("missing source");
-        assert_eq!(missing.source, MediaSource::Placeholder(MediaState::Missing));
+        assert_eq!(
+            missing.source,
+            MediaSource::Placeholder(MediaState::Missing)
+        );
         assert!(!missing.is_previewable());
-        let invalid = candidate_media_source(&image, Some("../outside.png"))
-            .expect("invalid path source");
-        assert_eq!(invalid.source, MediaSource::Placeholder(MediaState::Missing));
+        let invalid =
+            candidate_media_source(&image, Some("../outside.png")).expect("invalid path source");
+        assert_eq!(
+            invalid.source,
+            MediaSource::Placeholder(MediaState::Missing)
+        );
         assert!(!invalid.is_previewable());
         let text = CandidateTakePreview::text(12, "a short excerpt");
         assert!(candidate_media_source(&text, Some("media/outputs/frame.png")).is_none());
@@ -2129,7 +2168,10 @@ mod tests {
             candidate_strip_phase(false, true),
             CandidateStripPhase::AwaitingChoice
         );
-        assert_eq!(candidate_strip_phase(false, false), CandidateStripPhase::Idle);
+        assert_eq!(
+            candidate_strip_phase(false, false),
+            CandidateStripPhase::Idle
+        );
     }
 
     #[test]

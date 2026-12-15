@@ -132,25 +132,34 @@ pub fn run(args: CliArgs) -> ExitCode {
             let handle_for_state = handle.clone();
             let app_state = cx.new(move |cx| state::AppState::new(handle_for_state, cx));
             let handle_for_prefs = handle.clone();
-            let prefs =
-                cx.new(move |cx| state::UiPreferences::new(handle_for_prefs, initial_settings, cx));
+            let bridge_for_prefs = Arc::clone(&bridge);
+            let prefs = cx.new(move |cx| {
+                let mut prefs = state::UiPreferences::new(handle_for_prefs, initial_settings, cx);
+                prefs.attach_port_bridge(bridge_for_prefs);
+                prefs
+            });
             let errors = cx.new(state::ErrorCenter::new);
             state::ErrorCenter::install_global(errors.clone(), cx);
             shell::menu_and_window::sync_keymap_and_menus(cx);
             let app_state_for_shell = app_state.clone();
             let prefs_for_shell = prefs.clone();
             let errors_for_shell = errors.clone();
+            let bridge_for_shell = Arc::clone(&bridge);
             let displays = cx
                 .displays()
                 .iter()
                 .map(|display| display.bounds())
                 .collect::<Vec<_>>();
-            let bounds = shell::menu_and_window::clamp_window_bounds(
-                prefs_for_shell.read(cx).window().clone(),
-                &displays,
-            );
+            let saved_window = prefs_for_shell.read(cx).window().clone();
+            let fullscreen = saved_window.fullscreen;
+            let bounds = shell::menu_and_window::clamp_window_bounds(saved_window, &displays);
+            let window_bounds = if fullscreen {
+                gpui_kit::WindowBounds::Fullscreen(bounds)
+            } else {
+                gpui_kit::WindowBounds::Windowed(bounds)
+            };
             let options = WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(bounds)),
+                window_bounds: Some(window_bounds),
                 titlebar: Some(TitlebarOptions {
                     title: Some(SharedString::new_static("Openflow")),
                     ..TitlebarOptions::default()
@@ -162,7 +171,7 @@ pub fn run(args: CliArgs) -> ExitCode {
             };
             gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| {
-                    shell::root::AppShell::new(
+                    let mut shell = shell::root::AppShell::new(
                         app_state_for_shell,
                         prefs_for_shell,
                         errors_for_shell,
@@ -170,7 +179,9 @@ pub fn run(args: CliArgs) -> ExitCode {
                         workspace_argument,
                         window,
                         cx,
-                    )
+                    );
+                    shell.attach_port_bridge(bridge_for_shell, window);
+                    shell
                 })
             })
             .detach_and_log_err(cx);

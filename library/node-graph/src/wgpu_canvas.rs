@@ -953,7 +953,9 @@ impl SoftwareCanvasRenderer {
         overlay: &DynamicCanvasOverlay<'_>,
         window: &mut Window,
     ) -> Result<DynamicTexture, ()> {
-        let changed = self.rasterize_frame_with_overlay(input, overlay).ok_or(())?;
+        let changed = self
+            .rasterize_frame_with_overlay(input, overlay)
+            .ok_or(())?;
         let bytes_per_row = input.width.checked_mul(4).ok_or(())?;
         let texture_width = i32::try_from(input.width).map_err(|_| ())?;
         let texture_height = i32::try_from(input.height).map_err(|_| ())?;
@@ -1102,9 +1104,12 @@ impl SoftwareCanvasRenderer {
         if (dx_f - dx_round).abs() > 1e-3 || (dy_f - dy_round).abs() > 1e-3 {
             return None;
         }
+        if dx_round.abs() >= input.width as f32 || dy_round.abs() >= input.height as f32 {
+            return None;
+        }
         let dx = dx_round as i32;
         let dy = dy_round as i32;
-        if dx.abs() >= input.width as i32 || dy.abs() >= input.height as i32 {
+        if dx.unsigned_abs() >= input.width || dy.unsigned_abs() >= input.height {
             return None;
         }
         Some((dx, dy))
@@ -2394,6 +2399,36 @@ mod tests {
             (55..=75).contains(&high_fanout_r),
             "expected high-fanout edge ~64, got {high_fanout_r}"
         );
-        assert!(dynamic_r >= 240, "expected dynamic edge ~255, got {dynamic_r}");
+        assert!(
+            dynamic_r >= 240,
+            "expected dynamic edge ~255, got {dynamic_r}"
+        );
+    }
+
+    #[test]
+    fn detect_integer_pan_rejects_extreme_negative_camera_jump_without_overflow() {
+        let mut uniforms = test_uniforms(64.0, 64.0, 1.0, 1.0);
+        let mut sw = SoftwareCanvasRenderer::default();
+        let _ = sw.render(&WgpuCanvasFrameInput {
+            width: 64,
+            height: 64,
+            scene_key: 1,
+            uniforms,
+            edges: &[],
+            cards: &[],
+            circles: &[],
+        });
+        uniforms.camera_origin[0] = -1.0e12;
+        let input = WgpuCanvasFrameInput {
+            width: 64,
+            height: 64,
+            scene_key: 1,
+            uniforms,
+            edges: &[],
+            cards: &[],
+            circles: &[],
+        };
+        let dynamic_key = sw.last_dynamic_key.expect("dynamic key recorded");
+        assert_eq!(sw.detect_integer_pan(&input, dynamic_key), None);
     }
 }

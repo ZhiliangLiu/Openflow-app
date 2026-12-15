@@ -630,16 +630,11 @@ impl AppHandle {
         let cancel = CancellationToken::new();
         let task_cancel = cancel.clone();
         let future = async move {
-            let runtime = handle.clone();
-            runtime
-                .on_runtime(async move {
-                    handle
-                        .semantic_candidate_takes_inner(node, task_cancel)
-                        .await
-                })
+            handle
+                .semantic_candidate_takes_inner(node, task_cancel)
                 .await
         };
-        Ok(crate::project_history::task_handle(future, Some(cancel)))
+        Ok(self.runtime_task_handle(future, Some(cancel)))
     }
 
     pub fn resume_semantic_generation(
@@ -654,7 +649,7 @@ impl AppHandle {
                 .resume_semantic_generation_inner(task, task_cancel)
                 .await
         };
-        Ok(crate::project_history::task_handle(future, Some(cancel)))
+        Ok(self.runtime_task_handle(future, Some(cancel)))
     }
 
     pub async fn adopt_semantic_take(

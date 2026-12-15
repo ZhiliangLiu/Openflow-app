@@ -734,7 +734,7 @@ impl PluginHost {
     pub fn inspect(&self, package: &[u8]) -> Result<InspectedPackage, PluginError> {
         let inspected = inspect_package(package)?;
         let verified = VerifiedPackage::parse(package)?;
-        let component = self.component(&verified)?;
+        let (component, from_memory, from_disk) = self.load_or_compile_component(&verified)?;
         let abi_checked = match inspected.manifest().world() {
             PluginWorld::Interactive => {
                 self.check_interactive(&component)?;
@@ -749,6 +749,12 @@ impl PluginHost {
                 true
             }
         };
+        if !from_memory {
+            if !from_disk && let Some(target) = self.component_cache_target(verified.digest()) {
+                write_component_cache_file(&target, &component);
+            }
+            self.cache_component(verified.digest(), &component);
+        }
         Ok(InspectedPackage::new(
             inspected.manifest().clone(),
             inspected.digest().clone(),
@@ -1003,21 +1009,19 @@ impl PluginHost {
         PluginGeneration::new(state.next_generation)
     }
 
-    fn component(&self, verified: &VerifiedPackage) -> Result<Arc<Component>, PluginError> {
+    fn load_or_compile_component(
+        &self,
+        verified: &VerifiedPackage,
+    ) -> Result<(Arc<Component>, bool, bool), PluginError> {
         if let Some(component) = self.cached_component(verified.digest()) {
-            return Ok(component);
+            return Ok((component, true, false));
         }
         if let Some(component) = self.load_disk_component(verified.digest()) {
-            self.cache_component(verified.digest(), &component);
-            return Ok(component);
+            return Ok((component, false, true));
         }
         let component =
             Arc::new(Component::new(&self.engine, verified.wasm()).map_err(|_| invalid_package())?);
-        if let Some(target) = self.component_cache_target(verified.digest()) {
-            write_component_cache_file(&target, &component);
-        }
-        self.cache_component(verified.digest(), &component);
-        Ok(component)
+        Ok((component, false, false))
     }
 
     async fn component_async(
@@ -1032,39 +1036,42 @@ impl PluginHost {
             self.cache_component(verified.digest(), &component);
             return Ok(component);
         }
-        let permit = match tokio::time::timeout(
-            budget,
-            self.compile_semaphore.clone().acquire_owned(),
-        )
-        .await
-        {
-            Err(_) => return Err(timeout_error()),
-            Ok(Err(_)) => return Err(capability_unavailable()),
-            Ok(Ok(permit)) => permit,
-        };
+        let deadline = tokio::time::Instant::now() + budget;
+        let permit =
+            match tokio::time::timeout_at(deadline, self.compile_semaphore.clone().acquire_owned())
+                .await
+            {
+                Err(_) => return Err(timeout_error()),
+                Ok(Err(_)) => return Err(capability_unavailable()),
+                Ok(Ok(permit)) => permit,
+            };
         if let Some(component) = self.cached_component(verified.digest()) {
+            drop(permit);
             return Ok(component);
         }
         if let Some(component) = self.load_disk_component(verified.digest()) {
             self.cache_component(verified.digest(), &component);
+            drop(permit);
             return Ok(component);
         }
         let engine = self.engine.clone();
         let wasm = verified.wasm().to_vec();
         let digest = verified.digest().clone();
         let target = self.component_cache_target(&digest);
-        let compiled = tokio::time::timeout(
-            budget,
+        let compiled = tokio::time::timeout_at(
+            deadline,
             tokio::task::spawn_blocking(move || {
-                let component = Component::new(&engine, &wasm)?;
-                if let Some(target) = target.as_ref() {
-                    write_component_cache_file(target, &component);
+                let result = Component::new(&engine, &wasm);
+                if let Ok(component) = &result
+                    && let Some(target) = target.as_ref()
+                {
+                    write_component_cache_file(target, component);
                 }
-                Ok::<Component, wasmtime::Error>(component)
+                drop(permit);
+                result
             }),
         )
         .await;
-        drop(permit);
         let component = match compiled {
             Err(_) => return Err(timeout_error()),
             Ok(Err(_)) => return Err(trap_error()),
@@ -1140,6 +1147,8 @@ impl PluginHost {
     }
 
     pub fn sweep_disk_cache(&self, active_digests: &HashSet<PackageDigest>) {
+        self.lock_compiled()
+            .retain(|digest, _| active_digests.contains(digest));
         let Some(directory) = self.prepared_cache_directory() else {
             return;
         };
@@ -1403,7 +1412,7 @@ fn component_cache_directory_is_owned(metadata: &std::fs::Metadata) -> bool {
 
 #[cfg(not(unix))]
 fn component_cache_directory_is_owned(_metadata: &std::fs::Metadata) -> bool {
-    true
+    false
 }
 
 #[cfg(unix)]
@@ -1415,8 +1424,8 @@ fn component_cache_entry_is_trusted(metadata: &std::fs::Metadata) -> bool {
 }
 
 #[cfg(not(unix))]
-fn component_cache_entry_is_trusted(metadata: &std::fs::Metadata) -> bool {
-    metadata.file_type().is_file()
+fn component_cache_entry_is_trusted(_metadata: &std::fs::Metadata) -> bool {
+    false
 }
 
 #[cfg(unix)]
@@ -1432,7 +1441,7 @@ fn component_cache_same_entry(
     _link_metadata: &std::fs::Metadata,
     _fd_metadata: &std::fs::Metadata,
 ) -> bool {
-    true
+    false
 }
 
 fn write_component_cache_file(target: &ComponentCacheTarget, component: &Component) {
@@ -1988,11 +1997,15 @@ impl PluginHandle {
                 provider.download_budget,
             );
             let deadline_handle = context.deadline_handle();
-            let permit = match tokio::time::timeout_at(deadline.into(), pool.acquire_owned()).await
-            {
-                Err(_) => return Err(timeout_error()),
-                Ok(Err(_)) => return Err(stale_handle()),
-                Ok(Ok(permit)) => permit,
+            let permit = tokio::select! {
+                biased;
+                () = self.shared.cancel.cancelled() => return Err(stale_handle()),
+                () = cancel.cancelled() => return Err(cancelled_error()),
+                acquired = tokio::time::timeout_at(deadline.into(), pool.acquire_owned()) => match acquired {
+                    Err(_) => return Err(timeout_error()),
+                    Ok(Err(_)) => return Err(stale_handle()),
+                    Ok(Ok(permit)) => permit,
+                },
             };
             let (sender, receiver) = oneshot::channel();
             match self.shared.sender.try_send(build(context, sender)) {
@@ -2713,13 +2726,19 @@ async fn run_actor(
             continue;
         }
         if active.is_none() {
-            match reactivator.activate(shared.meta.clone()).await {
+            let activated = tokio::select! {
+                biased;
+                () = shared.cancel.cancelled() => Err(cancelled_error()),
+                activated = reactivator.activate(shared.meta.clone()) => activated,
+            };
+            match activated {
                 Ok((world_store, permit)) => {
                     active = Some(world_store);
                     store_permit = Some(permit);
                 }
                 Err(error) => {
-                    let draining = shared.draining.load(Ordering::Relaxed);
+                    let draining =
+                        shared.draining.load(Ordering::Relaxed) || shared.cancel.is_cancelled();
                     let latched = !draining && shared.record_fault();
                     drain_queue(&mut receiver);
                     command.reject(error);
@@ -4022,9 +4041,12 @@ impl StoreData {
             Ok(binding) => binding,
             Err(error) => return Ok(Err(error)),
         };
-        self.meta.scope.revoke_capture(&capture);
         let services = self.meta.services.clone();
-        Ok(services.browser_disarm_capture(&call, &binding).await)
+        let result = services.browser_disarm_capture(&call, &binding).await;
+        if result.is_ok() {
+            self.meta.scope.revoke_capture(&capture);
+        }
+        Ok(result)
     }
 
     async fn host_browser_adopt_download(

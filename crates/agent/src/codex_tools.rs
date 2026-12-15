@@ -420,7 +420,9 @@ impl Tool for ExecCommandTool {
                 Instant::now() + timeout.unwrap_or(Duration::from_millis(DEFAULT_YIELD_MS));
             loop {
                 if context.cancel.is_cancelled() {
-                    terminate(child.child_mut()?);
+                    if let Some(exited) = child.take() {
+                        terminate_in_background(exited).await;
+                    }
                     return Err(ToolError::Cancelled);
                 }
                 match child.child_mut()?.try_wait() {
@@ -518,22 +520,42 @@ impl ChildGuard {
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            terminate(&mut child);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || terminate(&mut child));
+            } else {
+                terminate(&mut child);
+            }
         }
     }
 }
 
 pub(crate) async fn kill_sessions_for_run(sessions: &CommandSessions, run_id: &types::RunId) {
-    let mut sessions = sessions.lock().await;
-    let ids = sessions
-        .iter()
-        .filter(|(_, session)| session.run_id == *run_id)
-        .map(|(id, _)| id.clone())
-        .collect::<Vec<_>>();
-    for id in ids {
-        if let Some(mut session) = sessions.remove(&id) {
-            terminate(&mut session.child);
+    let removed = {
+        let mut sessions = sessions.lock().await;
+        let ids = sessions
+            .iter()
+            .filter(|(_, session)| session.run_id == *run_id)
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        let mut removed = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(session) = sessions.remove(&id) {
+                removed.push(session);
+            }
         }
+        removed
+    };
+    for mut session in removed {
+        if let Err(error) = tokio::task::spawn_blocking(move || terminate(&mut session.child)).await
+        {
+            logging::debug!(error = %error, "agent.command_cleanup_join_failed");
+        }
+    }
+}
+
+async fn terminate_in_background(mut child: Child) {
+    if let Err(error) = tokio::task::spawn_blocking(move || terminate(&mut child)).await {
+        logging::debug!(error = %error, "agent.command_cleanup_join_failed");
     }
 }
 
@@ -730,11 +752,7 @@ impl Tool for ApplyPatchTool {
                 .as_ref()
                 .map(|prepared| prepared.views.clone())
                 .unwrap_or_else(|| patch.views());
-            if patch_needs_approval(
-                self.scope,
-                context.plan_active(),
-                self.approval_policy(),
-            ) {
+            if patch_needs_approval(self.scope, context.plan_active(), self.approval_policy()) {
                 let approval = ApprovalRequest::Patch(
                     PatchApproval::new(call.call_id.clone(), views.clone())
                         .with_run_id(self.run_id.clone()),
@@ -834,11 +852,24 @@ impl Tool for ViewImageTool {
                 .files(self.workspace.clone(), context.cancel.clone())
                 .await?;
             let sandboxed = SandboxedFiles::new(files, environment);
-            let bytes = sandboxed
-                .read(PathBuf::from(path))
+            let path = PathBuf::from(path);
+            let metadata = sandboxed
+                .metadata(path.clone())
                 .await
                 .map_err(|_| ToolError::Failed("图片读取失败".to_owned()))?;
-            let mime_type = image_mime(path);
+            if !metadata.is_file || metadata.size > MAX_VIEW_IMAGE_BYTES as u64 {
+                return Err(ToolError::Failed("图片体积超出限制".to_owned()));
+            }
+            let bytes = sandboxed
+                .read(path)
+                .await
+                .map_err(|_| ToolError::Failed("图片读取失败".to_owned()))?;
+            if bytes.len() > MAX_VIEW_IMAGE_BYTES {
+                return Err(ToolError::Failed("图片体积超出限制".to_owned()));
+            }
+            let mime_type = sniff_image_mime(&bytes)
+                .ok_or_else(|| ToolError::Failed("不支持的图片格式".to_owned()))?
+                .to_owned();
             Ok(ToolOutput {
                 content: vec![crate::contracts::ToolContent::Image { mime_type, bytes }],
                 failed: false,
@@ -1076,11 +1107,7 @@ fn command_needs_approval(
     !auto_approved && (unsandboxed || plan_active || !known_safe(argv))
 }
 
-fn patch_needs_approval(
-    scope: ToolScope,
-    plan_active: bool,
-    policy: AgentApprovalPolicy,
-) -> bool {
+fn patch_needs_approval(scope: ToolScope, plan_active: bool, policy: AgentApprovalPolicy) -> bool {
     let effective = effective_approval_policy(scope, plan_active, policy);
     scope != ToolScope::Scheduled && effective != AgentApprovalPolicy::FullAccess
 }
@@ -1581,26 +1608,39 @@ fn terminate(child: &mut Child) {
     {
         logging::debug!(error = %error, "agent.command_cleanup_failed");
     }
-    if let Err(error) = child.wait() {
-        logging::debug!(error = %error, "agent.command_wait_failed");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(None) => {
+                logging::debug!("agent.command_wait_timed_out");
+                break;
+            }
+            Err(error) => {
+                logging::debug!(error = %error, "agent.command_wait_failed");
+                break;
+            }
+        }
     }
 }
 
-fn image_mime(path: &str) -> String {
-    match Path::new(path)
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        _ => "application/octet-stream",
+const MAX_VIEW_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+
+fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
     }
-    .to_owned()
 }
 
 impl CommandApproval {
@@ -2433,7 +2473,10 @@ mod tests {
         let other_workspace =
             test_session_key(&crate::contracts::WorkspaceId::new(), "current.jsonl");
         let unknown = vec!["/bin/sh".to_owned(), "-c".to_owned(), "make".to_owned()];
-        assert_eq!(policies.policy(&session), AgentApprovalPolicy::AskForApproval);
+        assert_eq!(
+            policies.policy(&session),
+            AgentApprovalPolicy::AskForApproval
+        );
         assert!(!policies.allows(&session));
         assert!(command_needs_approval(
             ToolScope::Main,
@@ -2461,7 +2504,10 @@ mod tests {
         assert_eq!(policies.policy(&session), AgentApprovalPolicy::FullAccess);
         assert!(policies.allows(&session));
         policies.revoke(&session);
-        assert_eq!(policies.policy(&session), AgentApprovalPolicy::AskForApproval);
+        assert_eq!(
+            policies.policy(&session),
+            AgentApprovalPolicy::AskForApproval
+        );
         assert!(!policies.allows(&session));
         assert!(command_needs_approval(
             ToolScope::Main,
@@ -2537,19 +2583,11 @@ mod tests {
     #[test]
     fn full_access_never_weakens_plan_or_scheduled_boundaries() {
         assert_eq!(
-            effective_approval_policy(
-                ToolScope::Main,
-                true,
-                AgentApprovalPolicy::FullAccess
-            ),
+            effective_approval_policy(ToolScope::Main, true, AgentApprovalPolicy::FullAccess),
             AgentApprovalPolicy::AskForApproval
         );
         assert_eq!(
-            effective_approval_policy(
-                ToolScope::Scheduled,
-                false,
-                AgentApprovalPolicy::FullAccess
-            ),
+            effective_approval_policy(ToolScope::Scheduled, false, AgentApprovalPolicy::FullAccess),
             AgentApprovalPolicy::AskForApproval
         );
         assert_eq!(
@@ -2580,12 +2618,7 @@ mod tests {
             Some(false)
         );
         assert_eq!(
-            resolve_unsandboxed(
-                ToolScope::Main,
-                true,
-                true,
-                AgentApprovalPolicy::FullAccess
-            ),
+            resolve_unsandboxed(ToolScope::Main, true, true, AgentApprovalPolicy::FullAccess),
             None
         );
         assert_eq!(

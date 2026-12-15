@@ -311,6 +311,8 @@ pub struct AgentPanel {
     opening: bool,
     error: Option<ChatError>,
     retry_task: Option<Task<()>>,
+    diagnostics_task: Option<Task<()>>,
+    models_generation: u64,
     mention_query_task: Option<Task<()>>,
     templates_generation: u64,
     templates_task: Option<Task<()>>,
@@ -399,6 +401,8 @@ impl AgentPanel {
             opening: false,
             error: None,
             retry_task: None,
+            diagnostics_task: None,
+            models_generation: 0,
             mention_query_task: None,
             templates_generation: 0,
             templates_task: None,
@@ -439,6 +443,7 @@ impl AgentPanel {
                         this.last_message = None;
                         this.error = None;
                         this.retry_task = None;
+                        this.diagnostics_task = None;
                         this.templates.clear();
                         this.refresh_approvals(cx);
                         this.composer.update(cx, |composer, cx| {
@@ -641,61 +646,66 @@ impl AgentPanel {
     }
 
     fn load_models(&mut self, cx: &mut Context<Self>) {
+        self.models_generation = self.models_generation.wrapping_add(1);
+        let models_generation = self.models_generation;
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
             let choices = handle.text_model_choices().await;
-            if let Err(error) = this.update(cx, |panel, cx| match choices {
-                Ok(choices) => {
-                    panel.default_selection =
-                        choices.first().map(|choice| choice.selection().clone());
-                    let models = choices
-                        .into_iter()
-                        .map(|choice| {
-                            ComposerModel::new(
-                                choice.label().to_owned(),
-                                choice.selection().clone(),
-                                choice.thinking_levels().to_vec(),
-                            )
-                        })
-                        .collect::<Vec<_>>();
-                    let preferred = panel.session_model.clone().or_else(|| {
-                        panel
-                            .prefs
-                            .read(cx)
-                            .agent_model()
-                            .map(|(provider_id, model_id)| {
-                                (provider_id.to_owned(), model_id.to_owned())
+            if let Err(error) = this.update(cx, |panel, cx| {
+                if panel.models_generation != models_generation {
+                    return;
+                }
+                match choices {
+                    Ok(choices) => {
+                        panel.default_selection =
+                            choices.first().map(|choice| choice.selection().clone());
+                        let models = choices
+                            .into_iter()
+                            .map(|choice| {
+                                ComposerModel::new(
+                                    choice.label().to_owned(),
+                                    choice.selection().clone(),
+                                    choice.thinking_levels().to_vec(),
+                                )
                             })
-                    });
-                    let efforts = panel.prefs.read(cx).agent_thinking_levels().clone();
-                    let session_model = panel.session_model.clone();
-                    let session_thinking = panel.session_thinking;
-                    panel.composer.update(cx, |composer, cx| {
-                        composer.set_models(
-                            models,
-                            preferred
-                                .as_ref()
+                            .collect::<Vec<_>>();
+                        let preferred = panel.session_model.clone().or_else(|| {
+                            panel
+                                .prefs
+                                .read(cx)
+                                .agent_model()
                                 .map(|(provider_id, model_id)| {
+                                    (provider_id.to_owned(), model_id.to_owned())
+                                })
+                        });
+                        let efforts = panel.prefs.read(cx).agent_thinking_levels().clone();
+                        let session_model = panel.session_model.clone();
+                        let session_thinking = panel.session_thinking;
+                        panel.composer.update(cx, |composer, cx| {
+                            composer.set_models(
+                                models,
+                                preferred.as_ref().map(|(provider_id, model_id)| {
                                     (provider_id.as_str(), model_id.as_str())
                                 }),
-                            &efforts,
-                            cx,
-                        );
-                        if session_model.is_some() || session_thinking.is_some() {
-                            composer.apply_session_selection(
-                                session_model
-                                    .as_ref()
-                                    .map(|(provider_id, _)| provider_id.as_str()),
-                                session_model
-                                    .as_ref()
-                                    .map(|(_, model_id)| model_id.as_str()),
-                                session_thinking,
+                                &efforts,
                                 cx,
                             );
-                        }
-                    });
+                            if session_model.is_some() || session_thinking.is_some() {
+                                composer.apply_session_selection(
+                                    session_model
+                                        .as_ref()
+                                        .map(|(provider_id, _)| provider_id.as_str()),
+                                    session_model
+                                        .as_ref()
+                                        .map(|(_, model_id)| model_id.as_str()),
+                                    session_thinking,
+                                    cx,
+                                );
+                            }
+                        });
+                    }
+                    Err(error) => ErrorCenter::report("agent.models", error, cx),
                 }
-                Err(error) => ErrorCenter::report("agent.models", error, cx),
             }) {
                 logging::warn!(reason = ?error, "agent panel released before model choices");
             }
@@ -715,9 +725,7 @@ impl AgentPanel {
                 composer.apply_preferred_selection(
                     preferred
                         .as_ref()
-                        .map(|(provider_id, model_id)| {
-                            (provider_id.as_str(), model_id.as_str())
-                        }),
+                        .map(|(provider_id, model_id)| (provider_id.as_str(), model_id.as_str())),
                     &efforts,
                     cx,
                 );
@@ -1003,6 +1011,7 @@ impl AgentPanel {
         let forked_composer = matches!(&target, SessionTarget::Forked { .. })
             .then(|| (self.window_handle, self.composer.clone()));
         self.generation = self.generation.wrapping_add(1);
+        self.diagnostics_task = None;
         self.session = None;
         self.session_model = None;
         self.session_thinking = None;
@@ -1197,13 +1206,30 @@ impl AgentPanel {
             let diagnostics_transcript = transcript.clone();
             let diagnostics_session = session.clone();
             let diagnostics_handle = handle.clone();
-            cx.spawn(async move |cx| {
+            let diagnostics_panel = this.clone();
+            let diagnostics_task = cx.spawn(async move |cx| {
                 for message_id in assistant_messages {
+                    let still_current = diagnostics_panel
+                        .read_with(cx, |panel, _| {
+                            panel.is_current_generation(generation, project_generation)
+                        })
+                        .unwrap_or(false);
+                    if !still_current {
+                        break;
+                    }
                     match diagnostics_handle
                         .agent_reply_diagnostics(&diagnostics_session, &message_id)
                         .await
                     {
                         Ok(diagnostics) if !diagnostics.is_empty() => {
+                            let still_current = diagnostics_panel
+                                .read_with(cx, |panel, _| {
+                                    panel.is_current_generation(generation, project_generation)
+                                })
+                                .unwrap_or(false);
+                            if !still_current {
+                                break;
+                            }
                             let identifier = SharedString::from(message_id);
                             diagnostics_transcript.update(cx, |model, cx| {
                                 model.set_reply_diagnostics(identifier, diagnostics, cx)
@@ -1218,8 +1244,14 @@ impl AgentPanel {
                         }
                     }
                 }
-            })
-            .detach();
+            });
+            if let Err(error) = this.update(cx, |panel, _| {
+                if panel.is_current_generation(generation, project_generation) {
+                    panel.diagnostics_task = Some(diagnostics_task);
+                }
+            }) {
+                logging::warn!(reason = ?error, "agent panel released before diagnostics task stored");
+            }
             while let Some(delivery) = events.next().await {
                 match delivery {
                     app::SessionDelivery::Event { event, .. } => {
@@ -1272,6 +1304,7 @@ impl AgentPanel {
                             if let Some(queue) = queue {
                                 if queue.revision > panel.queue.revision {
                                     panel.queue = queue;
+                                    cx.notify();
                                 }
                             }
                             if let Some(run_id) = started_run {
@@ -1722,6 +1755,7 @@ impl AgentPanel {
             return;
         }
         let handle = self.app_state.read(cx).handle().clone();
+        let project_generation = self.project_generation;
         let id = id.to_owned();
         cx.spawn_in(window, async move |this, cx| {
             let Ok(document) = handle.read_template(&id).await else {
@@ -1731,6 +1765,9 @@ impl AgentPanel {
             if let Err(error) = cx.update(|window, cx| {
                 if let Some(panel) = this.upgrade() {
                     panel.update(cx, |panel, cx| {
+                        if panel.project_generation != project_generation {
+                            return;
+                        }
                         panel.composer.update(cx, |composer, cx| {
                             composer.attach_template(&entry, window, cx);
                         });
@@ -1942,7 +1979,11 @@ impl AgentPanel {
             .composer
             .read(cx)
             .selection()
-            .or_else(|| self.last_message.as_ref().and_then(|last| last.selection.clone()))
+            .or_else(|| {
+                self.last_message
+                    .as_ref()
+                    .and_then(|last| last.selection.clone())
+            })
             .or_else(|| self.default_selection.clone());
         let prompt = t!("agent.continue.prompt").into_owned();
         self.retry_task = None;
@@ -2098,11 +2139,7 @@ impl AgentPanel {
             cx.notify();
             return;
         };
-        if self.session_running
-            || self.stopping
-            || self.queue_recovering
-            || self.run.is_some()
-        {
+        if self.session_running || self.stopping || self.queue_recovering || self.run.is_some() {
             if message.mentions.is_empty() && !self.queue_recovering {
                 self.enqueue_runtime(session, message, cx);
             } else {
@@ -2482,13 +2519,10 @@ impl AgentPanel {
                         if outcome.queue.revision > panel.queue.revision {
                             panel.queue = outcome.queue;
                         }
+                        cx.notify();
                         if restore_text {
                             outcome.message.map(|message| {
-                                (
-                                    panel.window_handle,
-                                    panel.composer.clone(),
-                                    message.content,
-                                )
+                                (panel.window_handle, panel.composer.clone(), message.content)
                             })
                         } else {
                             None
@@ -2608,7 +2642,9 @@ impl AgentPanel {
             panel.apply_queue_action(steer_target.clone(), QueueAction::Steer, window, cx);
         }));
         let steer = div()
-            .id(ElementId::Name(format!("agent-queue-steer-why-{key}").into()))
+            .id(ElementId::Name(
+                format!("agent-queue-steer-why-{key}").into(),
+            ))
             .tooltip(move |window, cx| Tooltip::new(steer_tooltip.clone()).build(window, cx))
             .child(steer)
             .into_any_element();
@@ -2664,7 +2700,14 @@ impl AgentPanel {
                 .text_color(text_color)
                 .child(preview),
             )
-            .trailing(h_flex().items_center().gap_1().child(steer).child(delete).child(edit))
+            .trailing(
+                h_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(steer)
+                    .child(delete)
+                    .child(edit),
+            )
             .into_any_element()
     }
 
@@ -2934,31 +2977,33 @@ fn release_failed_prompt(
     cx: &mut AsyncApp,
 ) {
     let restored = this.update(cx, |panel, cx| {
-        if panel.is_current_generation(generation, project_generation) {
-            if !keeps_running {
-                panel.last_message = None;
-                panel.session_running = false;
-                panel
-                    .composer
-                    .update(cx, |composer, cx| composer.set_running(false, cx));
-            }
-            if let Some(error) = error {
-                panel.report_error(error, cx);
-            }
+        if !panel.is_current_generation(generation, project_generation) {
+            return None;
         }
-        (
+        if !keeps_running {
+            panel.last_message = None;
+            panel.session_running = false;
+            panel
+                .composer
+                .update(cx, |composer, cx| composer.set_running(false, cx));
+        }
+        if let Some(error) = error {
+            panel.report_error(error, cx);
+        }
+        Some((
             panel.window_handle,
             panel.composer.clone(),
             PendingDraft {
                 text: message.text.clone(),
                 mentions: message.mentions.clone(),
             },
-        )
+        ))
     });
     match restored {
-        Ok((window_handle, composer, draft)) => {
+        Ok(Some((window_handle, composer, draft))) => {
             restore_draft(window_handle, &composer, draft, cx);
         }
+        Ok(None) => {}
         Err(error) => logging::warn!(reason = ?error, "agent panel released after a failed send"),
     }
 }
@@ -3089,7 +3134,12 @@ fn render_message_actions(
 fn assistant_copy_payload(rows: &[TranscriptRow], entry: &SharedString) -> String {
     let mut text = String::new();
     for row in rows {
-        if let TranscriptRow::AssistantChunk { entry_id, source, sealed: true, .. } = row
+        if let TranscriptRow::AssistantChunk {
+            entry_id,
+            source,
+            sealed: true,
+            ..
+        } = row
             && entry_id == entry
         {
             text.push_str(source);
@@ -3127,10 +3177,21 @@ fn row_spacing(row: &TranscriptRow, next: Option<&TranscriptRow>, cx: &App) -> (
             (space.control_gap, Pixels::ZERO)
         }
         TranscriptRow::ThinkingDetailChunk { .. } | TranscriptRow::ToolDetailChunk { .. } => {
-            let continues = matches!(next,
-                Some(TranscriptRow::ThinkingDetailChunk { .. } | TranscriptRow::ToolDetailChunk { .. })
+            let continues = matches!(
+                next,
+                Some(
+                    TranscriptRow::ThinkingDetailChunk { .. }
+                        | TranscriptRow::ToolDetailChunk { .. }
+                )
             );
-            (Pixels::ZERO, if continues { Pixels::ZERO } else { space.control_gap })
+            (
+                Pixels::ZERO,
+                if continues {
+                    Pixels::ZERO
+                } else {
+                    space.control_gap
+                },
+            )
         }
         _ => (space.panel_padding, space.panel_padding),
     }
@@ -3566,13 +3627,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
         } => {
             let weak = transcript.downgrade();
             cards::render_thinking_row(
-                entry_id,
-                *duration,
-                *streaming,
-                *expanded,
-                &weak,
-                window,
-                cx,
+                entry_id, *duration, *streaming, *expanded, &weak, window, cx,
             )
         }
         TranscriptRow::ThinkingDetailChunk {
@@ -4171,7 +4226,9 @@ mod tests {
                 app::RunOptions::new(test_selection()),
             )))
             .expect("send first message");
-        let output = runtime.block_on(task.result()).expect("first message result");
+        let output = runtime
+            .block_on(task.result())
+            .expect("first message result");
         assert_eq!(output.outcome(), &app::RunOutcome::Completed);
     }
 
@@ -4540,10 +4597,9 @@ mod tests {
             window.update(|_, cx| {
                 let history = panel.read(cx).history_view().read(cx);
                 history.is_loaded()
-                    && history
-                        .sessions()
-                        .iter()
-                        .any(|session| session.file == file && session.name.as_deref() == Some("雨夜推门"))
+                    && history.sessions().iter().any(|session| {
+                        session.file == file && session.name.as_deref() == Some("雨夜推门")
+                    })
             })
         });
         runtime.block_on(harness.shutdown()).expect("shutdown");
@@ -4924,7 +4980,9 @@ mod tests {
         let (_first, current) = seed_two_sessions(&runtime, window, &panel, &provider);
         open_history(&runtime, window, &panel);
         window.update(|_, cx| {
-            panel.update(cx, |panel, cx| panel.open_history_session(current.clone(), cx));
+            panel.update(cx, |panel, cx| {
+                panel.open_history_session(current.clone(), cx)
+            });
         });
         wait_until(&runtime, window, "the reopened session title", |window| {
             window.update(|_, cx| {
@@ -4939,12 +4997,7 @@ mod tests {
             })
         });
         let original = window
-            .update(|_, cx| {
-                panel
-                    .read(cx)
-                    .session_name(cx)
-                    .map(|name| name.to_string())
-            })
+            .update(|_, cx| panel.read(cx).session_name(cx).map(|name| name.to_string()))
             .expect("the current session title");
         let input_id = "agent-header-rename";
         let begin_header_rename = |window: &mut VisualTestContext| {
@@ -5532,12 +5585,7 @@ mod tests {
                     Some(test_selection()),
                     cx,
                 );
-                panel.send(
-                    "edit me".to_owned(),
-                    Vec::new(),
-                    Some(test_selection()),
-                    cx,
-                );
+                panel.send("edit me".to_owned(), Vec::new(), Some(test_selection()), cx);
             });
         });
         wait_until(&runtime, window, "the queued messages", |window| {
@@ -5683,7 +5731,11 @@ mod tests {
             }),
             "a message with a mention waits in the local queue"
         );
-        assert!(session_queue(&runtime, &handle, &session).follow_up.is_empty());
+        assert!(
+            session_queue(&runtime, &handle, &session)
+                .follow_up
+                .is_empty()
+        );
         window.update(|_, cx| {
             panel.update(cx, |panel, cx| {
                 panel.answer(
@@ -5727,10 +5779,15 @@ mod tests {
                 assert!(panel.error.is_none());
             });
         });
-        wait_until(&runtime, window, "the message queued after Stop", |window| {
-            !window.update(|_, cx| panel.read(cx).stopping)
-                && requests_contain(&provider, "queued after stop")
-        });
+        wait_until(
+            &runtime,
+            window,
+            "the message queued after Stop",
+            |window| {
+                !window.update(|_, cx| panel.read(cx).stopping)
+                    && requests_contain(&provider, "queued after stop")
+            },
+        );
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
@@ -6208,7 +6265,10 @@ mod tests {
             super::TranscriptRow::Welcome,
             chunk("reply", 1, "正文"),
         ];
-        assert_eq!(super::assistant_copy_payload(&rows, &"reply".into()), "@{name}\n正文");
+        assert_eq!(
+            super::assistant_copy_payload(&rows, &"reply".into()),
+            "@{name}\n正文"
+        );
     }
 
     #[test]

@@ -416,7 +416,7 @@ impl PortGrid {
         exclude: Option<&PortRef>,
         predicate: impl Fn(&PortRef) -> bool,
     ) -> Option<PortHit> {
-        if !radius.is_finite() || radius < 0.0 {
+        if !point.x.is_finite() || !point.y.is_finite() || !radius.is_finite() || radius < 0.0 {
             return None;
         }
         let radius = radius.min(PORT_QUERY_MAX_RADIUS);
@@ -441,7 +441,7 @@ impl PortGrid {
                     let dx = entry.position.x - point.x;
                     let dy = entry.position.y - point.y;
                     let distance = dx * dx + dy * dy;
-                    if distance > radius_squared {
+                    if !distance.is_finite() || distance > radius_squared {
                         continue;
                     }
                     let better = match best {
@@ -890,5 +890,32 @@ mod tests {
             "port query: {hits} hits, average {average:.2} us, p95 {p95} us"
         )
         .unwrap();
+    }
+
+    #[test]
+    fn port_grid_nearest_if_ignores_non_finite_query_point() {
+        let mut grid = PortGrid::new();
+        let node = NodeId::new("n0");
+        grid.set_node_ports(
+            &node,
+            vec![(
+                PortRef {
+                    node: node.clone(),
+                    port: PortId::new("p0"),
+                },
+                Point::new(10.0, 10.0),
+                PortSide::Right,
+                (0, 0),
+            )],
+        );
+        assert!(
+            grid.nearest(Point::new(f32::NAN, 10.0), 20.0, None)
+                .is_none()
+        );
+        assert!(
+            grid.nearest(Point::new(10.0, f32::INFINITY), 20.0, None)
+                .is_none()
+        );
+        assert!(grid.nearest(Point::new(10.0, 10.0), 20.0, None).is_some());
     }
 }

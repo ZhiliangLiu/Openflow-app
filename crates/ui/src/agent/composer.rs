@@ -260,7 +260,10 @@ const UNIFIED_CATEGORY_SLOTS: usize = 3;
 fn matching_templates(templates: &[app::TemplateEntry], query: &str) -> Vec<MentionCandidate> {
     let search = SearchQuery::new(query);
     if search.is_empty() {
-        return templates.iter().map(MentionCandidate::from_template).collect();
+        return templates
+            .iter()
+            .map(MentionCandidate::from_template)
+            .collect();
     }
     let mut matcher = SearchMatcher::new();
     let mut matched = Vec::new();
@@ -279,19 +282,11 @@ fn matching_templates(templates: &[app::TemplateEntry], query: &str) -> Vec<Ment
             matched.push((
                 result.score(),
                 index,
-                candidate.with_match(
-                    result.label_ranges().to_vec(),
-                    result.pinyin_only(),
-                ),
+                candidate.with_match(result.label_ranges().to_vec(), result.pinyin_only()),
             ));
         }
     }
-    matched.sort_by(|left, right| {
-        right
-            .0
-            .cmp(&left.0)
-            .then_with(|| left.1.cmp(&right.1))
-    });
+    matched.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
     matched
         .into_iter()
         .map(|(_, _, candidate)| candidate)
@@ -675,10 +670,9 @@ impl Composer {
                     Some(candidate.preview()),
                 );
                 Some(match matcher.match_forms(&forms, &query) {
-                    Some(result) => candidate.with_match(
-                        result.label_ranges().to_vec(),
-                        result.pinyin_only(),
-                    ),
+                    Some(result) => {
+                        candidate.with_match(result.label_ranges().to_vec(), result.pinyin_only())
+                    }
                     None => candidate,
                 })
             })
@@ -706,6 +700,7 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         self.mention_request_id = self.mention_request_id.wrapping_add(1);
+        self.mention.clear();
         self.mention_context = None;
         self.remote_request = Some(RemoteMentionRequest {
             trigger: trigger.clone(),
@@ -717,6 +712,7 @@ impl Composer {
             scope,
             text: trigger.query.clone(),
         });
+        cx.notify();
     }
 
     fn refresh_mention(&mut self, cx: &mut Context<Self>) {
@@ -815,7 +811,9 @@ impl Composer {
                         self.mention.refresh_with_navigation(
                             candidates,
                             trigger.range.clone(),
-                            result.as_ref().and_then(|result| result.breadcrumb().cloned()),
+                            result
+                                .as_ref()
+                                .and_then(|result| result.breadcrumb().cloned()),
                             result.as_ref().and_then(|result| result.step_back()),
                             result
                                 .as_ref()
@@ -837,7 +835,8 @@ impl Composer {
             return;
         };
         let recency = recent_mentions(snapshot.project_id());
-        let result = completion_with_recency(snapshot.core(), caret.text(), caret.offset(), &recency);
+        let result =
+            completion_with_recency(snapshot.core(), caret.text(), caret.offset(), &recency);
         if result.candidates().is_empty() {
             self.mention.clear();
             self.mention_context = None;
@@ -986,12 +985,7 @@ impl Composer {
         }
     }
 
-    fn drill_mention(
-        &mut self,
-        index: Option<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn drill_mention(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = index {
             self.mention.select(index);
         }
@@ -1055,14 +1049,12 @@ impl Composer {
                 return true;
             }
             if key == "pageup" {
-                self.mention
-                    .move_page_up(mention_page_size(window, cx));
+                self.mention.move_page_up(mention_page_size(window, cx));
                 cx.notify();
                 return true;
             }
             if key == "pagedown" {
-                self.mention
-                    .move_page_down(mention_page_size(window, cx));
+                self.mention.move_page_down(mention_page_size(window, cx));
                 cx.notify();
                 return true;
             }
@@ -1106,9 +1098,7 @@ impl Composer {
                             .mention
                             .selected()
                             .is_some_and(|candidate| candidate.child_count() > 0);
-                        if has_children
-                            && let Some(acceptance) = self.mention.refinement('/')
-                        {
+                        if has_children && let Some(acceptance) = self.mention.refinement('/') {
                             self.apply_mention(acceptance, window, cx);
                             true
                         } else {
@@ -1164,10 +1154,8 @@ impl Composer {
                 marker,
             )
         {
-            self.mention.set_reopen_restore(
-                reopened.restore_start(),
-                reopened.restore_text().to_owned(),
-            );
+            self.mention
+                .set_reopen_restore(reopened.restore_start(), reopened.restore_text().to_owned());
             let acceptance = reopened.acceptance().clone();
             self.apply_mention(acceptance, window, cx);
             return true;
@@ -1301,8 +1289,7 @@ impl Composer {
             .or(previous);
         self.selected_model = desired.and_then(|(provider_id, model_id)| {
             self.models.iter().position(|model| {
-                model.selection.provider_id == provider_id
-                    && model.selection.model_id == model_id
+                model.selection.provider_id == provider_id && model.selection.model_id == model_id
             })
         });
         let supported = self
@@ -1327,8 +1314,7 @@ impl Composer {
     ) {
         if let (Some(provider_id), Some(model_id)) = (provider_id, model_id) {
             self.selected_model = self.models.iter().position(|model| {
-                model.selection.provider_id == provider_id
-                    && model.selection.model_id == model_id
+                model.selection.provider_id == provider_id && model.selection.model_id == model_id
             });
             if self.selected_model.is_none() {
                 cx.notify();
@@ -1415,11 +1401,7 @@ impl Composer {
         cx.notify();
     }
 
-    fn select_approval_policy(
-        &mut self,
-        policy: app::AgentApprovalPolicy,
-        cx: &mut Context<Self>,
-    ) {
+    fn select_approval_policy(&mut self, policy: app::AgentApprovalPolicy, cx: &mut Context<Self>) {
         if self.approval_policy == policy {
             return;
         }
@@ -1453,7 +1435,11 @@ impl Composer {
         }
     }
 
-    fn select_reasoning_level(&mut self, level: Option<app::ThinkingLevel>, cx: &mut Context<Self>) {
+    fn select_reasoning_level(
+        &mut self,
+        level: Option<app::ThinkingLevel>,
+        cx: &mut Context<Self>,
+    ) {
         let model_key = match self.selected_model {
             Some(index) => match self.models.get(index) {
                 Some(model) => model.key(),
@@ -1686,10 +1672,7 @@ impl Composer {
             None => self.default_thinking_level,
         };
         let levels = active.thinking_levels.clone();
-        if !levels
-            .iter()
-            .any(|level| *level != app::ThinkingLevel::Off)
-        {
+        if !levels.iter().any(|level| *level != app::ThinkingLevel::Off) {
             return None;
         }
         let off_supported = levels.contains(&app::ThinkingLevel::Off);
@@ -1708,9 +1691,9 @@ impl Composer {
                 let on_default = {
                     let composer = composer.clone();
                     move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                        if let Err(error) = composer.update(cx, |composer, cx| {
-                            composer.select_reasoning_level(None, cx)
-                        }) {
+                        if let Err(error) = composer
+                            .update(cx, |composer, cx| composer.select_reasoning_level(None, cx))
+                        {
                             logging::warn!(
                                 reason = %error,
                                 "composer closed before the reasoning level was applied"
@@ -1730,10 +1713,7 @@ impl Composer {
                         let composer = composer.clone();
                         move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                             if let Err(error) = composer.update(cx, |composer, cx| {
-                                composer.select_reasoning_level(
-                                    Some(app::ThinkingLevel::Off),
-                                    cx,
-                                )
+                                composer.select_reasoning_level(Some(app::ThinkingLevel::Off), cx)
                             }) {
                                 logging::warn!(
                                     reason = %error,
@@ -1804,11 +1784,7 @@ impl Composer {
         let label = permission_label(policy);
         let description = permission_description(policy);
         let accessibility_label = SharedString::from(
-            t!(
-                "agent.permission.trigger_label",
-                name = label.as_str()
-            )
-            .into_owned(),
+            t!("agent.permission.trigger_label", name = label.as_str()).into_owned(),
         );
         let tooltip = SharedString::from(
             t!(
@@ -1833,11 +1809,7 @@ impl Composer {
                 ]
                 .into_iter()
                 .fold(menu.check_side(Side::Right), |menu, item_policy| {
-                    menu.item(permission_menu_item(
-                        item_policy,
-                        policy,
-                        composer.clone(),
-                    ))
+                    menu.item(permission_menu_item(item_policy, policy, composer.clone()))
                 })
             });
         div()
@@ -2007,7 +1979,9 @@ impl Render for Composer {
         });
         let pending_mentions = self.render_pending_mentions(cx);
         let measured = self.input_height;
-        let overflowing = self.input_height.is_some_and(|measured| measured > max_height);
+        let overflowing = self
+            .input_height
+            .is_some_and(|measured| measured > max_height);
         let scrollbar_gutter = Scrollbar::width();
         let scroll = self.input_scroll.clone();
         let composer = cx.weak_entity();
@@ -2159,9 +2133,7 @@ impl Render for Composer {
                             .items_center()
                             .gap_1()
                             .child(self.render_permission_selector(cx))
-                            .when_some(self.render_context_usage(cx), |row, usage| {
-                                row.child(usage)
-                            })
+                            .when_some(self.render_context_usage(cx), |row, usage| row.child(usage))
                             .child(
                                 div()
                                     .id("agent-composer-action-slot")
@@ -2195,11 +2167,7 @@ fn context_usage_summary(usage: &app::ContextUsage) -> ContextUsageSummary {
         percent: SharedString::from(percent.clone()),
         window_title: SharedString::from(t!("agent.context.window").into_owned()),
         window_value: SharedString::from(
-            t!(
-                "agent.context.window_value",
-                tokens = limit.as_str()
-            )
-            .into_owned(),
+            t!("agent.context.window_value", tokens = limit.as_str()).into_owned(),
         ),
         used_title: SharedString::from(t!("agent.context.used").into_owned()),
         used_value: SharedString::from(
@@ -2212,11 +2180,7 @@ fn context_usage_summary(usage: &app::ContextUsage) -> ContextUsageSummary {
         ),
         remaining_title: SharedString::from(t!("agent.context.remaining").into_owned()),
         remaining_value: SharedString::from(
-            t!(
-                "agent.context.remaining_value",
-                tokens = remaining.as_str()
-            )
-            .into_owned(),
+            t!("agent.context.remaining_value", tokens = remaining.as_str()).into_owned(),
         ),
         accessibility_label: SharedString::from(
             t!(
@@ -2256,10 +2220,7 @@ fn context_tooltip_row(
         )
 }
 
-fn context_usage_tooltip(
-    summary: ContextUsageSummary,
-    cx: &App,
-) -> impl IntoElement + use<> {
+fn context_usage_tooltip(summary: ContextUsageSummary, cx: &App) -> impl IntoElement + use<> {
     v_flex()
         .gap_1()
         .child(context_tooltip_row(
@@ -2362,18 +2323,20 @@ fn permission_menu_item(
 }
 
 fn reasoning_label(level: Option<app::ThinkingLevel>) -> SharedString {
-    SharedString::from(match level {
-        None => t!("agent.reasoning.default"),
-        Some(app::ThinkingLevel::Off) => t!("agent.reasoning.off"),
-        Some(app::ThinkingLevel::Minimal) => t!("agent.reasoning.minimal"),
-        Some(app::ThinkingLevel::Low) => t!("agent.reasoning.low"),
-        Some(app::ThinkingLevel::Medium) => t!("agent.reasoning.medium"),
-        Some(app::ThinkingLevel::High) => t!("agent.reasoning.high"),
-        Some(app::ThinkingLevel::Xhigh) => t!("agent.reasoning.xhigh"),
-        Some(app::ThinkingLevel::Max) => t!("agent.reasoning.max"),
-        Some(_) => t!("agent.reasoning.other"),
-    }
-    .into_owned())
+    SharedString::from(
+        match level {
+            None => t!("agent.reasoning.default"),
+            Some(app::ThinkingLevel::Off) => t!("agent.reasoning.off"),
+            Some(app::ThinkingLevel::Minimal) => t!("agent.reasoning.minimal"),
+            Some(app::ThinkingLevel::Low) => t!("agent.reasoning.low"),
+            Some(app::ThinkingLevel::Medium) => t!("agent.reasoning.medium"),
+            Some(app::ThinkingLevel::High) => t!("agent.reasoning.high"),
+            Some(app::ThinkingLevel::Xhigh) => t!("agent.reasoning.xhigh"),
+            Some(app::ThinkingLevel::Max) => t!("agent.reasoning.max"),
+            Some(_) => t!("agent.reasoning.other"),
+        }
+        .into_owned(),
+    )
 }
 
 #[cfg(test)]
@@ -2490,10 +2453,7 @@ mod tests {
             composer.read_with(window, |composer, _| composer.approval_policy()),
             app::AgentApprovalPolicy::FullAccess
         );
-        assert!(
-            window
-                .update(|window, _| window.try_find("agent-composer-permission").is_some())
-        );
+        assert!(window.update(|window, _| window.try_find("agent-composer-permission").is_some()));
     }
 
     #[gpui_kit::test]
@@ -3500,9 +3460,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn set_models_restores_preferred_model_efforts_and_default_effort(
-        cx: &mut TestAppContext,
-    ) {
+    fn set_models_restores_preferred_model_efforts_and_default_effort(cx: &mut TestAppContext) {
         install_test_theme(cx);
         let (host, window) = cx.add_window_view(|window, cx| {
             let composer = cx.new(|cx| Composer::new(window, cx));
@@ -3539,12 +3497,7 @@ mod tests {
             Some(app::ThinkingLevel::Low),
         );
         composer.update_in(window, |composer, _window, cx| {
-            composer.set_models(
-                models,
-                Some(("provider-b", "model-b")),
-                &efforts,
-                cx,
-            );
+            composer.set_models(models, Some(("provider-b", "model-b")), &efforts, cx);
         });
         composer.read_with(window, |composer, _| {
             assert_eq!(composer.selected_model, Some(1));
@@ -3552,10 +3505,7 @@ mod tests {
                 composer.models[1].selection.thinking_level,
                 Some(app::ThinkingLevel::High)
             );
-            assert_eq!(
-                composer.models[0].selection.thinking_level,
-                None
-            );
+            assert_eq!(composer.models[0].selection.thinking_level, None);
             assert_eq!(
                 composer.default_thinking_level,
                 Some(app::ThinkingLevel::Low)
@@ -3619,10 +3569,7 @@ mod tests {
                 composer.models[0].selection.thinking_level,
                 Some(app::ThinkingLevel::High)
             );
-            assert_eq!(
-                composer.models[1].selection.thinking_level,
-                None
-            );
+            assert_eq!(composer.models[1].selection.thinking_level, None);
         });
     }
 }

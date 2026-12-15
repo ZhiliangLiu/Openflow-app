@@ -15,11 +15,12 @@ use chromiumoxide::cdp::browser_protocol::browser::{
     SetDownloadBehaviorBehavior, SetDownloadBehaviorParams,
 };
 use chromiumoxide::cdp::browser_protocol::dom::{
-    DescribeNodeParams, EnableParams as DomEnableParams, FocusParams, GetDocumentParams,
-    QuerySelectorParams, SetFileInputFilesParams,
+    DescribeNodeParams, EnableParams as DomEnableParams, FocusParams, GetBoxModelParams,
+    GetDocumentParams, QuerySelectorParams, ScrollIntoViewIfNeededParams, SetFileInputFilesParams,
 };
 use chromiumoxide::cdp::browser_protocol::input::{
-    DispatchKeyEventParams, DispatchKeyEventType, InsertTextParams as InputInsertTextParams,
+    DispatchKeyEventParams, DispatchKeyEventType, DispatchMouseEventParams, DispatchMouseEventType,
+    InsertTextParams as InputInsertTextParams, MouseButton,
 };
 use chromiumoxide::cdp::browser_protocol::page::{
     EnableParams as PageEnableParams, EventFileChooserOpened, FrameTree, GetFrameTreeParams,
@@ -45,7 +46,6 @@ use crate::contracts::{ConnectorError, ConnectorErrorCode, RequestContext};
 
 pub const DEFAULT_MANAGED_DOWNLOAD_FILE_LIMIT: u64 = 512 * 1024 * 1024;
 pub const DEFAULT_MANAGED_STAGING_QUOTA: u64 = 2 * 1024 * 1024 * 1024;
-pub const DEFAULT_MANAGED_CDP_MESSAGE_LIMIT: usize = 8 * 1024 * 1024;
 const MAX_SELECTOR_LENGTH: usize = 256;
 const MAX_URL_LENGTH: usize = 64 * 1024;
 const MAX_FILL_TEXT_LENGTH: usize = 64 * 1024;
@@ -366,7 +366,6 @@ pub struct ManagedBrowserConfig {
     origin_policy: ManagedBrowserOriginPolicy,
     max_download_file_bytes: u64,
     max_staging_bytes: u64,
-    max_cdp_message_bytes: usize,
     executable_override: Option<PathBuf>,
 }
 
@@ -384,7 +383,6 @@ impl ManagedBrowserConfig {
             origin_policy,
             max_download_file_bytes: DEFAULT_MANAGED_DOWNLOAD_FILE_LIMIT,
             max_staging_bytes: DEFAULT_MANAGED_STAGING_QUOTA,
-            max_cdp_message_bytes: DEFAULT_MANAGED_CDP_MESSAGE_LIMIT,
             executable_override: None,
         }
     }
@@ -396,11 +394,6 @@ impl ManagedBrowserConfig {
 
     pub fn with_max_staging_bytes(mut self, bytes: u64) -> Self {
         self.max_staging_bytes = bytes;
-        self
-    }
-
-    pub fn with_max_cdp_message_bytes(mut self, bytes: usize) -> Self {
-        self.max_cdp_message_bytes = bytes;
         self
     }
 
@@ -674,16 +667,9 @@ impl DownloadAttributionTracker {
             return Ok(Some(existing.clone()));
         }
         let Some(begin) = self.begun.remove(guid) else {
-            if self.active_capture.is_none() {
-                discard_staged_file(staging_dir, guid);
-            }
+            discard_staged_file(staging_dir, guid);
             return Ok(None);
         };
-        let still_active = self
-            .active_capture
-            .as_ref()
-            .is_some_and(|active| active.capture_id == begin.capture_id);
-        let ambiguous = begin.ambiguous || !still_active;
         let other_staged_bytes = match staged_directory_bytes(staging_dir, guid) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -703,6 +689,36 @@ impl DownloadAttributionTracker {
                 return Err(error);
             }
         };
+        Ok(Some(self.finish_completed(guid, begin, verified)))
+    }
+
+    fn take_completed_begin(
+        &mut self,
+        guid: &str,
+    ) -> Result<DownloadCompletionClaim, ConnectorError> {
+        if !is_safe_guid(guid) {
+            return Err(ConnectorError::invalid_request());
+        }
+        if let Some(existing) = self.completed_guids.get(guid) {
+            return Ok(DownloadCompletionClaim::Existing(existing.clone()));
+        }
+        let Some(begin) = self.begun.remove(guid) else {
+            return Ok(DownloadCompletionClaim::Unattributed);
+        };
+        Ok(DownloadCompletionClaim::Pending { begin })
+    }
+
+    fn finish_completed(
+        &mut self,
+        guid: &str,
+        begin: PendingDownloadBegin,
+        verified: VerifiedStagedFile,
+    ) -> ManagedDownloadRecord {
+        let still_active = self
+            .active_capture
+            .as_ref()
+            .is_some_and(|active| active.capture_id == begin.capture_id);
+        let ambiguous = begin.ambiguous || !still_active;
         self.prior_uncompleted_tabs.remove(begin.tab_id.as_str());
         if still_active {
             self.active_capture = None;
@@ -722,13 +738,19 @@ impl DownloadAttributionTracker {
             ambiguous,
         );
         self.completed_guids.insert(guid.to_owned(), record.clone());
-        Ok(Some(record))
+        record
     }
 
     pub fn on_download_cancelled(&mut self, guid: &str, staging_dir: &Path) {
         self.begun.remove(guid);
         discard_staged_file(staging_dir, guid);
     }
+}
+
+enum DownloadCompletionClaim {
+    Existing(ManagedDownloadRecord),
+    Unattributed,
+    Pending { begin: PendingDownloadBegin },
 }
 
 struct VerifiedStagedFile {
@@ -1311,7 +1333,12 @@ impl ManagedBrowserSession {
             download_path: Some(download_path),
             events_enabled: Some(true),
         };
-        if browser.execute(download_behavior).await.is_err() {
+        if run_bounded(context, browser.execute(download_behavior))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .is_none()
+        {
             handler_task.abort();
             terminate_child(child).await;
             proxy.stop().await;
@@ -1319,17 +1346,22 @@ impl ManagedBrowserSession {
         }
 
         let mut tasks = vec![handler_task];
-        let mut will_begin = match browser.event_listener::<EventDownloadWillBegin>().await {
-            Ok(listener) => listener,
-            Err(_) => {
-                for task in &tasks {
-                    task.abort();
+        let mut will_begin =
+            match run_bounded(context, browser.event_listener::<EventDownloadWillBegin>())
+                .await
+                .ok()
+                .and_then(Result::ok)
+            {
+                Some(listener) => listener,
+                None => {
+                    for task in &tasks {
+                        task.abort();
+                    }
+                    terminate_child(child).await;
+                    proxy.stop().await;
+                    return Err(ConnectorError::new(ConnectorErrorCode::BrowserLaunchFailed));
                 }
-                terminate_child(child).await;
-                proxy.stop().await;
-                return Err(ConnectorError::new(ConnectorErrorCode::BrowserLaunchFailed));
-            }
-        };
+            };
         let begin_tracker = Arc::clone(&tracker);
         let begin_policy = config.origin_policy.clone();
         tasks.push(tokio::spawn(async move {
@@ -1346,17 +1378,22 @@ impl ManagedBrowserSession {
             }
         }));
 
-        let mut progress = match browser.event_listener::<EventDownloadProgress>().await {
-            Ok(listener) => listener,
-            Err(_) => {
-                for task in &tasks {
-                    task.abort();
+        let mut progress =
+            match run_bounded(context, browser.event_listener::<EventDownloadProgress>())
+                .await
+                .ok()
+                .and_then(Result::ok)
+            {
+                Some(listener) => listener,
+                None => {
+                    for task in &tasks {
+                        task.abort();
+                    }
+                    terminate_child(child).await;
+                    proxy.stop().await;
+                    return Err(ConnectorError::new(ConnectorErrorCode::BrowserLaunchFailed));
                 }
-                terminate_child(child).await;
-                proxy.stop().await;
-                return Err(ConnectorError::new(ConnectorErrorCode::BrowserLaunchFailed));
-            }
-        };
+            };
         let progress_tracker = Arc::clone(&tracker);
         let progress_events = events_tx.clone();
         let staging_dir = config.staging_downloads_dir.clone();
@@ -1367,13 +1404,67 @@ impl ManagedBrowserSession {
             while let Some(event) = progress.next().await {
                 match event.state {
                     DownloadProgressState::Completed => {
-                        let completed = lock_tracker(&progress_tracker).on_download_completed(
-                            &event.guid,
-                            &staging_dir,
-                            max_file,
-                            max_staging,
-                        );
-                        if let Ok(Some(record)) = completed
+                        let claim =
+                            lock_tracker(&progress_tracker).take_completed_begin(&event.guid);
+                        let record = match claim {
+                            Ok(DownloadCompletionClaim::Existing(record)) => Some(record),
+                            Ok(DownloadCompletionClaim::Unattributed) => {
+                                let staging_dir_clone = staging_dir.clone();
+                                let guid_clone = event.guid.clone();
+                                if tokio::task::spawn_blocking(move || {
+                                    discard_staged_file(&staging_dir_clone, &guid_clone);
+                                })
+                                .await
+                                .is_err()
+                                {
+                                    logging::debug!(
+                                        "connectors.failed_to_discard_unattributed_download"
+                                    );
+                                }
+                                None
+                            }
+                            Ok(DownloadCompletionClaim::Pending { begin }) => {
+                                let staging_dir_clone = staging_dir.clone();
+                                let guid_clone = event.guid.clone();
+                                let verification = tokio::task::spawn_blocking(move || {
+                                    let other_staged_bytes = match staged_directory_bytes(
+                                        &staging_dir_clone,
+                                        &guid_clone,
+                                    ) {
+                                        Ok(bytes) => bytes,
+                                        Err(error) => {
+                                            discard_staged_file(&staging_dir_clone, &guid_clone);
+                                            return Err(error);
+                                        }
+                                    };
+                                    match verify_staged_download_file(
+                                        &staging_dir_clone,
+                                        &guid_clone,
+                                        max_file,
+                                        max_staging.saturating_sub(other_staged_bytes),
+                                    ) {
+                                        Ok(verified) => Ok(verified),
+                                        Err(error) => {
+                                            discard_staged_file(&staging_dir_clone, &guid_clone);
+                                            Err(error)
+                                        }
+                                    }
+                                })
+                                .await;
+                                match verification {
+                                    Ok(Ok(verified)) => {
+                                        Some(lock_tracker(&progress_tracker).finish_completed(
+                                            &event.guid,
+                                            begin,
+                                            verified,
+                                        ))
+                                    }
+                                    Ok(Err(_)) | Err(_) => None,
+                                }
+                            }
+                            Err(_) => None,
+                        };
+                        if let Some(record) = record
                             && emitted_guids.insert(event.guid.clone())
                             && progress_events
                                 .send(ManagedBrowserEvent::DownloadCompleted(record))
@@ -1455,7 +1546,12 @@ impl ManagedBrowserSession {
                 .await
                 .is_ok_and(|result| result.is_ok());
         if !dom_enabled {
-            if page.close().await.is_err() {
+            if tokio::time::timeout(Duration::from_secs(2), page.close())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .is_none()
+            {
                 logging::debug!("connectors.failed_to_close_a_partially_enabled_managed_tab");
             }
             return Err(ConnectorError::new(
@@ -1474,7 +1570,12 @@ impl ManagedBrowserSession {
             let mut tabs = self.tabs.lock().await;
             if tabs.len() >= MAX_TABS_PER_SESSION {
                 drop(tabs);
-                if page.close().await.is_err() {
+                if tokio::time::timeout(Duration::from_secs(2), page.close())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .is_none()
+                {
                     logging::debug!(
                         "connectors.failed_to_close_a_managed_tab_over_the_session_limit"
                     );
@@ -1772,6 +1873,73 @@ impl ManagedBrowserSession {
                 run_bounded(context, page.event_listener::<EventFileChooserOpened>())
                     .await?
                     .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserInputStale))?;
+            run_bounded(
+                context,
+                page.execute(ScrollIntoViewIfNeededParams {
+                    node_id: Some(found.node_id),
+                    backend_node_id: None,
+                    object_id: None,
+                    rect: None,
+                }),
+            )
+            .await?
+            .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserReferenceStale))?;
+            let box_model = run_bounded(
+                context,
+                page.execute(GetBoxModelParams {
+                    node_id: Some(found.node_id),
+                    backend_node_id: None,
+                    object_id: None,
+                }),
+            )
+            .await?
+            .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserReferenceStale))?;
+            let quad = box_model.result.model.content.inner();
+            if quad.len() < 8 || !quad.iter().all(|value| value.is_finite()) {
+                return Err(ConnectorError::new(
+                    ConnectorErrorCode::BrowserReferenceStale,
+                ));
+            }
+            let min_x = quad[0].min(quad[2]).min(quad[4]).min(quad[6]);
+            let max_x = quad[0].max(quad[2]).max(quad[4]).max(quad[6]);
+            let min_y = quad[1].min(quad[3]).min(quad[5]).min(quad[7]);
+            let max_y = quad[1].max(quad[3]).max(quad[5]).max(quad[7]);
+            if max_x <= min_x || max_y <= min_y {
+                return Err(ConnectorError::new(
+                    ConnectorErrorCode::BrowserReferenceStale,
+                ));
+            }
+            let x = (quad[0] + quad[2] + quad[4] + quad[6]) / 4.0;
+            let y = (quad[1] + quad[3] + quad[5] + quad[7]) / 4.0;
+            for (event_type, button, buttons) in [
+                (DispatchMouseEventType::MouseMoved, None, 0),
+                (
+                    DispatchMouseEventType::MousePressed,
+                    Some(MouseButton::Left),
+                    1,
+                ),
+                (
+                    DispatchMouseEventType::MouseReleased,
+                    Some(MouseButton::Left),
+                    0,
+                ),
+            ] {
+                let mut builder = DispatchMouseEventParams::builder()
+                    .r#type(event_type)
+                    .x(x)
+                    .y(y)
+                    .buttons(buttons)
+                    .click_count(if button.is_some() { 1 } else { 0 });
+                if let Some(button) = button {
+                    builder = builder.button(button);
+                }
+                let params = builder
+                    .build()
+                    .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserInputStale))?;
+                run_bounded(context, page.execute(params))
+                    .await?
+                    .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserInputStale))?;
+            }
             let chooser_deadline = context
                 .deadline()
                 .min(Instant::now() + FILE_CHOOSER_TIMEOUT);
@@ -1812,13 +1980,17 @@ impl ManagedBrowserSession {
             Ok(())
         }
         .await;
-        if page
-            .execute(SetInterceptFileChooserDialogParams {
+        if tokio::time::timeout(
+            Duration::from_secs(2),
+            page.execute(SetInterceptFileChooserDialogParams {
                 enabled: false,
                 cancel: None,
-            })
-            .await
-            .is_err()
+            }),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .is_none()
         {
             logging::debug!("connectors.failed_to_restore_file_chooser_interception_state");
         }

@@ -537,72 +537,89 @@ impl AppHandle {
             },
         );
         let agent_task = self.send_agent_message(request).await?;
+        let cancel = CancellationToken::new();
+        let task_cancel = cancel.clone();
+        let agent_cancel = agent_task.cancel.clone();
         let handle = self.clone();
         let runtime = self.clone();
         let outcome_session = session.clone();
         let outcome_project = project.clone();
-        let task = crate::project_history::task_handle(
-            async move {
-                runtime
-                    .on_runtime(async move {
-                        let output = agent_task.result().await?;
-                        let report = migration_report(&handle, &outcome_session).await;
-                        let parsed = parse_migration_adoptions(report.text());
-                        let target_directory = outcome_project.directory().to_path_buf();
-                        let mut validation = handle
-                            .legacy_migration_validation_inner(
-                                &parsed.adoptions,
-                                Some(&target_directory),
-                            )
-                            .await?;
-                        let output_changed = match migration_output_fingerprint(&handle) {
-                            Ok(current) => current != baseline,
-                            Err(error) => {
-                                logging::warn!(
-                                    error.code = %error.code(),
-                                    "app.migration_output_fingerprint_unavailable"
-                                );
-                                true
-                            }
-                        };
-                        let mut omissions = validation.omissions().to_vec();
-                        omissions.extend(migration_omissions(
-                            &report,
-                            &parsed,
-                            scan.canvas_paths(),
-                            scan.scan_incomplete(),
-                            output_changed,
-                        ));
-                        validation = validation.with_omissions(omissions);
-                        if output.outcome() != &RunOutcome::Completed {
-                            validation =
-                                validation.with_diagnostic(LegacyMigrationDiagnostic::new(
-                                    String::new(),
-                                    "app.migration_run_incomplete".to_owned(),
-                                    project_model::Severity::Error,
-                                ));
-                        }
-                        if let Some(code) = migration_run_error_code(output.outcome()) {
-                            validation =
-                                validation.with_diagnostic(LegacyMigrationDiagnostic::new(
-                                    String::new(),
-                                    code.to_owned(),
-                                    project_model::Severity::Error,
-                                ));
-                        }
-                        Ok(LegacyMigrationOutcome::new(
-                            target_directory,
-                            outcome_project.name().to_owned(),
-                            output.outcome().clone(),
-                            report.into_text(),
-                            validation,
+        let future = async move {
+            runtime
+                .on_runtime(async move {
+                    let output = agent_task.result().await?;
+                    if task_cancel.is_cancelled() {
+                        return Err(app_error("app.cancelled"));
+                    }
+                    let report = migration_report(&handle, &outcome_session).await;
+                    if task_cancel.is_cancelled() {
+                        return Err(app_error("app.cancelled"));
+                    }
+                    let parsed = parse_migration_adoptions(report.text());
+                    let target_directory = outcome_project.directory().to_path_buf();
+                    let mut validation = handle
+                        .legacy_migration_validation_inner(
+                            &parsed.adoptions,
+                            Some(&target_directory),
                         )
-                        .with_adoptions(parsed.adoptions))
-                    })
-                    .await
-            },
-            None,
-        );
+                        .await?;
+                    if task_cancel.is_cancelled() {
+                        return Err(app_error("app.cancelled"));
+                    }
+                    let output_changed = match migration_output_fingerprint(&handle) {
+                        Ok(current) => current != baseline,
+                        Err(error) => {
+                            logging::warn!(
+                                error.code = %error.code(),
+                                "app.migration_output_fingerprint_unavailable"
+                            );
+                            true
+                        }
+                    };
+                    let mut omissions = validation.omissions().to_vec();
+                    omissions.extend(migration_omissions(
+                        &report,
+                        &parsed,
+                        scan.canvas_paths(),
+                        scan.scan_incomplete(),
+                        output_changed,
+                    ));
+                    validation = validation.with_omissions(omissions);
+                    if output.outcome() != &RunOutcome::Completed {
+                        validation = validation.with_diagnostic(LegacyMigrationDiagnostic::new(
+                            String::new(),
+                            "app.migration_run_incomplete".to_owned(),
+                            project_model::Severity::Error,
+                        ));
+                    }
+                    if let Some(code) = migration_run_error_code(output.outcome()) {
+                        validation = validation.with_diagnostic(LegacyMigrationDiagnostic::new(
+                            String::new(),
+                            code.to_owned(),
+                            project_model::Severity::Error,
+                        ));
+                    }
+                    Ok(LegacyMigrationOutcome::new(
+                        target_directory,
+                        outcome_project.name().to_owned(),
+                        output.outcome().clone(),
+                        report.into_text(),
+                        validation,
+                    )
+                    .with_adoptions(parsed.adoptions))
+                })
+                .await
+        };
+        let task = TaskHandle {
+            id: TaskId::new(),
+            cancel: Some(Arc::new(move || {
+                cancel.cancel();
+                if let Some(cancel_agent) = &agent_cancel {
+                    cancel_agent();
+                }
+            })),
+            result: Some(Box::pin(future)),
+        };
         Ok(LegacyMigration {
             project,
             session,

@@ -685,6 +685,17 @@ pub(crate) fn task_handle<T: Send + 'static>(
     }
 }
 
+impl AppHandle {
+    pub(crate) fn runtime_task_handle<T: Send + 'static>(
+        &self,
+        future: impl Future<Output = Result<T, AppError>> + Send + 'static,
+        cancel: Option<CancellationToken>,
+    ) -> TaskHandle<T> {
+        let runtime = self.clone();
+        task_handle(async move { runtime.on_runtime(future).await }, cancel)
+    }
+}
+
 enum CheckpointTrigger {
     AgentEdit,
     Close,
@@ -732,6 +743,7 @@ impl AppHandle {
         let (workspace, semantic) = self.semantic_workspace()?;
         let handle = self.clone();
         let cancel = CancellationToken::new();
+        let task_cancel = cancel.clone();
         let future = async move {
             handle.settle_project_operations().await?;
             let _lane = semantic.lane.lock().await;
@@ -742,11 +754,11 @@ impl AppHandle {
                     &semantic,
                     &message,
                     RepositoryAuthor::application(),
-                    &cancel,
+                    &task_cancel,
                 )
                 .await
         };
-        Ok(task_handle(future, None))
+        Ok(self.runtime_task_handle(future, Some(cancel)))
     }
 
     pub async fn checkpoint_before_agent_edit(
@@ -988,7 +1000,7 @@ impl AppHandle {
                 next: page.next().cloned(),
             })
         };
-        Ok(task_handle(future, Some(cancel)))
+        Ok(self.runtime_task_handle(future, Some(cancel)))
     }
 
     pub fn preview_project_restore(
@@ -1004,7 +1016,7 @@ impl AppHandle {
                 .preview_restore_inner(&workspace, target, &task_cancel)
                 .await
         };
-        Ok(task_handle(future, Some(cancel)))
+        Ok(self.runtime_task_handle(future, Some(cancel)))
     }
 
     pub async fn restore_project(

@@ -716,30 +716,32 @@ impl plugins::HostServices for AppPluginHost {
                 plugins::PluginAudioFormat::Mp3 => {}
             }
             let settings = handle.0.settings.as_ref().map(|store| store.snapshot());
-            let Some(ffmpeg) = crate::media_generation::resolve_ffmpeg(settings.as_ref())
-            else {
+            let Some(ffmpeg) = crate::media_generation::resolve_ffmpeg(settings.as_ref()) else {
                 return Err(plugins::PluginError::new(
                     plugins::PluginErrorCode::CapabilityUnavailable,
                 ));
             };
-            let permit = match tokio::time::timeout_at(
-                call.deadline().into(),
-                handle.0.audio_conversion_slots.clone().acquire_owned(),
-            )
-            .await
-            {
-                Err(_) => {
+            let permit = tokio::select! {
+                () = call.cancellation().cancelled() => {
                     return Err(plugins::PluginError::new(
-                        plugins::PluginErrorCode::Timeout,
+                        plugins::PluginErrorCode::Cancelled,
                     ));
                 }
-                Ok(Err(_)) => return Err(stale_error()),
-                Ok(Ok(permit)) => permit,
+                acquired = tokio::time::timeout_at(
+                    call.deadline().into(),
+                    handle.0.audio_conversion_slots.clone().acquire_owned(),
+                ) => match acquired {
+                    Err(_) => {
+                        return Err(plugins::PluginError::new(
+                            plugins::PluginErrorCode::Timeout,
+                        ));
+                    }
+                    Ok(Err(_)) => return Err(stale_error()),
+                    Ok(Ok(permit)) => permit,
+                }
             };
-            let converter = media::audio::AudioConverter::new(
-                ffmpeg,
-                handle.0.audio_staging_directory.clone(),
-            );
+            let converter =
+                media::audio::AudioConverter::new(ffmpeg, handle.0.audio_staging_directory.clone());
             let cancel = call.cancellation().clone();
             let limit = call
                 .deadline()
@@ -958,16 +960,12 @@ pub(crate) fn storage_open_error(error: WorkspaceError) -> AppError {
     }
 }
 
-fn audio_conversion_error(
-    error: media::audio::AudioConversionError,
-) -> plugins::PluginError {
+fn audio_conversion_error(error: media::audio::AudioConversionError) -> plugins::PluginError {
     let code = match error {
         media::audio::AudioConversionError::InvalidInput => {
             plugins::PluginErrorCode::PermissionDenied
         }
-        media::audio::AudioConversionError::TooLarge => {
-            plugins::PluginErrorCode::ResourceLimit
-        }
+        media::audio::AudioConversionError::TooLarge => plugins::PluginErrorCode::ResourceLimit,
         media::audio::AudioConversionError::TimedOut => plugins::PluginErrorCode::Timeout,
         media::audio::AudioConversionError::Cancelled => plugins::PluginErrorCode::Cancelled,
         media::audio::AudioConversionError::ToolUnavailable

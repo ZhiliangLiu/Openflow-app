@@ -405,10 +405,7 @@ fn category_label_for(group: LibraryEntryGroup, entity_kind: Option<&str>) -> Sh
     }
 }
 
-fn thumbnail_request_for_entry(
-    entry: &LibraryEntry,
-    scale: f32,
-) -> Option<ThumbnailRequest> {
+fn thumbnail_request_for_entry(entry: &LibraryEntry, scale: f32) -> Option<ThumbnailRequest> {
     let path = entry.thumbnail_path.as_ref()?;
     Some(ThumbnailRequest::new(
         MediaItem::new(
@@ -722,6 +719,9 @@ pub struct SemanticLibrary {
     search_cleared_notice: Option<SharedString>,
     create_image: Option<PathBuf>,
     saving: bool,
+    create_generation: u64,
+    batch_generation: u64,
+    image_pick_generation: u64,
     delete_generation: u64,
     deleting_symbol: Option<String>,
     batch: Vec<BatchImage>,
@@ -732,6 +732,10 @@ pub struct SemanticLibrary {
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
+
+struct SemanticLibraryKeybindingsRegistered;
+
+impl gpui_kit::Global for SemanticLibraryKeybindingsRegistered {}
 
 impl SemanticLibrary {
     pub fn new(app_state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -770,20 +774,23 @@ impl SemanticLibrary {
         );
         let focus_handle = cx.focus_handle().tab_stop(true);
         let create_focus = cx.focus_handle().tab_stop(true);
-        let library_context = Rc::new(KeyBindingContextPredicate::Identifier(
-            "SemanticLibrary".into(),
-        ));
-        match KeyBinding::load(
-            "secondary-shift-a",
-            Box::new(AddSelectionToCanvas),
-            Some(library_context),
-            false,
-            None,
-            cx,
-        ) {
-            Ok(binding) => cx.bind_keys([binding]),
-            Err(error) => {
-                logging::warn!(reason = ?error, "semantic library key binding rejected");
+        if !cx.has_global::<SemanticLibraryKeybindingsRegistered>() {
+            cx.set_global(SemanticLibraryKeybindingsRegistered);
+            let library_context = Rc::new(KeyBindingContextPredicate::Identifier(
+                "SemanticLibrary".into(),
+            ));
+            match KeyBinding::load(
+                "secondary-shift-a",
+                Box::new(AddSelectionToCanvas),
+                Some(library_context),
+                false,
+                None,
+                cx,
+            ) {
+                Ok(binding) => cx.bind_keys([binding]),
+                Err(error) => {
+                    logging::warn!(reason = ?error, "semantic library key binding rejected");
+                }
             }
         }
         let handle = app_state.read(cx).handle().clone();
@@ -801,6 +808,19 @@ impl SemanticLibrary {
             ) {
                 this.delete_generation = this.delete_generation.wrapping_add(1);
                 this.deleting_symbol = None;
+                if matches!(event, AppStateEvent::ProjectChanged) {
+                    this.create_generation = this.create_generation.wrapping_add(1);
+                    this.batch_generation = this.batch_generation.wrapping_add(1);
+                    this.image_pick_generation = this.image_pick_generation.wrapping_add(1);
+                    this.creating = false;
+                    this.saving = false;
+                    this.create_image = None;
+                    this.create_error = None;
+                    this.batch_importing = false;
+                    this.batch.clear();
+                    this.pending_selection = None;
+                    this.search_cleared_notice = None;
+                }
                 this.reset_thumbnails(cx);
                 this.refresh(cx);
             }
@@ -838,6 +858,9 @@ impl SemanticLibrary {
             search_cleared_notice: None,
             create_image: None,
             saving: false,
+            create_generation: 0,
+            batch_generation: 0,
+            image_pick_generation: 0,
             delete_generation: 0,
             deleting_symbol: None,
             batch: Vec::new(),
@@ -1198,12 +1221,11 @@ impl SemanticLibrary {
                 )
                 .await;
             let updated = this.update_in(cx, |library, window, cx| {
-                let same_project = handle.project_epoch().ok().as_ref() == Some(&origin_epoch);
+                if handle.project_epoch().ok().as_ref() != Some(&origin_epoch) {
+                    return;
+                }
                 if library.deleting_symbol.as_deref() == Some(symbol_address.as_str()) {
                     library.deleting_symbol = None;
-                }
-                if !same_project {
-                    return;
                 }
                 match result {
                     Ok(_) => {
@@ -1280,15 +1302,11 @@ impl SemanticLibrary {
     }
 
     fn rebuild_visible_cache(&mut self) {
-        let current = self
-            .visible_cache
-            .borrow()
-            .as_ref()
-            .is_some_and(|cache| {
-                cache.query == self.search_query
-                    && cache.filter == self.filter
-                    && cache.entries_revision == self.entries_revision
-            });
+        let current = self.visible_cache.borrow().as_ref().is_some_and(|cache| {
+            cache.query == self.search_query
+                && cache.filter == self.filter
+                && cache.entries_revision == self.entries_revision
+        });
         if current {
             return;
         }
@@ -1452,6 +1470,7 @@ impl SemanticLibrary {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.image_pick_generation = self.image_pick_generation.wrapping_add(1);
         self.create_mode = mode;
         if self.creating {
             self.create_error = None;
@@ -1499,6 +1518,7 @@ impl SemanticLibrary {
         if !self.creating || self.saving {
             return;
         }
+        self.image_pick_generation = self.image_pick_generation.wrapping_add(1);
         self.creating = false;
         self.create_error = None;
         self.create_image = None;
@@ -1539,24 +1559,35 @@ impl SemanticLibrary {
     }
 
     pub fn choose_create_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.image_pick_generation = self.image_pick_generation.wrapping_add(1);
+        let generation = self.image_pick_generation;
         let handle = self.app_state.read(cx).handle().clone();
+        let project = self.app_state.read(cx).handle().project_epoch().ok();
         cx.spawn_in(window, async move |this, cx| {
             let result = handle.select_semantic_image_files().await;
-            if let Err(error) = this.update_in(cx, |library, _window, cx| match result {
-                Ok(Some(paths)) => match paths.len() {
-                    0 => {}
-                    1 => {
-                        if let Some(path) = paths.into_iter().next() {
-                            library.creating = true;
-                            library.set_create_image(path, cx);
+            if let Err(error) = this.update_in(cx, |library, _window, cx| {
+                if library.image_pick_generation != generation
+                    || library.app_state.read(cx).handle().project_epoch().ok() != project
+                {
+                    return;
+                }
+                match result {
+                    Ok(Some(paths)) => match paths.len() {
+                        0 => {}
+                        1 => {
+                            if let Some(path) = paths.into_iter().next() {
+                                library.creating = true;
+                                library.set_create_image(path, cx);
+                            }
                         }
+                        _ => library.queue_images(&paths, cx),
+                    },
+                    Ok(None) => {}
+                    Err(error) => {
+                        library.create_error =
+                            Some(crate::i18n::localize_error(&error).message.into());
+                        cx.notify();
                     }
-                    _ => library.queue_images(&paths, cx),
-                },
-                Ok(None) => {}
-                Err(error) => {
-                    library.create_error = Some(crate::i18n::localize_error(&error).message.into());
-                    cx.notify();
                 }
             }) {
                 logging::warn!(reason = ?error, "library image picker update failed");
@@ -1594,7 +1625,10 @@ impl SemanticLibrary {
                 cx.notify();
                 return;
             };
-            let mut request = app::SemanticGenerationNodeRequest::new(epoch, name.clone(), gen_kind);
+            let expected_epoch = Some(epoch.clone());
+            let create_generation = self.create_generation;
+            let mut request =
+                app::SemanticGenerationNodeRequest::new(epoch, name.clone(), gen_kind);
             if let Some(mode) = audio_mode {
                 request = request.with_audio_mode(mode);
             }
@@ -1606,6 +1640,12 @@ impl SemanticLibrary {
                     .create_generation_node(request, None, Default::default())
                     .await;
                 if let Err(error) = this.update_in(cx, |library, window, cx| {
+                    let current_epoch = library.app_state.read(cx).handle().project_epoch().ok();
+                    if library.create_generation != create_generation
+                        || current_epoch != expected_epoch
+                    {
+                        return;
+                    }
                     library.saving = false;
                     match result {
                         Ok(created) => {
@@ -1620,7 +1660,9 @@ impl SemanticLibrary {
                             let current_query = library.search.read(cx).value().trim().to_owned();
                             if !current_query.is_empty()
                                 && !name.to_lowercase().contains(&current_query.to_lowercase())
-                                && !address.to_lowercase().contains(&current_query.to_lowercase())
+                                && !address
+                                    .to_lowercase()
+                                    .contains(&current_query.to_lowercase())
                             {
                                 library.search.update(cx, |input, cx| {
                                     input.set_value("", window, cx);
@@ -1660,6 +1702,8 @@ impl SemanticLibrary {
         if let Some(image) = image {
             request = request.with_image(image);
         }
+        let expected_epoch = handle.project_epoch().ok();
+        let create_generation = self.create_generation;
         self.saving = true;
         self.create_error = None;
         cx.notify();
@@ -1668,6 +1712,11 @@ impl SemanticLibrary {
                 .create_semantic_entity(request, Default::default())
                 .await;
             if let Err(error) = this.update_in(cx, |library, window, cx| {
+                let current_epoch = library.app_state.read(cx).handle().project_epoch().ok();
+                if library.create_generation != create_generation || current_epoch != expected_epoch
+                {
+                    return;
+                }
                 library.saving = false;
                 match result {
                     Ok(created) => {
@@ -1706,6 +1755,8 @@ impl SemanticLibrary {
             return;
         };
         let handle = self.app_state.read(cx).handle().clone();
+        let expected_epoch = handle.project_epoch().ok();
+        let batch_generation = self.batch_generation;
         let kind = self.create_kind;
         let suggested = handle.suggest_semantic_id(&item.name, kind.as_str()).ok();
         self.batch_importing = true;
@@ -1721,6 +1772,10 @@ impl SemanticLibrary {
                 .create_semantic_entity(request, Default::default())
                 .await;
             if let Err(error) = this.update_in(cx, |library, window, cx| {
+                let current_epoch = library.app_state.read(cx).handle().project_epoch().ok();
+                if library.batch_generation != batch_generation || current_epoch != expected_epoch {
+                    return;
+                }
                 library.batch_importing = false;
                 if let Some(target) = library.batch.get_mut(index) {
                     match result {
@@ -1802,11 +1857,7 @@ impl SemanticLibrary {
     }
 
     fn begin_drag(&mut self, address: &str, _window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .selection
-            .iter()
-            .any(|selected| selected == address)
-        {
+        if self.selection.iter().any(|selected| selected == address) {
             self.selected = Some(address.to_owned());
         } else {
             self.set_single_selection(address.to_owned());
@@ -1845,8 +1896,8 @@ fn thumbnail_requests_for_rows(
     requests: &mut Vec<ThumbnailRequest>,
 ) {
     for row in rows {
-        for index in row.saturating_mul(columns)
-            ..(row + 1).saturating_mul(columns).min(entries.len())
+        for index in
+            row.saturating_mul(columns)..(row + 1).saturating_mul(columns).min(entries.len())
         {
             if let Some(request) = entries
                 .get(index)
@@ -1971,11 +2022,8 @@ fn library_card(
     let theme = cx.global::<AppTheme>().clone();
     let size = theme.style.default_size;
     let preview_height = thumbnail_height();
-    let payload = SemanticLibraryDrag::with_addresses(
-        drag_addresses,
-        entry.name.clone(),
-        entry.group,
-    );
+    let payload =
+        SemanticLibraryDrag::with_addresses(drag_addresses, entry.name.clone(), entry.group);
     let drag_library = panel.downgrade();
     let drag_address = entry.address.clone();
     let drag_handler = move |value: &SemanticLibraryDrag,
@@ -2038,10 +2086,7 @@ fn library_card(
         entry.group,
         LibraryEntryGroup::Entity | LibraryEntryGroup::GenerationNode
     );
-    let more_group = SharedString::from(format!(
-        "semantic-library-card-group-{}",
-        entry.address
-    ));
+    let more_group = SharedString::from(format!("semantic-library-card-group-{}", entry.address));
     let more_panel = panel.downgrade();
     let more_address = entry.address.clone();
     let more_button = icon_button(
@@ -2210,172 +2255,185 @@ impl Render for SemanticLibrary {
             })
             .collect::<Vec<_>>();
         let create_row = self.creating.then(|| {
-        let create_category = self.create_kind;
-        let category_menu = action_button("semantic-library-create-category", true, cx)
-            .outline()
-            .xsmall()
-            .min_w_0()
-            .dropdown_caret(true)
-            .label(create_category.label())
-            .dropdown_menu({
-                let panel = cx.entity().downgrade();
-                move |menu, _, cx| {
-                    EntityCategory::all().into_iter().fold(menu, |menu, kind| {
-                        let panel = panel.clone();
-                        menu.item(
-                            check_menu_item(kind.label(), kind == create_category, None, cx)
-                                .on_click(move |_, _, cx| {
-                                    if let Some(panel) = panel.upgrade() {
-                                        panel.update(cx, |library, cx| {
-                                            library.set_create_kind(kind, cx);
-                                        });
-                                    }
-                                }),
-                        )
-                    })
-                }
-            })
-            .into_any_element();
-        let create_image = self.create_image.clone();
-        let image_label = create_image
-            .as_ref()
-            .and_then(|path| path.file_name())
-            .and_then(|name| name.to_str())
-            .map(ToOwned::to_owned);
-        let image_drop = {
-            let panel = cx.entity();
-            let mut zone = DropZone::new("semantic-library-create-drop")
-                .accepts(vec![app::AssetType::Image])
-                .label(
-                    image_label
-                        .clone()
-                        .unwrap_or_else(|| t!("workspace.library.create_drop_image").into_owned()),
-                )
-                .on_drop_paths(move |paths, _, cx| {
-                    if let Some(path) = paths.first().cloned() {
-                        panel.update(cx, |library, cx| library.set_create_image(path, cx));
-                    }
-                });
-            if image_label.is_some() {
-                zone = zone.child(
-                    icon_button(
-                        "semantic-library-create-drop-clear",
-                        Icon::new(concept(Concept::Close)),
-                        t!("workspace.library.create_remove_image"),
-                        true,
-                        cx,
-                    )
-                    .xsmall()
-                    .on_click(cx.listener(|this, _, _, cx| this.clear_create_image(cx))),
-                );
-            }
-            let drop_focus = self.create_focus.clone();
-            div()
-                .id("semantic-library-create-image")
-                .track_focus(&drop_focus)
-                .role(Role::Button)
-                .aria_label(t!("workspace.library.create_choose_image").into_owned())
-                .tab_index(0)
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "space" {
-                        this.choose_create_image(window, cx);
-                        cx.stop_propagation();
-                    }
-                }))
-                .child(zone)
-                .into_any_element()
-        };
-        let can_submit = !self.saving
-            && !self.create_name.read(cx).value().trim().is_empty()
-            && (self.create_mode != CreateTargetMode::GenerationNode
-                || self.create_generation_kind != app::GenerationKind::Audio
-                || self.create_audio_mode.is_some());
-        let create_gen_kind = self.create_generation_kind;
-        let gen_kind_label = match create_gen_kind {
-            app::GenerationKind::Image => t!("canvas.semantic.generation.image"),
-            app::GenerationKind::Video => t!("canvas.semantic.generation.video"),
-            app::GenerationKind::Text => t!("canvas.semantic.generation.text"),
-            app::GenerationKind::Audio => t!("canvas.semantic.generation.audio"),
-            _ => t!("canvas.semantic.generation.image"),
-        };
-        let generation_kind_menu = action_button("semantic-library-create-gen-kind", true, cx)
-            .outline()
-            .xsmall()
-            .min_w_0()
-            .dropdown_caret(true)
-            .label(gen_kind_label)
-            .dropdown_menu({
-                let panel = cx.entity().downgrade();
-                move |menu, _, cx| {
-                    let options = [
-                        (app::GenerationKind::Image, "canvas.semantic.generation.image"),
-                        (app::GenerationKind::Video, "canvas.semantic.generation.video"),
-                        (app::GenerationKind::Text, "canvas.semantic.generation.text"),
-                        (app::GenerationKind::Audio, "canvas.semantic.generation.audio"),
-                    ];
-                    options.into_iter().fold(menu, |menu, (kind, key)| {
-                        let panel = panel.clone();
-                        menu.item(
-                            check_menu_item(t!(key), kind == create_gen_kind, None, cx)
-                                .on_click(move |_, _, cx| {
-                                    if let Some(panel) = panel.upgrade() {
-                                        panel.update(cx, |library, cx| {
-                                            library.set_create_generation_kind(kind, cx);
-                                        });
-                                    }
-                                }),
-                        )
-                    })
-                }
-            })
-            .into_any_element();
-        let current_audio_mode = self.create_audio_mode;
-        let audio_mode_menu = (self.create_mode == CreateTargetMode::GenerationNode
-            && self.create_generation_kind == app::GenerationKind::Audio)
-            .then(|| {
-                let label = match current_audio_mode {
-                    Some(app::AudioMode::Tts) => t!("canvas.semantic.audio_mode.tts"),
-                    Some(app::AudioMode::Music) => t!("canvas.semantic.audio_mode.music"),
-                    Some(app::AudioMode::SoundEffect) => t!("canvas.semantic.audio_mode.sfx"),
-                    Some(_) | None => t!("workspace.library.select_audio_mode"),
-                };
-                action_button("semantic-library-create-audio-mode", true, cx)
-                    .outline()
-                    .xsmall()
-                    .min_w_0()
-                    .dropdown_caret(true)
-                    .label(label)
-                    .dropdown_menu({
-                        let panel = cx.entity().downgrade();
-                        move |menu, _, cx| {
-                            let modes = [
-                                (app::AudioMode::Tts, "canvas.semantic.audio_mode.tts"),
-                                (app::AudioMode::Music, "canvas.semantic.audio_mode.music"),
-                                (app::AudioMode::SoundEffect, "canvas.semantic.audio_mode.sfx"),
-                            ];
-                            modes.into_iter().fold(menu, |menu, (mode, key)| {
-                                let panel = panel.clone();
-                                menu.item(
-                                    check_menu_item(
-                                        t!(key),
-                                        current_audio_mode == Some(mode),
-                                        None,
-                                        cx,
-                                    )
+            let create_category = self.create_kind;
+            let category_menu = action_button("semantic-library-create-category", true, cx)
+                .outline()
+                .xsmall()
+                .min_w_0()
+                .dropdown_caret(true)
+                .label(create_category.label())
+                .dropdown_menu({
+                    let panel = cx.entity().downgrade();
+                    move |menu, _, cx| {
+                        EntityCategory::all().into_iter().fold(menu, |menu, kind| {
+                            let panel = panel.clone();
+                            menu.item(
+                                check_menu_item(kind.label(), kind == create_category, None, cx)
                                     .on_click(move |_, _, cx| {
                                         if let Some(panel) = panel.upgrade() {
                                             panel.update(cx, |library, cx| {
-                                                library.set_create_audio_mode(mode, cx);
+                                                library.set_create_kind(kind, cx);
                                             });
                                         }
                                     }),
-                                )
-                            })
+                            )
+                        })
+                    }
+                })
+                .into_any_element();
+            let create_image = self.create_image.clone();
+            let image_label = create_image
+                .as_ref()
+                .and_then(|path| path.file_name())
+                .and_then(|name| name.to_str())
+                .map(ToOwned::to_owned);
+            let image_drop = {
+                let panel = cx.entity();
+                let mut zone =
+                    DropZone::new("semantic-library-create-drop")
+                        .accepts(vec![app::AssetType::Image])
+                        .label(image_label.clone().unwrap_or_else(|| {
+                            t!("workspace.library.create_drop_image").into_owned()
+                        }))
+                        .on_drop_paths(move |paths, _, cx| {
+                            if let Some(path) = paths.first().cloned() {
+                                panel.update(cx, |library, cx| library.set_create_image(path, cx));
+                            }
+                        });
+                if image_label.is_some() {
+                    zone = zone.child(
+                        icon_button(
+                            "semantic-library-create-drop-clear",
+                            Icon::new(concept(Concept::Close)),
+                            t!("workspace.library.create_remove_image"),
+                            true,
+                            cx,
+                        )
+                        .xsmall()
+                        .on_click(cx.listener(|this, _, _, cx| this.clear_create_image(cx))),
+                    );
+                }
+                let drop_focus = self.create_focus.clone();
+                div()
+                    .id("semantic-library-create-image")
+                    .track_focus(&drop_focus)
+                    .role(Role::Button)
+                    .aria_label(t!("workspace.library.create_choose_image").into_owned())
+                    .tab_index(0)
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "space" {
+                            this.choose_create_image(window, cx);
+                            cx.stop_propagation();
                         }
-                    })
+                    }))
+                    .child(zone)
                     .into_any_element()
-            });
-        v_flex()
+            };
+            let can_submit = !self.saving
+                && !self.create_name.read(cx).value().trim().is_empty()
+                && (self.create_mode != CreateTargetMode::GenerationNode
+                    || self.create_generation_kind != app::GenerationKind::Audio
+                    || self.create_audio_mode.is_some());
+            let create_gen_kind = self.create_generation_kind;
+            let gen_kind_label = match create_gen_kind {
+                app::GenerationKind::Image => t!("canvas.semantic.generation.image"),
+                app::GenerationKind::Video => t!("canvas.semantic.generation.video"),
+                app::GenerationKind::Text => t!("canvas.semantic.generation.text"),
+                app::GenerationKind::Audio => t!("canvas.semantic.generation.audio"),
+                _ => t!("canvas.semantic.generation.image"),
+            };
+            let generation_kind_menu = action_button("semantic-library-create-gen-kind", true, cx)
+                .outline()
+                .xsmall()
+                .min_w_0()
+                .dropdown_caret(true)
+                .label(gen_kind_label)
+                .dropdown_menu({
+                    let panel = cx.entity().downgrade();
+                    move |menu, _, cx| {
+                        let options = [
+                            (
+                                app::GenerationKind::Image,
+                                "canvas.semantic.generation.image",
+                            ),
+                            (
+                                app::GenerationKind::Video,
+                                "canvas.semantic.generation.video",
+                            ),
+                            (app::GenerationKind::Text, "canvas.semantic.generation.text"),
+                            (
+                                app::GenerationKind::Audio,
+                                "canvas.semantic.generation.audio",
+                            ),
+                        ];
+                        options.into_iter().fold(menu, |menu, (kind, key)| {
+                            let panel = panel.clone();
+                            menu.item(
+                                check_menu_item(t!(key), kind == create_gen_kind, None, cx)
+                                    .on_click(move |_, _, cx| {
+                                        if let Some(panel) = panel.upgrade() {
+                                            panel.update(cx, |library, cx| {
+                                                library.set_create_generation_kind(kind, cx);
+                                            });
+                                        }
+                                    }),
+                            )
+                        })
+                    }
+                })
+                .into_any_element();
+            let current_audio_mode = self.create_audio_mode;
+            let audio_mode_menu = (self.create_mode == CreateTargetMode::GenerationNode
+                && self.create_generation_kind == app::GenerationKind::Audio)
+                .then(|| {
+                    let label = match current_audio_mode {
+                        Some(app::AudioMode::Tts) => t!("canvas.semantic.audio_mode.tts"),
+                        Some(app::AudioMode::Music) => t!("canvas.semantic.audio_mode.music"),
+                        Some(app::AudioMode::SoundEffect) => t!("canvas.semantic.audio_mode.sfx"),
+                        Some(_) | None => t!("workspace.library.select_audio_mode"),
+                    };
+                    action_button("semantic-library-create-audio-mode", true, cx)
+                        .outline()
+                        .xsmall()
+                        .min_w_0()
+                        .dropdown_caret(true)
+                        .label(label)
+                        .dropdown_menu({
+                            let panel = cx.entity().downgrade();
+                            move |menu, _, cx| {
+                                let modes = [
+                                    (app::AudioMode::Tts, "canvas.semantic.audio_mode.tts"),
+                                    (app::AudioMode::Music, "canvas.semantic.audio_mode.music"),
+                                    (
+                                        app::AudioMode::SoundEffect,
+                                        "canvas.semantic.audio_mode.sfx",
+                                    ),
+                                ];
+                                modes.into_iter().fold(menu, |menu, (mode, key)| {
+                                    let panel = panel.clone();
+                                    menu.item(
+                                        check_menu_item(
+                                            t!(key),
+                                            current_audio_mode == Some(mode),
+                                            None,
+                                            cx,
+                                        )
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                if let Some(panel) = panel.upgrade() {
+                                                    panel.update(cx, |library, cx| {
+                                                        library.set_create_audio_mode(mode, cx);
+                                                    });
+                                                }
+                                            },
+                                        ),
+                                    )
+                                })
+                            }
+                        })
+                        .into_any_element()
+                });
+            v_flex()
                 .id("semantic-library-create")
                 .w_full()
                 .min_w_0()
@@ -2384,7 +2442,7 @@ impl Render for SemanticLibrary {
                 .rounded(theme.style.radius.md)
                 .bg(theme.colors.surface.sunken)
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
+                    if event.keystroke.key == "escape" && this.creating && !this.saving {
                         this.cancel_create(window, cx);
                         cx.stop_propagation();
                     }
@@ -2691,9 +2749,14 @@ impl Render for SemanticLibrary {
                         .justify_between()
                         .gap(theme.style.space.control_gap)
                         .child(
-                            typography(div().flex_1().min_w_0(), TypographyRole::Caption, Size::Small, cx)
-                                .text_color(theme.colors.text.muted)
-                                .child(notice),
+                            typography(
+                                div().flex_1().min_w_0(),
+                                TypographyRole::Caption,
+                                Size::Small,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.muted)
+                            .child(notice),
                         )
                         .child(
                             icon_button(
@@ -2724,17 +2787,36 @@ impl Render for SemanticLibrary {
                     }))
                     .on_drop(grid_drop)
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.modifiers.modified() {
+                            return;
+                        }
                         match event.keystroke.key.as_str() {
-                            "up" => this.move_selection_grid(0, -1, cx),
-                            "down" => this.move_selection_grid(0, 1, cx),
-                            "left" => this.move_selection_grid(-1, 0, cx),
-                            "right" => this.move_selection_grid(1, 0, cx),
-                            "enter" => this.activate_selected(cx),
+                            "up" => {
+                                this.move_selection_grid(0, -1, cx);
+                                cx.stop_propagation();
+                            }
+                            "down" => {
+                                this.move_selection_grid(0, 1, cx);
+                                cx.stop_propagation();
+                            }
+                            "left" => {
+                                this.move_selection_grid(-1, 0, cx);
+                                cx.stop_propagation();
+                            }
+                            "right" => {
+                                this.move_selection_grid(1, 0, cx);
+                                cx.stop_propagation();
+                            }
+                            "enter" => {
+                                this.activate_selected(cx);
+                                cx.stop_propagation();
+                            }
                             "escape" => {
                                 if cx.stop_active_drag(window) {
                                     cx.stop_propagation();
-                                } else {
+                                } else if this.creating && !this.saving {
                                     this.cancel_create(window, cx);
+                                    cx.stop_propagation();
                                 }
                             }
                             _ => {}
@@ -2868,13 +2950,12 @@ impl Render for SemanticLibraryGrid {
         let card_height = library_card_height(&theme);
         let row_height = library_row_height(&theme);
         let grid_gap = theme.style.space.section_gap;
-        let (entries, visible_revision, columns, selection) =
-            panel.read_with(cx, |library, cx| {
-                let entries = library.visible_entries_shared();
-                let revision = library.visible_revision.get();
-                let columns = library.grid_columns(cx);
-                (entries, revision, columns, library.selection.clone())
-            });
+        let (entries, visible_revision, columns, selection) = panel.read_with(cx, |library, cx| {
+            let entries = library.visible_entries_shared();
+            let revision = library.visible_revision.get();
+            let columns = library.grid_columns(cx);
+            (entries, revision, columns, library.selection.clone())
+        });
         let row_count = entries.len().div_ceil(columns.max(1));
         if row_count == 0 {
             return div().into_any_element();
@@ -2900,8 +2981,11 @@ impl Render for SemanticLibraryGrid {
             range
                 .map(|row| {
                     let start = row * columns;
-                    let card_count = columns
-                        .saturating_sub(library_row_spacers(row, rows_entries.len(), columns));
+                    let card_count = columns.saturating_sub(library_row_spacers(
+                        row,
+                        rows_entries.len(),
+                        columns,
+                    ));
                     let cards = (0..columns)
                         .map(|column| match rows_entries.get(start + column) {
                             Some(entry) if column < card_count => {
@@ -2986,18 +3070,12 @@ impl Render for SemanticLibraryGrid {
                 let (offset, max_offset) = {
                     let scroll_handle = interest_scroll.0.borrow();
                     (
-                        (-scroll_handle.base_handle.offset().y)
-                            .max(px(0.))
-                            .as_f32(),
+                        (-scroll_handle.base_handle.offset().y).max(px(0.)).as_f32(),
                         scroll_handle.base_handle.max_offset().y.as_f32(),
                     )
                 };
-                let visible_range = visible_row_range(
-                    row_count,
-                    offset,
-                    viewport_height,
-                    max_offset,
-                );
+                let visible_range =
+                    visible_row_range(row_count, offset, viewport_height, max_offset);
                 let visible_start = visible_range.start;
                 let visible_end = visible_range.end;
                 let prefetch_start = visible_start.saturating_sub(PREFETCH_ROWS);
@@ -3118,9 +3196,7 @@ mod tests {
     use gpui_kit::{AppContext as _, Entity, TestAppContext};
     use theme::{ThemePreference, ThemeRegistry};
 
-    use super::{
-        DeleteConfirmationCopy, SemanticLibrary, SemanticLibraryEvent, visible_row_range,
-    };
+    use super::{DeleteConfirmationCopy, SemanticLibrary, SemanticLibraryEvent, visible_row_range};
     use crate::i18n::{LocalePreference, scope_locale};
     use crate::state::AppState;
 
@@ -3157,16 +3233,16 @@ mod tests {
             .build()
             .expect("test runtime");
         crate::state::runtime::install(runtime.handle().clone());
-        let harness = runtime
-            .block_on(TestAppHarness::start())
-            .expect("test app");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
         let handle = harness.handle();
         let directory = tempfile::tempdir().expect("project directory");
         runtime
-            .block_on(handle.create_semantic_project(
-                NewSemanticProject::new(directory.path().to_path_buf(), "Library")
-                    .with_creative_defaults(CreativeDefaults::default()),
-            ))
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Library")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
             .expect("project created");
         write_file(&handle, &runtime, "entities/hero.xml", ENTITY_XML);
         write_file(&handle, &runtime, "nodes/shot.xml", SHOT_XML);
@@ -3200,18 +3276,14 @@ mod tests {
         cx: &'a mut TestAppContext,
         state: Entity<AppState>,
     ) -> (Entity<SemanticLibrary>, &'a mut gpui_kit::VisualTestContext) {
-        let captured: Rc<RefCell<Option<Entity<SemanticLibrary>>>> =
-            Rc::new(RefCell::new(None));
+        let captured: Rc<RefCell<Option<Entity<SemanticLibrary>>>> = Rc::new(RefCell::new(None));
         let slot = captured.clone();
         let (_, window) = cx.add_window_view(move |window, cx| {
             let library = cx.new(|cx| SemanticLibrary::new(state, window, cx));
             *slot.borrow_mut() = Some(library.clone());
             Root::new(library, window, cx)
         });
-        let library = captured
-            .borrow()
-            .clone()
-            .expect("library view attached");
+        let library = captured.borrow().clone().expect("library view attached");
         (library, window)
     }
 

@@ -20,14 +20,14 @@ use crate::codex_tools::{
 use crate::contracts::{
     AgentApprovalPolicy, AgentCommand, AgentDependencies, AgentError, AgentEvent, AgentQueue,
     AgentStats, AppError, Attachment, ClientToolResult, CommandStream, ContextUsage, DeliveryMode,
-    ExecutionMode,
-    ForkPoint, ForkedSession, FrozenProjectContext, InternalRun, MessagePart, ModelSelection,
-    PatchPhase, QueueCommand, QueueOutcome, QueuedMessage, ReportView, RunCompletion, RunOptions,
-    RunOutcome, RunSource, SessionDelivery, SessionHandle, SessionMessage, SessionMessageRole,
-    SessionSnapshot, SessionSummary, SubAgentStatus, SubAgentView, TemporaryControl,
-    TemporaryEvents, TemporaryHandle, TemporaryOptions, TemporaryRun, TemporaryStatus, ToolAccess,
-    ToolCallView, ToolContent, ToolContext, ToolError, ToolInvocation, ToolOutput, ToolRequest,
-    ToolScope, ToolStatus, UserMessage, UserMessageDraft, UserMessageView, usage_from_value,
+    ExecutionMode, ForkPoint, ForkedSession, FrozenProjectContext, InternalRun, MessagePart,
+    ModelSelection, PatchPhase, QueueCommand, QueueOutcome, QueuedMessage, ReportView,
+    RunCompletion, RunOptions, RunOutcome, RunSource, SessionDelivery, SessionHandle,
+    SessionMessage, SessionMessageRole, SessionSnapshot, SessionSummary, SubAgentStatus,
+    SubAgentView, TemporaryControl, TemporaryEvents, TemporaryHandle, TemporaryOptions,
+    TemporaryRun, TemporaryStatus, ToolAccess, ToolCallView, ToolContent, ToolContext, ToolError,
+    ToolInvocation, ToolOutput, ToolRequest, ToolScope, ToolStatus, UserMessage, UserMessageDraft,
+    UserMessageView, usage_from_value,
 };
 use crate::memory::{
     MemoryDeleteTool, MemoryListTool, MemoryReadTool, MemorySaveTool, MemorySearchTool,
@@ -1736,7 +1736,13 @@ fn sanitize_generated_title(raw: &str) -> Option<String> {
     let line = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
     let line = line
         .chars()
-        .map(|character| if character.is_control() { ' ' } else { character })
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
         .collect::<String>();
     let mut text = line.split_whitespace().collect::<Vec<_>>().join(" ");
     loop {
@@ -1761,7 +1767,10 @@ fn sanitize_generated_title(raw: &str) -> Option<String> {
                 .to_owned();
             text = text
                 .trim_end_matches(|character: char| {
-                    matches!(character, '。' | '.' | ',' | '!' | '?' | '！' | '？' | '，' | '、')
+                    matches!(
+                        character,
+                        '。' | '.' | ',' | '!' | '?' | '！' | '？' | '，' | '、'
+                    )
                 })
                 .trim()
                 .to_owned();
@@ -1795,7 +1804,10 @@ fn sanitize_generated_title(raw: &str) -> Option<String> {
         .collect();
     let title = truncated
         .trim_end_matches(|character: char| {
-            matches!(character, '。' | '.' | ',' | '!' | '?' | '！' | '？' | '，' | '、' | ' ')
+            matches!(
+                character,
+                '。' | '.' | ',' | '!' | '?' | '！' | '？' | '，' | '、' | ' '
+            )
         })
         .trim();
     if title.is_empty() {
@@ -1905,27 +1917,23 @@ impl RuntimeInner {
                             );
                             return Err(AgentError::SessionInvalid);
                         }
-                        logging::warn!(
-                            error.code = error.code(),
-                            "agent.session_opened_read_only"
-                        );
+                        logging::warn!(error.code = error.code(), "agent.session_opened_read_only");
                         confirmed.document()
                     }
                 };
                 (file, document, Some(stored.revision))
             }
-            SessionOpenRequest::Current | SessionOpenRequest::New | SessionOpenRequest::NewDraft => {
+            SessionOpenRequest::Current
+            | SessionOpenRequest::New
+            | SessionOpenRequest::NewDraft => {
                 if replace_draft {
                     self.discard_unpersisted_drafts(&workspace).await;
                 }
                 let timestamp = now_iso(self.dependencies.clock.as_ref());
                 let session_id = uuid::Uuid::new_v4().to_string();
                 let file = crate::contracts::SessionFile::new();
-                let document = new_session_document(
-                    session_id,
-                    workspace.as_str().to_owned(),
-                    timestamp,
-                );
+                let document =
+                    new_session_document(session_id, workspace.as_str().to_owned(), timestamp);
                 (file, document, None)
             }
         };
@@ -3045,10 +3053,9 @@ impl RuntimeInner {
                     reason = "session_title_discarded",
                     "agent.session_title_unavailable"
                 ),
-                Err(error) => logging::debug!(
-                    error.code = error.code(),
-                    "agent.session_title_unavailable"
-                ),
+                Err(error) => {
+                    logging::debug!(error.code = error.code(), "agent.session_title_unavailable")
+                }
             }
         });
     }
@@ -3093,18 +3100,12 @@ impl RuntimeInner {
         let raw = match generated {
             Ok(Ok(raw)) => raw,
             Ok(Err(error)) => {
-                logging::debug!(
-                    error.code = error.code(),
-                    "agent.session_title_unavailable"
-                );
+                logging::debug!(error.code = error.code(), "agent.session_title_unavailable");
                 return None;
             }
             Err(_) => {
                 cancel.cancel();
-                logging::debug!(
-                    reason = "timed_out",
-                    "agent.session_title_unavailable"
-                );
+                logging::debug!(reason = "timed_out", "agent.session_title_unavailable");
                 return None;
             }
         };
@@ -4696,17 +4697,20 @@ fn project_messages(document: &SessionDocument) -> Vec<SessionMessage> {
                         }
                     }
                     "thinking" => {
-                        let thinking = serde_json::from_value::<
-                            crate::contracts::PersistedThinking,
-                        >(part.clone())
-                        .unwrap_or_else(|_| crate::contracts::PersistedThinking {
-                            thinking: part
-                                .get("thinking")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_owned(),
-                            duration_ms: part.get("durationMs").and_then(Value::as_u64),
-                        });
+                        let thinking =
+                            serde_json::from_value::<crate::contracts::PersistedThinking>(
+                                part.clone(),
+                            )
+                            .unwrap_or_else(|_| {
+                                crate::contracts::PersistedThinking {
+                                    thinking: part
+                                        .get("thinking")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or_default()
+                                        .to_owned(),
+                                    duration_ms: part.get("durationMs").and_then(Value::as_u64),
+                                }
+                            });
                         parts.push(MessagePart::Thinking {
                             id,
                             content: thinking.thinking,
@@ -4883,7 +4887,8 @@ fn select_first_kept_entry(branch: &[&SessionEntry]) -> Option<String> {
     if branch.is_empty() {
         return None;
     }
-    let mut index = branch.len().saturating_sub(4);
+    let start = branch.len().saturating_sub(4);
+    let mut index = start;
     while index > 0 {
         let role = branch[index].role();
         if role == Some("user") {
@@ -4893,6 +4898,13 @@ fn select_first_kept_entry(branch: &[&SessionEntry]) -> Option<String> {
             return Some(branch[index].id.clone());
         }
         index -= 1;
+    }
+    let mut fallback = start;
+    while fallback > 0 {
+        if branch[fallback].role() == Some("assistant") {
+            return Some(branch[fallback].id.clone());
+        }
+        fallback -= 1;
     }
     branch.first().map(|entry| entry.id.clone())
 }
@@ -5213,7 +5225,6 @@ mod scope_tests {
     }
 }
 
-
 #[cfg(test)]
 mod session_lifecycle_tests {
     use std::collections::HashMap;
@@ -5223,7 +5234,6 @@ mod session_lifecycle_tests {
 
     use futures::future::BoxFuture;
     use futures::stream;
-    use futures::stream::StreamExt;
 
     use super::*;
     use crate::contracts::{
@@ -5503,9 +5513,7 @@ mod session_lifecycle_tests {
     struct NoLease;
 
     impl AutomationStore for NoAutomations {
-        fn claim_scheduler(
-            &self,
-        ) -> BoxFuture<'_, Result<Box<dyn AutomationLease>, AgentError>> {
+        fn claim_scheduler(&self) -> BoxFuture<'_, Result<Box<dyn AutomationLease>, AgentError>> {
             Box::pin(async { Ok(Box::new(NoLease) as Box<dyn AutomationLease>) })
         }
 
@@ -6029,17 +6037,18 @@ mod session_lifecycle_tests {
         let workspace = test_workspace();
         let session = runtime.create_session(workspace.clone()).await.unwrap();
         let mention_id = "11111111-1111-4111-8111-111111111111";
-        let message = UserMessage::new(format!("看看 {{{{mention:{mention_id}}}}}")).with_mentions(
-            vec![crate::contracts::AgentMention {
-                id: mention_id.to_owned(),
-                label: "角色".to_owned(),
-                source: crate::contracts::MentionSource::Asset {
-                    path: "assets/a.png".to_owned(),
+        let message =
+            UserMessage::new(format!("看看 {{{{mention:{mention_id}}}}}")).with_mentions(vec![
+                crate::contracts::AgentMention {
+                    id: mention_id.to_owned(),
+                    label: "角色".to_owned(),
+                    source: crate::contracts::MentionSource::Asset {
+                        path: "assets/a.png".to_owned(),
+                    },
+                    data_type: "STRING".to_owned(),
+                    value: serde_json::Value::String("value".to_owned()),
                 },
-                data_type: "STRING".to_owned(),
-                value: serde_json::Value::String("value".to_owned()),
-            }],
-        );
+            ]);
         let SendOutcome::Prepared(run) = runtime
             .send(&session, message, RunOptions::new(test_selection()))
             .await

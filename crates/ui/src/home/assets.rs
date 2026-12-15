@@ -1842,6 +1842,11 @@ impl AssetLibraryView {
         if sources.is_empty() {
             return;
         }
+        let project_directory = self
+            .app_state
+            .read(cx)
+            .project()
+            .map(|project| project.directory().to_path_buf());
         self.import_error = None;
         let handle = self.app_state.read(cx).handle().clone();
         let view = cx.weak_entity();
@@ -1867,6 +1872,14 @@ impl AssetLibraryView {
             }
             if let Some(view) = view.upgrade() {
                 view.update(cx, |view, cx| {
+                    let current_directory = view
+                        .app_state
+                        .read(cx)
+                        .project()
+                        .map(|project| project.directory().to_path_buf());
+                    if current_directory != project_directory {
+                        return;
+                    }
                     if imported == 0
                         && let Some(error) = first_error
                     {
@@ -2018,7 +2031,7 @@ impl AssetLibraryView {
                         let Some(confirm_view) = confirm_view.upgrade() else {
                             return;
                         };
-                        let started = confirm_view.update(cx, |view, cx| {
+                        if !confirm_view.update(cx, |view, cx| {
                             view.confirm_delete(
                                 std::slice::from_ref(&confirm_target),
                                 &confirm_directory,
@@ -2027,10 +2040,10 @@ impl AssetLibraryView {
                                 window,
                                 cx,
                             )
-                        });
-                        if started {
-                            window.close_dialog(cx);
+                        }) {
+                            logging::debug!("asset single delete skipped");
                         }
+                        window.close_dialog(cx);
                     });
                     AppDialog::new("asset-delete")
                         .variant(DialogVariant::Destructive)
@@ -3936,7 +3949,10 @@ impl AssetLibraryView {
                 .bg(theme.colors.surface.sunken)
                 .child(Icon::new(icon).size(px(32.)).text_color(color))
         };
-        let previewable = matches!(entry.asset_type(), AssetType::Image | AssetType::Video);
+        let previewable = matches!(
+            entry.asset_type(),
+            AssetType::Image | AssetType::Video | AssetType::Audio
+        );
         let add_tooltip = add_reason.clone();
         v_flex()
             .w_full()

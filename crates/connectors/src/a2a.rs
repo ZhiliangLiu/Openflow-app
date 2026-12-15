@@ -254,6 +254,7 @@ impl A2aEndpoint {
             || units > TOKEN_LIMIT
             || token.chars().any(char::is_whitespace)
             || token.chars().any(char::is_control)
+            || reqwest::header::HeaderValue::from_str(&format!("Bearer {token}")).is_err()
         {
             return Err(ConnectorError::invalid_request());
         }
@@ -1458,6 +1459,7 @@ impl Admission {
         if let Some(existing) = locks.get(key).and_then(Weak::upgrade) {
             return existing;
         }
+        locks.retain(|_, weak| weak.strong_count() > 0);
         let lock = Arc::new(tokio::sync::Mutex::new(()));
         locks.insert(key.to_owned(), Arc::downgrade(&lock));
         lock

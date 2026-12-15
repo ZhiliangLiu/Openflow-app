@@ -262,7 +262,7 @@ impl UpdateCoordinator {
         self.next_generation();
         let channel = self.config.channel().to_owned();
         let (update, bytes) = {
-            let mut payload = self
+            let payload = self
                 .payload
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
@@ -270,20 +270,30 @@ impl UpdateCoordinator {
                 .update
                 .clone()
                 .ok_or_else(|| app_error("app.update_not_available"))?;
-            let Some((downloaded_version, bytes)) = payload.downloaded.take() else {
+            let Some((downloaded_version, bytes)) = payload.downloaded.as_ref() else {
                 return Err(app_error("app.update_not_available"));
             };
-            if downloaded_version != update.version {
+            if downloaded_version != &update.version {
                 return Err(app_error("app.update_not_available"));
             }
-            (update, bytes)
+            (update, bytes.clone())
         };
         let version = update.version.clone();
         self.set_status(UpdateStatus::Installing {
             channel: channel.clone(),
             version: version.clone(),
         });
-        update.install(bytes).map_err(update_error)?;
+        if let Err(error) = update.install(bytes) {
+            self.set_status(UpdateStatus::Downloaded { channel, version });
+            return Err(update_error(error));
+        }
+        {
+            let mut payload = self
+                .payload
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            payload.downloaded = None;
+        }
         let status = UpdateStatus::Installing { channel, version };
         self.set_status(status.clone());
         Ok(status)
@@ -343,13 +353,7 @@ impl AppHandle {
             app.finish_task_execution(&task_id, execution_id, terminal);
             match &outcome {
                 Ok(status) => app.emit_update(status.clone()),
-                Err(error) if error.code().as_str() == "app.cancelled" => {
-                    app.emit_update(app.0.updates.status())
-                }
-                Err(error) => app.emit_update(UpdateStatus::Failed {
-                    channel: app.0.updates.config.channel().to_owned(),
-                    error: error.clone(),
-                }),
+                Err(_) => app.emit_update(app.0.updates.status()),
             }
             drop(result_tx.send(if cancelled {
                 Err(app_error("app.cancelled"))
@@ -414,10 +418,15 @@ impl AppHandle {
             .map_err(join_error)
             .and_then(|result| result);
             let cancelled = cancel.is_cancelled();
-            if cancelled
-                && let Ok((_, Some(generation))) = &outcome
-            {
-                app.0.updates.clear_downloaded(*generation);
+            if cancelled && let Ok((_, Some(generation))) = &outcome {
+                let coordinator = Arc::clone(&app.0.updates);
+                let generation = *generation;
+                if let Err(error) =
+                    tokio::task::spawn_blocking(move || coordinator.clear_downloaded(generation))
+                        .await
+                {
+                    logging::warn!(reason = %error, "app.update_clear_downloaded_join_failed");
+                }
             }
             let outcome = outcome.map(|(status, _)| status);
             let terminal = if cancelled {

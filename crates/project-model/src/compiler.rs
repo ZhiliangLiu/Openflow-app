@@ -137,23 +137,6 @@ fn shift_range(range: Range<usize>, offset: usize) -> Range<usize> {
     range.start.saturating_add(offset)..range.end.saturating_add(offset)
 }
 
-fn shift_diagnostic(diagnostic: Diagnostic, offset: usize) -> Diagnostic {
-    if offset == 0 {
-        return diagnostic;
-    }
-    let related = diagnostic.related().to_vec();
-    let shifted_range = shift_range(diagnostic.range().clone(), offset);
-    let mut shifted = diagnostic.with_range(shifted_range);
-    for related in related {
-        shifted = shifted.with_related(RelatedLocation::in_file(
-            related.path().unwrap_or("").to_owned(),
-            shift_range(related.range().clone(), offset),
-            related.revision().to_owned(),
-        ));
-    }
-    shifted
-}
-
 fn row(
     address: String,
     root: SymbolId,
@@ -341,19 +324,14 @@ fn parse_entity_source(
     revision: &str,
     text: &Arc<str>,
 ) -> Result<ParsedSource, Vec<Diagnostic>> {
-    let (parse_text, offset) = strip_bom(text);
-    let parsed = schema::parse_entity(parse_text, revision);
-    let diagnostics = parsed
-        .diagnostics()
-        .iter()
-        .cloned()
-        .map(|diagnostic| shift_diagnostic(diagnostic, offset))
-        .collect::<Vec<_>>();
+    let parsed = schema::parse_entity(text, revision);
+    let diagnostics = parsed.diagnostics().to_vec();
     let Some(entity) = parsed.value() else {
         return Err(diagnostics);
     };
     let mut source = ParsedSource::new(Arc::clone(text));
     source.diagnostics = diagnostics;
+    let (parse_text, offset) = strip_bom(text);
     let document = Document::parse(parse_text).ok();
     let root_node = document.as_ref().map(Document::root_element);
     let variant_nodes = root_node.map_or_else(Vec::new, |node| child_elements(node, "variant"));
@@ -484,19 +462,14 @@ fn parse_node_source(
     revision: &str,
     text: &Arc<str>,
 ) -> Result<ParsedSource, Vec<Diagnostic>> {
-    let (parse_text, offset) = strip_bom(text);
-    let parsed = schema::parse_generation_node(parse_text, revision);
-    let diagnostics = parsed
-        .diagnostics()
-        .iter()
-        .cloned()
-        .map(|diagnostic| shift_diagnostic(diagnostic, offset))
-        .collect::<Vec<_>>();
+    let parsed = schema::parse_generation_node(text, revision);
+    let diagnostics = parsed.diagnostics().to_vec();
     let Some(node) = parsed.value() else {
         return Err(diagnostics);
     };
     let mut source = ParsedSource::new(Arc::clone(text));
     source.diagnostics = diagnostics;
+    let (parse_text, offset) = strip_bom(text);
     let document = Document::parse(parse_text).ok();
     let root_node = document.as_ref().map(Document::root_element);
     let root_definition = root_node
@@ -1700,7 +1673,10 @@ fn rebuild_cross_diagnostics(snapshot: &mut SemanticSnapshot) {
             .with_expected("unique-output-owner");
             collected.push((path.clone(), diagnostic));
         }
-        if has_media && let Some(source) = snapshot.media_outputs.get(node) {
+        if path.ends_with(".json")
+            && has_media
+            && let Some(source) = snapshot.media_outputs.get(node)
+        {
             if let Some((first_node, first)) = media_owners.get(source) {
                 conflicted.insert(node.clone());
                 conflicted.insert(first_node.clone());
@@ -2875,7 +2851,7 @@ impl ParameterRule {
                 Err(_) => Err("an integer".to_owned()),
             },
             ParameterValueType::Number => match value.parse::<f64>() {
-                Ok(parsed) => match self.numeric_range {
+                Ok(parsed) if parsed.is_finite() => match self.numeric_range {
                     Some((minimum, maximum)) => {
                         let minimum = minimum as f64;
                         let maximum = maximum as f64;
@@ -2887,7 +2863,7 @@ impl ParameterRule {
                     }
                     None => Ok(()),
                 },
-                Err(_) => Err("a number".to_owned()),
+                Ok(_) | Err(_) => Err("a number".to_owned()),
             },
             ParameterValueType::Boolean => {
                 if value == "true" || value == "false" {
@@ -6309,4 +6285,179 @@ fn collect_consumed_references(
         }
     }
     consumed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ParameterRule, ParameterValueType, parse_source, update_snapshot};
+    use crate::contracts::{DiagnosticCode, SemanticUpdate, SourceFile};
+    use std::sync::Arc;
+
+    #[test]
+    fn bom_entity_duplicate_id_preserves_single_same_file_related_location() -> Result<(), String> {
+        let source = "\u{feff}<entity id=\"linxiao\" kind=\"character\" name=\"Lin Xiao\">\n  <variant id=\"default\" name=\"Young\">\n    <desc>A</desc>\n  </variant>\n  <variant id=\"elder\" name=\"Elder\">\n    <desc>B</desc>\n  </variant>\n  <variant id=\"elder\" name=\"Older\">\n    <desc>C</desc>\n  </variant>\n</entity>\n";
+        let delta = parse_source(
+            SourceFile::new(
+                "entities/linxiao.xml".to_owned(),
+                "r1".to_owned(),
+                Arc::from(source.as_bytes()),
+            ),
+            None,
+        );
+        let diagnostic = delta
+            .diagnostics()
+            .iter()
+            .find(|item| item.code() == DiagnosticCode::DUPLICATE_ID)
+            .ok_or_else(|| "missing duplicate id diagnostic".to_owned())?;
+        assert_eq!(source.get(diagnostic.range().clone()), Some("elder"));
+        assert_eq!(diagnostic.related().len(), 1);
+        let related = diagnostic
+            .related()
+            .first()
+            .ok_or_else(|| "missing related location".to_owned())?;
+        assert_eq!(related.path(), None);
+        assert_eq!(source.get(related.range().clone()), Some("elder"));
+        assert!(related.range().start < diagnostic.range().start);
+        Ok(())
+    }
+
+    #[test]
+    fn bom_xml_unescaped_entity_shifts_quick_fix_range() -> Result<(), String> {
+        let entity_source = "\u{feff}<entity id=\"linxiao\" kind=\"character\" name=\"Lin Xiao\">\n  <variant id=\"default\" name=\"Young\">\n    <desc>A & B</desc>\n  </variant>\n</entity>\n";
+        let entity_delta = parse_source(
+            SourceFile::new(
+                "entities/linxiao.xml".to_owned(),
+                "r1".to_owned(),
+                Arc::from(entity_source.as_bytes()),
+            ),
+            None,
+        );
+        let entity_diagnostic = entity_delta
+            .diagnostics()
+            .iter()
+            .find(|item| item.code() == DiagnosticCode::INVALID_XML)
+            .ok_or_else(|| "missing entity invalid xml diagnostic".to_owned())?;
+        let entity_fix = entity_diagnostic
+            .fix()
+            .ok_or_else(|| "missing entity quick fix".to_owned())?;
+        assert_eq!(entity_source.get(entity_fix.range().clone()), Some("&"));
+        assert_eq!(entity_fix.replacement(), "&amp;");
+
+        let node_source = "\u{feff}<image-gen id=\"poster\" name=\"Poster\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>a < b</prompt>\n</image-gen>\n";
+        let node_delta = parse_source(
+            SourceFile::new(
+                "nodes/poster.xml".to_owned(),
+                "r1".to_owned(),
+                Arc::from(node_source.as_bytes()),
+            ),
+            None,
+        );
+        let node_diagnostic = node_delta
+            .diagnostics()
+            .iter()
+            .find(|item| item.code() == DiagnosticCode::INVALID_XML)
+            .ok_or_else(|| "missing node invalid xml diagnostic".to_owned())?;
+        let node_fix = node_diagnostic
+            .fix()
+            .ok_or_else(|| "missing node quick fix".to_owned())?;
+        assert_eq!(node_source.get(node_fix.range().clone()), Some("<"));
+        assert_eq!(node_fix.replacement(), "&lt;");
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_media_and_text_outputs_do_not_emit_spurious_src_conflict() {
+        let media_json = r#"{"version":2,"node":"shot02","src":"media/outputs/shot02.png"}"#;
+        let media_delta = parse_source(
+            SourceFile::new(
+                "results/shot02.json".to_owned(),
+                "r1".to_owned(),
+                Arc::from(media_json.as_bytes()),
+            ),
+            None,
+        );
+        let text_delta = parse_source(
+            SourceFile::new(
+                "results/shot02.md".to_owned(),
+                "r1".to_owned(),
+                Arc::from("generated text\n".as_bytes()),
+            ),
+            None,
+        );
+        let snapshot = update_snapshot(
+            None,
+            SemanticUpdate::new()
+                .with_file(media_delta)
+                .with_file(text_delta),
+        );
+        let text_diagnostics = snapshot.diagnostics("results/shot02.md");
+        assert_eq!(text_diagnostics.len(), 1);
+        assert_eq!(
+            text_diagnostics[0].code(),
+            DiagnosticCode::OUTPUT_OWNER_CONFLICT
+        );
+        assert_eq!(text_diagnostics[0].field(), Some("node"));
+
+        let media_diagnostics = snapshot.diagnostics("results/shot02.json");
+        assert_eq!(media_diagnostics.len(), 1);
+        assert_eq!(
+            media_diagnostics[0].code(),
+            DiagnosticCode::OUTPUT_OWNER_CONFLICT
+        );
+        assert_eq!(media_diagnostics[0].field(), Some("node"));
+
+        let shared_first = parse_source(
+            SourceFile::new(
+                "results/shot03.json".to_owned(),
+                "r1".to_owned(),
+                Arc::from(
+                    r#"{"version":2,"node":"shot03","src":"media/outputs/shared.png"}"#.as_bytes(),
+                ),
+            ),
+            None,
+        );
+        let shared_second = parse_source(
+            SourceFile::new(
+                "results/shot04.json".to_owned(),
+                "r1".to_owned(),
+                Arc::from(
+                    r#"{"version":2,"node":"shot04","src":"media/outputs/shared.png"}"#.as_bytes(),
+                ),
+            ),
+            None,
+        );
+        let shared_snapshot = update_snapshot(
+            None,
+            SemanticUpdate::new()
+                .with_file(shared_first)
+                .with_file(shared_second),
+        );
+        let shared_diagnostics = shared_snapshot.diagnostics("results/shot04.json");
+        assert_eq!(shared_diagnostics.len(), 1);
+        assert_eq!(
+            shared_diagnostics[0].code(),
+            DiagnosticCode::OUTPUT_OWNER_CONFLICT
+        );
+        assert_eq!(shared_diagnostics[0].field(), Some("src"));
+    }
+
+    #[test]
+    fn number_parameter_rule_rejects_non_finite_floats() {
+        let unbounded = ParameterRule::new(ParameterValueType::Number);
+        assert_eq!(unbounded.validate("1.5"), Ok(()));
+        assert_eq!(unbounded.validate("-0.25"), Ok(()));
+        assert_eq!(unbounded.validate("0"), Ok(()));
+        for non_finite in ["NaN", "nan", "inf", "-inf", "infinity", "-infinity", "INF"] {
+            assert_eq!(
+                unbounded.validate(non_finite),
+                Err("a number".to_owned()),
+                "expected {non_finite} to be rejected"
+            );
+        }
+
+        let ranged = ParameterRule::new(ParameterValueType::Number).with_numeric_range(0, 10);
+        assert_eq!(ranged.validate("5.5"), Ok(()));
+        assert_eq!(ranged.validate("NaN"), Err("a number".to_owned()));
+        assert_eq!(ranged.validate("inf"), Err("a number".to_owned()));
+    }
 }

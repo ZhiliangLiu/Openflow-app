@@ -447,11 +447,7 @@ impl AppState {
         }
     }
 
-    pub fn end_generation_start(
-        &mut self,
-        node: &app::SymbolId,
-        cx: &mut gpui_kit::Context<Self>,
-    ) {
+    pub fn end_generation_start(&mut self, node: &app::SymbolId, cx: &mut gpui_kit::Context<Self>) {
         if self.starting_generation_nodes.remove(node) {
             cx.emit(AppStateEvent::TasksUpdated);
             cx.notify();
@@ -490,9 +486,9 @@ impl AppState {
 
     pub fn active_generation_task(&self, node: &app::SymbolId) -> Option<&TaskSnapshot> {
         let task_id = self.active_generation_tasks.get(node)?;
-        self.tasks.iter().find(|snapshot| {
-            snapshot.id() == task_id && is_generating_state(snapshot.state())
-        })
+        self.tasks
+            .iter()
+            .find(|snapshot| snapshot.id() == task_id && is_generating_state(snapshot.state()))
     }
 
     pub fn node_is_starting_generation(&self, node: &app::SymbolId) -> bool {
@@ -651,8 +647,21 @@ impl AppState {
         self.generation = self.generation.saturating_add(1);
         self.resync_count = self.resync_count.saturating_add(1);
         let (snapshot, events) = self.handle.subscribe();
+        let previous_project = self.project.as_ref().map(|project| {
+            (
+                project.directory().to_path_buf(),
+                project.project_id().map(str::to_owned),
+            )
+        });
         self.snapshot = snapshot;
         self.project = self.snapshot.project().cloned();
+        let project_changed = previous_project
+            != self.project.as_ref().map(|project| {
+                (
+                    project.directory().to_path_buf(),
+                    project.project_id().map(str::to_owned),
+                )
+            });
         self.tasks = self.snapshot.tasks().to_vec();
         prune_finished_tasks(&mut self.tasks);
         self.prune_generation_tasks(false);
@@ -667,12 +676,17 @@ impl AppState {
             .collect();
         self.semantic_candidates.clear();
         self.active_canvas = local_state_canvas(&self.handle);
+        self.update_status = self.handle.update_status();
         self.refresh_semantic_snapshot();
         self.queue.clear();
         self.start_pump(events, cx);
         self.refresh_projects(cx);
         self.refresh_plugins(cx);
+        if project_changed {
+            cx.emit(AppStateEvent::ProjectChanged);
+        }
         cx.emit(AppStateEvent::SnapshotReplaced);
+        cx.emit(AppStateEvent::UpdateChanged);
         cx.notify();
     }
 
@@ -817,9 +831,7 @@ mod tests {
         is_finished, is_template_path, prune_active_generation_tasks, prune_oldest_finished,
         track_generation_task, untrack_generation_task,
     };
-    use app::{
-        AppError, ErrorCode, SymbolId, TaskId, TaskState, WorkspacePath,
-    };
+    use app::{AppError, ErrorCode, SymbolId, TaskId, TaskState, WorkspacePath};
 
     fn test_error() -> AppError {
         AppError::new(ErrorCode::from_static("ui.task_pruning"))
@@ -875,8 +887,16 @@ mod tests {
         let first = TaskId::new();
         let second = TaskId::new();
         let mut active = HashMap::new();
-        assert!(track_generation_task(&mut active, node.clone(), first.clone()));
-        assert!(!track_generation_task(&mut active, node.clone(), first.clone()));
+        assert!(track_generation_task(
+            &mut active,
+            node.clone(),
+            first.clone()
+        ));
+        assert!(!track_generation_task(
+            &mut active,
+            node.clone(),
+            first.clone()
+        ));
         assert_eq!(active.get(&node), Some(&first));
         assert!(!untrack_generation_task(&mut active, &node, &second));
         assert_eq!(active.len(), 1);
@@ -903,25 +923,25 @@ mod tests {
             (finished.clone(), TaskState::Succeeded),
         ]);
         prune_active_generation_tasks(&mut active, true, |task_id| {
-            states.get(task_id).map(|state| {
-                matches!(state, TaskState::Queued | TaskState::Running)
-            })
+            states
+                .get(task_id)
+                .map(|state| matches!(state, TaskState::Queued | TaskState::Running))
         });
         assert_eq!(active.get(&shot), Some(&running));
         assert_eq!(active.get(&hero), Some(&queued));
         assert!(!active.contains_key(&voice));
         prune_active_generation_tasks(&mut active, false, |task_id| {
-            states.get(task_id).map(|state| {
-                matches!(state, TaskState::Queued | TaskState::Running)
-            })
+            states
+                .get(task_id)
+                .map(|state| matches!(state, TaskState::Queued | TaskState::Running))
         });
         assert_eq!(active.len(), 2);
         let unknown = TaskId::new();
         active.insert(shot.clone(), unknown);
         prune_active_generation_tasks(&mut active, false, |task_id| {
-            states.get(task_id).map(|state| {
-                matches!(state, TaskState::Queued | TaskState::Running)
-            })
+            states
+                .get(task_id)
+                .map(|state| matches!(state, TaskState::Queued | TaskState::Running))
         });
         assert!(!active.contains_key(&shot));
     }

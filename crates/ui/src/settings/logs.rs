@@ -200,9 +200,18 @@ impl CorrelationKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LogRow {
     Record(usize),
-    Correlation { record: usize, kind: CorrelationKind },
-    Span { record: usize, span: usize },
-    Field { record: usize, field: usize },
+    Correlation {
+        record: usize,
+        kind: CorrelationKind,
+    },
+    Span {
+        record: usize,
+        span: usize,
+    },
+    Field {
+        record: usize,
+        field: usize,
+    },
 }
 
 fn format_span_fields(fields: &[(String, String)]) -> String {
@@ -571,6 +580,7 @@ impl TableDelegate for LogsDelegate {
                     Err(_) => {
                         logging::warn!(action = "logs.page", "ui.logs_page_failed");
                         state.delegate_mut().loading_more = false;
+                        cx.notify();
                         return;
                     }
                 }
@@ -934,7 +944,8 @@ impl LogsDiagnosticsPage {
             let (result, summary_result, live_status) = cx
                 .background_spawn(async move {
                     let page = background_handle.query(query);
-                    let summary = background_handle.summary(summary_query, SUMMARY_SLOW_THRESHOLD_MS);
+                    let summary =
+                        background_handle.summary(summary_query, SUMMARY_SLOW_THRESHOLD_MS);
                     let status = background_handle.status();
                     (page, summary, status)
                 })
@@ -1011,7 +1022,10 @@ impl LogsDiagnosticsPage {
         } else {
             level
         };
-        if let Some(index) = LevelFilter::ALL.iter().position(|candidate| *candidate == next) {
+        if let Some(index) = LevelFilter::ALL
+            .iter()
+            .position(|candidate| *candidate == next)
+        {
             self.level_select.update(cx, |select, cx| {
                 select.set_selected_index(Some(IndexPath::default().row(index)), window, cx);
             });
@@ -1019,12 +1033,7 @@ impl LogsDiagnosticsPage {
         self.select_level(next, cx);
     }
 
-    fn apply_search_filter(
-        &mut self,
-        text: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn apply_search_filter(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let next = if self.search.read(cx).value().trim() == text {
             String::new()
         } else {
@@ -1236,28 +1245,22 @@ impl LogsDiagnosticsPage {
                 ),
             )
         } else {
-            StatusBadge::new(
-                StatusTone::Success,
-                t!("logs.summary.slow", count = 0_u64),
-            )
+            StatusBadge::new(StatusTone::Success, t!("logs.summary.slow", count = 0_u64))
         };
         let pipeline_warning = self.status.as_ref().and_then(|status| {
             let dropped = total_dropped_count(status);
             let failures = status.write_failures();
-            (dropped > 0
-                || failures > 0
-                || status.bridge_degraded()
-                || status.fallback_failed())
-            .then(|| {
-                StatusBadge::new(
-                    StatusTone::Danger,
-                    t!(
-                        "logs.summary.pipeline_degraded",
-                        dropped = dropped,
-                        failures = failures
-                    ),
-                )
-            })
+            (dropped > 0 || failures > 0 || status.bridge_degraded() || status.fallback_failed())
+                .then(|| {
+                    StatusBadge::new(
+                        StatusTone::Danger,
+                        t!(
+                            "logs.summary.pipeline_degraded",
+                            dropped = dropped,
+                            failures = failures
+                        ),
+                    )
+                })
         });
         let has_hotspots = !summary.top_errors().is_empty() || !summary.top_slow().is_empty();
         Some(
@@ -1346,14 +1349,20 @@ impl LogsDiagnosticsPage {
                                                     cx,
                                                 )
                                                 .outline()
-                                                .label(format!("{} ({})", issue.key(), issue.count()))
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.apply_search_filter(
-                                                        key.clone(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                })),
+                                                .label(format!(
+                                                    "{} ({})",
+                                                    issue.key(),
+                                                    issue.count()
+                                                ))
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.apply_search_filter(
+                                                            key.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )),
                                             );
                                         }
                                         row
@@ -1379,13 +1388,15 @@ impl LogsDiagnosticsPage {
                                                     op.message(),
                                                     op.max_duration_ms()
                                                 ))
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.apply_search_filter(
-                                                        message.clone(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                })),
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.apply_search_filter(
+                                                            message.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )),
                                             );
                                         }
                                         row
@@ -1546,7 +1557,9 @@ impl Render for LogsDiagnosticsPage {
                 cx,
             ))
             .child(self.render_canvas_perf_switch(cx))
-            .when_some(self.render_summary_strip(cx), |page, strip| page.child(strip))
+            .when_some(self.render_summary_strip(cx), |page, strip| {
+                page.child(strip)
+            })
             .child(
                 Surface::new()
                     .w_full()

@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_kit::assets::IconName;
@@ -360,6 +361,7 @@ pub struct AppShell {
     settings: Option<Entity<SettingsShell>>,
     pending_plugin_settings: Option<app::PluginId>,
     snapshot_plugin_install_path: Option<PathBuf>,
+    port_bridge: Option<Arc<crate::platform::UiPortBridge>>,
     geometry_save: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -436,7 +438,11 @@ impl AppShell {
                 this.window_bounds_changed(window, cx);
             }),
             cx.observe_window_activation(window, |this, window, cx| {
-                if window.is_window_active() {
+                let active = window.is_window_active();
+                if let Some(bridge) = &this.port_bridge {
+                    bridge.set_window_focused(active);
+                }
+                if active {
                     apply_system_reduce_motion(cx);
                     if !this.reduce_motion_hydrated {
                         this.load_reduce_motion_preference(cx);
@@ -523,6 +529,7 @@ impl AppShell {
             settings: None,
             pending_plugin_settings: None,
             snapshot_plugin_install_path: None,
+            port_bridge: None,
             geometry_save: None,
             _subscriptions: subscriptions,
         };
@@ -553,6 +560,15 @@ impl AppShell {
             shell.offer_refused_legacy_project(directory, window, cx);
         }
         shell
+    }
+
+    pub fn attach_port_bridge(
+        &mut self,
+        bridge: Arc<crate::platform::UiPortBridge>,
+        window: &Window,
+    ) {
+        bridge.set_window_focused(window.is_window_active());
+        self.port_bridge = Some(bridge);
     }
 
     fn window_bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -879,7 +895,35 @@ impl AppShell {
 
     fn open_plugin_settings(&mut self, id: app::PluginId, cx: &mut Context<Self>) {
         self.pending_plugin_settings = Some(id);
+        if self.route == Route::Settings(SettingsSection::Plugins) {
+            self.schedule_pending_plugin_settings(cx);
+            cx.notify();
+            return;
+        }
         self.navigate(Route::Settings(SettingsSection::Plugins), cx);
+        if self.settings.is_some() {
+            self.schedule_pending_plugin_settings(cx);
+        }
+    }
+
+    fn schedule_pending_plugin_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(settings) = self.settings.clone() else {
+            return;
+        };
+        let Some(id) = self.pending_plugin_settings.take() else {
+            return;
+        };
+        let restore = settings.read(cx).page_focus();
+        let window = self.window;
+        cx.defer(move |cx| {
+            if let Err(error) = window.update(cx, |_, window, cx| {
+                settings.update(cx, |settings, cx| {
+                    settings.open_plugin_settings(id, restore, window, cx);
+                });
+            }) {
+                logging::debug!(reason = ?error, "plugin settings window unavailable");
+            }
+        });
     }
 
     pub fn snapshot_open_plugin_settings(

@@ -248,14 +248,7 @@ pub(crate) async fn update(
         let mut next = document;
         apply_command(&inner, &mut next, &workspace, &command, now).await?;
         match write_document(&inner, &next, &revision).await {
-            Ok(next_revision) => {
-                {
-                    let mut manager = manager(&inner);
-                    if manager.revision.as_ref() == Some(&revision) {
-                        manager.document = Some(next.clone());
-                        manager.revision = Some(next_revision);
-                    }
-                }
+            Ok(_) => {
                 if let AutomationCommand::Cancel { id, .. } = &command
                     && let Some(run_id) = running_run(&next, id)
                 {
@@ -283,6 +276,8 @@ pub(crate) async fn update(
 }
 
 async fn refresh_document(inner: &Arc<RuntimeInner>) -> Result<(), AgentError> {
+    let gate = manager(inner).write_gate.clone();
+    let _guard = gate.lock().await;
     let snapshot = inner.dependencies.automations.load().await?;
     let document = match snapshot.bytes {
         Some(bytes) => AutomationDocument::parse(&bytes)?,
@@ -817,15 +812,8 @@ async fn claim_record(
             current.task.runs.truncate(RUNS_KEPT);
         }
         match write_document(inner, &next, &revision).await {
-            Ok(next_revision) => {
-                {
-                    let mut manager = manager(inner);
-                    if manager.revision.as_ref() == Some(&revision) {
-                        manager.document = Some(next);
-                        manager.revision = Some(next_revision);
-                    }
-                    manager.retry_at.remove(&task.id);
-                }
+            Ok(_) => {
+                manager(inner).retry_at.remove(&task.id);
                 logging::info!(
                     agent_run_id = %run.id,
                     task_id = %task.id,
@@ -1099,11 +1087,16 @@ async fn write_document(
             .clone()
             .ok_or(AgentError::AutomationUnavailable)?
     };
-    let result = lease.replace(expected, &bytes).await;
-    if result.is_ok() {
-        storage_ok(inner);
+    match lease.replace(expected, &bytes).await {
+        Ok(revision) => {
+            storage_ok(inner);
+            let mut manager = manager(inner);
+            manager.document = Some(document.clone());
+            manager.revision = Some(revision.clone());
+            Ok(revision)
+        }
+        Err(error) => Err(error),
     }
-    result
 }
 
 async fn update_run_session(
@@ -1136,14 +1129,7 @@ async fn update_run_session(
         };
         run.session_file = Some(file.clone());
         match write_document(inner, &next, &revision).await {
-            Ok(next_revision) => {
-                let mut manager = manager(inner);
-                if manager.revision.as_ref() == Some(&revision) {
-                    manager.document = Some(next);
-                    manager.revision = Some(next_revision);
-                }
-                return Ok(());
-            }
+            Ok(_) => return Ok(()),
             Err(AgentError::AutomationConflict) => {
                 refresh_document(inner).await?;
             }
@@ -1182,14 +1168,7 @@ async fn revert_claim(inner: &Arc<RuntimeInner>, original: &StoredAutomation, ru
             record.task.runs.remove(position);
         }
         match write_document(inner, &next, &revision).await {
-            Ok(next_revision) => {
-                let mut manager = manager(inner);
-                if manager.revision.as_ref() == Some(&revision) {
-                    manager.document = Some(next);
-                    manager.revision = Some(next_revision);
-                }
-                return;
-            }
+            Ok(_) => return,
             Err(AgentError::AutomationConflict) => {
                 if refresh_document(inner).await.is_err() {
                     return;
@@ -1322,14 +1301,7 @@ async fn finish_run_once(
             record.task.next_run_at = if record.task.enabled { next } else { None };
         }
         match write_document(inner, &document, &snapshot.revision).await {
-            Ok(revision) => {
-                let mut manager = manager(inner);
-                if manager.revision.as_ref() == Some(&snapshot.revision) {
-                    manager.document = Some(document);
-                    manager.revision = Some(revision);
-                }
-                return Ok(());
-            }
+            Ok(_) => return Ok(()),
             Err(AgentError::AutomationConflict) => continue,
             Err(error) => return Err(error),
         }

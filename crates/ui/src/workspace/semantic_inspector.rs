@@ -11100,7 +11100,7 @@ fn image_asset_type(source: &str) -> app::AssetType {
         .unwrap_or_default();
     match extension.as_str() {
         "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" => app::AssetType::Video,
-        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus" => app::AssetType::Audio,
+        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus" | "weba" => app::AssetType::Audio,
         _ => app::AssetType::Image,
     }
 }
@@ -13667,7 +13667,9 @@ summary: First episode
             .runtime
             .block_on(handle.refresh_semantic_snapshot())
             .expect("snapshot refreshed");
-        cx.update(|cx| project.state.update(cx, |state, cx| state.resync(cx)));
+        window.update(|_, cx| {
+            project.state.update(cx, |state, cx| state.resync(cx));
+        });
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| {
                 inspector.go_back(window, cx);
@@ -13682,7 +13684,7 @@ summary: First episode
                 assert!(
                     super::nearest_valid_history_target(
                         &inspector.history_back,
-                        snapshot.as_deref()
+                        Some(snapshot.as_ref())
                     )
                     .is_none()
                 );
@@ -13718,7 +13720,7 @@ summary: First episode
                 assert!(!inspector.history_forward.is_empty());
             });
         });
-        cx.update(|cx| {
+        window.update(|_, cx| {
             project.state.update(cx, |_, cx| {
                 cx.emit(crate::state::AppStateEvent::ProjectChanged);
             });

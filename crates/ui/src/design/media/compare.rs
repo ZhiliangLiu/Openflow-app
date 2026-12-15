@@ -1,6 +1,5 @@
 extern crate gpui_kit as gpui;
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::base::motion::{Spring, spring};
@@ -74,6 +73,7 @@ pub struct CompareState {
     multiplier: f32,
     offset: Point<f32>,
     dragging: bool,
+    pan_origin: Option<Point<Pixels>>,
     hovered: bool,
     before_viewport: Option<Bounds<Pixels>>,
     after_viewport: Option<Bounds<Pixels>>,
@@ -88,6 +88,7 @@ impl CompareState {
             multiplier: 1.,
             offset: Point::default(),
             dragging: false,
+            pan_origin: None,
             hovered: false,
             before_viewport: None,
             after_viewport: None,
@@ -152,6 +153,7 @@ impl CompareState {
             && self.multiplier == 1.
             && self.offset == Point::default()
             && !self.dragging
+            && self.pan_origin.is_none()
             && !self.hovered
         {
             return;
@@ -161,6 +163,7 @@ impl CompareState {
         self.multiplier = 1.;
         self.offset = Point::default();
         self.dragging = false;
+        self.pan_origin = None;
         self.hovered = false;
         cx.notify();
     }
@@ -203,11 +206,60 @@ impl CompareState {
     }
 
     pub(crate) fn end_drag(&mut self, cx: &mut Context<Self>) {
+        self.pan_origin = None;
         if !self.dragging {
             return;
         }
         self.dragging = false;
         cx.notify();
+    }
+
+    fn begin_pan(&mut self, origin: Point<Pixels>, cx: &mut Context<Self>) {
+        self.pan_origin = Some(origin);
+        self.begin_drag(cx);
+    }
+
+    fn move_pan(
+        &mut self,
+        position: Point<Pixels>,
+        before: bool,
+        native: Size<f32>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(start) = self.pan_origin else {
+            return;
+        };
+        let delta = Point {
+            x: (position.x - start.x).as_f32(),
+            y: (position.y - start.y).as_f32(),
+        };
+        let Some(viewport) = self.viewport(before) else {
+            return;
+        };
+        let viewport_size = Size {
+            width: viewport.size.width.as_f32(),
+            height: viewport.size.height.as_f32(),
+        };
+        let Some(fit) = fit_scale(native, viewport_size) else {
+            return;
+        };
+        let displayed = Size {
+            width: native.width * fit * self.multiplier,
+            height: native.height * fit * self.multiplier,
+        };
+        self.pan_origin = Some(position);
+        self.pan_common(
+            Point {
+                x: -delta.x,
+                y: -delta.y,
+            },
+            displayed,
+            cx,
+        );
+    }
+
+    fn end_pan(&mut self, cx: &mut Context<Self>) {
+        self.end_drag(cx);
     }
 
     fn pan_common(&mut self, delta: Point<f32>, displayed: Size<f32>, cx: &mut Context<Self>) {
@@ -1154,17 +1206,12 @@ fn side_column(
     let theme = cx.global::<AppTheme>().clone();
     let before = pane.before;
     let native = pane.native;
-    let drag = Rc::new(Cell::new(None::<Point<Pixels>>));
     let wheel_theme = theme.clone();
     let wheel_state = state.clone();
     let down_state = state.clone();
-    let down_drag = drag.clone();
     let move_state = state.clone();
-    let move_drag = drag.clone();
     let up_state = state.clone();
-    let up_drag = drag.clone();
     let up_out_state = state.clone();
-    let up_out_drag = drag.clone();
     let viewport = pane.viewport;
     let badge_overlay = viewport
         .filter(|_| {
@@ -1253,57 +1300,26 @@ fn side_column(
         .on_mouse_down(
             MouseButton::Left,
             move |event: &MouseDownEvent, _window, cx| {
-                down_drag.set(Some(event.position));
-                down_state.update(cx, |state, cx| state.begin_drag(cx));
+                down_state.update(cx, |state, cx| state.begin_pan(event.position, cx));
             },
         )
         .on_mouse_move(move |event: &MouseMoveEvent, _window, cx| {
-            let Some(start) = move_drag.get() else {
-                return;
-            };
             if event.pressed_button != Some(MouseButton::Left) {
-                move_drag.set(None);
-                move_state.update(cx, |state, cx| state.end_drag(cx));
+                if move_state.read(cx).pan_origin.is_some() {
+                    move_state.update(cx, |state, cx| state.end_pan(cx));
+                }
                 return;
             }
-            let delta = Point {
-                x: (event.position.x - start.x).as_f32(),
-                y: (event.position.y - start.y).as_f32(),
-            };
-            let Some(viewport) = move_state.read(cx).viewport(before) else {
-                return;
-            };
-            let viewport_size = Size {
-                width: viewport.size.width.as_f32(),
-                height: viewport.size.height.as_f32(),
-            };
-            let Some(fit) = fit_scale(native, viewport_size) else {
-                return;
-            };
-            let multiplier = move_state.read(cx).multiplier;
-            let displayed = Size {
-                width: native.width * fit * multiplier,
-                height: native.height * fit * multiplier,
-            };
             move_state.update(cx, |state, cx| {
-                state.pan_common(
-                    Point {
-                        x: -delta.x,
-                        y: -delta.y,
-                    },
-                    displayed,
-                    cx,
-                )
+                state.move_pan(event.position, before, native, cx);
             });
-            move_drag.set(Some(event.position));
         })
         .on_mouse_up(
             MouseButton::Left,
             move |event: &MouseUpEvent, _window, cx| {
-                up_drag.set(None);
                 let double = event.click_count >= 2;
                 up_state.update(cx, |state, cx| {
-                    state.end_drag(cx);
+                    state.end_pan(cx);
                     if double {
                         state.toggle_native(before, native, event.position, cx);
                     }
@@ -1313,8 +1329,7 @@ fn side_column(
         .on_mouse_up_out(
             MouseButton::Left,
             move |_event: &MouseUpEvent, _window, cx| {
-                up_out_drag.set(None);
-                up_out_state.update(cx, |state, cx| state.end_drag(cx));
+                up_out_state.update(cx, |state, cx| state.end_pan(cx));
             },
         )
         .child(plane_element(

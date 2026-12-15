@@ -573,6 +573,7 @@ pub struct SettingsShell {
     accent_invalid: bool,
     scale_slider: Entity<SliderState>,
     memory_enabled: bool,
+    memory_enabled_touched: bool,
     text_models: Entity<crate::settings::models::TextModelsPage>,
     media_models: Entity<crate::settings::models::MediaModelsPage>,
     connectors: Entity<crate::settings::connectors::ConnectorsPage>,
@@ -671,6 +672,7 @@ impl SettingsShell {
             accent_invalid: false,
             scale_slider,
             memory_enabled: true,
+            memory_enabled_touched: false,
             text_models,
             media_models,
             connectors,
@@ -828,6 +830,8 @@ impl SettingsShell {
             cx.emit(Navigate(event.0))
         });
         shell._subscriptions.push(page_navigation);
+        let plugins_observation = cx.observe(&shell.plugins_page, |_, _, cx| cx.notify());
+        shell._subscriptions.push(plugins_observation);
         let media_navigation = cx.subscribe(
             &shell.media_models,
             |this, _, event: &crate::settings::models::MediaModelsEvent, cx| match event {
@@ -1156,6 +1160,9 @@ impl SettingsShell {
             };
             if let Some(this) = this.upgrade() {
                 this.update(cx, |view, cx| {
+                    if view.memory_enabled_touched {
+                        return;
+                    }
                     view.memory_enabled = memory_enabled;
                     cx.notify();
                 });
@@ -2097,6 +2104,7 @@ impl SettingsShell {
                         cx,
                         |this, checked, cx| {
                             this.memory_enabled = checked;
+                            this.memory_enabled_touched = true;
                             this.prefs.update(cx, |prefs, cx| {
                                 prefs.set_setting(
                                     vec![
@@ -2560,14 +2568,6 @@ impl SettingsShell {
                 self.logs.clone().into_any_element()
             }
         };
-        let theme = cx.global::<AppTheme>();
-        let padding_x = match WindowClass::from_width(window.viewport_size().width) {
-            WindowClass::Compact => theme.style.layout.page_padding_x_compact,
-            WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => {
-                theme.style.layout.page_padding_x
-            }
-        };
-        let _ = padding_x;
         let plugin_detail =
             section == SettingsSection::Plugins && self.plugins_page.read(cx).is_detail();
         let plugin_title = (section == SettingsSection::Plugins)

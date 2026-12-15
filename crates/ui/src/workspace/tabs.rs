@@ -40,11 +40,7 @@ pub fn tab_labels(targets: &[WorkspaceTabTarget], root_label: &str) -> Vec<Strin
     targets
         .iter()
         .map(|target| {
-            let duplicate = name_counts
-                .get(tab_file_name(target))
-                .copied()
-                .unwrap_or(0)
-                > 1;
+            let duplicate = name_counts.get(tab_file_name(target)).copied().unwrap_or(0) > 1;
             tab_label(target, duplicate, root_label)
         })
         .collect()
@@ -126,6 +122,9 @@ impl TabStripModel {
             if let Some(tab) = self.tabs.get_mut(index) {
                 tab.pinned = true;
             }
+            if self.preview == Some(index) {
+                self.preview = None;
+            }
             self.active = Some(index);
             return;
         }
@@ -134,7 +133,6 @@ impl TabStripModel {
             pinned: true,
         });
         self.active = Some(self.tabs.len().saturating_sub(1));
-        self.preview = None;
     }
 
     pub fn pin_active(&mut self) {
@@ -142,7 +140,9 @@ impl TabStripModel {
             && let Some(tab) = self.tabs.get_mut(index)
         {
             tab.pinned = true;
-            self.preview = None;
+            if self.preview == Some(index) {
+                self.preview = None;
+            }
         }
     }
 
@@ -176,6 +176,10 @@ impl TabStripModel {
         if !self.tabs.iter().any(|tab| &tab.target == keep) {
             return;
         }
+        let keep_preview = self
+            .preview
+            .and_then(|index| self.tabs.get(index))
+            .is_some_and(|tab| &tab.target == keep && !tab.pinned);
         let removed = self
             .tabs
             .iter()
@@ -187,7 +191,7 @@ impl TabStripModel {
             self.push_closed(target);
         }
         self.active = Some(0);
-        self.preview = None;
+        self.preview = keep_preview.then_some(0);
     }
 
     pub fn close_right(&mut self, pivot: &WorkspaceTabTarget) {
@@ -433,5 +437,22 @@ mod tests {
             tabs.active_target().map(|target| target.path().as_str()),
             Some("writing/notes.md")
         );
+    }
+
+    #[test]
+    fn open_pinned_preserves_other_preview_tab_and_clears_promoted_preview() {
+        let mut tabs = TabStripModel::new();
+        tabs.open_preview(target("preview.md"));
+        tabs.open_pinned(target("pinned.md"));
+        assert_eq!(tabs.preview, Some(0));
+        tabs.open_preview(target("next_preview.md"));
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(tabs.tabs[0].target, target("next_preview.md"));
+        assert_eq!(tabs.tabs[1].target, target("pinned.md"));
+        tabs.open_pinned(target("next_preview.md"));
+        assert_eq!(tabs.preview, None);
+        assert!(tabs.tabs[0].pinned);
+        tabs.open_preview(target("third.md"));
+        assert_eq!(tabs.len(), 3);
     }
 }

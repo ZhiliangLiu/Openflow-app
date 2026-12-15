@@ -88,6 +88,7 @@ pub struct HistoryView {
     loading: bool,
     error: Option<AppError>,
     refresh_generation: u64,
+    session_generation: u64,
     refresh_task: Option<Task<()>>,
     forking: bool,
     fork_task: Option<Task<()>>,
@@ -124,6 +125,7 @@ impl HistoryView {
             loading: false,
             error: None,
             refresh_generation: 0,
+            session_generation: 0,
             refresh_task: None,
             forking: false,
             fork_task: None,
@@ -168,6 +170,7 @@ impl HistoryView {
 
     pub(crate) fn reset(&mut self, cx: &mut Context<Self>) {
         self.refresh_generation = self.refresh_generation.wrapping_add(1);
+        self.session_generation = self.session_generation.wrapping_add(1);
         self.refresh_task = None;
         self.forking = false;
         self.fork_task = None;
@@ -206,6 +209,7 @@ impl HistoryView {
             }
         };
         self.refresh_generation = self.refresh_generation.wrapping_add(1);
+        self.session_generation = self.session_generation.wrapping_add(1);
         self.refresh_task = None;
         self.loading = false;
         self.error = None;
@@ -433,24 +437,25 @@ impl HistoryView {
         let range = 0..prefill.len();
         input.update(cx, |input, cx| input.set_selected_range(range, cx));
         let focus = input.read(cx).focus_handle(cx);
-        let subscription = cx.subscribe_in(
-            &input,
-            window,
-            |this, input, event, window, cx| match event {
-                InputEvent::Change => {
-                    let value = input.read(cx).value().to_string();
-                    let limited: String = value.chars().take(RENAME_MAX_CHARS).collect();
-                    if limited != value {
-                        input.update(cx, |input, cx| input.set_value(limited, window, cx));
+        let subscription =
+            cx.subscribe_in(
+                &input,
+                window,
+                |this, input, event, window, cx| match event {
+                    InputEvent::Change => {
+                        let value = input.read(cx).value().to_string();
+                        let limited: String = value.chars().take(RENAME_MAX_CHARS).collect();
+                        if limited != value {
+                            input.update(cx, |input, cx| input.set_value(limited, window, cx));
+                        }
+                        cx.notify();
                     }
-                    cx.notify();
-                }
-                InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                    this.finish_rename(window, cx);
-                }
-                InputEvent::Focus => {}
-            },
-        );
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        this.finish_rename(window, cx);
+                    }
+                    InputEvent::Focus => {}
+                },
+            );
         self.renaming = Some(RenameState {
             file,
             original,
@@ -485,10 +490,7 @@ impl HistoryView {
         let file = rename.file.clone();
         let input = rename.input.clone();
         let restore_focus = rename.restore_focus.clone();
-        if name.is_empty()
-            || name.chars().count() > RENAME_MAX_CHARS
-            || name == original.trim()
-        {
+        if name.is_empty() || name.chars().count() > RENAME_MAX_CHARS || name == original.trim() {
             self.cancel_rename(window, cx);
             return;
         }
@@ -496,13 +498,23 @@ impl HistoryView {
             rename.saving = true;
         }
         cx.notify();
+        let generation = self.session_generation;
         let handle = self.app_state.read(cx).handle().clone();
         let panel = self.panel.clone();
         cx.spawn(async move |this, cx| {
             let result = handle.rename_agent_session(&file, &name).await;
             let updated = this.update_in(cx, |view, window, cx| {
+                if view.session_generation != generation {
+                    return;
+                }
                 let input_focused = input.read(cx).focus_handle(cx).is_focused(window);
-                view.renaming = None;
+                if view
+                    .renaming
+                    .as_ref()
+                    .is_some_and(|active| active.file == file)
+                {
+                    view.renaming = None;
+                }
                 match result {
                     Ok(snapshot) => {
                         let renamed = snapshot.name.unwrap_or_else(|| name.clone());
@@ -515,11 +527,7 @@ impl HistoryView {
                         }
                         if let Some(panel) = panel.upgrade() {
                             panel.update(cx, |panel, cx| {
-                                panel.apply_session_rename(
-                                    &file,
-                                    SharedString::from(renamed),
-                                    cx,
-                                );
+                                panel.apply_session_rename(&file, SharedString::from(renamed), cx);
                             });
                         }
                     }
@@ -576,8 +584,9 @@ impl HistoryView {
             return;
         }
         let file = summary.file.clone();
+        let generation = self.session_generation;
         let handle = self.app_state.read(cx).handle().clone();
-        spawn_delete(cx.weak_entity(), handle, file, cx);
+        spawn_delete(cx.weak_entity(), handle, file, generation, cx);
     }
 
     pub(crate) fn fork_row(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -614,6 +623,7 @@ impl HistoryView {
         cx: &mut Context<Self>,
     ) {
         let view = cx.weak_entity();
+        let generation = self.session_generation;
         let handle = self.app_state.read(cx).handle().clone();
         window.open_app_dialog(cx, move |_, _| {
             let view = view.clone();
@@ -630,7 +640,7 @@ impl HistoryView {
                         .primary(t!("agent.history.delete")),
                 )
                 .on_confirm(move |_, _, cx| {
-                    spawn_delete(view.clone(), handle.clone(), file.clone(), cx);
+                    spawn_delete(view.clone(), handle.clone(), file.clone(), generation, cx);
                     true
                 })
         });
@@ -639,11 +649,22 @@ impl HistoryView {
     fn finish_delete(
         &mut self,
         file: SessionFile,
+        generation: u64,
         result: Result<(), AppError>,
         cx: &mut Context<Self>,
     ) {
+        if self.session_generation != generation {
+            return;
+        }
         match result {
             Ok(()) => {
+                if self
+                    .renaming
+                    .as_ref()
+                    .is_some_and(|active| active.file == file)
+                {
+                    self.renaming = None;
+                }
                 self.sessions.retain(|summary| summary.file != file);
                 self.clamp_highlight();
                 let open_file = self
@@ -738,10 +759,8 @@ fn session_row(
     let is_current = current_file == Some(&summary.file);
     let file = summary.file.clone();
     let now = crate::snapshot::snapshot_now_millis();
-    let relative = crate::format::relative_time(
-        u64::try_from(summary.modified_ms).unwrap_or_default(),
-        now,
-    );
+    let relative =
+        crate::format::relative_time(u64::try_from(summary.modified_ms).unwrap_or_default(), now);
     let meta_key = if summary.message_count == 1 {
         "agent.history.meta_one"
     } else {
@@ -998,9 +1017,7 @@ fn session_row(
                                 .text_color(theme.colors.text.muted)
                                 .child(SharedString::from(meta)),
                             )
-                            .when(running || readonly || is_current, |line| {
-                                line.child(badges)
-                            }),
+                            .when(running || readonly || is_current, |line| line.child(badges)),
                     ),
             )
             .trailing_actions(menu),
@@ -1027,11 +1044,7 @@ fn history_session_row_height(theme: &AppTheme, size: ControlSize, cx: &App) -> 
     let spacing = theme.style.space.control_gap;
     let content = title + meta + spacing * 3.;
     let minimum = theme.style.size_metrics(size).list_row_height;
-    if content > minimum {
-        content
-    } else {
-        minimum
-    }
+    if content > minimum { content } else { minimum }
 }
 
 impl Render for HistoryView {
@@ -1268,12 +1281,18 @@ pub(crate) fn can_delete(summary: &SessionSummary) -> bool {
     !summary.running
 }
 
-fn spawn_delete(view: WeakEntity<HistoryView>, handle: AppHandle, file: SessionFile, cx: &mut App) {
+fn spawn_delete(
+    view: WeakEntity<HistoryView>,
+    handle: AppHandle,
+    file: SessionFile,
+    generation: u64,
+    cx: &mut App,
+) {
     cx.spawn(async move |cx| {
         let result = handle.delete_agent_session(&file).await;
         if let Some(view) = view.upgrade() {
             view.update(cx, |view, cx| {
-                view.finish_delete(file, result, cx);
+                view.finish_delete(file, generation, result, cx);
             });
         }
     })
@@ -1522,15 +1541,9 @@ mod tests {
         });
     }
 
-    fn assert_history_row_bounds(
-        window: &mut Window,
-        file: &SessionFile,
-        expected_height: Pixels,
-    ) {
+    fn assert_history_row_bounds(window: &mut Window, file: &SessionFile, expected_height: Pixels) {
         let host = window.find("agent-history-row-host").bounds();
-        let row = window
-            .find(format!("agent-history-row-{file}"))
-            .bounds();
+        let row = window.find(format!("agent-history-row-{file}")).bounds();
         let title = window
             .find(format!("agent-history-row-title-{file}"))
             .bounds();

@@ -38,6 +38,9 @@ impl LiveFrameSurface {
         if generation != self.generation || width == 0 || height == 0 {
             return false;
         }
-        rgba8.len() == width as usize * height as usize * 4
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4));
+        expected == Some(rgba8.len())
     }
 }

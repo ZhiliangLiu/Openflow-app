@@ -358,7 +358,17 @@ impl TemplateAdapter {
             TemplateAuth::None => {}
             TemplateAuth::Bearer => {
                 if !self.secret().is_empty() {
-                    builder = builder.bearer_auth(self.secret());
+                    let mut value = reqwest::header::HeaderValue::from_str(&format!(
+                        "Bearer {}",
+                        self.secret()
+                    ))
+                    .map_err(|_| {
+                        ProviderError::invalid_config(
+                            "template secret contains invalid header characters",
+                        )
+                    })?;
+                    value.set_sensitive(true);
+                    builder = builder.header(reqwest::header::AUTHORIZATION, value);
                 }
             }
             TemplateAuth::Header { name } => {
@@ -1659,6 +1669,7 @@ fn infer_mime(url: &Url, media_type: MediaType) -> String {
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
         "ogg" => "audio/ogg",
+        "weba" => "audio/webm",
         "flac" => "audio/flac",
         "aac" => "audio/aac",
         "m4a" => "audio/mp4",

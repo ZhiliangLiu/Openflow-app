@@ -180,44 +180,63 @@ impl Patch {
     }
 
     pub(crate) async fn apply(&self, files: &SandboxedFiles) -> Result<(), AgentError> {
+        enum PlannedOperation {
+            Write { path: PathBuf, bytes: Vec<u8> },
+            Delete { path: PathBuf },
+        }
+        let mut operations = Vec::new();
         for file in &self.files {
             match file {
                 FilePatch::Add { path, lines } => {
-                    if let Some(parent) = path.parent()
-                        && !parent.as_os_str().is_empty()
-                    {
-                        files.create_directory(parent.to_path_buf()).await?;
-                    }
                     let mut content = lines.join("\n");
                     if !content.is_empty() {
                         content.push('\n');
                     }
-                    files.write(path.clone(), content.into_bytes()).await?;
+                    operations.push(PlannedOperation::Write {
+                        path: path.clone(),
+                        bytes: content.into_bytes(),
+                    });
                 }
                 FilePatch::Update { path, hunks } => {
                     let original = files.read(path.clone()).await?;
                     let text = String::from_utf8(original)
                         .map_err(|_| AgentError::InvalidCommand("patch".to_owned()))?;
-                    let updated = apply_hunks(&text, hunks)?;
-                    files.write(path.clone(), updated.into_bytes()).await?;
+                    let updated = apply_hunks_preserving(&text, hunks)?;
+                    operations.push(PlannedOperation::Write {
+                        path: path.clone(),
+                        bytes: updated.into_bytes(),
+                    });
                 }
                 FilePatch::Delete { path } => {
-                    files.remove_file(path.clone()).await?;
+                    operations.push(PlannedOperation::Delete { path: path.clone() });
                 }
                 FilePatch::Move { from, to, hunks } => {
                     let original = files.read(from.clone()).await?;
                     let text = String::from_utf8(original)
                         .map_err(|_| AgentError::InvalidCommand("patch".to_owned()))?;
-                    let updated = apply_hunks(&text, hunks)?;
-                    if let Some(parent) = to.parent()
+                    let updated = apply_hunks_preserving(&text, hunks)?;
+                    operations.push(PlannedOperation::Write {
+                        path: to.clone(),
+                        bytes: updated.into_bytes(),
+                    });
+                    if !same_patch_path(from, to) {
+                        operations.push(PlannedOperation::Delete { path: from.clone() });
+                    }
+                }
+            }
+        }
+        for operation in operations {
+            match operation {
+                PlannedOperation::Write { path, bytes } => {
+                    if let Some(parent) = path.parent()
                         && !parent.as_os_str().is_empty()
                     {
                         files.create_directory(parent.to_path_buf()).await?;
                     }
-                    files.write(to.clone(), updated.into_bytes()).await?;
-                    if !same_patch_path(from, to) {
-                        files.remove_file(from.clone()).await?;
-                    }
+                    files.write(path, bytes).await?;
+                }
+                PlannedOperation::Delete { path } => {
+                    files.remove_file(path).await?;
                 }
             }
         }
@@ -700,6 +719,7 @@ fn default_ending(lines: &[TextLine]) -> String {
         .unwrap_or_else(|| "\n".to_owned())
 }
 
+#[cfg(test)]
 fn apply_hunks(text: &str, hunks: &[Hunk]) -> Result<String, AgentError> {
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     let mut cursor = 0usize;

@@ -349,6 +349,7 @@ impl ProjectHistoryPanel {
     }
 
     fn clear_project_state(&mut self) {
+        self.load_generation = self.load_generation.wrapping_add(1);
         self.entries.clear();
         self.next = None;
         self.selected = None;
@@ -1167,11 +1168,29 @@ impl Render for ProjectHistoryPanel {
             .min_h_0()
             .gap(theme.style.space.section_gap)
             .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.modifiers.modified()
+                    || this
+                        .checkpoint_title
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                {
+                    return;
+                }
                 match event.keystroke.key.as_str() {
-                    "up" => this.move_selection(-1, cx),
-                    "down" => this.move_selection(1, cx),
-                    "enter" => this.activate_selected(cx),
+                    "up" => {
+                        this.move_selection(-1, cx);
+                        cx.stop_propagation();
+                    }
+                    "down" => {
+                        this.move_selection(1, cx);
+                        cx.stop_propagation();
+                    }
+                    "enter" => {
+                        this.activate_selected(cx);
+                        cx.stop_propagation();
+                    }
                     _ => {}
                 }
             }))
