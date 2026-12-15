@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui_kit::base::{Selectable as _, h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::description_list::{DescriptionItem, DescriptionList};
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -41,8 +41,8 @@ use crate::design::media::preview::{MediaPreview, preview_dialog_size, preview_d
 
 use crate::design::toast::Toast;
 use crate::design::{
-    AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, Disclosure, EmptyState,
-    EmptyStateVariant, Field, FieldRow, HoldToConfirmButton, IconButton, InlineAlert,
+    AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, Disclosure,
+    EmptyState, EmptyStateVariant, Field, FieldRow, HoldToConfirmButton, IconButton, InlineAlert,
     MentionAcceptance, MentionPicker, MentionState, ReferenceAnchor, ReferenceDetails,
     ReferenceDetailsEvent, ScrollRegion, SearchField, SegmentedControl, SegmentedItem, StatusBadge,
     StatusDot, StatusTone, Surface, SurfaceVariant, action_button, apply_mention,
@@ -379,6 +379,20 @@ struct AddVariantState {
     _input_subscription: Subscription,
 }
 
+struct MediaRenameState {
+    media_id: String,
+    original_name: String,
+    input: Entity<InputState>,
+    _subscription: Subscription,
+}
+
+#[derive(Clone)]
+struct SavedOrigin {
+    generation: u64,
+    origin_project: Option<PathBuf>,
+    origin_selected: Option<String>,
+}
+
 fn set_add_variant_error(state: &Entity<AddVariantState>, key: &'static str, cx: &mut App) {
     let message: SharedString = t!(key).into();
     state.update(cx, |state, cx| {
@@ -469,6 +483,7 @@ pub struct SemanticInspector {
     card_cancel: Option<CancellationToken>,
     selected_variant: Option<String>,
     selected_media: BTreeSet<String>,
+    media_rename: Option<MediaRenameState>,
     name_input: Entity<InputState>,
     alias_input: Entity<InputState>,
     variant_name_input: Entity<InputState>,
@@ -771,6 +786,7 @@ impl SemanticInspector {
             card_cancel: None,
             selected_variant: None,
             selected_media: BTreeSet::new(),
+            media_rename: None,
             name_input,
             alias_input,
             variant_name_input,
@@ -926,6 +942,7 @@ impl SemanticInspector {
         self.selected = None;
         self.selected_variant = None;
         self.selected_media.clear();
+        self.media_rename = None;
         self.relinking = None;
         self.relink_group = None;
         self.relink_target = None;
@@ -1144,6 +1161,7 @@ impl SemanticInspector {
         self.selected = Some(address);
         self.selected_variant = variant;
         self.selected_media.clear();
+        self.media_rename = None;
         self.relinking = None;
         self.relink_group = None;
         self.relink_target = None;
@@ -1175,6 +1193,7 @@ impl SemanticInspector {
         self.card_load = self.card_load.wrapping_add(1);
         self.selected_variant = None;
         self.selected_media.clear();
+        self.media_rename = None;
         self.broken_references.clear();
         self.relinking = None;
         self.relink_group = None;
@@ -2546,6 +2565,221 @@ impl SemanticInspector {
             .and_then(|snapshot| snapshot.row(address).cloned())
     }
 
+    fn selected_media_variant(
+        &self,
+        snapshot: &app::SemanticSnapshot,
+        address: &str,
+    ) -> Option<String> {
+        self.selected_variant
+            .clone()
+            .filter(|variant| variant_exists(snapshot, address, variant))
+            .or_else(|| default_variant(snapshot, address))
+    }
+
+    fn saved_origin(&mut self, cx: &App) -> SavedOrigin {
+        self.save_generation = self.save_generation.wrapping_add(1);
+        SavedOrigin {
+            generation: self.save_generation,
+            origin_project: self
+                .app_state
+                .read(cx)
+                .project()
+                .map(|project| project.directory().to_path_buf()),
+            origin_selected: self.selected.clone(),
+        }
+    }
+
+    fn origin_matches(&self, origin: &SavedOrigin, cx: &App) -> bool {
+        let current_project = self
+            .app_state
+            .read(cx)
+            .project()
+            .map(|project| project.directory().to_path_buf());
+        self.save_generation == origin.generation
+            && current_project == origin.origin_project
+            && self.selected == origin.origin_selected
+    }
+
+    fn media_reference_for_media(&self, media: &MediaEntry, cx: &App) -> Option<String> {
+        let address = self.selected.as_deref()?;
+        let snapshot = self.app_state.read(cx).semantic_snapshot().ok()?;
+        let row = snapshot.row(address)?;
+        let variant = self.selected_media_variant(&snapshot, address)?;
+        let media_address = format!("{}/{}/{}", row.root().as_str(), variant, media.id);
+        if snapshot
+            .row(&media_address)
+            .is_none_or(|row| row.category() != app::SymbolCategory::Media)
+        {
+            return None;
+        }
+        Some(media_reference(row.root().as_str(), &variant, &media.id))
+    }
+
+    fn begin_media_rename(
+        &mut self,
+        media_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving {
+            return;
+        }
+        let Some(address) = self.selected.clone() else {
+            return;
+        };
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            return;
+        };
+        let Some(variant) = self.selected_media_variant(&snapshot, &address) else {
+            return;
+        };
+        let Some(media) = media_rows(&snapshot, &address, &variant)
+            .into_iter()
+            .find(|media| media.id == media_id)
+        else {
+            return;
+        };
+        let original_name = media.name;
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).default_value(original_name.clone())
+        });
+        let range = 0..original_name.len();
+        input.update(cx, |input, cx| input.set_selected_range(range, cx));
+        let focus = input.read(cx).focus_handle(cx);
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event, window, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                    this.commit_media_rename(window, cx)
+                }
+                InputEvent::Focus => cx.notify(),
+            },
+        );
+        self.media_rename = Some(MediaRenameState {
+            media_id: media_id.to_owned(),
+            original_name,
+            input,
+            _subscription: subscription,
+        });
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn cancel_media_rename(&mut self, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        if self.media_rename.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn commit_media_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let Some(rename) = self.media_rename.as_ref() else {
+            return;
+        };
+        let media_id = rename.media_id.clone();
+        let original_name = rename.original_name.clone();
+        let input = rename.input.clone();
+        let name = input.read(cx).value().trim().to_owned();
+        if name.is_empty() || name == original_name.trim() {
+            self.media_rename = None;
+            cx.notify();
+            return;
+        }
+        let Some(address) = self.selected.clone() else {
+            self.media_rename = None;
+            cx.notify();
+            return;
+        };
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            self.media_rename = None;
+            cx.notify();
+            return;
+        };
+        let Some(variant) = self.selected_media_variant(&snapshot, &address) else {
+            self.media_rename = None;
+            cx.notify();
+            return;
+        };
+        let Some(row) = snapshot.row(&address) else {
+            self.media_rename = None;
+            cx.notify();
+            return;
+        };
+        let Some(source) = snapshot.text(row.file()).map(str::to_owned) else {
+            self.media_rename = None;
+            cx.notify();
+            return;
+        };
+        let (Ok(variant_id), Ok(media_symbol)) = (
+            SymbolId::parse(&variant),
+            SymbolId::parse(&media_id),
+        ) else {
+            self.media_rename = None;
+            cx.notify();
+            return;
+        };
+        let revision = app::FileRevision::from_bytes(source.as_bytes());
+        let handle = self.app_state.read(cx).handle().clone();
+        let epoch = match handle.project_epoch() {
+            Ok(epoch) => epoch,
+            Err(error) => {
+                self.media_rename = None;
+                ErrorCenter::report("workspace.inspector.rename_media", error, cx);
+                cx.notify();
+                return;
+            }
+        };
+        let entity = row.root().clone();
+        let origin = self.saved_origin(cx);
+        self.saving = true;
+        self.error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle
+                .rename_entity_media(
+                    epoch,
+                    entity,
+                    variant_id,
+                    media_symbol,
+                    name.clone(),
+                    revision,
+                )
+                .await;
+            if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                if !inspector.origin_matches(&origin, cx) {
+                    return;
+                }
+                inspector.saving = false;
+                inspector.media_rename = None;
+                match result {
+                    Ok(_) => {
+                        inspector.error = None;
+                        Toast::success(t!(
+                            "workspace.inspector.media_renamed",
+                            name = name.clone()
+                        ))
+                        .push(window, cx);
+                    }
+                    Err(error) => {
+                        ErrorCenter::report("workspace.inspector.rename_media", error, cx);
+                    }
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "inspector rename media update failed");
+            }
+        })
+        .detach();
+    }
+
     fn commit_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving || self.selected.is_none() {
             return;
@@ -3091,6 +3325,7 @@ impl SemanticInspector {
         if self.selected_variant.as_deref() != Some(variant.as_str()) {
             self.selected_variant = Some(variant);
             self.selected_media.clear();
+            self.media_rename = None;
             let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
             let selected_variant = self.selected_variant.clone();
             if let (Some(snapshot), Some(address)) = (snapshot, self.selected.clone()) {
@@ -3455,47 +3690,162 @@ impl SemanticInspector {
         let Some(row) = self.selected_row(cx) else {
             return;
         };
-        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
-            return;
-        };
-        let Some(source) = snapshot.text(row.file()).map(str::to_owned) else {
-            return;
-        };
-        let Ok(path) = app::WorkspacePath::parse(row.file()) else {
-            return;
-        };
-        let Ok(epoch) = self.app_state.read(cx).handle().project_epoch() else {
-            return;
-        };
-        let revision = app::FileRevision::from_bytes(source.as_bytes());
-        let transaction = app::ProjectTransaction::new(epoch)
-            .with_patch(app::ProjectPatch::delete(path, revision));
+        let symbol = row.root().clone();
         let handle = self.app_state.read(cx).handle().clone();
-        let name = row.display_name().to_owned();
-        self.save_generation = self.save_generation.wrapping_add(1);
-        let generation = self.save_generation;
-        let origin_project = self
-            .app_state
-            .read(cx)
-            .project()
-            .map(|project| project.directory().to_path_buf());
-        let origin_selected = self.selected.clone();
+        let epoch = match handle.project_epoch() {
+            Ok(epoch) => epoch,
+            Err(error) => {
+                self.error = Some(crate::i18n::localize_error(&error).message.into());
+                cx.notify();
+                return;
+            }
+        };
+        let origin = self.saved_origin(cx);
         self.saving = true;
+        self.error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle.semantic_symbol_delete_impact(&symbol).await;
+            if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                if !inspector.origin_matches(&origin, cx) {
+                    return;
+                }
+                inspector.saving = false;
+                match result {
+                    Ok(impact) => {
+                        inspector.open_delete_impact_dialog(
+                            impact,
+                            epoch,
+                            handle.clone(),
+                            origin,
+                            window,
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        inspector.error =
+                            Some(crate::i18n::localize_error(&error).message.into());
+                    }
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "inspector delete impact update failed");
+            }
+        })
+        .detach();
+    }
+
+    fn open_delete_impact_dialog(
+        &mut self,
+        impact: app::SemanticSymbolDeleteImpact,
+        epoch: app::ProjectEpoch,
+        handle: app::AppHandle,
+        origin: SavedOrigin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = cx.weak_entity();
+        let symbol = impact.symbol().clone();
+        let display_name = impact.display_name().to_owned();
+        let reference_count = impact.reference_count();
+        let canvas_card_count = impact.canvas_card_count();
+        window.open_app_dialog(cx, move |_, cx| {
+            let panel = panel.clone();
+            let symbol = symbol.clone();
+            let epoch = epoch.clone();
+            let handle = handle.clone();
+            let origin = origin.clone();
+            let display_name = display_name.clone();
+            let title_name = display_name.clone();
+            let size = cx.global::<AppTheme>().style.default_size;
+            let references = crate::format::integer(reference_count as i64);
+            let cards = crate::format::integer(canvas_card_count as i64);
+            AppDialog::new("semantic-inspector-delete-symbol")
+                .variant(DialogVariant::Destructive)
+                .size(DialogSize::Small)
+                .title(t!(
+                    "workspace.inspector.delete_confirm_title",
+                    name = title_name
+                ))
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel"))
+                        .primary(t!("workspace.inspector.delete_confirm_action")),
+                )
+                .child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_1()
+                        .child(
+                            typography(div(), TypographyRole::Body, size, cx).child(t!(
+                                "workspace.inspector.delete_confirm_references",
+                                count = references
+                            )),
+                        )
+                        .child(
+                            typography(div(), TypographyRole::Body, size, cx).child(t!(
+                                "workspace.inspector.delete_confirm_cards",
+                                count = cards
+                            )),
+                        )
+                        .child(
+                            typography(div(), TypographyRole::Caption, size, cx)
+                                .text_color(cx.global::<AppTheme>().colors.text.muted)
+                                .child(t!("workspace.inspector.delete_confirm_hint")),
+                        ),
+                )
+                .on_confirm(move |_, window, cx| {
+                    if let Some(panel) = panel.upgrade() {
+                        let symbol = symbol.clone();
+                        let epoch = epoch.clone();
+                        let handle = handle.clone();
+                        let origin = origin.clone();
+                        let display_name = display_name.clone();
+                        panel.update(cx, |inspector, cx| {
+                            inspector.delete_symbol_permanently(
+                                symbol,
+                                epoch,
+                                handle,
+                                origin,
+                                display_name,
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                    true
+                })
+        });
+    }
+
+    fn delete_symbol_permanently(
+        &mut self,
+        symbol: SymbolId,
+        epoch: app::ProjectEpoch,
+        handle: app::AppHandle,
+        origin: SavedOrigin,
+        display_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving || !self.origin_matches(&origin, cx) {
+            return;
+        }
+        self.saving = true;
+        self.error = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = handle
-                .commit_project_edit(transaction, Default::default())
+                .delete_semantic_symbol_permanently(
+                    epoch,
+                    symbol,
+                    CancellationToken::new(),
+                )
                 .await;
             if let Err(error) = this.update_in(cx, |inspector, window, cx| {
-                let current_project = inspector
-                    .app_state
-                    .read(cx)
-                    .project()
-                    .map(|project| project.directory().to_path_buf());
-                if inspector.save_generation != generation
-                    || current_project != origin_project
-                    || inspector.selected != origin_selected
-                {
+                if !inspector.origin_matches(&origin, cx) {
                     return;
                 }
                 inspector.saving = false;
@@ -3504,27 +3854,38 @@ impl SemanticInspector {
                         inspector.selected = None;
                         inspector.selected_variant = None;
                         inspector.selected_media.clear();
+                        inspector.media_rename = None;
+                        inspector.renaming = false;
+                        inspector.rename_error = None;
+                        inspector.last_saved_name.clear();
+                        inspector.last_saved_aliases.clear();
+                        inspector.last_saved_description.clear();
+                        inspector.last_saved_variant_name.clear();
                         let undo_handle = handle.clone();
-                        Toast::success(t!("workspace.inspector.deleted", name = name.clone()))
-                            .action(t!("workspace.inspector.undo"), move |_, cx| {
-                                let handle = undo_handle.clone();
-                                cx.spawn(async move |cx| {
-                                    if let Err(error) = handle.undo_project().await {
-                                        cx.update(|cx| {
-                                            ErrorCenter::report(
-                                                "workspace.inspector.undo",
-                                                error,
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                })
-                                .detach();
+                        Toast::success(t!(
+                            "workspace.inspector.deleted",
+                            name = display_name.clone()
+                        ))
+                        .action(t!("workspace.inspector.undo"), move |_, cx| {
+                            let handle = undo_handle.clone();
+                            cx.spawn(async move |cx| {
+                                if let Err(error) = handle.undo_project().await {
+                                    cx.update(|cx| {
+                                        ErrorCenter::report(
+                                            "workspace.inspector.undo",
+                                            error,
+                                            cx,
+                                        );
+                                    });
+                                }
                             })
-                            .push(window, cx);
+                            .detach();
+                        })
+                        .push(window, cx);
                     }
                     Err(error) => {
-                        inspector.error = Some(crate::i18n::localize_error(&error).message.into());
+                        inspector.error =
+                            Some(crate::i18n::localize_error(&error).message.into());
                     }
                 }
                 window.refresh();
@@ -3757,6 +4118,10 @@ fn media_rows(snapshot: &app::SemanticSnapshot, address: &str, variant: &str) ->
         .collect::<Vec<_>>();
     rows.sort_by_key(|(position, _)| *position);
     rows.into_iter().map(|(_, row)| row).collect()
+}
+
+fn media_reference(root: &str, variant: &str, media_id: &str) -> String {
+    format!("@{{{root}/{variant}/{media_id}}}")
 }
 
 fn generation_input_bindings(
@@ -9197,6 +9562,7 @@ impl SemanticInspector {
         let panel = cx.entity();
         let menu_panel = panel.downgrade();
         let menu_id = media.id.clone();
+        let copy_reference = self.media_reference_for_media(media, cx);
         let menu = icon_button(
             SharedString::from(format!("semantic-media-menu-{identity}")),
             Icon::new(concept(Concept::More)),
@@ -9207,6 +9573,43 @@ impl SemanticInspector {
         .xsmall()
         .dropdown_menu(move |menu, _, cx| {
             let mut menu = menu;
+            let panel = menu_panel.clone();
+            let id = menu_id.clone();
+            menu = menu.item(
+                check_menu_item(
+                    t!("workspace.inspector.media_rename"),
+                    false,
+                    Some(Icon::new(concept(Concept::Edit))),
+                    cx,
+                )
+                .on_click(move |_, window, cx| {
+                    if let Some(panel) = panel.upgrade() {
+                        let id = id.clone();
+                        panel.update(cx, |inspector, cx| {
+                            inspector.begin_media_rename(&id, window, cx);
+                        });
+                    }
+                }),
+            );
+            if let Some(reference) = copy_reference.as_ref() {
+                let reference = reference.clone();
+                menu = menu.item(
+                    check_menu_item(
+                        t!("workspace.inspector.copy_reference"),
+                        false,
+                        Some(Icon::new(concept(Concept::Copy))),
+                        cx,
+                    )
+                    .on_click(move |_, window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(reference.clone()));
+                        Toast::success(t!(
+                            "workspace.inspector.media_reference_copied",
+                            reference = reference.clone()
+                        ))
+                        .push(window, cx);
+                    }),
+                );
+            }
             if index > 0 {
                 let panel = menu_panel.clone();
                 let id = menu_id.clone();
@@ -9320,6 +9723,59 @@ impl SemanticInspector {
             .into_any_element()
         });
         let primary = index == 0;
+        let name_display = if let Some(input) = self
+            .media_rename
+            .as_ref()
+            .filter(|rename| rename.media_id == media.id)
+            .map(|rename| rename.input.clone())
+        {
+            let focused = input.read(cx).focus_handle(cx).is_focused(window);
+            div()
+                .id(SharedString::from(format!("semantic-media-rename-{identity}")))
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .on_action(cx.listener(|this, _: &Escape, _window, cx| {
+                    this.cancel_media_rename(cx);
+                    cx.stop_propagation();
+                }))
+                .on_key_down(|event: &KeyDownEvent, _, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "escape") {
+                        cx.stop_propagation();
+                    }
+                })
+                .child(input_style(
+                    Input::new(&input)
+                        .w_full()
+                        .aria_label(t!("workspace.inspector.media_rename").into_owned()),
+                    Size::Small,
+                    !self.saving,
+                    focused,
+                    false,
+                    cx,
+                ))
+                .into_any_element()
+        } else {
+            let media_id_for_name = media.id.clone();
+            div()
+                .id(SharedString::from(format!("semantic-media-name-{identity}")))
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    if event.click_count() >= 2 {
+                        this.begin_media_rename(&media_id_for_name, window, cx);
+                    }
+                }))
+                .child(
+                    typography(div().truncate(), TypographyRole::Caption, Size::Small, cx)
+                        .child(media.name.clone()),
+                )
+                .into_any_element()
+        };
         let card_panel = panel.clone();
         let card_id = media.id.clone();
         let card = Surface::new()
@@ -9338,10 +9794,7 @@ impl SemanticInspector {
                     .items_center()
                     .justify_between()
                     .gap_1()
-                    .child(
-                        typography(div().truncate(), TypographyRole::Caption, Size::Small, cx)
-                            .child(media.name.clone()),
-                    )
+                    .child(name_display)
                     .when(primary, |row| {
                         row.child(
                             typography(div(), TypographyRole::Caption, Size::Small, cx)
@@ -11142,12 +11595,13 @@ mod tests {
         empty_state_variant, entity_name_value_range, generation_model_options,
         generation_provider_options, generation_warning_kind, image_extension, line_diff,
         media_display_name, media_element, media_info_rows, media_insertion, media_path,
-        media_reorder_replacement, media_rows, media_warning, parameter_control,
+        media_reference, media_reorder_replacement, media_rows, media_warning, parameter_control,
         parse_parameter_lines, pending_replacement, select_options_changed, slugify, unique_id,
         variant_element_range, variant_insertion, variant_name_attribute, variant_name_error,
     };
     use crate::canvas::nodes::semantic::SemanticInspectorTarget;
     use crate::design::EmptyStateVariant;
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Focusable as _, Modifiers, MouseButton, ScrollDelta, ScrollEvent, point,
@@ -11486,6 +11940,14 @@ mod tests {
 </entity>
 "#;
 
+    const HERO_ENTITY_WITH_MEDIA: &str = r#"<entity id="hero" kind="character" name="Hero">
+  <variant id="default" name="Young">
+    <desc>Old</desc>
+    <media id="portrait" src="media/imports/hero.png" name="Old Portrait" />
+  </variant>
+</entity>
+"#;
+
     const HERO_SHOT: &str = r#"<image-gen id="shot" name="Shot">
   <params provider="studio" model="image-preview" />
   <prompt>paint a doorway</prompt>
@@ -11591,6 +12053,22 @@ summary: First episode
             });
         }
         panic!("condition not reached");
+    }
+
+    fn wait_for_dialog(
+        window: &mut gpui_kit::VisualTestContext,
+        runtime: &tokio::runtime::Runtime,
+    ) {
+        for _ in 0..600 {
+            window.run_until_parked();
+            if window.update(|window, cx| window.has_active_dialog(cx)) {
+                return;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            });
+        }
+        panic!("dialog did not open");
     }
 
     #[gpui_kit::test]
@@ -12293,6 +12771,232 @@ summary: First episode
             "scrolling to the bottom should reveal the delete action inside the scroll area: delete {delete:?} scroll {scroll:?}"
         );
 
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[test]
+    fn media_reference_uses_the_canonical_variant_member_address() {
+        assert_eq!(
+            media_reference("hero", "default", "portrait"),
+            "@{hero/default/portrait}"
+        );
+        assert_eq!(
+            media_reference("linxiao", "raincoat", "front"),
+            "@{linxiao/raincoat/front}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn inline_media_rename_cancels_on_escape_and_commits_on_enter(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let handle = project.harness.handle();
+        let revision = app::FileRevision::from_bytes(HERO_ENTITY.as_bytes());
+        project
+            .runtime
+            .block_on(handle.write_project_file(
+                &project.path,
+                HERO_ENTITY_WITH_MEDIA,
+                Some(revision),
+            ))
+            .expect("media entity written");
+        project
+            .runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| project.state.update(cx, |state, cx| state.resync(cx)));
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("hero", window, cx));
+            window.draw(cx).clear(cx);
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.begin_media_rename("portrait", window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        window.run_until_parked();
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            let rename = inspector.media_rename.as_ref().expect("rename active");
+            assert_eq!(rename.media_id, "portrait");
+            let input = rename.input.read(cx);
+            assert_eq!(input.value().as_ref(), "Old Portrait");
+            assert_eq!(input.selected_range(), 0.."Old Portrait".len());
+        });
+        window.update(|window, cx| {
+            let input = inspector
+                .read(cx)
+                .media_rename
+                .as_ref()
+                .expect("rename active")
+                .input
+                .clone();
+            input.update(cx, |input, cx| input.set_value("Draft", window, cx));
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+        window.update(|_, cx| {
+            assert!(inspector.read(cx).media_rename.is_none());
+        });
+        let text = String::from_utf8(
+            project
+                .runtime
+                .block_on(handle.read_project_file(&project.path))
+                .expect("entity read"),
+        )
+        .expect("utf8");
+        assert!(text.contains("name=\"Old Portrait\""));
+
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.begin_media_rename("portrait", window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            let input = inspector
+                .read(cx)
+                .media_rename
+                .as_ref()
+                .expect("rename active")
+                .input
+                .clone();
+            input.update(cx, |input, cx| input.set_value("   ", window, cx));
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.simulate_keystrokes("enter");
+        window.run_until_parked();
+        window.update(|_, cx| {
+            assert!(inspector.read(cx).media_rename.is_none());
+        });
+        let text = String::from_utf8(
+            project
+                .runtime
+                .block_on(handle.read_project_file(&project.path))
+                .expect("entity read"),
+        )
+        .expect("utf8");
+        assert!(text.contains("name=\"Old Portrait\""));
+
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.begin_media_rename("portrait", window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            let input = inspector
+                .read(cx)
+                .media_rename
+                .as_ref()
+                .expect("rename active")
+                .input
+                .clone();
+            input.update(cx, |input, cx| {
+                input.set_value("  New Portrait  ", window, cx);
+            });
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.simulate_keystrokes("enter");
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            !inspector.is_saving() && inspector.media_rename.is_none()
+        });
+        let text = String::from_utf8(
+            project
+                .runtime
+                .block_on(handle.read_project_file(&project.path))
+                .expect("entity read"),
+        )
+        .expect("utf8");
+        assert!(text.contains("name=\"New Portrait\""));
+        assert!(text.contains("id=\"portrait\""));
+        assert!(text.contains("src=\"media/imports/hero.png\""));
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn delete_selected_confirms_impact_and_removes_the_symbol(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let mut inspector_slot = None;
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let inspector =
+                cx.new(|cx| SemanticInspector::new(project.state.clone(), window, cx));
+            inspector_slot = Some(inspector.clone());
+            gpui_kit::component::Root::new(inspector, window, cx)
+        });
+        let inspector = inspector_slot.expect("inspector");
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("hero", window, cx));
+            window.draw(cx).clear(cx);
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.delete_selected(window, cx));
+        });
+        wait_for_dialog(window, &project.runtime);
+        assert!(window.update(|window, cx| window.has_active_dialog(cx)));
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.click("semantic-inspector-delete-symbol-cancel", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(!window.update(|window, cx| window.has_active_dialog(cx)));
+        assert!(
+            project
+                .runtime
+                .block_on(project.harness.handle().read_project_file(&project.path))
+                .is_ok()
+        );
+        assert_eq!(
+            window.update(|_, cx| {
+                inspector
+                    .read(cx)
+                    .selected_address()
+                    .map(str::to_owned)
+            }),
+            Some("hero".to_owned())
+        );
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.delete_selected(window, cx));
+        });
+        wait_for_dialog(window, &project.runtime);
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.click("semantic-inspector-delete-symbol-primary", cx);
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            inspector.selected_address().is_none() && !inspector.is_saving()
+        });
+        assert!(
+            project
+                .runtime
+                .block_on(project.harness.handle().read_project_file(&project.path))
+                .is_err()
+        );
         project
             .runtime
             .block_on(project.harness.shutdown())
