@@ -224,7 +224,7 @@ When any generation node is queued or actively generating, Openflow shows that s
 | Canvas card (`Image`, `Video`, `Audio`) | Replaces the freshness row with a `Queued` or `Generating` badge and shows the `GenerationFrame` placeholder with shimmer and breathing aura (`16:9` for image and video, compact `16:5` for audio), including elapsed time and progress when reported. Simplified zoom levels keep the running frame or badge visible. |
 | Canvas card (`Text`) | Shows a `Queued` or `Generating` badge in the card header and a compact running indicator line with stage, elapsed time or progress; no image frame is added. |
 | Inspector | Switches the header badge to `Queued` or `Generating` and shows a compact inline status banner (`Queued for generation…` or `Generating this node…`) with stage, elapsed time or progress when available and a `Cancel` button. |
-| Candidate takes | Switches the strip to `Running` and shows `Generating new candidate results…` above existing takes. After completion it returns to `Awaiting your choice` when takes exist, or `No candidate takes` when none were produced. |
+| Candidate takes | Switches the strip to `Running` and shows `Generating new candidate results…` above existing takes. After completion it returns to `Awaiting your choice` when takes exist, or `No candidate takes` when none exist. |
 
 ## Context Menu, Clipboard, and Inline AI Prompt (`Cmd/Ctrl+K`)
 

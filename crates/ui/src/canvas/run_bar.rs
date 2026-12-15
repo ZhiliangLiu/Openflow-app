@@ -326,6 +326,15 @@ pub fn scheduled_for_run(layers: &[Vec<app::SymbolId>], node: &app::SymbolId) ->
     layers.iter().flatten().any(|scheduled| scheduled == node)
 }
 
+fn scheduled_after_layer(layers: &[Vec<app::SymbolId>], layer: usize) -> Vec<app::SymbolId> {
+    layers
+        .iter()
+        .skip(layer.saturating_add(1))
+        .flatten()
+        .cloned()
+        .collect()
+}
+
 pub struct RunBar {
     app_state: Entity<AppState>,
     targets: Vec<app::SymbolId>,
@@ -333,6 +342,8 @@ pub struct RunBar {
     quote: Option<app::RunQuote>,
     plan: Option<RunBarPlan>,
     task: Option<app::TaskId>,
+    active_nodes: Vec<app::SymbolId>,
+    paused_nodes: Vec<app::SymbolId>,
     gate: Option<RunBarGate>,
     requote: Option<RunBarRequote>,
     outcomes: Vec<RunBarOutcome>,
@@ -364,6 +375,8 @@ impl RunBar {
                     this.gate = None;
                     this.requote = None;
                     this.task = None;
+                    this.active_nodes.clear();
+                    this.paused_nodes.clear();
                     this.error = None;
                     cx.notify();
                 }
@@ -381,6 +394,8 @@ impl RunBar {
             quote: None,
             plan: None,
             task: None,
+            active_nodes: Vec::new(),
+            paused_nodes: Vec::new(),
             gate: None,
             requote: None,
             outcomes: Vec::new(),
@@ -411,11 +426,7 @@ impl RunBar {
     }
 
     pub fn node_is_generating(&self, node: &app::SymbolId) -> bool {
-        self.phase == RunBarPhase::Running
-            && self
-                .quote
-                .as_ref()
-                .is_some_and(|quote| scheduled_for_run(quote.layers(), node))
+        self.phase == RunBarPhase::Running && self.active_nodes.contains(node)
     }
 
     pub fn node_is_active(&self, node: &app::SymbolId) -> bool {
@@ -474,6 +485,8 @@ impl RunBar {
             self.gate = None;
             self.requote = None;
             self.task = None;
+            self.active_nodes.clear();
+            self.paused_nodes.clear();
             self.phase = RunBarPhase::Idle;
             self.error = None;
         }
@@ -487,6 +500,8 @@ impl RunBar {
         ) {
             return;
         }
+        self.clear_generation_tasks(cx);
+        self.paused_nodes.clear();
         self.plan_generation = self.plan_generation.wrapping_add(1);
         self.phase = RunBarPhase::Idle;
         self.quote = None;
@@ -579,18 +594,15 @@ impl RunBar {
         match handle.run_semantic_plan(quote, mode) {
             Ok(task) => {
                 let task_id = task.id().clone();
-                self.app_state.update(cx, |state, cx| {
-                    for node in &scheduled_nodes {
-                        state.register_generation_task(node.clone(), task_id.clone(), cx);
-                    }
-                });
                 self.task = Some(task_id.clone());
                 self.last_mode = mode;
                 self.phase = RunBarPhase::Running;
                 self.outcomes.clear();
                 self.gate = None;
                 self.requote = None;
+                self.paused_nodes.clear();
                 self.error = None;
+                self.register_generation_tasks(scheduled_nodes, cx);
                 cx.notify();
                 let receiver = crate::state::runtime::run_task(Ok(task));
                 cx.spawn(async move |this, cx| {
@@ -601,7 +613,6 @@ impl RunBar {
                         if bar.task.as_ref() != Some(&task_id) {
                             return;
                         }
-                        bar.clear_generation_tasks(&scheduled_nodes, &task_id, cx);
                         match result {
                             Ok(summary) => bar.finish(summary, cx),
                             Err(error) => {
@@ -635,17 +646,52 @@ impl RunBar {
         cx.notify();
     }
 
-    fn clear_generation_tasks(
-        &self,
-        nodes: &[app::SymbolId],
-        task_id: &app::TaskId,
-        cx: &mut Context<Self>,
-    ) {
+    fn register_generation_tasks(&mut self, nodes: Vec<app::SymbolId>, cx: &mut Context<Self>) {
+        self.active_nodes = nodes;
+        if self.active_nodes.is_empty() {
+            return;
+        }
+        let Some(task) = self.task.clone() else {
+            self.active_nodes.clear();
+            return;
+        };
+        let nodes = self.active_nodes.clone();
         self.app_state.update(cx, |state, cx| {
-            for node in nodes {
-                state.clear_generation_task(node, task_id, cx);
+            for node in &nodes {
+                state.register_generation_task(node.clone(), task.clone(), cx);
             }
         });
+    }
+
+    fn clear_generation_nodes(&self, nodes: &[app::SymbolId], cx: &mut Context<Self>) {
+        if nodes.is_empty() {
+            return;
+        }
+        let Some(task) = self.task.clone() else {
+            return;
+        };
+        self.app_state.update(cx, |state, cx| {
+            for node in nodes {
+                state.clear_generation_task(node, &task, cx);
+            }
+        });
+    }
+
+    fn clear_generation_tasks(&mut self, cx: &mut Context<Self>) {
+        let nodes = std::mem::take(&mut self.active_nodes);
+        self.clear_generation_nodes(&nodes, cx);
+    }
+
+    fn pause_generation_tasks(&mut self, cx: &mut Context<Self>) -> Vec<app::SymbolId> {
+        let nodes = std::mem::take(&mut self.active_nodes);
+        self.clear_generation_nodes(&nodes, cx);
+        nodes
+    }
+
+    fn nodes_after_layer(&self, layer: usize) -> Vec<app::SymbolId> {
+        self.quote.as_ref().map_or_else(Vec::new, |quote| {
+            scheduled_after_layer(quote.layers(), layer)
+        })
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -662,6 +708,8 @@ impl RunBar {
     }
 
     fn finish(&mut self, summary: app::RunSummary, cx: &mut Context<Self>) {
+        self.clear_generation_tasks(cx);
+        self.paused_nodes.clear();
         let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
         self.outcomes = summary
             .outcomes()
@@ -688,6 +736,8 @@ impl RunBar {
     }
 
     fn fail(&mut self, error: app::AppError, cx: &mut Context<Self>) {
+        self.clear_generation_tasks(cx);
+        self.paused_nodes.clear();
         self.error = Some(error_message(&error));
         self.phase = RunBarPhase::Failed;
         self.gate = None;
@@ -699,12 +749,14 @@ impl RunBar {
         let Some(gate) = self.gate.take() else {
             return;
         };
+        let next_nodes = self.nodes_after_layer(gate.layer);
         let handle = self.app_state.read(cx).handle().clone();
         if let Err(error) = handle.answer_approval(gate.approval, app::ApprovalDecision::Approve) {
             self.fail(error, cx);
             return;
         }
         self.phase = RunBarPhase::Running;
+        self.register_generation_tasks(next_nodes, cx);
         cx.notify();
     }
 
@@ -717,6 +769,7 @@ impl RunBar {
             self.fail(error, cx);
             return;
         }
+        self.paused_nodes.clear();
         self.phase = RunBarPhase::Running;
         cx.notify();
     }
@@ -732,6 +785,8 @@ impl RunBar {
             return;
         }
         self.phase = RunBarPhase::Running;
+        let nodes = std::mem::take(&mut self.paused_nodes);
+        self.register_generation_tasks(nodes, cx);
         cx.notify();
     }
 
@@ -744,6 +799,7 @@ impl RunBar {
             self.fail(error, cx);
             return;
         }
+        self.paused_nodes.clear();
         self.phase = RunBarPhase::Running;
         cx.notify();
     }
@@ -780,6 +836,7 @@ impl RunBar {
                 .as_ref()
                 .is_none_or(|gate| gate.approval != approval)
             {
+                self.clear_generation_tasks(cx);
                 let strips = self.gate_strips(&candidates, cx);
                 self.gate = Some(RunBarGate {
                     approval,
@@ -790,9 +847,14 @@ impl RunBar {
                 cx.notify();
             }
         } else if self.gate.is_some() && requote.is_none() {
+            let layer = self.gate.as_ref().map(|gate| gate.layer);
             self.gate = None;
             if self.phase == RunBarPhase::Gate {
                 self.phase = RunBarPhase::Running;
+                if let Some(layer) = layer {
+                    let next_nodes = self.nodes_after_layer(layer);
+                    self.register_generation_tasks(next_nodes, cx);
+                }
             }
             cx.notify();
         }
@@ -804,12 +866,18 @@ impl RunBar {
             {
                 self.requote = Some(RunBarRequote { approval, quote });
                 self.phase = RunBarPhase::Requote;
+                let nodes = self.pause_generation_tasks(cx);
+                self.paused_nodes = nodes;
                 cx.notify();
             }
         } else if self.requote.is_some() {
             self.requote = None;
             if self.phase == RunBarPhase::Requote {
                 self.phase = RunBarPhase::Running;
+                let nodes = std::mem::take(&mut self.paused_nodes);
+                self.register_generation_tasks(nodes, cx);
+            } else {
+                self.paused_nodes.clear();
             }
             cx.notify();
         }
@@ -1619,7 +1687,7 @@ fn outcome_reason(
 mod tests {
     use super::{
         OutcomeSummary, RunBarOutcome, error_message, outcome_reason, retryable_targets,
-        scheduled_for_run,
+        scheduled_after_layer, scheduled_for_run,
     };
     use crate::design::StatusTone;
     use app::{RunDisposition, SymbolId};
@@ -1647,6 +1715,23 @@ mod tests {
         assert!(scheduled_for_run(&layers, &second));
         assert!(!scheduled_for_run(&layers, &unrelated));
         assert!(!scheduled_for_run(&[], &first));
+    }
+
+    #[test]
+    fn continuing_a_gate_registers_only_the_remaining_layers() {
+        let first = SymbolId::parse("first").expect("first symbol");
+        let second = SymbolId::parse("second").expect("second symbol");
+        let third = SymbolId::parse("third").expect("third symbol");
+        let layers = vec![
+            vec![first.clone()],
+            vec![second.clone(), third.clone()],
+        ];
+        assert_eq!(
+            scheduled_after_layer(&layers, 0),
+            vec![second, third]
+        );
+        assert!(scheduled_after_layer(&layers, 1).is_empty());
+        assert!(scheduled_after_layer(&layers, usize::MAX).is_empty());
     }
 
     #[test]

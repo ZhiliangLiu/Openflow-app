@@ -6317,6 +6317,7 @@ fn semantic_card_element(
     if text_generation
         && let Some(generation) = active_generation
         && !has_status_row
+        && plan.tier != CardTier::Glyph
     {
         body = body.child(
             h_flex()
@@ -6414,7 +6415,9 @@ fn semantic_card_element(
             )
         })
         .when(
-            generating && !has_status_row && !text_generation,
+            generating
+                && !has_status_row
+                && (!text_generation || plan.tier == CardTier::Glyph),
             |card_element| {
                 let glyph = plan.tier == CardTier::Glyph;
                 card_element.child(
@@ -6432,10 +6435,19 @@ fn semantic_card_element(
                         })
                         .when(!glyph, |overlay| {
                             overlay.when_some(active_generation, |overlay, generation| {
-                                overlay.child(StatusBadge::new(
-                                    StatusTone::Running,
-                                    generation.status_label(),
-                                ))
+                                overlay.child(
+                                    StatusBadge::new(
+                                        StatusTone::Running,
+                                        generation.status_label(),
+                                    )
+                                    .id(ElementId::Name(
+                                        format!(
+                                            "semantic-card-generating-badge-{}",
+                                            card.id().as_str()
+                                        )
+                                        .into(),
+                                    )),
+                                )
                             })
                         }),
                 )

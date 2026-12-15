@@ -484,7 +484,6 @@ pub struct SemanticInspector {
     generation_choices_pending: bool,
     generation_kind: Option<GenerationKind>,
     generation_params_expanded: bool,
-    generation_starting: bool,
     run_bar: Option<Entity<RunBar>>,
     params_input: Entity<TextareaState>,
     prompt_mention: MentionState,
@@ -787,7 +786,6 @@ impl SemanticInspector {
             generation_choices_pending: false,
             generation_kind: None,
             generation_params_expanded: true,
-            generation_starting: false,
             run_bar: None,
             params_input,
             prompt_mention: MentionState::default(),
@@ -1226,7 +1224,6 @@ impl SemanticInspector {
         self.generation_schema_loading = false;
         self.generation_schema_error = None;
         self.generation_busy = false;
-        self.generation_starting = false;
         self.generation_error = None;
         self.generation_kind = None;
         self.generation_params_expanded = true;
@@ -6898,6 +6895,15 @@ impl SemanticInspector {
                 cancellable: true,
             });
         }
+        if state.node_is_starting_generation(&node) {
+            return Some(GenerationRunStatus {
+                status: GenerationStatus::Queued,
+                elapsed: Duration::ZERO,
+                progress: None,
+                stage: None,
+                cancellable: false,
+            });
+        }
         if state.node_is_generating(&node) {
             return Some(GenerationRunStatus {
                 status: GenerationStatus::Queued,
@@ -6907,22 +6913,16 @@ impl SemanticInspector {
                 cancellable: true,
             });
         }
-        if self.generation_starting {
-            return Some(GenerationRunStatus {
-                status: GenerationStatus::Queued,
+        self.run_bar
+            .as_ref()
+            .is_some_and(|run_bar| run_bar.read(cx).node_is_generating(&node))
+            .then(|| GenerationRunStatus {
+                status: GenerationStatus::Running,
                 elapsed: Duration::ZERO,
                 progress: None,
                 stage: None,
-                cancellable: false,
-            });
-        }
-        self.run_bar_active(cx).then(|| GenerationRunStatus {
-            status: GenerationStatus::Running,
-            elapsed: Duration::ZERO,
-            progress: None,
-            stage: None,
-            cancellable: true,
-        })
+                cancellable: true,
+            })
     }
 
     fn cancel_generation_run(&mut self, cx: &mut Context<Self>) {
@@ -6985,9 +6985,11 @@ impl SemanticInspector {
         let expected = app::FileRevision::from_bytes(source.as_bytes());
         let handle = self.app_state.read(cx).handle().clone();
         self.generation_busy = true;
-        self.generation_starting = true;
         self.saving = true;
         self.generation_error = None;
+        self.app_state.update(cx, |state, cx| {
+            state.begin_generation_start(node.clone(), cx);
+        });
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             if let Some(edit) = edit
@@ -6997,8 +6999,10 @@ impl SemanticInspector {
             {
                 if let Err(report) = this.update_in(cx, |inspector, window, cx| {
                     inspector.generation_busy = false;
-                    inspector.generation_starting = false;
                     inspector.saving = false;
+                    inspector.app_state.update(cx, |state, cx| {
+                        state.end_generation_start(&node, cx);
+                    });
                     let message = generation_error_text(&error);
                     inspector.generation_error = Some(message.clone());
                     Toast::error(message).push(window, cx);
@@ -7018,8 +7022,10 @@ impl SemanticInspector {
                 Err(error) => {
                     if let Err(report) = this.update_in(cx, |inspector, window, cx| {
                         inspector.generation_busy = false;
-                        inspector.generation_starting = false;
                         inspector.saving = false;
+                        inspector.app_state.update(cx, |state, cx| {
+                            state.end_generation_start(&node, cx);
+                        });
                         let message = generation_error_text(&error);
                         inspector.generation_error = Some(message.clone());
                         Toast::error(message).push(window, cx);
@@ -7034,8 +7040,10 @@ impl SemanticInspector {
             if !generation_plan_can_run_directly(&quote) {
                 if let Err(report) = this.update_in(cx, |inspector, window, cx| {
                     inspector.generation_busy = false;
-                    inspector.generation_starting = false;
                     inspector.saving = false;
+                    inspector.app_state.update(cx, |state, cx| {
+                        state.end_generation_start(&node, cx);
+                    });
                     inspector.sync_from_snapshot(window, cx);
                     cx.emit(SemanticInspectorEvent::RunGeneration {
                         node: node.as_str().to_owned(),
@@ -7051,8 +7059,10 @@ impl SemanticInspector {
                 Err(error) => {
                     if let Err(report) = this.update_in(cx, |inspector, window, cx| {
                         inspector.generation_busy = false;
-                        inspector.generation_starting = false;
                         inspector.saving = false;
+                        inspector.app_state.update(cx, |state, cx| {
+                            state.end_generation_start(&node, cx);
+                        });
                         let message = generation_error_text(&error);
                         inspector.generation_error = Some(message.clone());
                         Toast::error(message).push(window, cx);
@@ -7067,7 +7077,6 @@ impl SemanticInspector {
             let task_id = task.id().clone();
             if let Err(report) = this.update_in(cx, |inspector, _window, cx| {
                 inspector.generation_busy = false;
-                inspector.generation_starting = false;
                 inspector.saving = false;
                 inspector.app_state.update(cx, |state, cx| {
                     state.register_generation_task(node.clone(), task_id.clone(), cx);
@@ -7081,7 +7090,6 @@ impl SemanticInspector {
                 .unwrap_or_else(|_| Err(crate::state::runtime::runtime_unavailable()));
             if let Err(report) = this.update_in(cx, |inspector, window, cx| {
                 inspector.generation_busy = false;
-                inspector.generation_starting = false;
                 inspector.saving = false;
                 inspector.app_state.update(cx, |state, cx| {
                     state.clear_generation_task(&node, &task_id, cx);

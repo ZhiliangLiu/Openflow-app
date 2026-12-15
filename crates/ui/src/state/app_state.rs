@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use app::{
@@ -65,6 +65,7 @@ pub struct AppState {
     semantic_snapshot: Option<Arc<SemanticSnapshot>>,
     semantic_candidates: HashMap<app::SymbolId, Vec<app::CandidateTake>>,
     active_generation_tasks: HashMap<app::SymbolId, app::TaskId>,
+    starting_generation_nodes: HashSet<app::SymbolId>,
     active_canvas: Option<WorkspacePath>,
     pending_agent_session: Option<app::SessionFile>,
     resync_count: u64,
@@ -107,6 +108,7 @@ impl AppState {
             semantic_snapshot: handle.semantic_snapshot().ok(),
             semantic_candidates: HashMap::new(),
             active_generation_tasks: HashMap::new(),
+            starting_generation_nodes: HashSet::new(),
             active_canvas: local_state_canvas(&handle),
             pending_agent_session: None,
             resync_count: 0,
@@ -209,6 +211,7 @@ impl AppState {
                 self.project = project;
                 self.semantic_candidates.clear();
                 self.active_generation_tasks.clear();
+                self.starting_generation_nodes.clear();
                 self.refresh_active_canvas();
                 self.refresh_semantic_snapshot();
                 self.sync_plugin_canvas_state();
@@ -433,13 +436,37 @@ impl AppState {
         self.semantic_candidates.get(node).map(Vec::as_slice)
     }
 
+    pub fn begin_generation_start(
+        &mut self,
+        node: app::SymbolId,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        if self.starting_generation_nodes.insert(node) {
+            cx.emit(AppStateEvent::TasksUpdated);
+            cx.notify();
+        }
+    }
+
+    pub fn end_generation_start(
+        &mut self,
+        node: &app::SymbolId,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        if self.starting_generation_nodes.remove(node) {
+            cx.emit(AppStateEvent::TasksUpdated);
+            cx.notify();
+        }
+    }
+
     pub fn register_generation_task(
         &mut self,
         node: app::SymbolId,
         task_id: app::TaskId,
         cx: &mut gpui_kit::Context<Self>,
     ) {
-        if track_generation_task(&mut self.active_generation_tasks, node, task_id) {
+        let ended_start = self.starting_generation_nodes.remove(&node);
+        let tracked = track_generation_task(&mut self.active_generation_tasks, node, task_id);
+        if ended_start || tracked {
             cx.emit(AppStateEvent::TasksUpdated);
             cx.notify();
         }
@@ -468,8 +495,13 @@ impl AppState {
         })
     }
 
+    pub fn node_is_starting_generation(&self, node: &app::SymbolId) -> bool {
+        self.starting_generation_nodes.contains(node)
+    }
+
     pub fn node_is_generating(&self, node: &app::SymbolId) -> bool {
         self.active_generation_tasks.contains_key(node)
+            || self.starting_generation_nodes.contains(node)
     }
 
     fn prune_generation_tasks(&mut self, keep_missing: bool) {
@@ -624,6 +656,7 @@ impl AppState {
         self.tasks = self.snapshot.tasks().to_vec();
         prune_finished_tasks(&mut self.tasks);
         self.prune_generation_tasks(false);
+        self.starting_generation_nodes.clear();
         self.approvals = self.snapshot.pending_approvals().to_vec();
         self.questions = self.snapshot.pending_questions().to_vec();
         self.document_saves = self

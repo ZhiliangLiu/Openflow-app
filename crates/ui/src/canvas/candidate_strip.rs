@@ -554,6 +554,7 @@ impl CandidateStrip {
             _observed: observed,
             _thumbnail_observed: thumbnail_observed,
         };
+        strip.sync_from_state(cx);
         strip.refresh(cx);
         strip
     }

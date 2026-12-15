@@ -630,11 +630,11 @@ fn run_bar_step_with_gate_waits_after_the_layer_and_continues(cx: &mut TestAppCo
     refresh(&handle, &runtime);
     install_test_theme(cx);
     let state = app_state(&handle, cx);
-    let (bar, window) = cx.add_window_view(|_, cx| RunBar::new(state, cx));
+    let (bar, window) = cx.add_window_view(|_, cx| RunBar::new(state.clone(), cx));
     let node = SymbolId::parse("line").expect("node");
     window.update(|_, cx| {
         bar.update(cx, |bar, cx| {
-            bar.set_targets(vec![node], cx);
+            bar.set_targets(vec![node.clone()], cx);
             bar.plan(cx);
         });
     });
@@ -648,8 +648,22 @@ fn run_bar_step_with_gate_waits_after_the_layer_and_continues(cx: &mut TestAppCo
         assert_eq!(gate.strips().len(), 1);
         gate.strips()[0].clone()
     });
-    window.update(|_, cx| assert!(!gate_strip.read(cx).candidates().is_empty()));
+    window.update(|window, cx| {
+        assert!(!gate_strip.read(cx).candidates().is_empty());
+        assert_eq!(gate_strip.read(cx).phase(), CandidateStripPhase::AwaitingChoice);
+        assert!(
+            !state.read(cx).node_is_generating(&node),
+            "a node waiting for take adoption at a gate is no longer generating"
+        );
+        window.draw(cx).clear(cx);
+    });
     window.update(|_, cx| bar.update(cx, |bar, cx| bar.continue_gate(cx)));
+    window.update(|_, cx| {
+        assert!(
+            !state.read(cx).node_is_generating(&node),
+            "the final layer has no next layer to register"
+        );
+    });
     advance_to(&runtime, window, &bar, RunBarPhase::Finished);
     window.update(|_, cx| {
         bar.update(cx, |bar, _| {
@@ -658,6 +672,47 @@ fn run_bar_step_with_gate_waits_after_the_layer_and_continues(cx: &mut TestAppCo
         })
     });
     assert_eq!(provider.recorded_requests().len(), 1);
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn candidate_strip_reports_running_when_opened_during_an_active_generation(
+    cx: &mut TestAppContext,
+) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let node = SymbolId::parse("line").expect("node");
+    let task = app::TaskId::new();
+    cx.update(|cx| {
+        state.update(cx, |state, cx| {
+            state.begin_generation_start(node.clone(), cx);
+        });
+    });
+    let (strip, window) = cx.add_window_view(|_, cx| {
+        CandidateStrip::new(state.clone(), node.clone(), cx)
+    });
+    window.update(|_, cx| {
+        assert!(state.read(cx).node_is_starting_generation(&node));
+        assert_eq!(strip.read(cx).phase(), CandidateStripPhase::Running);
+        state.update(cx, |state, cx| {
+            state.register_generation_task(node.clone(), task.clone(), cx);
+        });
+        assert!(!state.read(cx).node_is_starting_generation(&node));
+        assert!(state.read(cx).node_is_generating(&node));
+        state.update(cx, |state, cx| {
+            state.clear_generation_task(&node, &task, cx);
+        });
+    });
+    window.run_until_parked();
+    window.update(|_, cx| {
+        assert!(!state.read(cx).node_is_generating(&node));
+        assert_eq!(strip.read(cx).phase(), CandidateStripPhase::Idle);
+    });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
