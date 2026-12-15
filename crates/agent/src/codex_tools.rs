@@ -238,7 +238,7 @@ impl Tool for ExecCommandTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "exec_command",
-            "Run a shell command on macOS inside a sandbox. Use workdir for a directory inside the workspace. Commands that are not known-safe require user approval. Network access is denied.",
+            "Run a shell command on macOS inside a sandbox. Use workdir for a directory inside the workspace. Commands that are not known-safe require user approval. Network access is denied. Do not leave temporary scripts in the workspace; use stdin or $TMPDIR for scratch files.",
             json!({
                 "type": "object",
                 "properties": {
@@ -263,6 +263,7 @@ impl Tool for ExecCommandTool {
         )
         .with_access(ToolAccess::Mutating)
         .with_execution_mode(crate::contracts::ExecutionMode::Sequential)
+        .with_guideline("不要在项目目录中创建临时脚本、一次性测试辅助文件或草稿文件；优先使用内联命令或 stdin（如 python3 - <<'EOF'）。需要临时脚本或中间文件时写入 $TMPDIR（可写且运行结束后自动清理）；如果曾在工作区创建临时文件，结束前删除。")
     }
 
     fn execute(
@@ -1910,6 +1911,28 @@ mod tests {
         assert_eq!(checklist.items[0].status, ChecklistStatus::Completed);
         assert_eq!(checklist.items[1].status, ChecklistStatus::InProgress);
         assert_eq!(checklist.items[2].status, ChecklistStatus::Pending);
+    }
+
+    #[test]
+    fn exec_command_guidelines_keep_scratch_files_out_of_the_workspace() {
+        let tool = ExecCommandTool::new(
+            Arc::new(UnusedHost),
+            Arc::new(DeniedQuestions),
+            crate::contracts::WorkspaceId::new(),
+            types::RunId::new(),
+            ToolScope::Main,
+            command_sessions(),
+        );
+        let definition = tool.definition();
+        assert!(definition.description.contains("$TMPDIR"));
+        let guideline = definition
+            .prompt_guidelines
+            .iter()
+            .find(|guideline| guideline.contains("$TMPDIR"))
+            .expect("tmpdir guideline");
+        assert!(guideline.contains("stdin"));
+        assert!(guideline.contains("项目目录"));
+        assert!(guideline.contains("删除"));
     }
 
     #[test]

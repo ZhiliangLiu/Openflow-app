@@ -257,9 +257,17 @@ async fn terminate(process_id: Option<u32>) {
 }
 
 pub(crate) fn environment_from(environment: &ExecutionEnvironment) -> Vec<(String, String)> {
+    environment_from_vars(environment, std::env::vars())
+}
+
+fn environment_from_vars(
+    environment: &ExecutionEnvironment,
+    inherited: impl IntoIterator<Item = (String, String)>,
+) -> Vec<(String, String)> {
     let mut values = Vec::new();
-    for (key, value) in std::env::vars() {
-        if is_sensitive(&key) {
+    for (key, value) in inherited {
+        let upper = key.to_ascii_uppercase();
+        if is_sensitive(&key) || matches!(upper.as_str(), "PWD" | "TMPDIR" | "TEMP" | "TMP") {
             continue;
         }
         values.push((key, value));
@@ -268,6 +276,12 @@ pub(crate) fn environment_from(environment: &ExecutionEnvironment) -> Vec<(Strin
         "PWD".to_owned(),
         environment.root.to_string_lossy().into_owned(),
     ));
+    let temporary = canonical(&environment.temporary_directory)
+        .to_string_lossy()
+        .into_owned();
+    for key in ["TMPDIR", "TEMP", "TMP"] {
+        values.push((key.to_owned(), temporary.clone()));
+    }
     values
 }
 
@@ -369,6 +383,67 @@ mod tests {
         let output = child.wait_with_output().expect("wait");
         assert!(output.status.success(), "{output:?}");
         assert_eq!(String::from_utf8_lossy(&output.stdout), "got:hello");
+    }
+
+    #[test]
+    fn environment_from_sets_private_temporary_directory_without_duplicates() {
+        let environment = environment();
+        let values = environment_from(&environment);
+        let expected = canonical(&environment.temporary_directory)
+            .to_string_lossy()
+            .into_owned();
+        for key in ["TMPDIR", "TEMP", "TMP"] {
+            let matches = values
+                .iter()
+                .filter(|(name, _)| name == key)
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(matches, vec![expected.as_str()]);
+        }
+        let pwd = values
+            .iter()
+            .filter(|(name, _)| name == "PWD")
+            .map(|(_, value)| value.as_str())
+            .collect::<Vec<_>>();
+        let root = environment.root.to_string_lossy().into_owned();
+        assert_eq!(pwd, vec![root.as_str()]);
+    }
+
+    #[test]
+    fn environment_from_vars_filters_overrides_and_sensitive_keys() {
+        let environment = environment();
+        let values = environment_from_vars(
+            &environment,
+            vec![
+                ("PATH".to_owned(), "/usr/bin".to_owned()),
+                ("PWD".to_owned(), "/host/pwd".to_owned()),
+                ("pwd".to_owned(), "/host/lower".to_owned()),
+                ("TMPDIR".to_owned(), "/host/tmp".to_owned()),
+                ("temp".to_owned(), "/host/temp".to_owned()),
+                ("TMP".to_owned(), "/host/tmp2".to_owned()),
+                ("OPENAI_API_KEY".to_owned(), "secret".to_owned()),
+                ("MY_TOKEN".to_owned(), "secret".to_owned()),
+                ("PASSWORD".to_owned(), "secret".to_owned()),
+            ],
+        );
+        assert!(values.contains(&("PATH".to_owned(), "/usr/bin".to_owned())));
+        for filtered in [
+            "/host/pwd",
+            "/host/lower",
+            "/host/tmp",
+            "/host/temp",
+            "/host/tmp2",
+            "secret",
+        ] {
+            assert!(values.iter().all(|(_, value)| value != filtered));
+        }
+        assert_eq!(
+            values
+                .iter()
+                .filter(|(name, _)| matches!(name.as_str(), "PWD" | "TMPDIR" | "TEMP" | "TMP"))
+                .count(),
+            4
+        );
     }
 
     #[test]
