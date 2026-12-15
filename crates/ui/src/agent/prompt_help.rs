@@ -440,8 +440,9 @@ pub(crate) async fn resolve_agent_selection(
         .or_else(|| choices.first());
     Ok(choice.map(|choice| {
         let mut selection = choice.selection().clone();
-        if thinking_level.is_some_and(|level| choice.thinking_levels().contains(&level)) {
-            selection.thinking_level = thinking_level;
+        if let Some(level) = thinking_level.filter(|level| choice.thinking_levels().contains(level))
+        {
+            selection.thinking_level = Some(level);
         } else if !choice.thinking_levels().contains(&app::ThinkingLevel::Off) {
             selection.thinking_level = None;
         } else if let Some(level) = selection.thinking_level
