@@ -2,6 +2,7 @@ pub mod action_state;
 pub mod brand;
 pub mod celebration;
 pub mod choice;
+pub mod controls;
 pub mod count_badge;
 pub mod dialog;
 pub mod disclosure;
@@ -45,6 +46,10 @@ pub use celebration::{
     Celebration, CelebrationGate, FIRST_GENERATION, FIRST_PROJECT, celebrate_first_generation,
 };
 pub use choice::{ChoiceCard, ColorSwatch, ThemePreview};
+pub use controls::{
+    CheckboxField, FilterChip, InputField, NumberField, SelectField, SwitchField, TextareaField,
+    ToggleChip, ToggleGroup,
+};
 pub use count_badge::CountBadge;
 pub use dialog::{AppDialog, DialogActions, DialogSize, DialogVariant};
 pub use disclosure::Disclosure;

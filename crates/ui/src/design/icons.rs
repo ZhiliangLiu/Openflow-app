@@ -35,6 +35,7 @@ pub enum Concept {
     Stop,
     Pause,
     Add,
+    Minus,
     Delete,
     Close,
     More,
@@ -116,6 +117,7 @@ pub fn concept(concept: Concept) -> IconName {
         Concept::Stop => IconName::Square,
         Concept::Pause => IconName::Pause,
         Concept::Add => IconName::Plus,
+        Concept::Minus => IconName::Minus,
         Concept::Delete => IconName::Trash,
         Concept::Close => IconName::Close,
         Concept::More => IconName::Ellipsis,
@@ -241,6 +243,7 @@ mod tests {
         assert_eq!(concept(Concept::PermissionFull), IconName::ShieldAlert);
         assert_eq!(concept(Concept::MediaModels), IconName::Clapperboard);
         assert_eq!(concept(Concept::Copied), IconName::Check);
+        assert_eq!(concept(Concept::Minus), IconName::Minus);
         assert_eq!(concept(Concept::Expand), IconName::ChevronRight);
         assert_eq!(concept(Concept::Preview), IconName::Eye);
         assert_eq!(concept(Concept::Reveal), IconName::FolderOpen);

@@ -33,3 +33,12 @@ design.playground.rolling.reset:
 design.playground.rolling.value:
   en: 'Value'
   zh-CN: '数值'
+design.tabs.more:
+  en: 'All tabs'
+  zh-CN: '全部标签页'
+design.number.decrease:
+  en: 'Decrease'
+  zh-CN: '减少'
+design.number.increase:
+  en: 'Increase'
+  zh-CN: '增加'

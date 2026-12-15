@@ -7,9 +7,9 @@ use gpui_kit::base::{
     ReduceMotionPreference, ResizableState, Side, h_flex, set_reduce_motion_preference, v_flex,
 };
 use gpui_kit::component::button::{ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::DropdownMenu as _;
-use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -34,19 +34,20 @@ use super::row::navigation_profile;
 use super::toast::{Toast, ToastLayer};
 use super::{
     ActionState, AppDialog, AppMenu, AppMenuItem, AppSidebar, AppSplit, ArtTone, BrandBackdrop,
-    Celebration, CelebrationGate, ChoiceCard, ColorSwatch, ColumnWidth, CountBadge, CoverArt,
-    DialogActions, DialogSize, DialogVariant, Disclosure, DropZone, EmptyState, EmptyStateVariant,
-    FeatureRow, Field, FieldRow, FilterBar, FloatingToolbar, FormActions, FormSection,
-    GenerativeArt, HeroHeader, HeroHeaderVariant, HoldToConfirmButton, HorizontalScroller,
-    IconButton, IconButtonVariant, InlineAlert, MentionCandidate, MentionPicker, MentionState,
-    MultiStateButton, NavItem, NavSection, OverlayHeader, OverlayPanel, ReferenceDetailsContent,
-    ReferenceDetailsPanel, ReferenceEditChoice, ReferenceEditCursor, ReferenceEditField,
-    ReferenceEditOptions, RollingMode, RollingNumber, Row, ScrollRegion, SearchField,
-    SectionHeader, SegmentedControl, SegmentedItem, SelectionBar, SettingRow, SimpleTable,
-    SplitPanel, StageProgress, StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface,
-    SurfaceVariant, TableColumn, TableRow, TaskCenterButton, TextStateSwap, ThemePreview,
-    ToolbarSeparator, action_button, button_state, category_name, completion, diagnostic_message,
-    input_style, list_row, select_style, selection_switch, tab_style, textarea_style, typography,
+    Celebration, CelebrationGate, CheckboxField, ChoiceCard, ColorSwatch, ColumnWidth, CountBadge,
+    CoverArt, DialogActions, DialogSize, DialogVariant, Disclosure, DropZone, EmptyState,
+    EmptyStateVariant, FeatureRow, Field, FieldRow, FilterBar, FilterChip, FloatingToolbar,
+    FormActions, FormSection, GenerativeArt, HeroHeader, HeroHeaderVariant, HoldToConfirmButton,
+    HorizontalScroller, IconButton, IconButtonVariant, InlineAlert, InputField, MentionCandidate,
+    MentionPicker, MentionState, MultiStateButton, NavItem, NavSection, NumberField,
+    OverlayHeader, OverlayPanel, ReferenceDetailsContent, ReferenceDetailsPanel,
+    ReferenceEditChoice, ReferenceEditCursor, ReferenceEditField, ReferenceEditOptions,
+    RollingMode, RollingNumber, Row, ScrollRegion, SearchField, SectionHeader, SegmentedControl,
+    SegmentedItem, SelectionBar, SelectField, SettingRow, SimpleTable, SplitPanel, StageProgress,
+    StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant, SwitchField,
+    TableColumn, TableRow, TaskCenterButton, TextStateSwap, TextareaField, ThemePreview,
+    ToggleChip, ToggleGroup, ToolbarSeparator, action_button, button_state, category_name,
+    completion, diagnostic_message, list_row, tab_style, typography,
 };
 
 pub fn init(cx: &mut App) {
@@ -131,6 +132,8 @@ pub enum StoryId {
     Input,
     Textarea,
     Select,
+    NumberField,
+    CheckboxField,
     MentionPicker,
     ReferenceDetails,
     Switch,
@@ -225,30 +228,48 @@ pub const CATALOG: &[StoryEntry] = &[
     },
     StoryEntry {
         id: StoryId::Input,
-        name: "Input",
+        name: "InputField",
         category: StoryCategory::Inputs,
-        origin: ComponentOrigin::KitWrapped,
-        module_path: "design::input_style",
-        summary: "Single-line text input styled with AppTheme surface, focus ring and error border.",
+        origin: ComponentOrigin::Hybrid,
+        module_path: "design::controls::InputField",
+        summary: "Single-line field with derived border, focus ring, validation, read-only and suffix states.",
         icon: Concept::Document,
     },
     StoryEntry {
         id: StoryId::Textarea,
-        name: "Textarea",
+        name: "TextareaField",
         category: StoryCategory::Inputs,
-        origin: ComponentOrigin::KitWrapped,
-        module_path: "design::textarea_style",
-        summary: "Multi-line text input with Multiline typography role and validation border.",
+        origin: ComponentOrigin::Hybrid,
+        module_path: "design::controls::TextareaField",
+        summary: "Multi-line field with Multiline typography, validation border and frameless mode.",
         icon: Concept::Document,
     },
     StoryEntry {
         id: StoryId::Select,
-        name: "Select",
+        name: "SelectField",
         category: StoryCategory::Inputs,
-        origin: ComponentOrigin::KitWrapped,
-        module_path: "design::select_style",
-        summary: "Dropdown selector wrapped with Openflow field dimensions and surface tokens.",
+        origin: ComponentOrigin::Hybrid,
+        module_path: "design::controls::SelectField",
+        summary: "Dropdown selector framed once with field tokens, single focus ring and disabled state.",
         icon: Concept::More,
+    },
+    StoryEntry {
+        id: StoryId::NumberField,
+        name: "NumberField",
+        category: StoryCategory::Inputs,
+        origin: ComponentOrigin::Hybrid,
+        module_path: "design::controls::NumberField",
+        summary: "Number input with themed frame, muted caption suffix and accessible step buttons.",
+        icon: Concept::Add,
+    },
+    StoryEntry {
+        id: StoryId::CheckboxField,
+        name: "CheckboxField",
+        category: StoryCategory::Inputs,
+        origin: ComponentOrigin::Custom,
+        module_path: "design::controls::CheckboxField",
+        summary: "Checkbox with exact indicator metrics, label hit area, indeterminate state and focus ring.",
+        icon: Concept::Copied,
     },
     StoryEntry {
         id: StoryId::MentionPicker,
@@ -270,11 +291,11 @@ pub const CATALOG: &[StoryEntry] = &[
     },
     StoryEntry {
         id: StoryId::Switch,
-        name: "Switch",
+        name: "SwitchField",
         category: StoryCategory::Inputs,
-        origin: ComponentOrigin::KitWrapped,
-        module_path: "design::selection_switch",
-        summary: "Binary toggle switch built over gpui-kit Switch with AppTheme track and thumb.",
+        origin: ComponentOrigin::Custom,
+        module_path: "design::controls::SwitchField",
+        summary: "Labeled switch with exact track and thumb metrics, whole-row hit area and focus ring.",
         icon: Concept::Settings,
     },
     StoryEntry {
@@ -342,11 +363,11 @@ pub const CATALOG: &[StoryEntry] = &[
     },
     StoryEntry {
         id: StoryId::FilterAndSelection,
-        name: "FilterBar & SelectionBar",
+        name: "FilterBar, SelectionBar & Chips",
         category: StoryCategory::Layout,
         origin: ComponentOrigin::Custom,
-        module_path: "design::filter_bar::{FilterBar, SelectionBar}",
-        summary: "Browse toolbar for search/filter/sort and contextual bulk-selection action bar.",
+        module_path: "design::filter_bar::{FilterBar, SelectionBar} / design::controls::{FilterChip, ToggleChip, ToggleGroup}",
+        summary: "Browse toolbar, bulk selection bar, filter chips and wrapping toggle chips.",
         icon: Concept::Projects,
     },
     StoryEntry {
@@ -690,6 +711,9 @@ struct PlaygroundProps {
     hold_with_icon: bool,
     search_clearable: bool,
     field_invalid: bool,
+    field_read_only: bool,
+    checkbox_checked: bool,
+    checkbox_indeterminate: bool,
     field_rejection_generation: u64,
     field_required: bool,
     field_description: bool,
@@ -803,6 +827,9 @@ impl Default for PlaygroundProps {
             hold_with_icon: true,
             search_clearable: true,
             field_invalid: false,
+            field_read_only: false,
+            checkbox_checked: false,
+            checkbox_indeterminate: false,
             field_rejection_generation: 0,
             field_required: true,
             field_description: true,
@@ -910,6 +937,7 @@ pub struct ComponentGalleryView {
     sidebar_search: Entity<InputState>,
     demo_search: Entity<InputState>,
     demo_input: Entity<InputState>,
+    demo_number: Entity<InputState>,
     demo_textarea: Entity<TextareaState>,
     demo_select: Entity<SelectState<Vec<SelectDemoChoice>>>,
     split_state_h: Entity<ResizableState>,
@@ -934,6 +962,11 @@ impl ComponentGalleryView {
             InputState::new(window, cx)
                 .placeholder("Enter project name")
                 .default_value("Night Courier")
+        });
+        let demo_number = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("0")
+                .default_value("12")
         });
         let demo_textarea = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -1040,6 +1073,7 @@ impl ComponentGalleryView {
             sidebar_search,
             demo_search,
             demo_input,
+            demo_number,
             demo_textarea,
             demo_select,
             split_state_h: cx.new(|_| ResizableState::default()),
@@ -1079,6 +1113,9 @@ impl ComponentGalleryView {
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.demo_input.update(cx, |state, cx| {
             state.set_value("Night Courier", window, cx);
+        });
+        self.demo_number.update(cx, |state, cx| {
+            state.set_value("12", window, cx);
         });
         self.demo_textarea.update(cx, |state, cx| {
             state.set_value(
@@ -1503,46 +1540,85 @@ impl ComponentGalleryView {
                         .disabled(p.disabled),
                 )
                 .into_any_element(),
-            StoryId::Input => {
-                let focused = self.demo_input.read(cx).focus_handle(cx).is_focused(window);
-                div()
-                    .w(px(300.))
-                    .child(input_style(
-                        Input::new(&self.demo_input),
-                        p.size,
-                        !p.disabled,
-                        focused,
-                        p.field_invalid,
-                        cx,
-                    ))
-                    .into_any_element()
-            }
-            StoryId::Textarea => {
-                let focused = self
-                    .demo_textarea
-                    .read(cx)
-                    .focus_handle(cx)
-                    .is_focused(window);
-                div()
-                    .w(px(380.))
-                    .child(textarea_style(
-                        Textarea::new(&self.demo_textarea),
-                        !p.disabled,
-                        focused,
-                        p.field_invalid,
-                        cx,
-                    ))
-                    .into_any_element()
-            }
+            StoryId::Input => div()
+                .w(px(300.))
+                .child(
+                    InputField::new(&self.demo_input)
+                        .with_size(p.size)
+                        .invalid(p.field_invalid)
+                        .read_only(p.field_read_only)
+                        .disabled(p.disabled)
+                        .cleanable(true)
+                        .aria_label("Project name"),
+                )
+                .into_any_element(),
+            StoryId::Textarea => div()
+                .w(px(380.))
+                .child(
+                    TextareaField::new(&self.demo_textarea)
+                        .with_size(p.size)
+                        .invalid(p.field_invalid)
+                        .disabled(p.disabled),
+                )
+                .into_any_element(),
             StoryId::Select => div()
                 .w(px(260.))
-                .child(select_style(
-                    Select::new(&self.demo_select),
-                    p.size,
-                    !p.disabled,
-                    cx,
-                ))
+                .child(
+                    SelectField::new(&self.demo_select)
+                        .with_size(p.size)
+                        .invalid(p.field_invalid)
+                        .cleanable(true)
+                        .placeholder("Select style")
+                        .accessibility_label("Style")
+                        .disabled(p.disabled),
+                )
                 .into_any_element(),
+            StoryId::NumberField => div()
+                .w(px(260.))
+                .child(
+                    NumberField::new(&self.demo_number)
+                        .with_size(p.size)
+                        .invalid(p.field_invalid)
+                        .suffix("kg")
+                        .aria_label("Weight")
+                        .disabled(p.disabled),
+                )
+                .into_any_element(),
+            StoryId::CheckboxField => {
+                let checked = p.checkbox_checked;
+                let indeterminate = p.checkbox_indeterminate;
+                let selected = p.selected;
+                let disabled = p.disabled;
+                let size = p.size;
+                v_flex()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        CheckboxField::new("demo-checkbox", checked)
+                            .label("Enable auto-save")
+                            .indeterminate(indeterminate)
+                            .with_size(size)
+                            .disabled(disabled)
+                            .on_change(cx.listener(|this, next, _, cx| {
+                                this.props.checkbox_checked = *next;
+                                this.props.last_event =
+                                    SharedString::from(format!("checked = {next}"));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        CheckboxField::new("demo-checkbox-unlabeled", selected)
+                            .accessibility_label("Unlabeled checkbox")
+                            .with_size(size)
+                            .disabled(disabled)
+                            .on_change(cx.listener(|this, next, _, cx| {
+                                this.props.selected = *next;
+                                this.props.last_event =
+                                    SharedString::from(format!("selected = {next}"));
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            }
             StoryId::MentionPicker => {
                 let view = cx.entity().downgrade();
                 let drill_view = cx.entity().downgrade();
@@ -1709,27 +1785,26 @@ impl ComponentGalleryView {
             StoryId::Switch => {
                 let view = cx.entity().downgrade();
                 h_flex()
+                    .w_full()
+                    .max_w(px(420.))
                     .items_center()
                     .gap(theme.style.space.control_gap)
                     .child(
-                        selection_switch(
-                            "demo-switch",
-                            "Enable feature",
-                            p.size,
-                            !p.disabled,
-                            p.switch_checked,
-                            cx,
-                        )
-                        .on_change(move |checked, _, _, cx| {
-                            if let Some(view) = view.upgrade() {
-                                view.update(cx, |this, cx| {
-                                    this.props.switch_checked = checked;
-                                    this.props.last_event =
-                                        SharedString::from(format!("checked = {checked}"));
-                                    cx.notify();
-                                });
-                            }
-                        }),
+                        SwitchField::new("demo-switch", p.switch_checked)
+                            .label("Enable feature")
+                            .description("Show the feature across the workspace.")
+                            .with_size(p.size)
+                            .disabled(p.disabled)
+                            .on_change(move |checked, _, _, cx| {
+                                if let Some(view) = view.upgrade() {
+                                    view.update(cx, |this, cx| {
+                                        this.props.switch_checked = *checked;
+                                        this.props.last_event =
+                                            SharedString::from(format!("checked = {checked}"));
+                                        cx.notify();
+                                    });
+                                }
+                            }),
                     )
                     .child(caption(
                         if p.switch_checked {
@@ -1857,15 +1932,13 @@ impl ComponentGalleryView {
                 if p.field_invalid {
                     field = field.error(Some(SharedString::from("Workspace name is required.")));
                 }
-                let focused = self.demo_input.read(cx).focus_handle(cx).is_focused(window);
-                field = field.child(input_style(
-                    Input::new(&self.demo_input),
-                    theme.style.default_size,
-                    !p.disabled,
-                    focused,
-                    p.field_invalid,
-                    cx,
-                ));
+                field = field.child(
+                    InputField::new(&self.demo_input)
+                        .with_size(theme.style.default_size)
+                        .invalid(p.field_invalid)
+                        .disabled(p.disabled)
+                        .aria_label("Workspace name"),
+                );
                 v_flex()
                     .w_full()
                     .max_w(px(520.))
@@ -2097,8 +2170,66 @@ impl ComponentGalleryView {
                     .into_any_element()
             }
             StoryId::FilterAndSelection => {
+                let chips = h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        FilterChip::new("demo-chip-all", "All")
+                            .selected(p.filter_choice == "all")
+                            .disabled(p.disabled)
+                            .leading(
+                                div()
+                                    .size(theme.style.size_metrics(p.size).gap)
+                                    .rounded_full()
+                                    .bg(theme.colors.accent.default),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.props.filter_choice = "all";
+                                this.props.last_event = SharedString::from("chip = all");
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        FilterChip::new("demo-chip-images", "Images")
+                            .with_size(p.size)
+                            .icon(Icon::new(concept(Concept::Image)))
+                            .selected(p.filter_choice == "images")
+                            .disabled(p.disabled)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.props.filter_choice = "images";
+                                this.props.last_event = SharedString::from("chip = images");
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        FilterChip::new("demo-chip-videos", "Videos")
+                            .with_size(p.size)
+                            .selected(p.filter_choice == "videos")
+                            .disabled(p.disabled)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.props.filter_choice = "videos";
+                                this.props.last_event = SharedString::from("chip = videos");
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        ToggleGroup::new().child(
+                            ToggleChip::new("demo-toggle-chip", "Pinned")
+                                .with_size(p.size)
+                                .icon(Icon::new(concept(Concept::SnapToGrid)))
+                                .selected(p.selected)
+                                .disabled(p.disabled)
+                                .on_change(cx.listener(|this, next, _, cx| {
+                                    this.props.selected = next;
+                                    this.props.last_event =
+                                        SharedString::from(format!("pinned = {next}"));
+                                    cx.notify();
+                                })),
+                        ),
+                    );
                 let width_box = div().w_full().max_w(px(620.));
-                if p.show_selection_bar {
+                let bar = if p.show_selection_bar {
                     width_box
                         .child(
                             SelectionBar::new("demo-selection-bar", p.selection_count)
@@ -2147,7 +2278,14 @@ impl ComponentGalleryView {
                                 ),
                         )
                         .into_any_element()
-                }
+                };
+                v_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(theme.style.space.control_gap)
+                    .child(chips)
+                    .child(bar)
+                    .into_any_element()
             }
             StoryId::Tabs => TabBar::new("demo-tab-bar")
                 .segmented()
@@ -3227,11 +3365,21 @@ impl ComponentGalleryView {
                 self.bool_control_row("Invalid", "prop-in-invalid", p.field_invalid, cx, |p, v| {
                     p.field_invalid = v;
                 }),
+                self.bool_control_row(
+                    "Read-only",
+                    "prop-in-readonly",
+                    p.field_read_only,
+                    cx,
+                    |p, v| {
+                        p.field_read_only = v;
+                    },
+                ),
                 self.bool_control_row("Disabled", "prop-in-disabled", p.disabled, cx, |p, v| {
                     p.disabled = v;
                 }),
             ],
             StoryId::Textarea => vec![
+                self.size_control_row("prop-ta-size", cx),
                 self.bool_control_row("Invalid", "prop-ta-invalid", p.field_invalid, cx, |p, v| {
                     p.field_invalid = v;
                 }),
@@ -3241,7 +3389,52 @@ impl ComponentGalleryView {
             ],
             StoryId::Select => vec![
                 self.size_control_row("prop-sel-size", cx),
+                self.bool_control_row("Invalid", "prop-sel-invalid", p.field_invalid, cx, |p, v| {
+                    p.field_invalid = v;
+                }),
                 self.bool_control_row("Disabled", "prop-sel-disabled", p.disabled, cx, |p, v| {
+                    p.disabled = v;
+                }),
+            ],
+            StoryId::NumberField => vec![
+                self.size_control_row("prop-num-size", cx),
+                self.bool_control_row("Invalid", "prop-num-invalid", p.field_invalid, cx, |p, v| {
+                    p.field_invalid = v;
+                }),
+                self.bool_control_row("Disabled", "prop-num-disabled", p.disabled, cx, |p, v| {
+                    p.disabled = v;
+                }),
+            ],
+            StoryId::CheckboxField => vec![
+                self.size_control_row("prop-cb-size", cx),
+                self.bool_control_row(
+                    "Checked",
+                    "prop-cb-checked",
+                    p.checkbox_checked,
+                    cx,
+                    |p, v| {
+                        p.checkbox_checked = v;
+                    },
+                ),
+                self.bool_control_row(
+                    "Indeterminate",
+                    "prop-cb-indeterminate",
+                    p.checkbox_indeterminate,
+                    cx,
+                    |p, v| {
+                        p.checkbox_indeterminate = v;
+                    },
+                ),
+                self.bool_control_row(
+                    "Selected",
+                    "prop-cb-selected",
+                    p.selected,
+                    cx,
+                    |p, v| {
+                        p.selected = v;
+                    },
+                ),
+                self.bool_control_row("Disabled", "prop-cb-disabled", p.disabled, cx, |p, v| {
                     p.disabled = v;
                 }),
             ],
@@ -3532,6 +3725,24 @@ impl ComponentGalleryView {
                             this.props.selection_count = *value;
                             cx.notify();
                         })),
+                ),
+                self.bool_control_row(
+                    "Selected",
+                    "prop-fs-selected",
+                    p.selected,
+                    cx,
+                    |p, v| {
+                        p.selected = v;
+                    },
+                ),
+                self.bool_control_row(
+                    "Disabled",
+                    "prop-fs-disabled",
+                    p.disabled,
+                    cx,
+                    |p, v| {
+                        p.disabled = v;
+                    },
                 ),
             ],
             StoryId::Tabs => vec![
@@ -4256,16 +4467,18 @@ impl ComponentGalleryView {
         apply: impl Fn(&mut PlaygroundProps, bool) + 'static,
     ) -> AnyElement {
         let view = cx.entity().downgrade();
-        let control = selection_switch(id, title, Size::Small, true, checked, cx).on_change(
-            move |next, _, _, cx| {
+        let control = SwitchField::new(id, checked)
+            .accessibility_label(title)
+            .divider(false)
+            .with_size(Size::Small)
+            .on_change(move |next, _, _, cx| {
                 if let Some(view) = view.upgrade() {
                     view.update(cx, |this, cx| {
-                        apply(&mut this.props, next);
+                        apply(&mut this.props, *next);
                         cx.notify();
                     });
                 }
-            },
-        );
+            });
         self.prop_row(title, control)
     }
 }

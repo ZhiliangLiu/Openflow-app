@@ -301,7 +301,7 @@ impl RenderOnce for InteractiveSurface {
     }
 }
 
-pub(super) fn layout_style(style: StyleRefinement) -> StyleRefinement {
+pub(crate) fn layout_style(style: StyleRefinement) -> StyleRefinement {
     StyleRefinement {
         size: style.size,
         min_size: style.min_size,

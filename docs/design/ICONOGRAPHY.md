@@ -118,6 +118,7 @@ One concept maps to exactly one icon, consistently across the app. The "Current 
 | Back / Forward | `ChevronLeft` / `ChevronRight` | — |
 | Fork conversation | `GitFork` | — |
 | Copy | `Copy`, `Check` after confirmation | — |
+| Indeterminate / minus | `Minus` | — |
 | Attachment | `Paperclip` | — |
 | Preview | `Eye` | — |
 | Share | `Share2` | — |
