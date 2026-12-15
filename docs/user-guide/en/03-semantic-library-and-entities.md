@@ -70,6 +70,8 @@ Each variant holds an ordered list of bound media files (such as portraits, turn
 - Single-click a media thumbnail to open a preview showing the image at its natural size, scaled down only when it exceeds the window; `Cmd/Ctrl`-click or `Shift`-click selects items for ordering without opening the preview.
 - Click `Add image` in the `Media` section and choose one or more `PNG`, `JPEG`, `WebP`, `AVIF`, or `GIF` files. Openflow copies them into `media/imports/` and binds them to the selected variant in one undoable edit; the first image becomes `Primary` when the variant had no media. If any selected file uses another format, the whole selection is rejected with an error that names the file.
 - Select one or more items in the `Media` section to open `Media actions`: `Set as primary image`, `Move up`, `Move down`, `Replace`, `Copy path`, or `Deselect`.
+- Each media card's `...` menu also offers `Rename` and `Copy reference`. You can also double-click a media card's name to rename it inline: press `Enter` or click elsewhere to save, or press `Esc` to cancel. `Rename` changes only the display name; the media ID and all existing references remain intact, and an empty name reverts without saving.
+- `Copy reference` copies the canonical `@{entity/variant/media}` address used by `@` mentions and prompts to the clipboard.
 - If a bound media file is missing on disk (`The media file is missing.`), the Inspector offers `Restore from trash` (if still within the 7-day Trash window) or `Replace` to bind a new file.
 
 ## Inspector Editing, ID Rename, and Conflict Resolution
@@ -79,7 +81,7 @@ Each variant holds an ordered list of bound media files (such as portraits, turn
 The collapsed **Identity & Advanced** section tracks live reference counts (`Referenced N times`), lists any validation issues under `Problems`, and provides:
 
 - **`Send to Assistant`**: The icon in the sticky header inserts the entity into the AI Assistant composer as a context reference.
-- **Safe deletion**: Hold the delete button (`Hold to delete <name> (referenced N times)`) inside **Identity & Advanced** to prevent accidental deletion; an inline `Undo` toast restores it immediately if needed.
+- **Safe deletion**: Hold the delete button (`Hold to delete <name> (referenced N times)`) inside **Identity & Advanced**. For entities and generation nodes, Openflow checks the deletion impact and opens a destructive confirmation showing the object name, the number of references in the project, and the number of canvas cards that will be removed. Confirming deletes the entity or generation node file and every referencing canvas card in one undoable transaction; an `Undo` toast restores it immediately if needed. Cancel leaves all files and cards unchanged. Deleting a document removes its Markdown file directly after the hold and offers `Undo`.
 
 ### Changing an Entity ID (`Change ID`)
 

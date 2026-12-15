@@ -698,3 +698,30 @@ workspace.inspector.generation.slot_placeholder_pending:
 workspace.inspector.generation.slot_placeholder_sequence:
   en: 'Sequence'
   zh-CN: '顺序'
+workspace.inspector.media_rename:
+  en: 'Rename'
+  zh-CN: '重命名'
+workspace.inspector.copy_reference:
+  en: 'Copy reference'
+  zh-CN: '复制引用'
+workspace.inspector.media_renamed:
+  en: 'Renamed to “%{name}”'
+  zh-CN: '已重命名为“%{name}”'
+workspace.inspector.media_reference_copied:
+  en: 'Copied reference %{reference}'
+  zh-CN: '已复制引用 %{reference}'
+workspace.inspector.delete_confirm_title:
+  en: 'Permanently delete “%{name}”?'
+  zh-CN: '永久删除“%{name}”？'
+workspace.inspector.delete_confirm_references:
+  en: 'References in the project: %{count}'
+  zh-CN: '项目内引用：%{count} 处'
+workspace.inspector.delete_confirm_cards:
+  en: 'Canvas cards to remove: %{count}'
+  zh-CN: '将移除的画布卡片：%{count} 张'
+workspace.inspector.delete_confirm_hint:
+  en: 'The object file and all referencing canvas cards are removed in one undoable transaction.'
+  zh-CN: '对象文件及所有引用它的画布卡片会在一次可撤销操作中一并移除。'
+workspace.inspector.delete_confirm_action:
+  en: 'Delete permanently'
+  zh-CN: '永久删除'
