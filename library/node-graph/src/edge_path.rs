@@ -104,6 +104,49 @@ impl EdgeGeometry {
         }
         best
     }
+
+    pub(crate) fn midpoint(&self) -> Option<Point> {
+        if self.samples.len() < 2 {
+            return Some(Point::new(
+                (self.from.x + self.to.x) / 2.0,
+                (self.from.y + self.to.y) / 2.0,
+            ));
+        }
+        let total: f32 = self
+            .samples
+            .windows(2)
+            .map(|pair| {
+                if let [start, end] = pair {
+                    point_distance(*start, *end)
+                } else {
+                    0.0
+                }
+            })
+            .sum();
+        if !total.is_finite() || total <= 0.0 {
+            return self.samples.first().copied();
+        }
+        let target = total * 0.5;
+        let mut travelled = 0.0;
+        for pair in self.samples.windows(2) {
+            let [start, end] = pair else {
+                continue;
+            };
+            let length = point_distance(*start, *end);
+            if length <= 0.0 {
+                continue;
+            }
+            if travelled + length >= target {
+                let ratio = (target - travelled) / length;
+                return Some(Point::new(
+                    start.x + (end.x - start.x) * ratio,
+                    start.y + (end.y - start.y) * ratio,
+                ));
+            }
+            travelled += length;
+        }
+        self.samples.last().copied()
+    }
 }
 
 fn bezier_points(
@@ -736,5 +779,95 @@ mod tests {
         assert_close(geometry.distance_to(Point::new(25.0, 10.0)), 10.0, 1e-4);
         assert_close(geometry.distance_to(Point::new(120.0, 0.0)), 20.0, 1e-4);
         assert_close(geometry.distance_to(Point::new(-5.0, 0.0)), 5.0, 1e-4);
+    }
+
+    #[test]
+    fn midpoint_follows_arc_length_for_bezier_and_polyline() {
+        let bezier = EdgeGeometry::compute(
+            EdgeStyle::Bezier,
+            Point::new(0.0, 0.0),
+            PortSide::Right,
+            Point::new(100.0, 100.0),
+            PortSide::Left,
+        );
+        let bezier_midpoint = bezier.midpoint().expect("bezier midpoint");
+        assert_close(bezier_midpoint.x, 50.0, 1e-3);
+        assert_close(bezier_midpoint.y, 50.0, 1e-3);
+
+        let polyline = EdgeGeometry::compute(
+            EdgeStyle::Polyline,
+            Point::new(0.0, 0.0),
+            PortSide::Right,
+            Point::new(100.0, 60.0),
+            PortSide::Left,
+        );
+        let polyline_midpoint = polyline.midpoint().expect("polyline midpoint");
+        assert_close(polyline_midpoint.x, 50.0, 1e-4);
+        assert_close(polyline_midpoint.y, 30.0, 1e-4);
+    }
+
+    #[test]
+    fn midpoint_uses_arc_length_not_endpoint_average_or_sample_index() {
+        let geometry = EdgeGeometry {
+            style: EdgeStyle::Bezier,
+            from: Point::new(0.0, 0.0),
+            from_side: PortSide::Right,
+            to: Point::new(100.0, 10.0),
+            to_side: PortSide::Left,
+            points: Vec::new(),
+            samples: vec![
+                Point::new(0.0, 0.0),
+                Point::new(20.0, 0.0),
+                Point::new(20.0, 0.0),
+                Point::new(20.0, 10.0),
+                Point::new(100.0, 10.0),
+            ],
+            bounds: Rect::from_corners(Point::new(0.0, 0.0), Point::new(100.0, 10.0)),
+        };
+        let midpoint = geometry.midpoint().expect("midpoint");
+        assert_close(midpoint.x, 45.0, 1e-4);
+        assert_close(midpoint.y, 10.0, 1e-4);
+    }
+
+    #[test]
+    fn midpoint_falls_back_to_endpoint_average_without_samples() {
+        let geometry = EdgeGeometry {
+            style: EdgeStyle::Polyline,
+            from: Point::new(10.0, 20.0),
+            from_side: PortSide::Right,
+            to: Point::new(30.0, 60.0),
+            to_side: PortSide::Left,
+            points: Vec::new(),
+            samples: Vec::new(),
+            bounds: Rect::default(),
+        };
+        let midpoint = geometry.midpoint().expect("fallback midpoint");
+        assert_close(midpoint.x, 20.0, 1e-4);
+        assert_close(midpoint.y, 40.0, 1e-4);
+
+        let single = EdgeGeometry {
+            samples: vec![Point::new(1.0, 2.0)],
+            ..geometry
+        };
+        let single_midpoint = single.midpoint().expect("single sample midpoint");
+        assert_close(single_midpoint.x, 20.0, 1e-4);
+        assert_close(single_midpoint.y, 40.0, 1e-4);
+    }
+
+    #[test]
+    fn midpoint_handles_zero_length_samples_without_nan() {
+        let zero_length = EdgeGeometry {
+            style: EdgeStyle::Polyline,
+            from: Point::new(5.0, 6.0),
+            from_side: PortSide::Right,
+            to: Point::new(5.0, 6.0),
+            to_side: PortSide::Left,
+            points: Vec::new(),
+            samples: vec![Point::new(5.0, 6.0), Point::new(5.0, 6.0)],
+            bounds: Rect::default(),
+        };
+        let midpoint = zero_length.midpoint().expect("zero length midpoint");
+        assert_eq!(midpoint, Point::new(5.0, 6.0));
+        assert!(midpoint.x.is_finite() && midpoint.y.is_finite());
     }
 }

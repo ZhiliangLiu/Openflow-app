@@ -458,6 +458,19 @@ pub(crate) fn paint_ports(ports: &[PortPaint], zoom: f32, theme: &AppTheme, wind
     }
 }
 
+pub(crate) fn paint_edge_label_pill(
+    bounds: Bounds<Pixels>,
+    theme: &AppTheme,
+    window: &mut Window,
+) {
+    window.paint_quad(
+        fill(bounds, theme.colors.surface.raised)
+            .corner_radii(Corners::all(theme.style.radius.sm))
+            .border_widths(theme.style.border.width)
+            .border_color(theme.colors.border.subtle),
+    );
+}
+
 pub(crate) fn arc_sample(samples: &[Point], progress: f32) -> Option<Point> {
     if samples.len() < 2 || !progress.is_finite() {
         return samples.first().copied();
@@ -583,6 +596,7 @@ pub(crate) fn group_frames_by_color(
 }
 
 pub(crate) const FAR_ZOOM_SHADOW_THRESHOLD: f32 = 0.45;
+pub(crate) const EDGE_LABEL_MIN_ZOOM: f32 = 0.45;
 pub(crate) const FAR_ZOOM_PORT_THRESHOLD: f32 = 0.40;
 pub(crate) const FAST_EDGE_COUNT_THRESHOLD: usize = 250;
 
