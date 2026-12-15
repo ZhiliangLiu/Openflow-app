@@ -261,6 +261,11 @@ impl MediaContent {
         Ok(self)
     }
 
+    pub fn without_label(mut self) -> Self {
+        self.label = None;
+        self
+    }
+
     pub fn src(&self) -> &str {
         &self.src
     }

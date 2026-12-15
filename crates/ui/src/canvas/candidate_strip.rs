@@ -1918,12 +1918,19 @@ pub(crate) fn entity_save_targets(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        CANDIDATE_CARD_WIDTH, CANDIDATE_THUMBNAIL_HEIGHT, CandidateStripPhase, MediaSource,
+        MediaState, PreviewImage, candidate_media_source, candidate_spec_label,
+        candidate_strip_phase, candidate_thumbnail, compare_pair_indices, preview_image,
+        preview_target,
+    };
     use app::{CandidateTakeId, CandidateTakePreview, MediaType, SymbolId, TaskId};
+    use gpui_kit::Size as GeometrySize;
+    use gpui_kit::prelude::FluentBuilder;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Context, IntoElement, ParentElement as _, Render, Role, TestAppContext,
-        Window, div, px,
+        Context, IntoElement, ParentElement as _, Pixels, Render, Role, SharedString, Styled as _,
+        TestAppContext, Window, div, px,
     };
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
 

@@ -47,6 +47,7 @@ pub struct CardContent {
     pub address: bool,
     pub status: bool,
     pub tag_widths: Vec<f32>,
+    pub thumbnail_aspect: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +73,7 @@ pub struct CardPlan {
     pub tags_shown: usize,
     pub tags_more: usize,
     pub title_overlay: bool,
+    pub thumbnail_aspect: f32,
 }
 
 impl CardPlan {
@@ -111,6 +113,8 @@ const MINIMAL_MIN_GLYPHS: f32 = 4.0;
 const TIER_HYSTERESIS_PX: f32 = 4.0;
 const TIER_HYSTERESIS_LINE_PX: f32 = 1.5;
 const THUMBNAIL_ASPECT: f32 = 16. / 9.;
+const MIN_THUMBNAIL_ASPECT: f32 = 3. / 4.;
+const MAX_THUMBNAIL_ASPECT: f32 = 16. / 9.;
 const TITLE_MAX_LINES: usize = 2;
 
 pub fn detail_level(zoom: f32, text_scale: f32) -> DetailLevel {
@@ -184,7 +188,12 @@ pub fn plan_card(
 ) -> CardPlan {
     let title_lines = title_lines.clamp(1, TITLE_MAX_LINES);
     let title_height = title_lines as f32 * metrics.title_line;
-    let thumbnail_height = width.max(0.0) / THUMBNAIL_ASPECT;
+    let thumbnail_aspect = content
+        .thumbnail_aspect
+        .filter(|aspect| aspect.is_finite() && *aspect > 0.0)
+        .map(|aspect| aspect.clamp(MIN_THUMBNAIL_ASPECT, MAX_THUMBNAIL_ASPECT))
+        .unwrap_or(THUMBNAIL_ASPECT);
+    let thumbnail_height = width.max(0.0) / thumbnail_aspect;
     let (tags_visible, tags_more) = match tier {
         CardTier::Full => (content.tag_widths.len(), 0),
         CardTier::Compact => {
@@ -286,6 +295,7 @@ pub fn plan_card(
         tags_shown: tags_visible,
         tags_more,
         title_overlay: tier == CardTier::Minimal && content.image && content.thumbnail,
+        thumbnail_aspect,
     };
     if let Some(limit) = height_limit.filter(|limit| limit.is_finite() && *limit > 0.0) {
         trim_to_height(&mut plan, limit, metrics);
@@ -412,6 +422,7 @@ mod tests {
             address: true,
             status: true,
             tag_widths: (0..tag_count).map(|_| 44.0).collect(),
+            thumbnail_aspect: None,
         }
     }
 
@@ -490,6 +501,32 @@ mod tests {
             select_tier(wide, &metrics.scaled(0.73), None),
             CardTier::Full
         );
+    }
+
+    #[test]
+    fn plain_media_thumbnail_aspect_clamps_between_portrait_and_landscape() {
+        let metrics = metrics();
+        let width = 200.0;
+        let mut content = card(0);
+        content.thumbnail = true;
+        content.image = true;
+        let height_for = |aspect: Option<f32>| {
+            let content = CardContent {
+                thumbnail_aspect: aspect,
+                ..content.clone()
+            };
+            let plan = plan_card(CardTier::Full, 1, &content, width, None, &metrics);
+            plan.rows
+                .iter()
+                .find(|row| row.kind == CardRowKind::Thumbnail)
+                .expect("thumbnail row")
+                .height
+        };
+        assert!((height_for(Some(1.0)) - width).abs() < 0.001);
+        assert!((height_for(Some(0.25)) - width / 0.75).abs() < 0.001);
+        assert!((height_for(Some(4.0)) - width * 9.0 / 16.0).abs() < 0.001);
+        assert!((height_for(None) - width * 9.0 / 16.0).abs() < 0.001);
+        assert!((height_for(Some(f32::NAN)) - width * 9.0 / 16.0).abs() < 0.001);
     }
 
     #[test]

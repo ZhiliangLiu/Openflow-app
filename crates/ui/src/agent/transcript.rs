@@ -2769,7 +2769,7 @@ mod tests {
                 _ => None,
             })
         });
-        assert_eq!(elapsed, Some(Duration::from_secs(3)));
+        assert_eq!(elapsed, Some(Some(Duration::from_secs(3))));
     }
 
     #[gpui_kit::test]
