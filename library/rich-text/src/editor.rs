@@ -97,6 +97,7 @@ pub struct RichTextEditor {
     caret_scroll: Option<ScrollHandle>,
     caret_scroll_pending: bool,
     list_caret_scroll_pending: bool,
+    table_caret_scroll_pending: bool,
     paragraph_gap: Option<Rems>,
     geometry: HashMap<u64, LeafGeometry>,
     dragging: bool,
@@ -356,6 +357,7 @@ impl RichTextEditor {
             let list_state = ListState::new(rendered.rows.len(), ListAlignment::Top, px(240.));
             let active_chip = Arc::new(Mutex::new(None));
             let chip_widths = table_view::ReferenceChipWidths::default();
+            chip_widths.set_default(viewport_chip_max_width(initial_viewport_width));
             let extensions = Arc::new(
                 MarkdownExtensions::default()
                     .plugin(ReferenceChipPlugin {
@@ -381,6 +383,7 @@ impl RichTextEditor {
                 caret_scroll: None,
                 caret_scroll_pending: false,
                 list_caret_scroll_pending: false,
+                table_caret_scroll_pending: false,
                 paragraph_gap: None,
                 geometry: HashMap::new(),
                 dragging: false,
@@ -1606,6 +1609,9 @@ impl RichTextEditor {
             return;
         }
         self.prune_table_scroll_x();
+        if matches!(&change, SessionChange::Content(_) | SessionChange::Projection) {
+            self.chip_widths.clear_cells();
+        }
         match &change {
             SessionChange::Content(_) => {
                 cx.emit(EditorEvent::Changed);
@@ -1637,6 +1643,9 @@ impl RichTextEditor {
             return;
         }
         self.prune_table_scroll_x();
+        if matches!(&change, SessionChange::Content(_) | SessionChange::Projection) {
+            self.chip_widths.clear_cells();
+        }
         match &change {
             SessionChange::Content(_) => cx.emit(EditorEvent::Changed),
             SessionChange::Selection | SessionChange::Projection => {
@@ -1709,6 +1718,7 @@ impl RichTextEditor {
         // touching the content revision, so a cached coordinate cannot outlive
         // a rebuild of the projected rows.
         self.caret_coordinate.borrow_mut().take();
+        self.chip_widths.clear_cells();
         self.install_rendered(rendered);
         self.prune_table_scroll_x();
     }
@@ -1760,14 +1770,17 @@ impl RichTextEditor {
         let width = bounds.size.width;
         if (self.viewport_width - width).abs() > px(1.0) {
             self.viewport_width = width;
+            self.chip_widths.set_default(viewport_chip_max_width(width));
             self.clamp_table_scroll_x();
             return true;
         }
-        self.viewport_width = width;
         false
     }
 
     fn reveal_caret_table_horizontal(&mut self) -> bool {
+        if !self.table_caret_scroll_pending {
+            return false;
+        }
         let Some(bounds) = self.viewport_bounds else {
             return false;
         };
@@ -1777,16 +1790,19 @@ impl RichTextEditor {
         }
         let block = self.session.selection().head.block;
         let Some(layout) = self.table_layout_for_block(block) else {
+            self.table_caret_scroll_pending = false;
             return false;
         };
         let resolved = layout.resolve(viewport_width);
         let max_scroll = (resolved.total_width - viewport_width).max(Pixels::ZERO);
         if max_scroll <= px(0.5) {
+            self.table_caret_scroll_pending = false;
             return false;
         }
         let Some(caret) = self.caret_rect() else {
             return false;
         };
+        self.table_caret_scroll_pending = false;
         let current = self
             .table_scroll_x
             .get(&block)
@@ -1915,6 +1931,7 @@ impl RichTextEditor {
             self.list_caret_scroll_pending = true;
         }
         self.caret_scroll_pending = self.caret_scroll.is_some();
+        self.table_caret_scroll_pending = true;
     }
 
     fn reveal_caret_in_scroll(&mut self) -> bool {
@@ -3054,12 +3071,6 @@ impl Render for RichTextEditor {
                 }
             }
         }
-        let default_chip_max_width = if self.viewport_width > Pixels::ZERO {
-            Some((self.viewport_width - px(16.)).max(px(80.)))
-        } else {
-            None
-        };
-        self.chip_widths.set_default(default_chip_max_width);
         let (render_context, theme) = self.render_context(cx);
         let selected_cells =
             table::cell_selection(self.session.document(), &self.session.selection());
@@ -3329,6 +3340,14 @@ fn app_theme(cx: &App) -> AppTheme {
     cx.try_global::<AppTheme>().cloned().unwrap_or_else(|| {
         ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)
     })
+}
+
+fn viewport_chip_max_width(viewport_width: Pixels) -> Option<Pixels> {
+    if viewport_width <= Pixels::ZERO {
+        None
+    } else {
+        Some((viewport_width - px(16.)).max(px(80.)).min(viewport_width))
+    }
 }
 
 fn build_rendered(session: &EditSession, theme: &AppTheme) -> RenderedDocument {
@@ -3799,7 +3818,8 @@ fn rebuild_table_rows_incremental(
         .iter()
         .map(|row| row.cells.len())
         .max()
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .max(grid.column_aligns.len());
     if layout.columns() != columns {
         return None;
     }
@@ -5729,9 +5749,11 @@ mod tests {
             ),
             ReferenceSpan::new(
                 "@{entity/cjk}",
-                ReferenceDisplay::new("苏白 · 阳墓村白衣特写镜头旁白与随身器物清单")
-                    .category(ReferenceCategory::Entity)
-                    .accessibility_label("chip cjk"),
+                ReferenceDisplay::new(
+                    "苏白 · 阳墓村白衣特写镜头旁白与随身器物清单以及更多补充说明文字用于验证换行",
+                )
+                .category(ReferenceCategory::Entity)
+                .accessibility_label("chip cjk"),
             ),
             ReferenceSpan::new(
                 "@{entity/ascii}",

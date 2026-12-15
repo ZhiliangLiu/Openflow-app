@@ -25,6 +25,7 @@ const CELL_WIDTH_OVERHEAD: f32 = 28.0;
 const COLUMN_WEIGHT_MIN: f32 = 2.0;
 const COLUMN_WEIGHT_MAX: f32 = 24.0;
 const TABLE_GRID_UNIT: f32 = 8.0;
+const TABLE_GRID_MAX_COLUMNS: usize = 9_999;
 
 #[derive(Clone, Default)]
 pub(crate) struct ReferenceChipWidths {
@@ -61,6 +62,12 @@ impl ReferenceChipWidths {
                 .or(state.default_max_width)
         })
     }
+
+    pub(crate) fn clear_cells(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.cell_max_widths.clear();
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,14 +80,9 @@ pub(crate) struct TableColumnLayout {
 pub(crate) struct ResolvedTableColumns {
     pub(crate) widths: Vec<Pixels>,
     pub(crate) total_width: Pixels,
-    pub(crate) min_total_width: Pixels,
 }
 
 impl TableColumnLayout {
-    pub(crate) fn from_grid(grid: &TableGrid) -> Self {
-        Self::from_grid_projected(grid, |_, _, _, text| text.to_string())
-    }
-
     pub(crate) fn from_grid_projected(
         grid: &TableGrid,
         projected: impl Fn(usize, usize, usize, &str) -> String,
@@ -177,14 +179,12 @@ impl TableColumnLayout {
             return ResolvedTableColumns {
                 widths: Vec::new(),
                 total_width: Pixels::ZERO,
-                min_total_width: Pixels::ZERO,
             };
         }
         if viewport_width <= min_total {
             return ResolvedTableColumns {
                 widths: self.min_widths.clone(),
                 total_width: min_total,
-                min_total_width: min_total,
             };
         }
         let extra = viewport_width - min_total;
@@ -197,7 +197,8 @@ impl TableColumnLayout {
         let mut widths = Vec::with_capacity(self.min_widths.len());
         let mut assigned = Pixels::ZERO;
         let last_index = self.min_widths.len().saturating_sub(1);
-        for (index, min_width) in self.min_widths.iter().copied().enumerate() {
+        for index in 0..self.min_widths.len() {
+            let min_width = self.min_width(index);
             let width = if index == last_index {
                 (viewport_width - assigned).max(min_width)
             } else if total_weight > 0. {
@@ -212,7 +213,6 @@ impl TableColumnLayout {
         ResolvedTableColumns {
             widths,
             total_width: viewport_width,
-            min_total_width: min_total,
         }
     }
 }
@@ -270,14 +270,56 @@ fn spanned_column_width(widths: &[Pixels], column: usize, span: usize) -> Pixels
 }
 
 fn table_grid_columns(widths: &[Pixels]) -> (u16, Vec<(i16, i16)>) {
+    if widths.is_empty() {
+        return (1, Vec::new());
+    }
+    if widths.len() > TABLE_GRID_MAX_COLUMNS {
+        let ranges = (0..widths.len())
+            .map(|index| {
+                let slot = index.min(TABLE_GRID_MAX_COLUMNS - 1);
+                let start = i16::try_from(slot + 1).unwrap_or(i16::MAX);
+                let end = i16::try_from(slot + 2).unwrap_or(i16::MAX);
+                (start, end)
+            })
+            .collect();
+        let columns = u16::try_from(TABLE_GRID_MAX_COLUMNS).unwrap_or(u16::MAX);
+        return (columns, ranges);
+    }
+    let mut units: Vec<usize> = widths
+        .iter()
+        .map(|width| ((width.as_f32() / TABLE_GRID_UNIT).round() as usize).max(1))
+        .collect();
+    let desired_columns = units
+        .iter()
+        .copied()
+        .fold(0_usize, usize::saturating_add);
+    if desired_columns > TABLE_GRID_MAX_COLUMNS {
+        let extra_budget = TABLE_GRID_MAX_COLUMNS - widths.len();
+        let total_width: f32 = widths.iter().map(|width| width.as_f32().max(1.)).sum();
+        if total_width > 0. {
+            let mut accumulated = 0.0_f32;
+            let mut previous_extra = 0_usize;
+            for (unit, width) in units.iter_mut().zip(widths) {
+                accumulated += width.as_f32().max(1.);
+                let target_extra =
+                    (((accumulated / total_width) * extra_budget as f32).floor() as usize)
+                        .min(extra_budget);
+                let extra = target_extra.saturating_sub(previous_extra);
+                previous_extra += extra;
+                *unit = 1 + extra;
+            }
+        }
+    }
     let mut cursor = 0_usize;
     let mut ranges = Vec::with_capacity(widths.len());
-    for width in widths {
-        let units = ((width.as_f32() / TABLE_GRID_UNIT).round() as usize).max(1);
-        let start = i16::try_from(cursor.saturating_add(1)).unwrap_or(i16::MAX);
-        cursor = cursor.saturating_add(units).min(u16::MAX as usize);
-        let end = i16::try_from(cursor.saturating_add(1)).unwrap_or(i16::MAX);
-        ranges.push((start, end));
+    for unit in units {
+        let start = cursor + 1;
+        cursor += unit;
+        let end = cursor + 1;
+        ranges.push((
+            i16::try_from(start).unwrap_or(i16::MAX),
+            i16::try_from(end).unwrap_or(i16::MAX),
+        ));
     }
     let columns = u16::try_from(cursor.max(1)).unwrap_or(u16::MAX);
     (columns, ranges)
@@ -370,7 +412,7 @@ pub(crate) fn render_table_row(
             .get(column)
             .copied()
             .unwrap_or(COMPACT_COLUMN_MIN);
-        let chip_max_width = (column_width - CELL_PADDING_X * 2. - px(4.)).max(px(64.));
+        let chip_max_width = (column_width - CELL_PADDING_X * 2. - px(4.)).max(px(1.));
         chip_widths.set_cell_range(row.block, cell.leaf_range.clone(), chip_max_width);
         let selected = selected_leaves
             .iter()
@@ -478,7 +520,7 @@ pub(crate) fn render_table_band(
     for cell in &band.cells {
         let column_width =
             spanned_column_width(&resolved.widths, cell.column, cell.col_span as usize);
-        let chip_max_width = (column_width - CELL_PADDING_X * 2. - px(4.)).max(px(64.));
+        let chip_max_width = (column_width - CELL_PADDING_X * 2. - px(4.)).max(px(1.));
         chip_widths.set_cell_range(band.block, cell.leaf_range.clone(), chip_max_width);
         let (column_start, column_end) =
             grid_column_span(&column_ranges, cell.column, cell.col_span as usize);
@@ -498,6 +540,7 @@ pub(crate) fn render_table_band(
             .col_end(column_end)
             .row_span(cell.row_span)
             .flex_col()
+            .overflow_hidden()
             .border_1()
             .border_color(colors.border.default)
             .px(CELL_PADDING_X)
@@ -718,11 +761,30 @@ mod tests {
             |_, _, _, text| text.to_string(),
         );
         let narrow = layout.resolve(px(280.));
-        assert!(narrow.min_total_width > px(280.));
-        assert_eq!(narrow.total_width, narrow.min_total_width);
+        assert!(narrow.total_width > px(280.));
+        assert_eq!(narrow.total_width, layout.min_total_width());
         assert_eq!(narrow.widths, layout.min_widths);
         assert!(narrow.widths[1] >= px(120.));
         assert!(narrow.widths[1] <= px(260.));
+    }
+
+    #[test]
+    fn wide_tables_stay_within_grid_track_limit() {
+        let widths = vec![px(260.); 700];
+        let (columns, ranges) = table_grid_columns(&widths);
+        assert_eq!(ranges.len(), widths.len());
+        assert!(usize::from(columns) <= TABLE_GRID_MAX_COLUMNS);
+        let mut previous_end = 1;
+        for (start, end) in ranges {
+            assert_eq!(start, previous_end);
+            assert!(end > start);
+            previous_end = end;
+        }
+        assert_eq!(
+            previous_end,
+            i16::try_from(usize::from(columns) + 1).expect("grid line fits")
+        );
+        assert!(previous_end <= 10_000);
     }
 
     #[test]
