@@ -2602,9 +2602,9 @@ impl SemanticInspector {
 
     fn media_reference_for_media(&self, media: &MediaEntry, cx: &App) -> Option<String> {
         let address = self.selected.as_deref()?;
-        let snapshot = self.app_state.read(cx).semantic_snapshot().ok()?;
+        let snapshot = self.app_state.read(cx).semantic_snapshot()?;
         let row = snapshot.row(address)?;
-        let variant = self.selected_media_variant(&snapshot, address)?;
+        let variant = self.selected_media_variant(snapshot, address)?;
         let media_address = format!("{}/{}/{}", row.root().as_str(), variant, media.id);
         if snapshot
             .row(&media_address)
@@ -3691,6 +3691,25 @@ impl SemanticInspector {
             return;
         };
         let symbol = row.root().clone();
+        let cascade_delete = self
+            .app_state
+            .read(cx)
+            .semantic_snapshot()
+            .and_then(|snapshot| snapshot.row(symbol.as_str()))
+            .is_some_and(|root| match root.category() {
+                app::SymbolCategory::Entity | app::SymbolCategory::GenerationNode => true,
+                app::SymbolCategory::Project
+                | app::SymbolCategory::Variant
+                | app::SymbolCategory::Media
+                | app::SymbolCategory::Document
+                | app::SymbolCategory::Section
+                | app::SymbolCategory::TimeMarker => false,
+                _ => false,
+            });
+        if !cascade_delete {
+            self.delete_selected_file(row, window, cx);
+            return;
+        }
         let handle = self.app_state.read(cx).handle().clone();
         let epoch = match handle.project_epoch() {
             Ok(epoch) => epoch,
@@ -3734,6 +3753,97 @@ impl SemanticInspector {
             }
         })
         .detach();
+    }
+
+    fn delete_selected_file(
+        &mut self,
+        row: app::SymbolRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            return;
+        };
+        let Some(source) = snapshot.text(row.file()).map(str::to_owned) else {
+            return;
+        };
+        let Ok(path) = app::WorkspacePath::parse(row.file()) else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let epoch = match handle.project_epoch() {
+            Ok(epoch) => epoch,
+            Err(error) => {
+                self.error = Some(crate::i18n::localize_error(&error).message.into());
+                cx.notify();
+                return;
+            }
+        };
+        let revision = app::FileRevision::from_bytes(source.as_bytes());
+        let transaction = app::ProjectTransaction::new(epoch)
+            .with_patch(app::ProjectPatch::delete(path, revision));
+        let name = row.display_name().to_owned();
+        let origin = self.saved_origin(cx);
+        self.saving = true;
+        self.error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle
+                .commit_project_edit(transaction, Default::default())
+                .await;
+            if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                if !inspector.origin_matches(&origin, cx) {
+                    return;
+                }
+                inspector.saving = false;
+                match result {
+                    Ok(_) => {
+                        inspector.finish_symbol_delete(&name, handle, window, cx);
+                    }
+                    Err(error) => {
+                        inspector.error =
+                            Some(crate::i18n::localize_error(&error).message.into());
+                    }
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "inspector delete update failed");
+            }
+        })
+        .detach();
+    }
+
+    fn finish_symbol_delete(
+        &mut self,
+        name: &str,
+        handle: app::AppHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected = None;
+        self.selected_variant = None;
+        self.selected_media.clear();
+        self.media_rename = None;
+        self.renaming = false;
+        self.rename_error = None;
+        self.last_saved_name.clear();
+        self.last_saved_aliases.clear();
+        self.last_saved_description.clear();
+        self.last_saved_variant_name.clear();
+        Toast::success(t!("workspace.inspector.deleted", name = name.to_owned()))
+            .action(t!("workspace.inspector.undo"), move |_, cx| {
+                let handle = handle.clone();
+                cx.spawn(async move |cx| {
+                    if let Err(error) = handle.undo_project().await {
+                        cx.update(|cx| {
+                            ErrorCenter::report("workspace.inspector.undo", error, cx);
+                        });
+                    }
+                })
+                .detach();
+            })
+            .push(window, cx);
     }
 
     fn open_delete_impact_dialog(
@@ -3851,37 +3961,7 @@ impl SemanticInspector {
                 inspector.saving = false;
                 match result {
                     Ok(_) => {
-                        inspector.selected = None;
-                        inspector.selected_variant = None;
-                        inspector.selected_media.clear();
-                        inspector.media_rename = None;
-                        inspector.renaming = false;
-                        inspector.rename_error = None;
-                        inspector.last_saved_name.clear();
-                        inspector.last_saved_aliases.clear();
-                        inspector.last_saved_description.clear();
-                        inspector.last_saved_variant_name.clear();
-                        let undo_handle = handle.clone();
-                        Toast::success(t!(
-                            "workspace.inspector.deleted",
-                            name = display_name.clone()
-                        ))
-                        .action(t!("workspace.inspector.undo"), move |_, cx| {
-                            let handle = undo_handle.clone();
-                            cx.spawn(async move |cx| {
-                                if let Err(error) = handle.undo_project().await {
-                                    cx.update(|cx| {
-                                        ErrorCenter::report(
-                                            "workspace.inspector.undo",
-                                            error,
-                                            cx,
-                                        );
-                                    });
-                                }
-                            })
-                            .detach();
-                        })
-                        .push(window, cx);
+                        inspector.finish_symbol_delete(&display_name, handle, window, cx);
                     }
                     Err(error) => {
                         inspector.error =
@@ -12928,6 +13008,48 @@ summary: First episode
         assert!(text.contains("name=\"New Portrait\""));
         assert!(text.contains("id=\"portrait\""));
         assert!(text.contains("src=\"media/imports/hero.png\""));
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn delete_selected_removes_a_document_file_without_delete_impact(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let handle = project.harness.handle();
+        let document_path = WorkspacePath::parse("docs/script.md").expect("document path");
+        project
+            .runtime
+            .block_on(handle.write_project_file(&document_path, SCRIPT_DOCUMENT, None))
+            .expect("document written");
+        project
+            .runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| project.state.update(cx, |state, cx| state.resync(cx)));
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("script", window, cx));
+            window.draw(cx).clear(cx);
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.delete_selected(window, cx));
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            inspector.selected_address().is_none() && !inspector.is_saving()
+        });
+        assert!(
+            project
+                .runtime
+                .block_on(handle.read_project_file(&document_path))
+                .is_err()
+        );
+        assert!(window.update(|_, cx| inspector.read(cx).last_error().is_none()));
         project
             .runtime
             .block_on(project.harness.shutdown())

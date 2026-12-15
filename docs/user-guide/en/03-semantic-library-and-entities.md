@@ -81,7 +81,7 @@ Each variant holds an ordered list of bound media files (such as portraits, turn
 The collapsed **Identity & Advanced** section tracks live reference counts (`Referenced N times`), lists any validation issues under `Problems`, and provides:
 
 - **`Send to Assistant`**: The icon in the sticky header inserts the entity into the AI Assistant composer as a context reference.
-- **Safe deletion**: Hold the delete button (`Hold to delete <name> (referenced N times)`) inside **Identity & Advanced**. Openflow checks the deletion impact and opens a destructive confirmation showing the object name, the number of references in the project, and the number of canvas cards that will be removed. Confirming deletes the entity or generation node file and every referencing canvas card in one undoable transaction; an `Undo` toast restores it immediately if needed. Cancel leaves all files and cards unchanged.
+- **Safe deletion**: Hold the delete button (`Hold to delete <name> (referenced N times)`) inside **Identity & Advanced**. For entities and generation nodes, Openflow checks the deletion impact and opens a destructive confirmation showing the object name, the number of references in the project, and the number of canvas cards that will be removed. Confirming deletes the entity or generation node file and every referencing canvas card in one undoable transaction; an `Undo` toast restores it immediately if needed. Cancel leaves all files and cards unchanged. Deleting a document removes its Markdown file directly after the hold and offers `Undo`.
 
 ### Changing an Entity ID (`Change ID`)
 
