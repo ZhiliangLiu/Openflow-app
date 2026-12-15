@@ -80,6 +80,14 @@ The composer (`Continue… @ to mention nodes or files, / for skills`) supports 
 
 ![Assistant Conversation History Drawer](../assets/screenshots/en/assistant-history.png)
 
+### Prompt Help Sessions
+
+Each generation node can have one node-bound prompt-help session shared by the Inspector `AI help` bar and the Assistant. Open it inline with `AI help` or switch to the Assistant with `Open in Assistant`; both surfaces show the same conversation and pending proposal card. Prompt-help sessions appear in `Conversation history` like other conversations: changing the node display name keeps the conversation, changing the node ID moves it, and deleting the node leaves the conversation in history while a new node with the same ID starts a fresh session.
+
+A prompt-help turn sends the live prompt editor text, including unsaved edits, as the base prompt, together with the node's model, parameters, input slots, compile preview, referenced entities and variants, style entities, attached templates, and earlier accepted or discarded decisions. The assistant runs in a restricted read-only tool scope with no built-in commands, no connector tools, and no file or canvas mutations; it proposes a complete prompt through `propose_prompt` and never writes the node. In the Assistant, a proposal renders as a card with the target node name, summary, status badge (`Proposed`, `Invalid`, `Accepted`, `Discarded`, `Superseded`), a collapsible diff (`Show changes` / `Hide changes`), and `Apply` / `Discard` actions; invalid proposals show diagnostics and cannot be applied.
+
+`Apply` uses the live draft when the node editor is open and the saved prompt otherwise; if the live prompt no longer matches the proposal base prompt, the card disables `Apply` with the stale reason. Applying writes the node prompt as one project undo step and records an `Accepted` decision; discarding records a `Discarded` decision without writing the node. While a prompt-help run is active, messages typed in the Assistant composer queue locally and are sent in order after the run finishes so every turn gets fresh context and a fresh base prompt.
+
 ## Plan Mode and Goal Mode
 
 - **`Plan` Mode**: Toggle `Plan` in the Assistant to have the Assistant draft a structured execution plan before touching project files. When the plan is ready, a **Plan review** card appears with three choices:
@@ -131,6 +139,7 @@ Open the `Skills` tab in the Workspace left panel to inspect the skills availabl
 | `Asset design` | `asset-design` | Extracts, defines, and maintains reusable `entities/*.xml` assets, variants, and reference sheet nodes |
 | `Storyboard and shot design` | `storyboard-shot` | Breaks confirmed scripts into structured `docs/*.md` shot tables and materializes shot generation nodes |
 | `Video prompt syntax` | `video-prompting` | Applies model-specific video prompt structure and optical/physics constraints (including Seedance and MiniMax H3 formats) |
+| `Image prompt writing` | `image-prompting` | Writes and minimally edits image generation prompts with `@{...}` references, model-specific phrasing, and composition vocabulary |
 | `Long video chaining & continuity` | `long-video-chaining` | Plans multi-segment long takes over 15s: clean handover frames, FL2V vs R2V, image-gen re-anchoring, `sequence` wiring, and continuity self-checks |
 | `Project migration guide` | `project-migration` | Guides supervised migration from a read-only legacy V1 project into a validated V2 semantic project |
 | `Create template` | `template-authoring` | Turns a repeated writing or prompting pattern into a project template saved under `.agents/templates` |

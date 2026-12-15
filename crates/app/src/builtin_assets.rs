@@ -107,6 +107,14 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
         content: include_str!("../../../resources/skills/video-prompting/SKILL.md"),
     },
     BuiltinSkill {
+        name: "image-prompting",
+        display_name: "Image prompt writing",
+        description: "Write and minimally edit image generation prompts with Openflow @{...} references, model-specific phrasing, and composition vocabulary.",
+        category: BuiltinSkillCategory::Creative,
+        location: "builtin://skills/image-prompting/SKILL.md",
+        content: include_str!("../../../resources/skills/image-prompting/SKILL.md"),
+    },
+    BuiltinSkill {
         name: "project-migration",
         display_name: "Project migration guide",
         description: "Migrate a legacy Openflow project into a new semantic project during a supervised migration turn.",
@@ -442,6 +450,20 @@ mod tests {
         assert!(skill.content.contains("Topology A"));
         assert!(skill.content.contains("sequence"));
         assert!(skill.content.contains("protocol/gen-node"));
+    }
+
+    #[test]
+    fn image_prompting_skill_carries_the_prompt_guide() {
+        let skill = find_builtin_skill("image-prompting").expect("image prompting skill");
+        assert_eq!(skill.category, BuiltinSkillCategory::Creative);
+        assert!(
+            skill
+                .content
+                .contains("Write or minimally edit the prompt of one generation node.")
+        );
+        assert!(skill.content.contains("propose_prompt"));
+        assert!(skill.content.contains("@{entity#desc}"));
+        assert!(skill.content.contains("## Pitfalls checklist"));
     }
 
     #[test]

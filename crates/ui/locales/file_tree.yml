@@ -71,6 +71,12 @@ file_tree.skill.video_prompting:
 file_tree.skill.video_prompting.description:
   en: "Model-specific video prompt syntax and structural constraints for Seedance and MiniMax H3 generation nodes."
   zh-CN: "面向 Seedance 与 MiniMax H3 生成节点的模型专属视频提示词语法与结构约束。"
+file_tree.skill.image_prompting:
+  en: "Image prompt writing"
+  zh-CN: "图像提示词写作"
+file_tree.skill.image_prompting.description:
+  en: "Write and minimally edit image generation prompts with Openflow @{...} references, model-specific phrasing, and composition vocabulary."
+  zh-CN: "使用 Openflow @{...} 引用、模型专属措辞与构图词汇，编写并最小化修改图像生成提示词。"
 file_tree.skill.project_migration:
   en: "Project migration guide"
   zh-CN: "项目迁移指南"
