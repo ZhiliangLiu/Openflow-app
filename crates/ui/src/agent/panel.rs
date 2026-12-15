@@ -21,7 +21,7 @@ use theme::{AppTheme, ResolvedMode, TypographyRole};
 use crate::agent::cards;
 use crate::agent::composer::{Composer, ComposerEvent, PendingMention};
 use crate::agent::prompt_help::{
-    PromptProposalCardActions, composer_models, live_prompt_for_node, node_locked,
+    PromptProposalCardActions, composer_models, live_prompt_for_node, node_locked, node_missing,
     preferred_agent_model, proposal_node_name, render_prompt_proposal_card,
 };
 use crate::agent::history_and_auto::HistoryView;
@@ -656,7 +656,7 @@ impl AgentPanel {
                     let preferred = panel
                         .session_model
                         .clone()
-                        .or_else(|| preferred_agent_model(&panel.prefs.read(cx)));
+                        .or_else(|| preferred_agent_model(panel.prefs.read(cx)));
                     let efforts = panel.prefs.read(cx).agent_thinking_levels().clone();
                     let session_model = panel.session_model.clone();
                     let session_thinking = panel.session_thinking;
@@ -695,7 +695,7 @@ impl AgentPanel {
 
     fn restore_composer_selection(&mut self, cx: &mut Context<Self>) {
         if self.session_model.is_none() && self.session_thinking.is_none() {
-            let preferred = preferred_agent_model(&self.prefs.read(cx));
+            let preferred = preferred_agent_model(self.prefs.read(cx));
             let efforts = self.prefs.read(cx).agent_thinking_levels().clone();
             self.composer.update(cx, |composer, cx| {
                 composer.apply_preferred_selection(
@@ -713,7 +713,7 @@ impl AgentPanel {
         let preferred = self
             .session_model
             .clone()
-            .or_else(|| preferred_agent_model(&self.prefs.read(cx)));
+            .or_else(|| preferred_agent_model(self.prefs.read(cx)));
         let thinking = self.session_thinking.unwrap_or_else(|| {
             preferred
                 .as_ref()
@@ -2120,7 +2120,11 @@ impl AgentPanel {
         let live_prompt = {
             let state = self.app_state.read(cx);
             let snapshot = state.semantic_snapshot().cloned();
-            live_prompt_for_node(&state, snapshot.as_deref(), &node)
+            live_prompt_for_node(
+                &state,
+                snapshot.as_deref().map(|snapshot| snapshot.core()),
+                &node,
+            )
         };
         let handle = self.app_state.read(cx).handle().clone();
         let generation = self.generation;
@@ -2318,7 +2322,11 @@ impl AgentPanel {
             let live_prompt = {
                 let state = self.app_state.read(cx);
                 let snapshot = state.semantic_snapshot().cloned();
-                live_prompt_for_node(&state, snapshot.as_deref(), &node)
+                live_prompt_for_node(
+                    &state,
+                    snapshot.as_deref().map(|snapshot| snapshot.core()),
+                    &node,
+                )
             };
             app::PromptHelpTurn::new(node, live_prompt, app::PromptHelpIntent::Refine)
         });
@@ -3853,10 +3861,11 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             let prompt_snapshot = transcript.read(cx).semantic_snapshot().cloned();
             let live_prompt = live_prompt_for_node(
                 &state,
-                prompt_snapshot.as_deref(),
+                prompt_snapshot.as_deref().map(|snapshot| snapshot.core()),
                 proposal.node(),
             );
-            let locked = node_locked(&state, proposal.node());
+            let locked = node_locked(state, proposal.node());
+            let missing = node_missing(state, proposal.node());
             let busy = transcript.read(cx).prompt_proposal_busy(&call_id);
             let toggle_transcript = transcript.downgrade();
             let toggle_call = call_id.clone();
@@ -3894,6 +3903,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                 target_name,
                 Some(live_prompt.as_str()),
                 locked,
+                missing,
                 streaming,
                 busy,
                 actions,

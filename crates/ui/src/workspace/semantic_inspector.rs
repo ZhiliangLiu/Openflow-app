@@ -7678,6 +7678,7 @@ impl SemanticInspector {
                 self.clear_node_prompt_draft(&node, cx);
             }
             self.close_prompt_help(None, cx);
+            self.programmatic_prompt = None;
             if self.pending_inputs_focus.as_deref() != Some(address) {
                 self.pending_inputs_focus = None;
             }

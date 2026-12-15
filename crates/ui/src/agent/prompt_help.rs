@@ -17,9 +17,9 @@ use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 use crate::agent::cards::render_thinking_pulse;
 use crate::agent::composer::{
     AtTrigger, AtTriggerKind, MentionKeyAction, MentionPickOutcome, MentionSurface, PendingMention,
-    active_mention_key_action, apply_mention, apply_mention_candidate, has_real_input,
-    matches_template, outgoing_text, parse_at_trigger, pending_mention_for_template,
-    push_pending_mention, render_pending_mention_tray, scope_breadcrumb, unified_candidates,
+    active_mention_key_action, apply_mention_candidate, has_real_input, matches_template,
+    outgoing_text, parse_at_trigger, pending_mention_for_template, push_pending_mention,
+    render_pending_mention_tray, scope_breadcrumb, unified_candidates,
 };
 use crate::agent::markdown_block::render_markdown_block;
 use crate::design::icons::{Concept, concept};
@@ -31,7 +31,8 @@ use crate::design::mention_picker::{
 use crate::design::toast::Toast;
 use crate::design::{
     ActionState, InlineAlert, MultiStateButton, StatusTone, Surface, SurfaceVariant,
-    action_button, diagnostic_key, diagnostic_message, icon_button, text_scale, typography,
+    action_button, apply_mention, diagnostic_key, diagnostic_message, icon_button, text_scale,
+    typography,
 };
 use crate::i18n::localize_error;
 use crate::state::preferences::{AGENT_DEFAULT_MODEL_KEY, agent_model_key};
@@ -1182,9 +1183,9 @@ impl PromptHelpBar {
 
     pub(crate) fn node_block_reason(&self, cx: &App) -> Option<SharedString> {
         let app_state = self.app_state.read(cx);
-        if node_missing(&app_state, &self.node) {
+        if node_missing(app_state, &self.node) {
             Some(SharedString::from(t!("prompt_help.disabled.missing").into_owned()))
-        } else if node_locked(&app_state, &self.node) {
+        } else if node_locked(app_state, &self.node) {
             Some(SharedString::from(t!("prompt_help.disabled.locked").into_owned()))
         } else {
             None
@@ -1204,8 +1205,8 @@ impl PromptHelpBar {
             && !self.stopping
             && !self.sending
             && !self.opening
-            && !node_locked(&app_state, &self.node)
-            && !node_missing(&app_state, &self.node)
+            && !node_locked(app_state, &self.node)
+            && !node_missing(app_state, &self.node)
     }
 
     pub(crate) fn accept_disabled_reason(&self, cx: &App) -> Option<SharedString> {
@@ -1225,10 +1226,10 @@ impl PromptHelpBar {
         if proposal_stale(&self.live_prompt, proposal) {
             return Some(SharedString::from(t!("prompt_help.disabled.stale").into_owned()));
         }
-        if node_locked(&app_state, &self.node) {
+        if node_locked(app_state, &self.node) {
             return Some(SharedString::from(t!("prompt_help.disabled.locked").into_owned()));
         }
-        if node_missing(&app_state, &self.node) {
+        if node_missing(app_state, &self.node) {
             return Some(SharedString::from(t!("prompt_help.disabled.missing").into_owned()));
         }
         if self.running || self.stopping || self.sending || self.opening {
@@ -1938,8 +1939,8 @@ impl PromptHelpBar {
         let handle = self.app_state.read(cx).handle().clone();
         let preference = self.prefs.as_ref().map(|prefs| {
             let prefs = prefs.read(cx);
-            let preferred = preferred_agent_model(&prefs);
-            let thinking = preferred_thinking_level(&prefs, preferred.as_ref());
+            let preferred = preferred_agent_model(prefs);
+            let thinking = preferred_thinking_level(prefs, preferred.as_ref());
             (preferred, thinking)
         });
         let (preferred, thinking) = preference.unwrap_or((None, None));
@@ -2078,6 +2079,10 @@ impl PromptHelpBar {
                     }
                     Err(error) => {
                         bar.superseded_call_id = None;
+                        if error.code().as_str() == "agent.run_active" {
+                            bar.running = true;
+                            bar.stopping = false;
+                        }
                         bar.action_error = Some(SharedString::from(
                             crate::i18n::localize_error(&error).message,
                         ));
@@ -2803,6 +2808,7 @@ pub(crate) fn render_prompt_proposal_card(
     target_name: Option<String>,
     live_prompt: Option<&str>,
     locked: bool,
+    missing: bool,
     running: bool,
     busy: bool,
     actions: PromptProposalCardActions,
@@ -2822,8 +2828,10 @@ pub(crate) fn render_prompt_proposal_card(
     let display = build_proposal_diff(diff_before, proposal.proposed_prompt());
     let valid = matches!(status, app::PromptProposalStatus::Valid);
     let can_decide = valid || matches!(status, app::PromptProposalStatus::Invalid);
-    let apply_enabled = valid && !stale && !locked && !running && !busy;
-    let apply_reason = if locked {
+    let apply_enabled = valid && !stale && !locked && !missing && !running && !busy;
+    let apply_reason = if missing {
+        Some(SharedString::from(t!("prompt_help.disabled.missing").into_owned()))
+    } else if locked {
         Some(SharedString::from(t!("prompt_help.disabled.locked").into_owned()))
     } else if stale {
         Some(SharedString::from(t!("prompt_help.disabled.stale").into_owned()))
