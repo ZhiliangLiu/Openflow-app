@@ -2,7 +2,7 @@
 
 Every diff that changes interface code (`crates/ui/**`, `library/theme/**`, the drawing parts of `library/node-graph`) is checked item by item during review. Each item is followed by the rule it checks; when there is disagreement, the linked location wins. The review after every code change required by the root `AGENTS.md` must use this checklist for interface changes, and the review conclusion states which items do not apply and why.
 
-Items marked **[machine-checked]** are checked by `crates/ui/tests/style_hygiene.rs` or `crates/ui/clippy.toml` (landed in phase three); passing the machine check does not mean the item passes, and review still has to judge whether new entries in the exception list are reasonable.
+Items marked **[machine-checked]** are checked by `crates/ui/tests/integration/style_hygiene.rs` or `crates/ui/clippy.toml` (landed in phase three); passing the machine check does not mean the item passes, and review still has to judge whether new entries in the exception list are reasonable.
 
 ## Tokens and Theme
 

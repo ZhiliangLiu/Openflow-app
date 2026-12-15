@@ -240,7 +240,7 @@ Pre-declare the following cross-wave `pub(crate)` stubs in the corresponding par
 |---|---|---|
 | `crates/ui/src/i18n.rs` | Modify | Fill in locale resolution, switching, `LocalizedError`, `localize_error`, `localize_stage` and `localize_palette_error` |
 | `crates/ui/locales/errors.yml` | Modify | Write stable error codes `error.<code>` for all delivered modules, all stage codes `task.stage.<code>`, `theme.*` and the `workspace`/`canvas` handoff entries |
-| `crates/ui/tests/i18n.rs` | Create | Scan all `locales/*.yml` and the stable codes of all module documents, verifying key completeness, placeholder consistency, absence of `...` and absence of Chinese in English resources |
+| `crates/ui/tests/integration/i18n.rs` | Create | Scan all `locales/*.yml` and the stable codes of all module documents, verifying key completeness, placeholder consistency, absence of `...` and absence of Chinese in English resources |
 
 - **Interface**
 
@@ -295,7 +295,7 @@ pub fn localize_palette_error(error: &theme::PaletteError) -> String;
 | `task.stage.app.text_search` | Searching workspace… | 正在搜索磁盘文件… | 正在搜索磁盘文件… |
 | `task.stage.app.text_replace` | Replacing text… | 正在替换文件… | — |
 
-- **Tests**　`crates/ui/tests/i18n.rs`: assert that the `en` and `zh-CN` key sets are exactly equal, the `%{...}` placeholder sets of each key are equal, no `...` remains and `en` translations contain no CJK characters; parse the stable error codes in `docs/architecture/modules/{workspace,canvas,app,providers,agent,connectors}.md` and assert they all exist in `errors.yml`; test `localize_error` parameter substitution, `external_quote` passthrough, unknown code fallback and deduplication.
+- **Tests**　`crates/ui/tests/integration/i18n.rs`: assert that the `en` and `zh-CN` key sets are exactly equal, the `%{...}` placeholder sets of each key are equal, no `...` remains and `en` translations contain no CJK characters; parse the stable error codes in `docs/architecture/modules/{workspace,canvas,app,providers,agent,connectors}.md` and assert they all exist in `errors.yml`; test `localize_error` parameter substitution, `external_quote` passthrough, unknown code fallback and deduplication.
 - **Completion conditions**　`cargo test -p ui --test integration i18n:: --locked` is fully green.
 
 ---
@@ -2229,12 +2229,12 @@ pub fn clamp_window_bounds(
 | Path | Action | Notes |
 |---|---|---|
 | `crates/ui/tests/e2e_acceptance.rs` | Create | Real `app` (no fake business modules, only fake providers and temporary directories) + real `CanvasSession` + real clipboard token integration: cross-project paste rejection, expired tokens, Alt-drag copy with same-batch undo, pre-measurement layout, disk conflict reload, last canvas protection, 1000-node workload counts, million-character streaming workload counts, 85%/100%/125% `rem` scaling (14 px baseline) preserved after theme switches with aligned spines, `reduced_motion` degradation and zero idle repaint checks |
-| `crates/ui/tests/style_hygiene.rs` | Create | Static scan of `crates/ui/` asserting: zero `mod.rs` files, no `#xxxxxx`/`rgb(`/`rgba(`/`hsla(` color literals, no unregistered bare `px(`, no self-built animation timers outside `motion.rs`, no `std::fs`, no `println!`/`eprintln!`/`dbg!`, no code comments, and no misuse of `Link` inside the app |
+| `crates/ui/tests/integration/style_hygiene.rs` | Create | Static scan of `crates/ui/` asserting: zero `mod.rs` files, no `#xxxxxx`/`rgb(`/`rgba(`/`hsla(` color literals, no unregistered bare `px(`, no self-built animation timers outside `motion.rs`, no `std::fs`, no `println!`/`eprintln!`/`dbg!`, no code comments, and no misuse of `Link` inside the app |
 
 - **Interface**　No new public or internal APIs.
 - **Steps**
   1. Write `crates/ui/tests/e2e_acceptance.rs` covering all the real integration items listed in [`issues/canvas-app-ui-integration.md`](../../../archive/issues/canvas-app-ui-integration.md) (clipboard token expiry/cross-project/undo, drag-copy same-batch undo, layout and cancellation before measurement completes, disk conflict reload, last canvas protection) plus the full user journey (A5 → A4 create → B1 canvas edit/run/B3 check → C1/C3 document edit/conflict → C4/C7 asset drag-in → AI assistant streaming/approval/question → D settings change theme scale and persist).
-  2. Write `crates/ui/tests/style_hygiene.rs` to perform the source static scan, and add `insta` layout snapshots once key view structures stabilize.
+  2. Write `crates/ui/tests/integration/style_hygiene.rs` to perform the source static scan, and add `insta` layout snapshots once key view structures stabilize.
   3. Run all automated commands and the dual performance benchmarks in [§7 Final acceptance](#7-final-acceptance) (`canvas_bench`, `chat_bench`), recording real machine frame times and cold start times.
   4. Check light and dark screenshots and manual platform tests per the [§7 coverage](#7-final-acceptance), recording the test environment, frame IDs, results and items lacking evidence.
   5. If all integration items pass, close and archive [`issues/canvas-app-ui-integration.md`](../../../archive/issues/canvas-app-ui-integration.md) per `issues/AGENTS.md`.
@@ -2243,7 +2243,7 @@ pub fn clamp_window_bounds(
   - Report automated tests and real-hardware manual evidence separately; headless tests must not be passed off as real-device IME or rendered pixel verification.
 - **Logging**　No new business logging (test files verify as needed that logs contain no secrets, paths or user content).
 - **i18n**　No new entries (the `i18n.rs` tests perform the final full scan of keys and error codes).
-- **Tests**　`crates/ui/tests/e2e_acceptance.rs` and `crates/ui/tests/style_hygiene.rs`.
+- **Tests**　`crates/ui/tests/e2e_acceptance.rs` and `crates/ui/tests/integration/style_hygiene.rs`.
 - **Completion conditions**　Verify per the §7 coverage and report truthfully. Only report acceptance for a scope when the required evidence is complete and all checks pass.
 
 ## 7. Final acceptance

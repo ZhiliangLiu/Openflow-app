@@ -19,31 +19,21 @@ A review runs on one narrow target per run: one route or overlay slug, a small s
 
 ## Evidence Matrix
 
-| Assessment dimension or check | Evidence source |
-| --- | --- |
-| Design specificity: composition against the screen's personality source and the sameness test | `screenshot`, `source` |
-| Design specificity: could an unrelated product use the screen unchanged | `screenshot` |
-| Cognitive load: single focus; chunking; grouping; visual hierarchy; one thing at a time | `screenshot` |
-| Cognitive load: minimal choices; working-memory demand | `screenshot`, `source`; multi-step sequences need `interactive run` |
-| Cognitive load: progressive disclosure | `screenshot`, `source` |
-| Heuristic H1 visibility of system status | `screenshot`, `source`; transitions and progress need `interactive run` |
-| Heuristic H2 match between system and the real world | `screenshot`, `source` |
-| Heuristic H3 user control and freedom | `screenshot`, `source`; Escape, focus return, and undo paths need `interactive run` |
-| Heuristic H4 consistency and standards | `screenshot`, `source` |
-| Heuristic H5 error prevention | `screenshot`, `source`; validation timing and submit behavior need `interactive run` |
-| Heuristic H6 recognition rather than recall | `screenshot`, `source` |
-| Heuristic H7 flexibility and efficiency of use | `source`; keyboard paths, command palette, and batch operations need `interactive run` |
-| Heuristic H8 aesthetic and minimalist design | `screenshot` |
-| Heuristic H9 help users recognize, diagnose, and recover from errors | `screenshot`, `source`; provoking real failures needs `interactive run` |
-| Heuristic H10 help and documentation | `screenshot`, `source`; tooltips and hover disclosure need `interactive run` |
-| Emotional journey | `screenshot`, `source` for visible states and copy; first-run, generation, export, and failure recovery need `interactive run` |
-| Persona: story creator | `screenshot`, `source`; cross-surface transitions need `interactive run` |
-| Persona: visual iterator | `screenshot`, `source`; keyboard, command palette, undo, and batch operations need `interactive run` |
-| Persona: first-time setup | `screenshot`, `source`; wizard transitions and provider connection need `interactive run` |
-| Persona: constrained operator | `screenshot` at 960x700 and `source` for focus handles and motion policy; keyboard reachability, focus movement, and reduced motion need `interactive run` |
-| Machine facts | `screenshot` |
+Every dimension is judged from `screenshot` and `source` unless listed below.
 
-Static PNGs cannot show transitions, keyboard reachability, focus movement, reduced motion, progress or cancel behavior of long tasks, IME candidate windows, or multi-step flows that need a live model provider. Those checks are `interactive run`: driving a built app on macOS, an exclusive and costly resource, and out of scope unless the run explicitly includes an interactive session. Screen-reader behavior is unverifiable in this process and is excluded; see [issues/rich-text-screen-reader-verification.md](../../issues/rich-text-screen-reader-verification.md).
+| Check needing `interactive run` | Dimension or heuristic |
+| --- | --- |
+| Transitions and progress or cancel of long tasks | H1, emotional journey |
+| Escape, focus return, and undo paths | H3 |
+| Validation timing and submit behavior | H5 |
+| Keyboard paths, command palette, and batch operations | H7, visual iterator, constrained operator |
+| Provoking real failures | H9 |
+| Tooltips and hover disclosure | H10 |
+| Multi-step flows across surfaces, wizard transitions, and provider connection | Story creator, first-time setup, emotional journey (first run, generation, export) |
+| Focus movement and reduced motion | Constrained operator |
+| IME candidate windows | — |
+
+Checks marked `interactive run` require driving a built app on macOS, an exclusive and costly resource, and are out of scope unless the run explicitly includes an interactive session. Screen-reader behavior is unverifiable in this process and is excluded; see [issues/rich-text-screen-reader-verification.md](../../issues/rich-text-screen-reader-verification.md).
 
 ## Assessment Dimensions
 
@@ -162,7 +152,7 @@ Web-only checks do not apply to this GPUI desktop app:
 | Check | Reason |
 | --- | --- |
 | ARIA semantics | GPUI interfaces do not use web markup or ARIA attributes; real screen-reader behavior is excluded ([issue](../../issues/rich-text-screen-reader-verification.md)). |
-| CSS breakpoints | Layout uses GPUI window size classes and container queries, not CSS media queries ([Page Layout · Window Sizes](LAYOUT.md#window-sizes)). |
+| CSS breakpoints | Layout uses window size classes, not CSS media queries ([Page Layout · Window Sizes](LAYOUT.md#window-sizes)). |
 | RTL directional properties | No CSS logical or directional properties; both supported locales are left-to-right. |
 | Touch target minimums | Desktop pointer and keyboard interface; touch layouts do not apply ([Common Patterns · Patterns That Do Not Apply](PATTERNS.md#patterns-that-do-not-apply)). |
 | Browser lazy loading | Native desktop app with no browser document or loading attribute. |

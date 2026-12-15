@@ -156,4 +156,4 @@ Priority between documents: numbers follow the [Design Spec](DESIGN_SPEC.md); ru
 | Review an interface change | [Review Checklist](REVIEW_CHECKLIST.md) | — |
 | Check whether a screen or flow is understandable and usable / users find a page confusing | [Experience Review](UX_CRITIQUE.md) | — |
 | What a coding agent should read before writing interface code | `crates/ui/AGENTS.md`, `.agents/skills/openflow-ui/SKILL.md` | — |
-| The style check test fails | [Review Checklist](REVIEW_CHECKLIST.md) (items marked [machine-checked]) | `crates/ui/tests/style_hygiene.rs` |
+| The style check test fails | [Review Checklist](REVIEW_CHECKLIST.md) (items marked [machine-checked]) | `crates/ui/tests/integration/style_hygiene.rs` |
