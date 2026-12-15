@@ -2,9 +2,9 @@ use crate::common;
 
 use app::{
     AutomationCommand, AutomationInput, AutomationSchedule, CanvasNode, CanvasNodeData, GroupContent,
-    MediaContent, MentionCandidateRef, MentionQuery, MentionScope, NewSemanticProject, NoteContent,
-    Point, PrevizContent, ProjectLocation, Protocol, ReferenceView, SemanticCanvasEdit, SettingsPatch,
-    ViewPatch,
+    MediaContent, MediaNodeKind, MentionCandidateRef, MentionQuery, MentionScope,
+    NewSemanticProject, NoteContent, Point, PrevizContent, ProjectLocation, Protocol,
+    ReferenceView, SemanticCanvasEdit, SettingsPatch, ViewPatch,
 };
 use types::CancellationToken;
 
@@ -35,6 +35,14 @@ fn media_node(id: &str, src: &str, x: f64, y: f64) -> CanvasNode {
     CanvasNode::new(
         app::NodeId::parse(id).expect("node id"),
         CanvasNodeData::Media(MediaContent::new(src.to_owned()).expect("media src")),
+        Point::new(x, y).expect("point"),
+    )
+}
+
+fn placeholder_node(id: &str, kind: MediaNodeKind, x: f64, y: f64) -> CanvasNode {
+    CanvasNode::new(
+        app::NodeId::parse(id).expect("node id"),
+        CanvasNodeData::Media(MediaContent::placeholder(kind)),
         Point::new(x, y).expect("point"),
     )
 }
@@ -225,6 +233,7 @@ async fn every_canvas_node_kind_resolves_to_a_typed_mention() {
         group_node("group", 500.0, 0.0),
         previz_node("previz", "scenes/intro/scene.json", 600.0, 0.0),
         canvas_node("stale-ref", "linxiao", 700.0, 0.0),
+        placeholder_node("placeholder", MediaNodeKind::Video, 800.0, 0.0),
     ];
     let mut edit = SemanticCanvasEdit::new(canvas.clone()).expected_revision(view.revision().clone());
     for (index, node) in nodes.into_iter().enumerate() {
@@ -268,6 +277,32 @@ async fn every_canvas_node_kind_resolves_to_a_typed_mention() {
         assert_eq!(mention.data_type, data_type, "{id}");
         assert_eq!(mention.value, value, "{id}");
     }
+
+    let placeholder_ref = MentionCandidateRef::CanvasOutput {
+        canvas: canvas.clone(),
+        node: app::NodeId::parse("placeholder").expect("node id"),
+        output_id: None,
+    };
+    let candidates = handle
+        .mention_candidates(MentionQuery::new(MentionScope::CanvasFile {
+            path: canvas.clone(),
+        }))
+        .await
+        .expect("candidates");
+    let placeholder = candidates
+        .items()
+        .iter()
+        .find(|item| item.reference() == &placeholder_ref)
+        .expect("placeholder media is listed");
+    assert_eq!(placeholder.label(), "video");
+    assert_eq!(placeholder.data_type(), Some("VIDEO"));
+    assert!(!placeholder.available());
+    assert!(placeholder.thumbnail().is_none());
+    let error = handle
+        .resolve_mention(placeholder_ref)
+        .await
+        .expect_err("placeholder media is unavailable");
+    assert_eq!(error.code().as_str(), "app.not_found");
 
     let missing_ref = MentionCandidateRef::CanvasOutput {
         canvas: canvas.clone(),

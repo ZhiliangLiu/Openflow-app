@@ -91,7 +91,7 @@ pub fn rename_entity_variant_media(
     new_name: &str,
 ) -> Option<String> {
     let trimmed = new_name.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
         return None;
     }
     let variant = variant_element(source_xml, variant_id)?;
@@ -650,6 +650,16 @@ mod tests {
                 "default",
                 "image-1",
                 "",
+            )
+            .is_none()
+        );
+        assert!(
+            rename_entity_variant_media(
+                source,
+                "entities/linxiao.xml",
+                "default",
+                "image-1",
+                "Bad\nName",
             )
             .is_none()
         );

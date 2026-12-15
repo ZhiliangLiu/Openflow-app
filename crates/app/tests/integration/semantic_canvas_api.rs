@@ -823,6 +823,69 @@ async fn cancelled_image_drop_writes_nothing() {
 }
 
 #[tokio::test]
+async fn rename_entity_media_updates_only_name_and_undoes() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let _canvas = create_project(&handle, &temp).await;
+    write(&handle, "entities/linxiao.xml", ENTITY_XML).await;
+    refresh(&handle).await;
+    let source_path = path("entities/linxiao.xml");
+    let revision = handle
+        .semantic_source_revision(&source_path)
+        .expect("revision handle")
+        .expect("source revision");
+    let epoch = handle.project_epoch().expect("epoch");
+    let entity = SymbolId::parse("linxiao").expect("entity");
+    let variant = SymbolId::parse("default").expect("variant");
+    let media = SymbolId::parse("primary").expect("media");
+
+    let error = handle
+        .rename_entity_media(
+            epoch.clone(),
+            entity.clone(),
+            variant.clone(),
+            media.clone(),
+            "   ",
+            revision.clone(),
+        )
+        .await
+        .expect_err("blank media name rejected");
+    assert_eq!(error.code().as_str(), "project_model.invalid_schema");
+    assert_eq!(read(&handle, "entities/linxiao.xml").await, ENTITY_XML);
+
+    handle
+        .rename_entity_media(
+            epoch.clone(),
+            entity.clone(),
+            variant.clone(),
+            media.clone(),
+            "  Hero & \"Two\"  ",
+            revision.clone(),
+        )
+        .await
+        .expect("rename entity media");
+    let updated = read(&handle, "entities/linxiao.xml").await;
+    assert!(updated.contains("name=\"Hero &amp; &quot;Two&quot;\""));
+    assert!(updated.contains("id=\"primary\""));
+    assert!(updated.contains("src=\"media/imports/portrait.png\""));
+    assert!(updated.contains("<desc>黑发微乱。</desc>"));
+
+    let error = handle
+        .rename_entity_media(epoch, entity, variant, media, "Next", revision)
+        .await
+        .expect_err("stale revision refused");
+    assert_eq!(error.code().as_str(), "project_model.revision_conflict");
+    assert_eq!(read(&handle, "entities/linxiao.xml").await, updated);
+
+    handle
+        .undo_project()
+        .await
+        .expect("undo")
+        .expect("undo step");
+    assert_eq!(read(&handle, "entities/linxiao.xml").await, ENTITY_XML);
+}
+
+#[tokio::test]
 async fn imported_media_mounts_as_one_undo_step() {
     let temp = tempfile::tempdir().expect("temp");
     let (_app, handle) = common::start_app(&temp).await;

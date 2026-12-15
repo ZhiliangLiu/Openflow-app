@@ -9,7 +9,7 @@ use agent::{
     ModelResolveRequest, ModelResolver, ProjectAgentContext, SessionHandle, SessionMessageRole,
     SkillCatalog, SkillEntry, UserMessage, WorkspaceId,
 };
-use canvas::{CanvasNode, CanvasNodeData};
+use canvas::{CanvasNode, CanvasNodeData, MediaNodeKind};
 use project_model::{
     Consumer, Diagnostic, ModelSchema, SymbolId, Target, parse_target, reference_effect, resolve,
     scan_references,
@@ -583,10 +583,11 @@ fn semantic_node_label(snapshot: &SemanticSnapshot, node: &CanvasNode) -> String
             .and_then(|target| resolve(snapshot.core(), &target).ok())
             .map(|resolved| resolved.display_name().to_owned())
             .unwrap_or_else(|| reference.target().to_owned()),
-        CanvasNodeData::Media(media) => media
-            .label()
-            .map(str::to_owned)
-            .unwrap_or_else(|| media.src().to_owned()),
+        CanvasNodeData::Media(media) => match media.label() {
+            Some(label) => label.to_owned(),
+            None if media.is_empty() => media.inferred_kind().as_str().to_owned(),
+            None => media.src().to_owned(),
+        },
         CanvasNodeData::Note(note) => note
             .text()
             .lines()
@@ -628,6 +629,14 @@ fn semantic_node_candidate(
             semantic_reference_address(snapshot, reference.target()).is_ok(),
             None,
         ),
+        CanvasNodeData::Media(media) if media.is_empty() => {
+            let data_type = match media.inferred_kind() {
+                MediaNodeKind::Image => "IMAGE",
+                MediaNodeKind::Video => "VIDEO",
+                MediaNodeKind::Audio => "AUDIO",
+            };
+            (data_type, false, None)
+        }
         CanvasNodeData::Media(media) => {
             let (data_type, mime_type) = media_type(media.src());
             (
@@ -659,6 +668,7 @@ fn semantic_node_value(snapshot: &SemanticSnapshot, node: &CanvasNode) -> Result
             snapshot,
             reference.target(),
         )?)),
+        CanvasNodeData::Media(media) if media.is_empty() => Err(app_error("app.not_found")),
         CanvasNodeData::Media(media) => {
             let (_, mime_type) = media_type(media.src());
             Ok(json!({

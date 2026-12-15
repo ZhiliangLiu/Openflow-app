@@ -1927,11 +1927,19 @@ fn default_media_node_label(path: &Path) -> String {
 }
 
 fn canvas_reference_matches_symbol(target: &str, symbol: &SymbolId) -> bool {
-    Target::parse(target)
-        .ok()
-        .and_then(|target| target.root().cloned())
-        .as_ref()
-        == Some(symbol)
+    if let Ok(target) = Target::parse(target) {
+        return target.root() == Some(symbol);
+    }
+    let unbraced = target
+        .strip_prefix("@{")
+        .and_then(|rest| rest.strip_suffix('}'))
+        .unwrap_or(target)
+        .trim();
+    let root = unbraced
+        .split(['/', '#', '.'])
+        .next()
+        .unwrap_or(unbraced);
+    SymbolId::parse(root).is_ok_and(|root| &root == symbol)
 }
 
 fn ensure_deletable_symbol(
@@ -2339,7 +2347,7 @@ mod tests {
 
     #[tokio::test]
     async fn deleting_semantic_symbol_removes_file_and_canvas_cards_atomically_and_undoes() {
-        let (harness, handle, canvas) = start_project().await;
+        let (_harness, handle, canvas) = start_project().await;
         let shot_xml = "<video-gen id=\"shot\" name=\"街景\">\n  <params model=\"image-preview\" provider=\"studio\" />\n  <prompt>雨夜街道。</prompt>\n</video-gen>\n";
         let talk_xml = "<text-gen id=\"talk\" name=\"旁白\">\n  <params model=\"text-preview\" provider=\"studio\" />\n  <prompt>@{shot}</prompt>\n</text-gen>\n";
         write_new(&handle, "nodes/shot.xml", shot_xml).await;
@@ -2500,6 +2508,33 @@ mod tests {
             .expect("undo placeholder");
         let view = handle.open_semantic_canvas(&canvas).await.expect("view");
         assert!(view.document().node(&node_id).is_none());
+    }
+
+    #[test]
+    fn canvas_reference_matching_handles_root_member_selector_and_dot_addresses() {
+        let shot = SymbolId::parse("shot").expect("symbol");
+        let other = SymbolId::parse("other").expect("symbol");
+        for target in [
+            "shot",
+            "shot#output",
+            "shot/first",
+            "shot/first#output",
+            "shot.first",
+            "@{shot}",
+            "@{shot/default#image}",
+        ] {
+            assert!(canvas_reference_matches_symbol(target, &shot), "{target}");
+        }
+        for target in [
+            "other",
+            "other#output",
+            "other/first",
+            "media:imports/shot.png#first",
+            "@{other}",
+        ] {
+            assert!(!canvas_reference_matches_symbol(target, &shot), "{target}");
+        }
+        assert!(canvas_reference_matches_symbol("other", &other));
     }
 
     #[tokio::test]
