@@ -1727,7 +1727,8 @@ fn sanitize_generated_title(raw: &str) -> Option<String> {
                         '"' | '\'' | '`' | '「' | '」' | '《' | '》' | '“' | '”' | '‘' | '’'
                     )
                 })
-                .trim();
+                .trim()
+                .to_owned();
             text = text
                 .trim_end_matches(|character: char| {
                     matches!(character, '。' | '.' | ',' | '!' | '?' | '！' | '？' | '，' | '、')
