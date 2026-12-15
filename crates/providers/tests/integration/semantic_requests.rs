@@ -1714,11 +1714,11 @@ async fn inline_assets_are_staged_before_an_unsaved_result_is_reported_unknown()
 
 #[test]
 fn per_modality_slot_syntax_renders_target_model_markers() {
-    let qwen = ModelParameterSchema::new("colab", "qwen-image-2512", "qwen", MediaType::Image)
+    let qwen = ModelParameterSchema::new("test", "image-model", "image-family", MediaType::Image)
         .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 2));
     let rendered = render_generation(
         &qwen,
-        MediaSelection::new("colab", "qwen-image-2512"),
+        MediaSelection::new("test", "image-model"),
         NeutralRequest::new()
             .with_attachment(PromptAttachment::new(
                 ReferenceRole::ReferenceImage,
@@ -1740,13 +1740,13 @@ fn per_modality_slot_syntax_renders_target_model_markers() {
         "Edit <image1> with <image2> please"
     );
 
-    let h3 = ModelParameterSchema::new("colab", "MiniMax-Hailuo-H3", "minimax", MediaType::Video)
+    let h3 = ModelParameterSchema::new("test", "video-model", "video-family", MediaType::Video)
         .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 2))
         .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceVideo, 1))
         .with_input_role(InputRoleSpec::new(ReferenceRole::AudioReference, 2));
     let rendered = render_generation(
         &h3,
-        MediaSelection::new("colab", "MiniMax-Hailuo-H3"),
+        MediaSelection::new("test", "video-model"),
         NeutralRequest::new()
             .with_attachment(PromptAttachment::new(
                 ReferenceRole::ReferenceImage,
@@ -1843,12 +1843,12 @@ fn per_modality_slot_syntax_renders_target_model_markers() {
     }
 
     let frames =
-        ModelParameterSchema::new("colab", "MiniMax-Hailuo-H3", "minimax", MediaType::Video)
+        ModelParameterSchema::new("test", "video-model", "video-family", MediaType::Video)
             .with_input_role(InputRoleSpec::single(ReferenceRole::FirstFrame))
             .with_input_role(InputRoleSpec::single(ReferenceRole::LastFrame));
     let rendered = render_generation(
         &frames,
-        MediaSelection::new("colab", "MiniMax-Hailuo-H3"),
+        MediaSelection::new("test", "video-model"),
         NeutralRequest::new()
             .with_attachment(PromptAttachment::new(
                 ReferenceRole::FirstFrame,
@@ -1911,7 +1911,7 @@ fn exclusive_role_pairs_group_frames_and_reject_mixed_reference_media() {
         ));
     render_generation(&allowed, MediaSelection::new("test", "model"), mixed).unwrap();
 
-    let h3 = ModelParameterSchema::new("colab", "MiniMax-Hailuo-H3", "minimax", MediaType::Video)
+    let h3 = ModelParameterSchema::new("test", "video-model", "video-family", MediaType::Video)
         .with_input_role(InputRoleSpec::single(ReferenceRole::FirstFrame))
         .with_input_role(InputRoleSpec::single(ReferenceRole::LastFrame))
         .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 2))
@@ -1929,7 +1929,7 @@ fn exclusive_role_pairs_group_frames_and_reject_mixed_reference_media() {
         .with_part(PromptPart::media(ReferenceRole::AudioReference, audio("voice")));
     let failure = render_generation(
         &h3,
-        MediaSelection::new("colab", "MiniMax-Hailuo-H3"),
+        MediaSelection::new("test", "video-model"),
         audio_mixed,
     )
     .unwrap_err();
