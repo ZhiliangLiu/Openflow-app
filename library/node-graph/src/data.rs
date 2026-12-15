@@ -1023,6 +1023,21 @@ impl GraphData {
         true
     }
 
+    pub fn invalidate_node_size(&mut self, id: &NodeId) -> bool {
+        let Some(index) = self.node_indices.get(id).copied() else {
+            return false;
+        };
+        let Some(Some(record)) = self.nodes.get_mut(index) else {
+            return false;
+        };
+        if record.node.fixed_size() || record.node.size_is_provisional {
+            return false;
+        }
+        record.node.size_is_provisional = true;
+        self.version = self.version.wrapping_add(1);
+        true
+    }
+
     pub(crate) fn edges(&self) -> impl Iterator<Item = (&GraphEdge, Option<&Arc<EdgeGeometry>>)> {
         self.edges
             .iter()
@@ -2105,6 +2120,28 @@ mod tests {
             Some(new_anchor)
         );
         assert!(!data.set_node_measured_size(&source_id, measured));
+    }
+
+    #[test]
+    fn invalidated_node_size_becomes_provisional_again() {
+        let mut node_a = node("a", 0.0, 0.0, 120.0, 60.0);
+        node_a.size_is_provisional = true;
+        let id = node_a.id.clone();
+        let mut data = GraphData::new(vec![node_a], Vec::new());
+        let measured = Size::new(220.0, 100.0);
+        assert!(data.set_node_measured_size(&id, measured));
+        assert!(!data.invalidate_node_size(&NodeId::new("missing")));
+        assert!(data.invalidate_node_size(&id));
+        assert_eq!(
+            data.node(&id).map(|node| node.size_is_provisional),
+            Some(true)
+        );
+        assert!(!data.invalidate_node_size(&id));
+        assert!(data.set_node_measured_size(&id, measured));
+        let fixed = node("b", 0.0, 0.0, 120.0, 60.0).with_fixed_size(true);
+        let fixed_id = fixed.id.clone();
+        let mut data = GraphData::new(vec![fixed], Vec::new());
+        assert!(!data.invalidate_node_size(&fixed_id));
     }
 
     #[test]

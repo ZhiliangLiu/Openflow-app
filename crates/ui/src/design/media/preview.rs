@@ -6,7 +6,7 @@ use gpui::{
 };
 use theme::AppTheme;
 
-use super::cache::{ThumbnailCache, ThumbnailRequest};
+use super::cache::{ImageMetadata, ThumbnailCache, ThumbnailRequest};
 use super::frame::{MediaFit, MediaFrame};
 use crate::design::dialog::{dialog_body_max_height_within, dialog_chrome_size};
 
@@ -86,9 +86,16 @@ impl MediaPreview {
 }
 
 impl Render for MediaPreview {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let presentation = self.thumbnails.read(cx).presentation(&self.request);
-        let aspect = self.display.width / self.display.height;
+        let display = presentation
+            .image_metadata()
+            .and_then(ImageMetadata::oriented_size)
+            .map(|natural| {
+                preview_display_size(natural, window.viewport_size(), cx.global::<AppTheme>())
+            })
+            .unwrap_or(self.display);
+        let aspect = display.width / display.height;
         div().w_full().flex().justify_center().child(
             MediaFrame::new(
                 self.request.item.id().clone(),
@@ -97,7 +104,7 @@ impl Render for MediaPreview {
             .asset_type(self.request.item.asset_type())
             .fit(MediaFit::Contain)
             .aspect(Some(aspect))
-            .paint_size(Some(self.display))
+            .paint_size(Some(display))
             .presentation(presentation),
         )
     }

@@ -2352,4 +2352,16 @@ mod tests {
         assert_eq!(row.generation_prompt_range(10), Some(&(10..20)));
         assert_eq!(row.generation_prompt_range(45), None);
     }
+
+    #[test]
+    fn media_targets_keep_a_canonical_reference_and_raw_media_path() {
+        let parsed = Target::parse("media:imports/cover.png").expect("media target");
+        assert_eq!(parsed.as_str(), "media:imports/cover.png");
+        assert_eq!(parsed.as_braced(), "@{media:imports/cover.png}");
+        assert_eq!(parsed.media_path(), Some("media/imports/cover.png"));
+        assert!(parsed.is_media());
+        let from_workspace_path = Target::media("media/imports/cover.png");
+        assert_eq!(from_workspace_path.as_str(), "media:imports/cover.png");
+        assert_eq!(from_workspace_path.as_braced(), "@{media:imports/cover.png}");
+    }
 }

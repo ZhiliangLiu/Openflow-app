@@ -4,7 +4,7 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Side};
-use gpui_kit::{Action, App, ClickEvent, Context, FocusHandle, SharedString, Window};
+use gpui_kit::{Action, AnyElement, App, ClickEvent, Context, FocusHandle, SharedString, Window};
 
 use super::icons::{self, Concept};
 
@@ -20,6 +20,8 @@ pub struct AppMenuItem {
     checked: bool,
     danger: bool,
     disabled: bool,
+    accessibility_label: Option<SharedString>,
+    render: Option<Box<dyn Fn(&mut Window, &mut App) -> AnyElement + 'static>>,
     on_select: Option<Rc<MenuSelect>>,
 }
 
@@ -33,6 +35,8 @@ impl AppMenuItem {
             checked: false,
             danger: false,
             disabled: false,
+            accessibility_label: None,
+            render: None,
             on_select: None,
         }
     }
@@ -67,6 +71,19 @@ impl AppMenuItem {
         self
     }
 
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
+    pub fn content(
+        mut self,
+        render: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.render = Some(Box::new(render));
+        self
+    }
+
     pub fn on_select(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -76,6 +93,30 @@ impl AppMenuItem {
     }
 
     fn into_popup_item(self) -> PopupMenuItem {
+        if let Some(render) = self.render {
+            let accessibility_label = self
+                .accessibility_label
+                .unwrap_or_else(|| self.label.clone());
+            let mut item = PopupMenuItem::element(move |window, cx| render(window, cx))
+                .accessibility_label(accessibility_label);
+            if let Some(icon) = self.icon {
+                item = item.icon(icon);
+            }
+            if let Some(action) = self.action {
+                item = item.action(action);
+            }
+            if self.checked {
+                item = item.checked(true);
+            }
+            if self.disabled {
+                item = item.disabled(true);
+            }
+            if let Some(handler) = self.on_select {
+                item =
+                    item.on_click(move |event, window, cx| (handler.as_ref())(event, window, cx));
+            }
+            return item;
+        }
         let mut item = PopupMenuItem::new(self.label);
         if let Some(icon) = self.icon {
             item = item.icon(icon);
