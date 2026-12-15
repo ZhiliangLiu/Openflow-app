@@ -569,10 +569,22 @@ impl RunBar {
             cx.notify();
             return;
         };
+        let scheduled_nodes = quote
+            .layers()
+            .iter()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>();
         let handle = self.app_state.read(cx).handle().clone();
         match handle.run_semantic_plan(quote, mode) {
             Ok(task) => {
-                self.task = Some(task.id().clone());
+                let task_id = task.id().clone();
+                self.app_state.update(cx, |state, cx| {
+                    for node in &scheduled_nodes {
+                        state.register_generation_task(node.clone(), task_id.clone(), cx);
+                    }
+                });
+                self.task = Some(task_id.clone());
                 self.last_mode = mode;
                 self.phase = RunBarPhase::Running;
                 self.outcomes.clear();
@@ -580,7 +592,6 @@ impl RunBar {
                 self.requote = None;
                 self.error = None;
                 cx.notify();
-                let task_id = task.id().clone();
                 let receiver = crate::state::runtime::run_task(Ok(task));
                 cx.spawn(async move |this, cx| {
                     let result = receiver
@@ -590,6 +601,7 @@ impl RunBar {
                         if bar.task.as_ref() != Some(&task_id) {
                             return;
                         }
+                        bar.clear_generation_tasks(&scheduled_nodes, &task_id, cx);
                         match result {
                             Ok(summary) => bar.finish(summary, cx),
                             Err(error) => {
@@ -621,6 +633,19 @@ impl RunBar {
             self.error = Some(error_message(&error));
         }
         cx.notify();
+    }
+
+    fn clear_generation_tasks(
+        &self,
+        nodes: &[app::SymbolId],
+        task_id: &app::TaskId,
+        cx: &mut Context<Self>,
+    ) {
+        self.app_state.update(cx, |state, cx| {
+            for node in nodes {
+                state.clear_generation_task(node, task_id, cx);
+            }
+        });
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {

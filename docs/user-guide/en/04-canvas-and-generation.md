@@ -160,7 +160,7 @@ Selecting a generation node opens the focused **Generation recipe** editor in th
 - **`Preview compile`**: Compiles the recipe without spending credits, showing the compiled prompt text (already translated to the exact model-native markers), deterministic recipe fingerprint, number of bound slots, whether media inputs are `content bound`, `content not yet bound`, or `Waiting for media facts`, and any pending upstream slots marked `Pending upstream` with an `upstream_output_pending` warning. Compiled slots are shown as visual cards with a localized role tag (`First frame` / `Last frame` / `Reference image` / `Reference video` / `Audio reference`), a transform badge when relevant (`Last` / `First` / `13.5s` / `Frame 24` / `90%`), a local image thumbnail or a clean video-frame/pending-upstream icon placeholder, the target display name, and a jump-to-source button.
 - **`Save recipe` (`Cmd/Ctrl+Enter`)**: Writes the updated recipe file atomically to `nodes/*.xml`. The footer's **`Generate Image`**, **`Generate Video`**, **`Generate Audio`**, or **`Generate Text`** button saves pending prompt, provider, model, and parameter edits first, then plans and starts this single node.
 - **Missing or unavailable models**: An unconfigured recipe shows one warning, `No model configured`, with a hint to choose a provider and model or configure a default in Settings. Choosing a provider and model that the provider no longer serves shows only the single unavailable-model warning, never both at once. The footer button stays disabled with an explanatory tooltip until a provider and model are selected.
-- **Running**: While this node is queued or generating, the footer swaps the button for a running indicator and `Cancel`. If the plan needs cost confirmation or a stale-upstream choice, Openflow opens the canvas Run Bar with this node already targeted instead of bypassing the confirmation.
+- **Running**: While this node is queued or generating, the header badge switches to `Queued` or `Generating`, a compact status banner appears at the top of the generation section with stage, elapsed time or progress when available and a `Cancel` button, and the footer swaps the button for a running indicator and `Cancel`. If the plan needs cost confirmation or a stale-upstream choice, Openflow opens the canvas Run Bar with this node already targeted instead of bypassing the confirmation.
 - **`Identity & Advanced`**: Collapsed by default; holds the ID, `Change ID`, ID details, aliases, reference count, diagnostics, and the hold-to-confirm delete action.
 
 ## Run Bar and Candidate Takes
@@ -193,6 +193,8 @@ When at least one node failed, was blocked, was cancelled, or needs checking, `R
 
 Every generation run stores its outputs in the node's **Candidate takes** strip (`CandidateStrip`). Image takes appear as cards with a thumbnail at the top that shows the full composition without cropping; the spec, timestamp, cost, trash expiry, and action buttons sit below the image. Video and audio takes show a media type placeholder, and text takes keep the compact text card.
 
+While the node is generating, the strip switches to `Running` and shows `Generating new candidate results…` above any existing takes until the run finishes, then returns to `Awaiting your choice` when takes are available.
+
 - **Preview a take**: Click a previewable take's thumbnail, or its `Preview` button, to select the take and open the full-window media viewer; video and audio takes play in the viewer. You can also select a take and press `Space` to open the viewer. Image takes open with filmstrip or `←` / `→` navigation across all previewable image takes; the viewer also supports zoom and pan, and side-by-side or slider comparison. Clicking the footer text below the thumbnail only selects the take and does not open the viewer.
 - **Compare image takes**: When at least two previewable image takes are available, the strip header shows a `Compare` button. It opens the viewer comparing the selected image take with the next image take (or the previous one when the last take is selected).
 - Click `Adopt` (shown as `Adopt only` when an entity target is suggested) to promote a take to the node's active `#output` (undoable via `Undo`). For image takes, use the `Save to entity…` dropdown to add the image to an entity's media list or set it as the primary image; when an entity target is suggested, the **Adopt and save to** button names the target and adopts and saves in one step.
@@ -212,6 +214,17 @@ Every generation node displays one of seven freshness badges derived from its re
 | `Waiting for media facts` | A referenced video or media file is still being probed for metadata or frame extraction before compilation can finish. |
 | `Needs a fix` | The recipe has a blocking diagnostic (missing required parameter, broken reference, or incompatible model field). |
 | `Locked` | Explicitly locked by you; protected from cascade runs (`Protected by lock — skipped in cascade run`) and AI inline edits. |
+
+## Generating Indicators on Cards, Inspector, and Candidate Takes
+
+When any generation node is queued or actively generating, Openflow shows that state consistently across the canvas card, the Inspector, and the candidate takes strip instead of leaving stale freshness labels in place:
+
+| Surface | Queued / Generating display |
+| :--- | :--- |
+| Canvas card (`Image`, `Video`, `Audio`) | Replaces the freshness row with a `Queued` or `Generating` badge and shows the `GenerationFrame` placeholder with shimmer and breathing aura (`16:9` for image and video, compact `16:5` for audio), including elapsed time and progress when reported. Simplified zoom levels keep the running frame or badge visible. |
+| Canvas card (`Text`) | Shows a `Queued` or `Generating` badge in the card header and a compact running indicator line with stage, elapsed time or progress; no image frame is added. |
+| Inspector | Switches the header badge to `Queued` or `Generating` and shows a compact inline status banner (`Queued for generation…` or `Generating this node…`) with stage, elapsed time or progress when available and a `Cancel` button. |
+| Candidate takes | Switches the strip to `Running` and shows `Generating new candidate results…` above existing takes. After completion it returns to `Awaiting your choice` when takes exist, or `No candidate takes` when none were produced. |
 
 ## Context Menu, Clipboard, and Inline AI Prompt (`Cmd/Ctrl+K`)
 

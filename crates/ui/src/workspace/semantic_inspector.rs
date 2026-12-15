@@ -36,6 +36,7 @@ use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{
     MediaFit, MediaFrame, MediaItem, MediaSource, MediaState, type_label,
 };
+use crate::design::media::generation::GenerationStatus;
 use crate::design::media::preview::{MediaPreview, preview_dialog_size, preview_display_size};
 
 use crate::design::toast::Toast;
@@ -223,6 +224,52 @@ struct GenerationModelChoice {
 enum GenerationWarningKind {
     MissingModel,
     UnavailableModel,
+}
+
+#[derive(Clone, Debug)]
+struct GenerationRunStatus {
+    status: GenerationStatus,
+    elapsed: Duration,
+    progress: Option<f32>,
+    stage: Option<SharedString>,
+    cancellable: bool,
+}
+
+impl GenerationRunStatus {
+    fn label_key(&self) -> &'static str {
+        match self.status {
+            GenerationStatus::Queued => "media.generation.queued",
+            _ => "media.generation.running",
+        }
+    }
+
+    fn label(&self) -> SharedString {
+        t!(self.label_key()).into_owned().into()
+    }
+
+    fn banner_label(&self) -> SharedString {
+        match self.status {
+            GenerationStatus::Queued => {
+                t!("workspace.inspector.generation.queued").into_owned().into()
+            }
+            _ => t!("workspace.inspector.generation.running").into_owned().into(),
+        }
+    }
+
+    fn detail(&self) -> Option<SharedString> {
+        let mut parts = Vec::new();
+        if let Some(stage) = self.stage.as_ref().filter(|stage| !stage.is_empty()) {
+            parts.push(stage.to_string());
+        }
+        if self.status == GenerationStatus::Running && !self.elapsed.is_zero() {
+            parts.push(crate::format::elapsed(self.elapsed));
+        }
+        if let Some(progress) = self.progress.filter(|progress| progress.is_finite()) {
+            let percent = (progress.clamp(0.0, 1.0) * 100.0).round() as u32;
+            parts.push(crate::format::percentage(percent));
+        }
+        (!parts.is_empty()).then(|| SharedString::from(parts.join(" · ")))
+    }
 }
 
 fn generation_warning_kind(
@@ -437,7 +484,7 @@ pub struct SemanticInspector {
     generation_choices_pending: bool,
     generation_kind: Option<GenerationKind>,
     generation_params_expanded: bool,
-    generation_tasks: BTreeMap<String, app::TaskId>,
+    generation_starting: bool,
     run_bar: Option<Entity<RunBar>>,
     params_input: Entity<TextareaState>,
     prompt_mention: MentionState,
@@ -694,21 +741,6 @@ impl SemanticInspector {
                     this.refresh_generation_choices(window, cx);
                 }
                 crate::state::AppStateEvent::TasksUpdated => {
-                    let active = this
-                        .app_state
-                        .read(cx)
-                        .tasks()
-                        .iter()
-                        .filter(|snapshot| {
-                            matches!(
-                                snapshot.state(),
-                                app::TaskState::Queued | app::TaskState::Running
-                            )
-                        })
-                        .map(|snapshot| snapshot.id().clone())
-                        .collect::<Vec<_>>();
-                    this.generation_tasks
-                        .retain(|_, task| active.contains(task));
                     cx.notify();
                 }
                 crate::state::AppStateEvent::ProjectsListChanged
@@ -755,7 +787,7 @@ impl SemanticInspector {
             generation_choices_pending: false,
             generation_kind: None,
             generation_params_expanded: true,
-            generation_tasks: BTreeMap::new(),
+            generation_starting: false,
             run_bar: None,
             params_input,
             prompt_mention: MentionState::default(),
@@ -1159,7 +1191,6 @@ impl SemanticInspector {
         self.last_saved_description.clear();
         self.description_source = None;
         self.last_saved_variant_name.clear();
-        self.generation_tasks.clear();
         self.reset_generation_form();
         self.pose_studio = None;
         self.pose_studio_open = false;
@@ -1195,6 +1226,7 @@ impl SemanticInspector {
         self.generation_schema_loading = false;
         self.generation_schema_error = None;
         self.generation_busy = false;
+        self.generation_starting = false;
         self.generation_error = None;
         self.generation_kind = None;
         self.generation_params_expanded = true;
@@ -5168,7 +5200,17 @@ impl Render for SemanticInspector {
         });
         let title_drag = self.selected_drag(cx);
         let editable_name = is_generation || is_entity;
-        let generation_state = is_generation.then(|| generation_status_label(&row, &snapshot));
+        let generation_state = if let Some(active) = is_generation
+            .then(|| self.active_generation_status(cx))
+            .flatten()
+        {
+            Some((StatusTone::Running, active.label()))
+        } else if is_generation {
+            let (tone, key) = generation_status_label(&row, &snapshot);
+            Some((tone, t!(key).into_owned().into()))
+        } else {
+            None
+        };
         let generation_kind = row.generation_kind();
         let generation_output = snapshot.core().output_media(row.root()).is_some();
         let name_focused = self.name_input.read(cx).focus_handle(cx).is_focused(window);
@@ -5315,7 +5357,7 @@ impl Render for SemanticInspector {
             .border_color(theme.border_hairline())
             .child(header_group)
             .when_some(generation_state, |row, (tone, label)| {
-                row.child(StatusBadge::new(tone, t!(label)))
+                row.child(StatusBadge::new(tone, label))
             })
             .when_some(save_state.clone(), |row, (label, color)| {
                 row.child(
@@ -5775,7 +5817,11 @@ impl SemanticInspector {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
-        let running = self.generation_run_active(cx);
+        let active_generation = self.active_generation_status(cx);
+        let running = active_generation.is_some() || self.generation_run_active(cx);
+        let cancellable = active_generation
+            .as_ref()
+            .is_none_or(|status| status.cancellable);
         let configured = self.generation_recipe.as_ref().is_some_and(|recipe| {
             !recipe.provider.trim().is_empty() && !recipe.model.trim().is_empty()
         });
@@ -5839,7 +5885,7 @@ impl SemanticInspector {
             generate = generate.tooltip(t!("workspace.inspector.generation.saving").into_owned());
         }
         let trailing = if running {
-            action_button("generation-cancel-run", true, cx)
+            action_button("generation-cancel-run", cancellable, cx)
                 .xsmall()
                 .danger()
                 .label(t!("workspace.inspector.generation.cancel"))
@@ -5872,12 +5918,25 @@ impl SemanticInspector {
                     .min_w_0()
                     .items_center()
                     .gap(theme.style.space.control_gap)
-                    .when(running, |row| {
-                        row.child(StatusDot::new(StatusTone::Running)).child(
-                            typography(div(), TypographyRole::Caption, Size::Small, cx)
-                                .text_color(theme.colors.text.secondary)
-                                .child(t!("workspace.inspector.generation.running")),
-                        )
+                    .when_some(active_generation, |row, status| {
+                        row.child(StatusDot::new(StatusTone::Running))
+                            .child(
+                                typography(div(), TypographyRole::Caption, Size::Small, cx)
+                                    .text_color(theme.colors.text.secondary)
+                                    .child(status.banner_label()),
+                            )
+                            .when_some(status.detail(), |row, detail| {
+                                row.child(
+                                    typography(
+                                        div(),
+                                        TypographyRole::Caption,
+                                        Size::Small,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.muted)
+                                    .child(detail),
+                                )
+                            })
                     })
                     .when(!running && has_output, |row| row.child(preview))
                     .when_some(save_to_entity, |row, menu| row.child(menu)),
@@ -6795,23 +6854,8 @@ impl SemanticInspector {
     }
 
     fn generation_task_active(&self, cx: &App) -> bool {
-        let Some(node) = self.generation_node.as_deref() else {
-            return false;
-        };
-        let Some(task) = self.generation_tasks.get(node) else {
-            return false;
-        };
-        self.app_state
-            .read(cx)
-            .tasks()
-            .iter()
-            .find(|snapshot| snapshot.id() == task)
-            .is_some_and(|snapshot| {
-                matches!(
-                    snapshot.state(),
-                    app::TaskState::Queued | app::TaskState::Running
-                )
-            })
+        self.generation_node_id()
+            .is_some_and(|node| self.app_state.read(cx).node_is_generating(&node))
     }
 
     fn run_bar_active(&self, cx: &App) -> bool {
@@ -6827,12 +6871,69 @@ impl SemanticInspector {
         self.generation_task_active(cx) || self.run_bar_active(cx)
     }
 
+    fn active_generation_status(&self, cx: &App) -> Option<GenerationRunStatus> {
+        let node = self.generation_node_id()?;
+        let state = self.app_state.read(cx);
+        if let Some(snapshot) = state.active_generation_task(&node) {
+            let status = match snapshot.state() {
+                app::TaskState::Queued => GenerationStatus::Queued,
+                app::TaskState::Running => GenerationStatus::Running,
+                _ => GenerationStatus::Running,
+            };
+            let progress = snapshot
+                .progress()
+                .and_then(|progress| progress.fraction())
+                .map(|fraction| fraction as f32);
+            let stage = snapshot
+                .progress()
+                .and_then(|progress| progress.stage())
+                .map(crate::i18n::localize_stage)
+                .filter(|stage| !stage.is_empty())
+                .map(SharedString::from);
+            return Some(GenerationRunStatus {
+                status,
+                elapsed: snapshot.elapsed(std::time::Instant::now()),
+                progress,
+                stage,
+                cancellable: true,
+            });
+        }
+        if state.node_is_generating(&node) {
+            return Some(GenerationRunStatus {
+                status: GenerationStatus::Queued,
+                elapsed: Duration::ZERO,
+                progress: None,
+                stage: None,
+                cancellable: true,
+            });
+        }
+        if self.generation_starting {
+            return Some(GenerationRunStatus {
+                status: GenerationStatus::Queued,
+                elapsed: Duration::ZERO,
+                progress: None,
+                stage: None,
+                cancellable: false,
+            });
+        }
+        self.run_bar_active(cx).then(|| GenerationRunStatus {
+            status: GenerationStatus::Running,
+            elapsed: Duration::ZERO,
+            progress: None,
+            stage: None,
+            cancellable: true,
+        })
+    }
+
     fn cancel_generation_run(&mut self, cx: &mut Context<Self>) {
         let task = self
-            .generation_node
-            .as_deref()
-            .and_then(|node| self.generation_tasks.get(node))
-            .cloned();
+            .generation_node_id()
+            .and_then(|node| {
+                self.app_state
+                    .read(cx)
+                    .active_generation_task_id(&node)
+                    .cloned()
+            });
         if let Some(task) = task {
             let handle = self.app_state.read(cx).handle().clone();
             if let Err(error) = handle.cancel(&task) {
@@ -6882,9 +6983,9 @@ impl SemanticInspector {
         }
         let edit = generation_recipe_edit(&current, &next);
         let expected = app::FileRevision::from_bytes(source.as_bytes());
-        let node_key = node.as_str().to_owned();
         let handle = self.app_state.read(cx).handle().clone();
         self.generation_busy = true;
+        self.generation_starting = true;
         self.saving = true;
         self.generation_error = None;
         cx.notify();
@@ -6896,6 +6997,7 @@ impl SemanticInspector {
             {
                 if let Err(report) = this.update_in(cx, |inspector, window, cx| {
                     inspector.generation_busy = false;
+                    inspector.generation_starting = false;
                     inspector.saving = false;
                     let message = generation_error_text(&error);
                     inspector.generation_error = Some(message.clone());
@@ -6916,6 +7018,7 @@ impl SemanticInspector {
                 Err(error) => {
                     if let Err(report) = this.update_in(cx, |inspector, window, cx| {
                         inspector.generation_busy = false;
+                        inspector.generation_starting = false;
                         inspector.saving = false;
                         let message = generation_error_text(&error);
                         inspector.generation_error = Some(message.clone());
@@ -6931,6 +7034,7 @@ impl SemanticInspector {
             if !generation_plan_can_run_directly(&quote) {
                 if let Err(report) = this.update_in(cx, |inspector, window, cx| {
                     inspector.generation_busy = false;
+                    inspector.generation_starting = false;
                     inspector.saving = false;
                     inspector.sync_from_snapshot(window, cx);
                     cx.emit(SemanticInspectorEvent::RunGeneration {
@@ -6947,6 +7051,7 @@ impl SemanticInspector {
                 Err(error) => {
                     if let Err(report) = this.update_in(cx, |inspector, window, cx| {
                         inspector.generation_busy = false;
+                        inspector.generation_starting = false;
                         inspector.saving = false;
                         let message = generation_error_text(&error);
                         inspector.generation_error = Some(message.clone());
@@ -6962,8 +7067,11 @@ impl SemanticInspector {
             let task_id = task.id().clone();
             if let Err(report) = this.update_in(cx, |inspector, _window, cx| {
                 inspector.generation_busy = false;
+                inspector.generation_starting = false;
                 inspector.saving = false;
-                inspector.generation_tasks.insert(node_key.clone(), task_id);
+                inspector.app_state.update(cx, |state, cx| {
+                    state.register_generation_task(node.clone(), task_id.clone(), cx);
+                });
                 cx.notify();
             }) {
                 logging::warn!(reason = ?report, "generation running update failed");
@@ -6972,9 +7080,12 @@ impl SemanticInspector {
                 .await
                 .unwrap_or_else(|_| Err(crate::state::runtime::runtime_unavailable()));
             if let Err(report) = this.update_in(cx, |inspector, window, cx| {
-                inspector.generation_tasks.remove(&node_key);
                 inspector.generation_busy = false;
+                inspector.generation_starting = false;
                 inspector.saving = false;
+                inspector.app_state.update(cx, |state, cx| {
+                    state.clear_generation_task(&node, &task_id, cx);
+                });
                 match result {
                     Ok(_) => inspector.sync_from_snapshot(window, cx),
                     Err(error) => {
@@ -8031,6 +8142,82 @@ impl SemanticInspector {
         panel.into_any_element()
     }
 
+    fn generation_running_banner(
+        &self,
+        status: &GenerationRunStatus,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let detail = status.detail();
+        let cancel = action_button("generation-banner-cancel", status.cancellable, cx)
+            .xsmall()
+            .danger()
+            .label(t!("workspace.inspector.generation.cancel"))
+            .when(!status.cancellable, |button| {
+                button
+                    .tooltip(t!("workspace.inspector.generation.cancel_unavailable").into_owned())
+            })
+            .on_click(cx.listener(|inspector, _, _, cx| {
+                inspector.cancel_generation_run(cx);
+            }));
+        div()
+            .id("generation-running-banner")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .child(
+                Surface::new()
+                    .variant(SurfaceVariant::Inset)
+                    .padding(theme.style.space.control_gap)
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .justify_between()
+                            .gap(theme.style.space.control_gap)
+                            .child(
+                                h_flex()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(theme.style.space.control_gap)
+                                    .child(StatusDot::new(StatusTone::Running))
+                                    .child(
+                                        v_flex()
+                                            .min_w_0()
+                                            .gap_1()
+                                            .child(
+                                                typography(
+                                                    div(),
+                                                    TypographyRole::Body,
+                                                    ComponentSize::Small,
+                                                    cx,
+                                                )
+                                                .text_color(theme.colors.text.primary)
+                                                .child(status.banner_label()),
+                                            )
+                                            .when_some(detail, |column, detail| {
+                                                column.child(
+                                                    typography(
+                                                        div(),
+                                                        TypographyRole::Caption,
+                                                        ComponentSize::Small,
+                                                        cx,
+                                                    )
+                                                    .text_color(theme.colors.text.muted)
+                                                    .child(detail),
+                                                )
+                                            }),
+                                    ),
+                            )
+                            .child(cancel),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn generation_form(
         &self,
         row: &app::SymbolRow,
@@ -8042,6 +8229,9 @@ impl SemanticInspector {
         let size = theme.style.default_size;
         let status = SemanticCardStatus::from_freshness(snapshot.freshness(row.root()));
         let state_stale = matches!(status, SemanticCardStatus::Stale);
+        let running_banner = self
+            .active_generation_status(cx)
+            .map(|status| self.generation_running_banner(&status, cx));
         let inputs_panel = self.generation_inputs_panel(row, snapshot, window, cx);
         let picker = self.prompt_mention.is_active().then(|| {
             let panel = cx.weak_entity();
@@ -8589,6 +8779,7 @@ impl SemanticInspector {
             .w_full()
             .min_w_0()
             .gap(theme.style.space.section_gap)
+            .when_some(running_banner, |panel, banner| panel.child(banner))
             .child(
                 Field::new(t!("workspace.inspector.generation.prompt")).child(
                     v_flex()

@@ -57,8 +57,8 @@ use crate::design::media::viewer::{ViewerOpenResult, ViewerOrigin, visible_origi
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, FloatingToolbar, HoldToConfirmButton,
-    IconButton, StatusDot, StatusTone, Surface, SurfaceVariant, ToolbarSeparator, action_button,
-    typography,
+    IconButton, StatusBadge, StatusDot, StatusTone, Surface, SurfaceVariant, ToolbarSeparator,
+    action_button, typography,
 };
 use crate::plugin_ui;
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
@@ -319,13 +319,56 @@ pub fn generation_preview(
     has_image_output: bool,
 ) -> GenerationPreview {
     match generation {
-        Some(SemanticGenerationCategory::Image) if generating => GenerationPreview::InProgress,
+        Some(
+            SemanticGenerationCategory::Image
+            | SemanticGenerationCategory::Video
+            | SemanticGenerationCategory::Audio,
+        ) if generating => GenerationPreview::InProgress,
         Some(SemanticGenerationCategory::Image) if has_image_output => GenerationPreview::Ready,
         Some(SemanticGenerationCategory::Image)
         | Some(SemanticGenerationCategory::Text)
         | Some(SemanticGenerationCategory::Video)
         | Some(SemanticGenerationCategory::Audio)
         | None => GenerationPreview::Hidden,
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ActiveGeneration {
+    status: GenerationStatus,
+    elapsed: Duration,
+    progress: Option<f32>,
+    stage: Option<SharedString>,
+}
+
+impl ActiveGeneration {
+    fn status_label(&self) -> SharedString {
+        match self.status {
+            GenerationStatus::Queued => t!("media.generation.queued").into_owned().into(),
+            _ => t!("media.generation.running").into_owned().into(),
+        }
+    }
+
+    fn detail(&self) -> Option<SharedString> {
+        let mut parts = Vec::new();
+        if let Some(stage) = self.stage.as_ref().filter(|stage| !stage.is_empty()) {
+            parts.push(stage.to_string());
+        }
+        if self.status == GenerationStatus::Running && !self.elapsed.is_zero() {
+            parts.push(crate::format::elapsed(self.elapsed));
+        }
+        if let Some(progress) = self.progress.filter(|progress| progress.is_finite()) {
+            let percent = (progress.clamp(0.0, 1.0) * 100.0).round() as u32;
+            parts.push(crate::format::percentage(percent));
+        }
+        (!parts.is_empty()).then(|| SharedString::from(parts.join(" · ")))
+    }
+
+    fn indicator_text(&self) -> SharedString {
+        match self.detail() {
+            Some(detail) => SharedString::from(format!("{} · {detail}", self.status_label())),
+            None => self.status_label(),
+        }
     }
 }
 
@@ -2141,8 +2184,10 @@ impl SemanticCanvasPanel {
                 AppStateEvent::PluginsChanged | AppStateEvent::PluginNodeStatusChanged { .. } => {
                     this.refresh_plugin_statuses(cx);
                 }
+                AppStateEvent::TasksUpdated => {
+                    cx.notify();
+                }
                 AppStateEvent::ProjectsListChanged
-                | AppStateEvent::TasksUpdated
                 | AppStateEvent::PendingInteractionsUpdated
                 | AppStateEvent::ExternalChange { .. }
                 | AppStateEvent::CapabilitiesChanged
@@ -4967,22 +5012,56 @@ impl SemanticCanvasPanel {
                     .map(|card| card_category(card.card_type(), card.generation()))
             })
         })
-        .node_renderer(move |id, detail, zoom, _hovered, _selected, window, cx| {
+        .node_renderer(move |id, _detail, zoom, _hovered, _selected, window, cx| {
             let Ok(node_id) = NodeId::parse(id.as_str()) else {
                 return div().into_any_element();
             };
             let layout = panel.upgrade().and_then(|panel| {
                 panel.read_with(cx, |panel, cx| {
                     let card = panel.projection.card(&node_id).cloned()?;
-                    let generating = if detail == node_graph::DetailLevel::Full {
-                        card.address()
-                            .and_then(|address| SymbolId::parse(address).ok())
-                            .is_some_and(|symbol| {
-                                panel.run_bar.read(cx).node_is_generating(&symbol)
+                    let symbol = card
+                        .address()
+                        .and_then(|address| SymbolId::parse(address).ok());
+                    let active_generation = symbol.as_ref().and_then(|symbol| {
+                        let state = panel.app_state.read(cx);
+                        if let Some(snapshot) = state.active_generation_task(symbol) {
+                            let progress = snapshot
+                                .progress()
+                                .and_then(|progress| progress.fraction())
+                                .map(|fraction| fraction as f32);
+                            let stage = snapshot
+                                .progress()
+                                .and_then(|progress| progress.stage())
+                                .map(crate::i18n::localize_stage)
+                                .filter(|stage| !stage.is_empty())
+                                .map(SharedString::from);
+                            return Some(ActiveGeneration {
+                                status: GenerationStatus::from_task_state(snapshot.state()),
+                                elapsed: snapshot.elapsed(Instant::now()),
+                                progress,
+                                stage,
+                            });
+                        }
+                        if state.node_is_generating(symbol) {
+                            return Some(ActiveGeneration {
+                                status: GenerationStatus::Queued,
+                                elapsed: Duration::ZERO,
+                                progress: None,
+                                stage: None,
+                            });
+                        }
+                        panel
+                            .run_bar
+                            .read(cx)
+                            .node_is_generating(symbol)
+                            .then(|| ActiveGeneration {
+                                status: GenerationStatus::Running,
+                                elapsed: Duration::ZERO,
+                                progress: None,
+                                stage: None,
                             })
-                    } else {
-                        false
-                    };
+                    });
+                    let generating = active_generation.is_some();
                     let theme = cx.global::<AppTheme>();
                     let metrics = card_metrics(theme, crate::design::text_scale(cx));
                     let scaled = metrics.scaled(zoom);
@@ -5047,16 +5126,16 @@ impl SemanticCanvasPanel {
                     if plan.shows_thumbnail() {
                         panel.perf.thumbnail_painted();
                     }
-                    Some((card, generating, plan, scaled, inner_width))
+                    Some((card, active_generation, plan, scaled, inner_width))
                 })
             });
-            let Some((card, generating, plan, metrics, inner_width)) = layout else {
+            let Some((card, active_generation, plan, metrics, inner_width)) = layout else {
                 return div().into_any_element();
             };
             let thumbnail = if plan.shows_thumbnail() {
                 semantic_card_thumbnail(
                     &card,
-                    generating,
+                    active_generation.as_ref(),
                     &render_cache,
                     render_thumbnails.clone(),
                     render_perf.as_ref(),
@@ -5077,6 +5156,7 @@ impl SemanticCanvasPanel {
                 &plan,
                 &metrics,
                 inner_width,
+                active_generation.as_ref(),
                 thumbnail,
                 plugin_status,
                 cx,
@@ -5571,7 +5651,7 @@ fn media_from_path(path: &str) -> ReferenceMedia {
 
 fn semantic_card_thumbnail(
     card: &SemanticCard,
-    generating: bool,
+    active_generation: Option<&ActiveGeneration>,
     cache: &Entity<ThumbnailCache>,
     measured: CanvasThumbnails,
     perf: &CanvasPerf,
@@ -5597,22 +5677,45 @@ fn semantic_card_thumbnail(
         .output()
         .and_then(|path| canvas_media_item(Target::media(path).as_str()))
         .filter(|item| item.asset_type() == app::AssetType::Image);
-    match generation_preview(card.generation(), generating, result.is_some()) {
+    match generation_preview(card.generation(), active_generation.is_some(), result.is_some()) {
         GenerationPreview::Hidden => None,
-        GenerationPreview::InProgress => Some(semantic_generation_frame(
-            card.id().clone(),
-            GenerationStatus::Running,
-            None,
-            cache,
-            measured,
-            perf,
-            window,
-            cx,
-        )),
+        GenerationPreview::InProgress => {
+            let state = active_generation
+                .cloned()
+                .unwrap_or_else(|| ActiveGeneration {
+                    status: GenerationStatus::Running,
+                    elapsed: Duration::ZERO,
+                    progress: None,
+                    stage: None,
+                });
+            let aspect = match card.generation() {
+                Some(SemanticGenerationCategory::Audio) => 16. / 5.,
+                Some(SemanticGenerationCategory::Image)
+                | Some(SemanticGenerationCategory::Video)
+                | Some(SemanticGenerationCategory::Text)
+                | None => 16. / 9.,
+            };
+            Some(semantic_generation_frame(
+                card.id().clone(),
+                aspect,
+                state.status,
+                state.elapsed,
+                state.progress,
+                None,
+                cache,
+                measured,
+                perf,
+                window,
+                cx,
+            ))
+        }
         GenerationPreview::Ready => result.map(|item| {
             semantic_generation_frame(
                 card.id().clone(),
+                16. / 9.,
                 GenerationStatus::Succeeded,
+                Duration::ZERO,
+                None,
                 Some(item),
                 cache,
                 measured,
@@ -5630,7 +5733,10 @@ fn semantic_card_thumbnail(
 )]
 fn semantic_generation_frame(
     node: NodeId,
+    aspect: f32,
     status: GenerationStatus,
+    elapsed: Duration,
+    progress: Option<f32>,
     result: Option<MediaItem>,
     cache: &Entity<ThumbnailCache>,
     measured: CanvasThumbnails,
@@ -5639,8 +5745,10 @@ fn semantic_generation_frame(
     cx: &App,
 ) -> AnyElement {
     let id = ElementId::Name(format!("semantic-generation-{}", node.as_str()).into());
-    let mut frame = GenerationFrame::new(id, 16. / 9.)
+    let mut frame = GenerationFrame::new(id, aspect)
         .status(status)
+        .elapsed(elapsed)
+        .progress(progress)
         .ambient(true)
         .compact(true);
     let mut measurement = None;
@@ -5903,9 +6011,19 @@ fn card_content(card: &SemanticCard, generating: bool, metrics: &CardMetrics) ->
         .iter()
         .map(|tool| text_width(&t!(tool.label_key()), metrics.tag_em) + metrics.tag_em * 1.5)
         .collect();
+    let generating_media = generating
+        && matches!(
+            card.generation(),
+            Some(
+                SemanticGenerationCategory::Image
+                    | SemanticGenerationCategory::Video
+                    | SemanticGenerationCategory::Audio
+            )
+        );
     CardContent {
         thumbnail: card_has_thumbnail(card, generating),
         image: card.generation() == Some(SemanticGenerationCategory::Image)
+            || generating_media
             || card_preview_media(card)
                 .is_some_and(|item| item.asset_type() == app::AssetType::Image),
         address: card.address().is_some(),
@@ -5940,11 +6058,15 @@ fn card_title_row(
     title_lines: usize,
     metrics: &CardMetrics,
     color: Hsla,
+    active_generation: Option<&ActiveGeneration>,
     cx: &App,
 ) -> Div {
     let theme = cx.global::<AppTheme>();
     let title = card.title().clone();
     let tooltip_title = title.clone();
+    let text_running = (card.generation() == Some(SemanticGenerationCategory::Text))
+        .then_some(active_generation)
+        .flatten();
     h_flex()
         .w_full()
         .min_w_0()
@@ -5974,6 +6096,13 @@ fn card_title_row(
             .tooltip(move |window, cx| Tooltip::new(tooltip_title.clone()).build(window, cx))
             .child(title),
         )
+        .when_some(text_running, |row, generation| {
+            row.child(
+                StatusBadge::new(StatusTone::Running, generation.status_label()).id(ElementId::Name(
+                    format!("semantic-card-running-{}", card.id().as_str()).into(),
+                )),
+            )
+        })
 }
 
 #[expect(
@@ -5986,6 +6115,7 @@ fn semantic_card_element(
     plan: &CardPlan,
     metrics: &CardMetrics,
     width: f32,
+    active_generation: Option<&ActiveGeneration>,
     thumbnail: Option<AnyElement>,
     plugin_status: Option<AnyElement>,
     cx: &mut App,
@@ -5994,6 +6124,9 @@ fn semantic_card_element(
     let color = theme.category(card_category(card.card_type(), card.generation()));
     let title = card.title().clone();
     let address = card.address().map(str::to_owned);
+    let generating = active_generation.is_some();
+    let has_status_row = plan.rows.iter().any(|row| row.kind == CardRowKind::Status);
+    let text_generation = card.generation() == Some(SemanticGenerationCategory::Text);
     let mut thumbnail = thumbnail;
     let mut body = v_flex().w_full().min_w_0().gap(px(metrics.gap));
     match plan.tier {
@@ -6028,15 +6161,27 @@ fn semantic_card_element(
                     body = body.child(thumbnail);
                 }
             } else {
-                body = body.child(card_title_row(card, plan.title_lines, metrics, color, cx));
+                body = body.child(card_title_row(
+                    card,
+                    plan.title_lines,
+                    metrics,
+                    color,
+                    active_generation,
+                    cx,
+                ));
             }
         }
         CardTier::Compact | CardTier::Full => {
             for row in &plan.rows {
                 body = match row.kind {
-                    CardRowKind::Title => {
-                        body.child(card_title_row(card, plan.title_lines, metrics, color, cx))
-                    }
+                    CardRowKind::Title => body.child(card_title_row(
+                        card,
+                        plan.title_lines,
+                        metrics,
+                        color,
+                        active_generation,
+                        cx,
+                    )),
                     CardRowKind::Thumbnail => {
                         if let Some(thumbnail) = thumbnail.take() {
                             body.child(thumbnail)
@@ -6051,33 +6196,100 @@ fn semantic_card_element(
                                 .child(address),
                         )
                     }),
-                    CardRowKind::Status => body.child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .items_center()
-                            .gap(px(metrics.gap))
-                            .child(StatusDot::new(card.status().tone()))
-                            .child(
-                                card_typography(
-                                    div().truncate(),
-                                    TypographyRole::Caption,
-                                    metrics,
-                                    cx,
+                    CardRowKind::Status => {
+                        if let Some(generation) = active_generation {
+                            if text_generation {
+                                body.child(
+                                    h_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap(px(metrics.gap))
+                                        .child(StatusDot::new(StatusTone::Running))
+                                        .child(
+                                            card_typography(
+                                                div().truncate(),
+                                                TypographyRole::Caption,
+                                                metrics,
+                                                cx,
+                                            )
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_color(theme.colors.text.secondary)
+                                            .child(generation.indicator_text()),
+                                        ),
                                 )
-                                .flex_1()
-                                .min_w_0()
-                                .text_color(theme.colors.text.muted)
-                                .child(t!(card.status().label_key())),
-                            )
-                            .when(card.locked(), |row| {
-                                row.child(
-                                    card_typography(div(), TypographyRole::Caption, metrics, cx)
+                            } else {
+                                body.child(
+                                    h_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap(px(metrics.gap))
+                                        .child(
+                                            StatusBadge::new(
+                                                StatusTone::Running,
+                                                generation.status_label(),
+                                            )
+                                            .id(ElementId::Name(
+                                                format!(
+                                                    "semantic-card-status-{}",
+                                                    card.id().as_str()
+                                                )
+                                                .into(),
+                                            )),
+                                        )
+                                        .when_some(generation.detail(), |row, detail| {
+                                            row.child(
+                                                card_typography(
+                                                    div().truncate(),
+                                                    TypographyRole::Caption,
+                                                    metrics,
+                                                    cx,
+                                                )
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_color(theme.colors.text.muted)
+                                                .child(detail),
+                                            )
+                                        }),
+                                )
+                            }
+                        } else {
+                            body.child(
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(px(metrics.gap))
+                                    .child(StatusDot::new(card.status().tone()))
+                                    .child(
+                                        card_typography(
+                                            div().truncate(),
+                                            TypographyRole::Caption,
+                                            metrics,
+                                            cx,
+                                        )
+                                        .flex_1()
+                                        .min_w_0()
                                         .text_color(theme.colors.text.muted)
-                                        .child(t!("canvas.semantic.status.locked")),
-                                )
-                            }),
-                    ),
+                                        .child(t!(card.status().label_key())),
+                                    )
+                                    .when(card.locked(), |row| {
+                                        row.child(
+                                            card_typography(
+                                                div(),
+                                                TypographyRole::Caption,
+                                                metrics,
+                                                cx,
+                                            )
+                                            .text_color(theme.colors.text.muted)
+                                            .child(t!("canvas.semantic.status.locked")),
+                                        )
+                                    }),
+                            )
+                        }
+                    }
                     CardRowKind::Tags => {
                         let tools = card.generation().map(scene_tools).unwrap_or_default();
                         body.child(
@@ -6101,6 +6313,26 @@ fn semantic_card_element(
                 };
             }
         }
+    }
+    if text_generation
+        && let Some(generation) = active_generation
+        && !has_status_row
+    {
+        body = body.child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(px(metrics.gap))
+                .child(StatusDot::new(StatusTone::Running))
+                .child(
+                    card_typography(div().truncate(), TypographyRole::Caption, metrics, cx)
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(theme.colors.text.secondary)
+                        .child(generation.indicator_text()),
+                ),
+        );
     }
     let overlay_title = title.clone();
     let overlay_tooltip = title.clone();
@@ -6181,6 +6413,34 @@ fn semantic_card_element(
                     ),
             )
         })
+        .when(
+            generating && !has_status_row && !text_generation,
+            |card_element| {
+                let glyph = plan.tier == CardTier::Glyph;
+                card_element.child(
+                    div()
+                        .id(ElementId::Name(
+                            format!("semantic-card-generating-overlay-{}", card.id().as_str())
+                                .into(),
+                        ))
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .p(px(metrics.gap))
+                        .when(glyph, |overlay| {
+                            overlay.child(StatusDot::new(StatusTone::Running))
+                        })
+                        .when(!glyph, |overlay| {
+                            overlay.when_some(active_generation, |overlay, generation| {
+                                overlay.child(StatusBadge::new(
+                                    StatusTone::Running,
+                                    generation.status_label(),
+                                ))
+                            })
+                        }),
+                )
+            },
+        )
         .when_some(
             plugin_status.filter(|_| plan.tier == CardTier::Full),
             |card_element, status| card_element.child(status),
@@ -7879,15 +8139,23 @@ mod tests {
     }
 
     #[test]
-    fn generation_preview_runs_breathes_then_reveals_only_adopted_images() {
-        assert_eq!(
-            generation_preview(Some(SemanticGenerationCategory::Image), true, false),
-            GenerationPreview::InProgress
-        );
-        assert_eq!(
-            generation_preview(Some(SemanticGenerationCategory::Image), true, true),
-            GenerationPreview::InProgress
-        );
+    fn generation_preview_runs_for_every_media_kind_and_text_stays_compact() {
+        for category in [
+            SemanticGenerationCategory::Image,
+            SemanticGenerationCategory::Video,
+            SemanticGenerationCategory::Audio,
+        ] {
+            assert_eq!(
+                generation_preview(Some(category), true, false),
+                GenerationPreview::InProgress,
+                "{category:?} without output"
+            );
+            assert_eq!(
+                generation_preview(Some(category), true, true),
+                GenerationPreview::InProgress,
+                "{category:?} with output"
+            );
+        }
         assert_eq!(
             generation_preview(Some(SemanticGenerationCategory::Image), false, true),
             GenerationPreview::Ready
@@ -7901,7 +8169,11 @@ mod tests {
             GenerationPreview::Hidden
         );
         assert_eq!(
-            generation_preview(Some(SemanticGenerationCategory::Video), true, false),
+            generation_preview(Some(SemanticGenerationCategory::Text), false, true),
+            GenerationPreview::Hidden
+        );
+        assert_eq!(
+            generation_preview(Some(SemanticGenerationCategory::Video), false, true),
             GenerationPreview::Hidden
         );
         assert_eq!(

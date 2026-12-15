@@ -18,7 +18,7 @@ use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, 
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult, ViewerOrigin};
 use crate::design::toast::Toast;
 use crate::design::{
-    HorizontalScroller, IconButton, IconButtonVariant, StatusBadge, StatusTone, Surface,
+    HorizontalScroller, IconButton, IconButtonVariant, StatusBadge, StatusDot, StatusTone, Surface,
     SurfaceVariant, action_button, check_menu_item, diagnostic_message, typography,
 };
 use crate::state::{AppState, AppStateEvent};
@@ -59,6 +59,16 @@ impl CandidateStripPhase {
             Self::AwaitingVerification | Self::AwaitingChoice => StatusTone::Warning,
             Self::Failed { .. } => StatusTone::Danger,
         }
+    }
+}
+
+fn candidate_strip_phase(generating: bool, has_candidates: bool) -> CandidateStripPhase {
+    if generating {
+        CandidateStripPhase::Running
+    } else if has_candidates {
+        CandidateStripPhase::AwaitingChoice
+    } else {
+        CandidateStripPhase::Idle
     }
 }
 
@@ -632,13 +642,22 @@ impl CandidateStrip {
     }
 
     fn sync_from_state(&mut self, cx: &mut Context<Self>) {
-        let candidates = self
-            .app_state
-            .read(cx)
-            .semantic_candidates(&self.node)
-            .map(<[app::CandidateTake]>::to_vec);
+        let (candidates, generating) = {
+            let state = self.app_state.read(cx);
+            (
+                state
+                    .semantic_candidates(&self.node)
+                    .map(<[app::CandidateTake]>::to_vec),
+                state.node_is_generating(&self.node),
+            )
+        };
         if let Some(candidates) = candidates {
             self.ingest(candidates, cx);
+        }
+        let phase = candidate_strip_phase(generating, !self.candidates.is_empty());
+        if self.phase != phase {
+            self.phase = phase;
+            cx.notify();
         }
     }
 
@@ -1652,6 +1671,21 @@ impl Render for CandidateStrip {
                             )),
                     ),
             )
+            .when(self.phase == CandidateStripPhase::Running, |strip| {
+                strip.child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap(theme.style.space.control_gap)
+                        .child(StatusDot::new(StatusTone::Running))
+                        .child(
+                            typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                                .text_color(theme.colors.text.secondary)
+                                .child(t!("node.candidate.generating")),
+                        ),
+                )
+            })
             .when(self.loading, |strip| {
                 strip.child(
                     typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
@@ -1662,7 +1696,10 @@ impl Render for CandidateStrip {
             .when(
                 self.candidates.is_empty()
                     && !self.loading
-                    && self.phase != CandidateStripPhase::Idle,
+                    && !matches!(
+                        self.phase,
+                        CandidateStripPhase::Idle | CandidateStripPhase::Running
+                    ),
                 |strip| {
                     strip.child(
                         typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
@@ -2077,6 +2114,23 @@ mod tests {
         assert_eq!(target.items.len(), 3);
         assert_eq!(target.index, 1);
         assert_eq!(target.item_id, target.items[1].id().clone());
+    }
+
+    #[test]
+    fn candidate_strip_switches_to_running_while_generating_and_back_to_awaiting_choice() {
+        assert_eq!(
+            candidate_strip_phase(true, false),
+            CandidateStripPhase::Running
+        );
+        assert_eq!(
+            candidate_strip_phase(true, true),
+            CandidateStripPhase::Running
+        );
+        assert_eq!(
+            candidate_strip_phase(false, true),
+            CandidateStripPhase::AwaitingChoice
+        );
+        assert_eq!(candidate_strip_phase(false, false), CandidateStripPhase::Idle);
     }
 
     #[test]

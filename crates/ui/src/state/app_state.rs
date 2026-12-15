@@ -64,6 +64,7 @@ pub struct AppState {
     asr_ready: bool,
     semantic_snapshot: Option<Arc<SemanticSnapshot>>,
     semantic_candidates: HashMap<app::SymbolId, Vec<app::CandidateTake>>,
+    active_generation_tasks: HashMap<app::SymbolId, app::TaskId>,
     active_canvas: Option<WorkspacePath>,
     pending_agent_session: Option<app::SessionFile>,
     resync_count: u64,
@@ -105,6 +106,7 @@ impl AppState {
             asr_ready: false,
             semantic_snapshot: handle.semantic_snapshot().ok(),
             semantic_candidates: HashMap::new(),
+            active_generation_tasks: HashMap::new(),
             active_canvas: local_state_canvas(&handle),
             pending_agent_session: None,
             resync_count: 0,
@@ -206,6 +208,7 @@ impl AppState {
             AppEvent::ProjectChanged(project) => {
                 self.project = project;
                 self.semantic_candidates.clear();
+                self.active_generation_tasks.clear();
                 self.refresh_active_canvas();
                 self.refresh_semantic_snapshot();
                 self.sync_plugin_canvas_state();
@@ -223,11 +226,13 @@ impl AppState {
                     self.tasks.push(task);
                 }
                 prune_finished_tasks(&mut self.tasks);
+                self.prune_generation_tasks(true);
                 cx.emit(AppStateEvent::TasksUpdated);
                 true
             }
             AppEvent::TasksCleared => {
                 self.tasks.retain(|task| !is_finished(task.state()));
+                self.prune_generation_tasks(false);
                 cx.emit(AppStateEvent::TasksUpdated);
                 true
             }
@@ -428,6 +433,55 @@ impl AppState {
         self.semantic_candidates.get(node).map(Vec::as_slice)
     }
 
+    pub fn register_generation_task(
+        &mut self,
+        node: app::SymbolId,
+        task_id: app::TaskId,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        if track_generation_task(&mut self.active_generation_tasks, node, task_id) {
+            cx.emit(AppStateEvent::TasksUpdated);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_generation_task(
+        &mut self,
+        node: &app::SymbolId,
+        task_id: &app::TaskId,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        if untrack_generation_task(&mut self.active_generation_tasks, node, task_id) {
+            cx.emit(AppStateEvent::TasksUpdated);
+            cx.notify();
+        }
+    }
+
+    pub fn active_generation_task_id(&self, node: &app::SymbolId) -> Option<&app::TaskId> {
+        self.active_generation_tasks.get(node)
+    }
+
+    pub fn active_generation_task(&self, node: &app::SymbolId) -> Option<&TaskSnapshot> {
+        let task_id = self.active_generation_tasks.get(node)?;
+        self.tasks.iter().find(|snapshot| {
+            snapshot.id() == task_id && is_generating_state(snapshot.state())
+        })
+    }
+
+    pub fn node_is_generating(&self, node: &app::SymbolId) -> bool {
+        self.active_generation_tasks.contains_key(node)
+    }
+
+    fn prune_generation_tasks(&mut self, keep_missing: bool) {
+        let tasks = &self.tasks;
+        prune_active_generation_tasks(&mut self.active_generation_tasks, keep_missing, |task_id| {
+            tasks
+                .iter()
+                .find(|snapshot| snapshot.id() == task_id)
+                .map(|snapshot| is_generating_state(snapshot.state()))
+        });
+    }
+
     pub fn approvals(&self) -> &[PendingApproval] {
         &self.approvals
     }
@@ -569,6 +623,7 @@ impl AppState {
         self.project = self.snapshot.project().cloned();
         self.tasks = self.snapshot.tasks().to_vec();
         prune_finished_tasks(&mut self.tasks);
+        self.prune_generation_tasks(false);
         self.approvals = self.snapshot.pending_approvals().to_vec();
         self.questions = self.snapshot.pending_questions().to_vec();
         self.document_saves = self
@@ -680,12 +735,58 @@ fn is_finished(state: &app::TaskState) -> bool {
     }
 }
 
+fn is_generating_state(state: &app::TaskState) -> bool {
+    matches!(state, app::TaskState::Queued | app::TaskState::Running)
+}
+
+fn track_generation_task(
+    active: &mut HashMap<app::SymbolId, app::TaskId>,
+    node: app::SymbolId,
+    task_id: app::TaskId,
+) -> bool {
+    if active.get(&node) == Some(&task_id) {
+        return false;
+    }
+    active.insert(node, task_id);
+    true
+}
+
+fn untrack_generation_task(
+    active: &mut HashMap<app::SymbolId, app::TaskId>,
+    node: &app::SymbolId,
+    task_id: &app::TaskId,
+) -> bool {
+    if active.get(node) != Some(task_id) {
+        return false;
+    }
+    active.remove(node);
+    true
+}
+
+fn prune_active_generation_tasks(
+    active: &mut HashMap<app::SymbolId, app::TaskId>,
+    keep_missing: bool,
+    task_is_active: impl Fn(&app::TaskId) -> Option<bool>,
+) {
+    active.retain(|_, task_id| match task_is_active(task_id) {
+        Some(active) => active,
+        None => keep_missing,
+    });
+}
+
 impl gpui_kit::EventEmitter<AppStateEvent> for AppState {}
 
 #[cfg(test)]
 mod tests {
-    use super::{is_finished, is_template_path, prune_oldest_finished};
-    use app::{AppError, ErrorCode, TaskState, WorkspacePath};
+    use std::collections::HashMap;
+
+    use super::{
+        is_finished, is_template_path, prune_active_generation_tasks, prune_oldest_finished,
+        track_generation_task, untrack_generation_task,
+    };
+    use app::{
+        AppError, ErrorCode, SymbolId, TaskId, TaskState, WorkspacePath,
+    };
 
     fn test_error() -> AppError {
         AppError::new(ErrorCode::from_static("ui.task_pruning"))
@@ -733,5 +834,62 @@ mod tests {
         assert!(is_finished(&TaskState::Cancelled));
         assert!(is_finished(&TaskState::Interrupted));
         assert!(!is_finished(&TaskState::ResultUnknown(test_error())));
+    }
+
+    #[test]
+    fn generation_registration_tracks_one_task_per_node_and_clears_only_its_owner() {
+        let node = SymbolId::parse("shot").expect("node");
+        let first = TaskId::new();
+        let second = TaskId::new();
+        let mut active = HashMap::new();
+        assert!(track_generation_task(&mut active, node.clone(), first.clone()));
+        assert!(!track_generation_task(&mut active, node.clone(), first.clone()));
+        assert_eq!(active.get(&node), Some(&first));
+        assert!(!untrack_generation_task(&mut active, &node, &second));
+        assert_eq!(active.len(), 1);
+        assert!(untrack_generation_task(&mut active, &node, &first));
+        assert!(active.is_empty());
+    }
+
+    #[test]
+    fn generation_entries_prune_when_their_task_reaches_a_terminal_state() {
+        let shot = SymbolId::parse("shot").expect("shot");
+        let hero = SymbolId::parse("hero").expect("hero");
+        let voice = SymbolId::parse("voice").expect("voice");
+        let running = TaskId::new();
+        let queued = TaskId::new();
+        let finished = TaskId::new();
+        let mut active = HashMap::from([
+            (shot.clone(), running.clone()),
+            (hero.clone(), queued.clone()),
+            (voice.clone(), finished.clone()),
+        ]);
+        let states = HashMap::from([
+            (running.clone(), TaskState::Running),
+            (queued.clone(), TaskState::Queued),
+            (finished.clone(), TaskState::Succeeded),
+        ]);
+        prune_active_generation_tasks(&mut active, true, |task_id| {
+            states.get(task_id).map(|state| {
+                matches!(state, TaskState::Queued | TaskState::Running)
+            })
+        });
+        assert_eq!(active.get(&shot), Some(&running));
+        assert_eq!(active.get(&hero), Some(&queued));
+        assert!(!active.contains_key(&voice));
+        prune_active_generation_tasks(&mut active, false, |task_id| {
+            states.get(task_id).map(|state| {
+                matches!(state, TaskState::Queued | TaskState::Running)
+            })
+        });
+        assert_eq!(active.len(), 2);
+        let unknown = TaskId::new();
+        active.insert(shot.clone(), unknown);
+        prune_active_generation_tasks(&mut active, false, |task_id| {
+            states.get(task_id).map(|state| {
+                matches!(state, TaskState::Queued | TaskState::Running)
+            })
+        });
+        assert!(!active.contains_key(&shot));
     }
 }

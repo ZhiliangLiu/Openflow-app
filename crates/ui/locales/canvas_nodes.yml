@@ -56,6 +56,9 @@ node.candidate.viewer_unavailable:
 node.candidate.title:
   en: 'Candidate takes'
   zh-CN: '候选结果'
+node.candidate.generating:
+  en: 'Generating new candidate results…'
+  zh-CN: '正在生成新的候选结果…'
 node.candidate.loading:
   en: 'Loading candidate takes…'
   zh-CN: '正在读取候选结果…'
@@ -338,12 +341,18 @@ workspace.inspector.generation.generate_audio:
 workspace.inspector.generation.generate_text:
   en: 'Generate Text'
   zh-CN: '生成文本'
+workspace.inspector.generation.queued:
+  en: 'Queued for generation…'
+  zh-CN: '排队生成中…'
 workspace.inspector.generation.running:
   en: 'Generating this node…'
   zh-CN: '正在生成此节点…'
 workspace.inspector.generation.cancel:
   en: 'Cancel'
   zh-CN: '取消'
+workspace.inspector.generation.cancel_unavailable:
+  en: 'Generation is starting'
+  zh-CN: '正在准备生成'
 workspace.inspector.generation.provider_placeholder:
   en: 'Select provider'
   zh-CN: '选择供应商'
