@@ -1,7 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
-use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -239,8 +237,6 @@ pub(crate) struct DisplayRow {
     pub(crate) kind: DisplayRowKind,
 }
 
-/// What a display row leaves behind for the block after it, mirroring the host's
-/// `PrevBlock`: only a heading or rule changes the next block's top gap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PrevFlow {
     Start,
@@ -289,6 +285,7 @@ pub(crate) enum DisplayRowKind {
 pub(crate) struct RenderedDocument {
     pub(crate) rows: Vec<Rc<DisplayRow>>,
     pub(crate) block_rows: Vec<Range<usize>>,
+    pub(crate) table_metrics: HashMap<BlockId, table_view::TableColumnMetrics>,
 }
 
 pub(crate) enum RowUpdate {
@@ -652,11 +649,15 @@ impl RichTextEditor {
         self.session.composition().is_some()
     }
 
+    pub fn is_edited(&self) -> bool {
+        self.session.is_edited()
+    }
+
     pub fn is_empty_including_composition(&self) -> bool {
         self.session
             .composition()
             .is_none_or(|composition| composition.text.is_empty())
-            && self.session.serialized().trim().is_empty()
+            && self.session.is_blank()
     }
 
     pub fn revision(&self) -> u64 {
@@ -1714,9 +1715,6 @@ impl RichTextEditor {
     fn refresh_rendered(&mut self, cx: &App) {
         let theme = app_theme(cx);
         let rendered = build_rendered(&self.session, &theme);
-        // References and revealed spans move the caret's coordinate without
-        // touching the content revision, so a cached coordinate cannot outlive
-        // a rebuild of the projected rows.
         self.caret_coordinate.borrow_mut().take();
         self.chip_widths.clear_cells();
         self.install_rendered(rendered);
@@ -2470,6 +2468,7 @@ impl RichTextEditor {
             at: index,
             removed: vec![removed],
             inserted: vec![inserted],
+            extra_splices: Vec::new(),
             selection_before: self.session.selection(),
             selection_after: Selection::caret(caret),
         };
@@ -2818,8 +2817,14 @@ impl RichTextEditor {
     fn selection_decorations(
         &self,
         color: Hsla,
+        selected_cells: Option<&(BlockId, Vec<u32>)>,
     ) -> HashMap<u64, Vec<(std::ops::Range<usize>, Hsla)>> {
-        selection_decorations(self.session(), &self.session.selection(), color)
+        selection_decorations_with_cells(
+            self.session(),
+            &self.session.selection(),
+            color,
+            selected_cells,
+        )
     }
 
     fn caret_bounds(&self, color: Hsla) -> Option<(Bounds<Pixels>, Hsla)> {
@@ -3172,6 +3177,7 @@ impl Render for RichTextEditor {
             .child(EditorElement {
                 editor: cx.entity().clone(),
                 content: Some(content.into_any_element()),
+                selected_cells,
             })
             .test_support()
     }
@@ -3180,6 +3186,7 @@ impl Render for RichTextEditor {
 struct EditorElement {
     editor: Entity<RichTextEditor>,
     content: Option<AnyElement>,
+    selected_cells: Rc<Option<(BlockId, Vec<u32>)>>,
 }
 
 impl Element for EditorElement {
@@ -3220,7 +3227,10 @@ impl Element for EditorElement {
     ) {
         let decorations = self.editor.read_with(cx, |editor, app| {
             let theme = app_theme(app);
-            editor.selection_decorations(theme.colors.state.selected)
+            editor.selection_decorations(
+                theme.colors.state.selected,
+                self.selected_cells.as_ref().as_ref(),
+            )
         });
         let (_, geometry) = collect_leaf_geometry(decorations, || content.prepaint(window, cx));
         let clip = window.content_mask().bounds.intersect(&bounds);
@@ -3278,34 +3288,42 @@ impl Element for EditorElement {
     }
 }
 
+#[cfg(test)]
 fn selection_decorations(
     session: &EditSession,
     selection: &Selection,
     color: Hsla,
 ) -> HashMap<u64, Vec<(std::ops::Range<usize>, Hsla)>> {
+    let selected_cells = table::cell_selection(session.document(), selection);
+    selection_decorations_with_cells(session, selection, color, selected_cells.as_ref())
+}
+
+fn selection_decorations_with_cells(
+    session: &EditSession,
+    selection: &Selection,
+    color: Hsla,
+    selected_cells: Option<&(BlockId, Vec<u32>)>,
+) -> HashMap<u64, Vec<(std::ops::Range<usize>, Hsla)>> {
     let document = session.document();
     let mut decorations: HashMap<u64, Vec<(std::ops::Range<usize>, Hsla)>> = HashMap::new();
-    if let Some((block_id, leaves)) = table::cell_selection(document, selection) {
-        let Some(block) = document.block(block_id) else {
+    if let Some((block_id, leaves)) = selected_cells {
+        let Some(block) = document.block(*block_id) else {
             return decorations;
         };
-        let selected: std::collections::HashSet<u32> = leaves.into_iter().collect();
-        let mut leaf_index = 0u32;
-        block.content.visit_leaves(&mut |leaf| {
-            if selected.contains(&leaf_index) {
+        for &leaf_index in leaves {
+            if let Some(leaf) = block.content.leaf(leaf_index) {
                 let len = session
-                    .projection_for(block_id, leaf_index, leaf, false, false)
+                    .projection_for(*block_id, leaf_index, leaf, false, false)
                     .text
                     .len();
                 if len > 0 {
                     decorations
-                        .entry(leaf_key(block_id, leaf_index))
+                        .entry(leaf_key(*block_id, leaf_index))
                         .or_default()
                         .push((0..len, color));
                 }
             }
-            leaf_index += 1;
-        });
+        }
         return decorations;
     }
     let mut by_block: HashMap<BlockId, HashMap<u32, std::ops::Range<usize>>> = HashMap::new();
@@ -3354,7 +3372,13 @@ fn build_rendered(session: &EditSession, theme: &AppTheme) -> RenderedDocument {
     let mut rendered = RenderedDocument::default();
     let block_count = session.document().blocks.len();
     for (index, block) in session.document().blocks.iter().enumerate() {
-        let rows = rows_for_block(session, block, index + 1 == block_count, theme);
+        let rows = rows_for_block(
+            session,
+            block,
+            index + 1 == block_count,
+            &mut rendered.table_metrics,
+            theme,
+        );
         let start = rendered.rows.len();
         let count = rows.len();
         rendered.rows.extend(rows);
@@ -3368,13 +3392,16 @@ fn rows_for_block(
     session: &EditSession,
     block: &Block,
     is_last_block: bool,
+    table_metrics: &mut HashMap<BlockId, table_view::TableColumnMetrics>,
     theme: &AppTheme,
 ) -> Vec<Rc<DisplayRow>> {
     match block.content() {
         BlockContent::Table(grid) if !needs_html(block.content()) => {
-            build_table_rows(session, block.id, grid, is_last_block, theme)
+            build_table_rows(session, block.id, grid, is_last_block, table_metrics, theme)
         }
-        BlockContent::Table(grid) => build_table_bands(session, block, grid, theme),
+        BlockContent::Table(grid) => {
+            build_table_bands(session, block, grid, table_metrics, theme)
+        }
         BlockContent::List(list) if list.items.iter().any(|item| item.checked.is_some()) => {
             build_task_rows(session, block.id, list, theme)
         }
@@ -3513,15 +3540,37 @@ fn projected_table_paragraph(
     session
         .projection_for(block_id, leaf, paragraph, false, false)
         .visual
+        .clone()
 }
 
-fn table_column_layout(
+fn range_has_composition(
+    session: &EditSession,
+    block_id: BlockId,
+    leaf_range: &Range<u32>,
+) -> bool {
+    session.composition().is_some_and(|composition| {
+        composition.position.block == block_id && leaf_range.contains(&composition.position.leaf)
+    })
+}
+
+fn build_table_rows(
     session: &EditSession,
     block_id: BlockId,
     grid: &TableGrid,
-    offsets: &[u32],
-) -> table_view::TableColumnLayout {
-    table_view::TableColumnLayout::from_grid_projected(
+    is_last_block: bool,
+    table_metrics: &mut HashMap<BlockId, table_view::TableColumnMetrics>,
+    theme: &AppTheme,
+) -> Vec<Rc<DisplayRow>> {
+    let cached_index = grid.layout_index().ok();
+    let fallback_offsets;
+    let offsets: &[u32] = match &cached_index {
+        Some(index) => &index.row_leaf_offsets,
+        None => {
+            fallback_offsets = table_row_leaf_offsets(grid);
+            &fallback_offsets
+        }
+    };
+    let metrics = table_view::TableColumnMetrics::from_grid_projected(
         grid,
         |row_index, cell_index, paragraph_index, _| {
             projected_table_paragraph(
@@ -3534,18 +3583,9 @@ fn table_column_layout(
                 paragraph_index,
             )
         },
-    )
-}
-
-fn build_table_rows(
-    session: &EditSession,
-    block_id: BlockId,
-    grid: &TableGrid,
-    is_last_block: bool,
-    theme: &AppTheme,
-) -> Vec<Rc<DisplayRow>> {
-    let offsets = table_row_leaf_offsets(grid);
-    let layout = Arc::new(table_column_layout(session, block_id, grid, &offsets));
+    );
+    let layout = metrics.layout();
+    table_metrics.insert(block_id, metrics);
     let row_count = grid.rows.len();
     grid.rows
         .iter()
@@ -3600,16 +3640,19 @@ fn build_table_row(
             paragraphs,
         });
     }
+    let leaf_range = leaf_start..leaf;
+    let has_composition = range_has_composition(session, block_id, &leaf_range);
     Rc::new(DisplayRow {
         block: block_id,
         slot: row_index as u32,
-        leaf_range: leaf_start..leaf,
+        leaf_range,
         kind: DisplayRowKind::TableRow(table_view::TableRowRender {
             block: block_id,
             row_index,
             row_count,
             bottom_gap,
-            fingerprint: table_row_fingerprint(row, row_index == 0),
+            row_revision: row.revision,
+            has_composition,
             layout,
             cells,
         }),
@@ -3620,70 +3663,22 @@ fn grid_column_align(row: &TableRow, cell_index: usize) -> Option<Align> {
     row.cells.get(cell_index).and_then(|cell| cell.align)
 }
 
-fn table_row_fingerprint(row: &TableRow, header: bool) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    header.hash(&mut hasher);
-    for cell in &row.cells {
-        cell.header.hash(&mut hasher);
-        cell.col_span.hash(&mut hasher);
-        cell.row_span.hash(&mut hasher);
-        cell.col_widths.hash(&mut hasher);
-        align_key(cell.align).hash(&mut hasher);
-        cell.paragraphs.len().hash(&mut hasher);
-        for paragraph in &cell.paragraphs {
-            paragraph.text.hash(&mut hasher);
-            align_key(paragraph.align).hash(&mut hasher);
-            paragraph.marks.len().hash(&mut hasher);
-            for span in &paragraph.marks {
-                span.range.start.hash(&mut hasher);
-                span.range.end.hash(&mut hasher);
-                span.mark.hash(&mut hasher);
-            }
-            paragraph.atoms.len().hash(&mut hasher);
-            for atom in &paragraph.atoms {
-                atom.src.hash(&mut hasher);
-                atom.alt.hash(&mut hasher);
-                atom.title.hash(&mut hasher);
-                atom.width.hash(&mut hasher);
-                atom.height.hash(&mut hasher);
-            }
-        }
-    }
-    hasher.finish()
-}
-
-fn align_key(align: Option<Align>) -> u8 {
-    match align {
-        None => 0,
-        Some(Align::Left) => 1,
-        Some(Align::Center) => 2,
-        Some(Align::Right) => 3,
-        Some(Align::Justify) => 4,
-    }
-}
-
-fn table_band_fingerprint(grid: &TableGrid, start: usize, end: usize) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    for row_index in start..end {
-        if let Some(row) = grid.rows.get(row_index) {
-            table_row_fingerprint(row, row_index == 0).hash(&mut hasher);
-        }
-    }
-    hasher.finish()
-}
-
 fn build_table_bands(
     session: &EditSession,
     block: &Block,
     grid: &TableGrid,
+    table_metrics: &mut HashMap<BlockId, table_view::TableColumnMetrics>,
     theme: &AppTheme,
 ) -> Vec<Rc<DisplayRow>> {
+    let Ok(index) = grid.layout_index() else {
+        return vec![kit_row(session, block, theme)];
+    };
     let Ok(map) = table::table_map(grid) else {
         return vec![kit_row(session, block, theme)];
     };
     let columns = table_view::table_cell_columns(grid, &map);
-    let offsets = table_row_leaf_offsets(grid);
-    let layout = Arc::new(table_view::TableColumnLayout::from_grid_mapped(
+    let offsets = &index.row_leaf_offsets;
+    let metrics = table_view::TableColumnMetrics::from_grid_mapped(
         grid,
         map.width,
         &columns,
@@ -3692,13 +3687,15 @@ fn build_table_bands(
                 session,
                 block.id,
                 grid,
-                &offsets,
+                offsets,
                 row_index,
                 cell_index,
                 paragraph_index,
             )
         },
-    ));
+    );
+    let layout = metrics.layout();
+    table_metrics.insert(block.id, metrics);
     let bands = table_view::table_bands(grid);
     bands
         .into_iter()
@@ -3710,7 +3707,7 @@ fn build_table_bands(
                 grid,
                 &map,
                 &columns,
-                &offsets,
+                offsets,
                 start,
                 end,
                 band_index,
@@ -3738,10 +3735,12 @@ fn build_table_band(
     let leaf_start = offsets.get(start).copied().unwrap_or(0);
     let leaf_end = offsets.get(end).copied().unwrap_or(leaf_start);
     let mut cells = Vec::new();
+    let mut row_revisions = Vec::with_capacity(end.saturating_sub(start));
     for row_index in start..end {
         let Some(row) = grid.rows.get(row_index) else {
             continue;
         };
+        row_revisions.push(row.revision);
         let mut leaf = offsets.get(row_index).copied().unwrap_or(0);
         for (cell_index, cell) in row.cells.iter().enumerate() {
             let cell_start = leaf;
@@ -3779,17 +3778,20 @@ fn build_table_band(
             });
         }
     }
+    let leaf_range = leaf_start..leaf_end;
+    let has_composition = range_has_composition(session, block_id, &leaf_range);
     Rc::new(DisplayRow {
         block: block_id,
         slot: band_index as u32,
-        leaf_range: leaf_start..leaf_end,
+        leaf_range,
         kind: DisplayRowKind::TableBand(table_view::TableBandRender {
             block: block_id,
             width: map.width,
             row_count: grid.rows.len(),
             start_row: start,
             end_row: end,
-            fingerprint: table_band_fingerprint(grid, start, end),
+            row_revisions,
+            has_composition,
             layout,
             cells,
         }),
@@ -3808,11 +3810,6 @@ fn rebuild_table_rows_incremental(
     if old_range.len() != grid.rows.len() {
         return None;
     }
-    let old_rows = rendered.rows.get(old_range.clone())?;
-    let layout = match &old_rows.first()?.kind {
-        DisplayRowKind::TableRow(table) => table.layout.clone(),
-        _ => return None,
-    };
     let columns = grid
         .rows
         .iter()
@@ -3820,55 +3817,108 @@ fn rebuild_table_rows_incremental(
         .max()
         .unwrap_or(0)
         .max(grid.column_aligns.len());
-    if layout.columns() != columns {
+    let metrics = rendered.table_metrics.get_mut(&block.id)?;
+    if metrics.row_count() != grid.rows.len() || metrics.columns() != columns {
         return None;
     }
-    let offsets = table_row_leaf_offsets(grid);
-    let expected_layout = table_column_layout(session, block.id, grid, &offsets);
-    if layout.as_ref() != &expected_layout {
-        return None;
-    }
-    let mut fingerprints = Vec::with_capacity(old_rows.len());
-    for row in old_rows {
-        let DisplayRowKind::TableRow(table) = &row.kind else {
+    let cached_index = grid.layout_index().ok();
+    let fallback_offsets;
+    let offsets: &[u32] = match &cached_index {
+        Some(index) => &index.row_leaf_offsets,
+        None => {
+            fallback_offsets = table_row_leaf_offsets(grid);
+            &fallback_offsets
+        }
+    };
+    let old_rows = rendered.rows.get(old_range.clone())?;
+    let mut changed_rows: Vec<(usize, bool)> = Vec::new();
+    let mut layout_changed = false;
+    for (row_index, old_row) in old_rows.iter().enumerate() {
+        let DisplayRowKind::TableRow(table) = &old_row.kind else {
             return None;
         };
-        fingerprints.push((
-            table.fingerprint,
-            table.cells.len(),
-            row.leaf_range.len(),
-            table.bottom_gap,
-        ));
-    }
-    let mut updates = Vec::new();
-    for (row_index, (fingerprint, cell_count, leaf_count, bottom_gap)) in
-        fingerprints.iter().enumerate()
-    {
-        let expected = (offsets.get(row_index + 1).copied().unwrap_or(0)
+        let expected_leaves = (offsets.get(row_index + 1).copied().unwrap_or(0)
             - offsets.get(row_index).copied().unwrap_or(0)) as usize;
-        if *leaf_count != expected {
+        if old_row.leaf_range.len() != expected_leaves {
             return None;
         }
         let row = grid.rows.get(row_index)?;
-        if row.cells.len() != *cell_count {
+        if row.cells.len() != table.cells.len() {
             return None;
         }
-        if table_row_fingerprint(row, row_index == 0) == *fingerprint {
+        let currently_composing = range_has_composition(session, block.id, &old_row.leaf_range);
+        if row.revision == table.row_revision && !table.has_composition && !currently_composing {
             continue;
         }
-        let replacement = build_table_row(
+        if metrics.update_row(
+            row_index,
+            row,
+            None,
+            |cell_index, paragraph_index, _| {
+                projected_table_paragraph(
+                    session,
+                    block.id,
+                    grid,
+                    offsets,
+                    row_index,
+                    cell_index,
+                    paragraph_index,
+                )
+            },
+        ) {
+            layout_changed = true;
+        }
+        changed_rows.push((row_index, table.bottom_gap));
+    }
+    let layout = metrics.layout();
+    if layout_changed {
+        let mut changed_set = vec![false; grid.rows.len()];
+        for &(row_index, bottom_gap) in &changed_rows {
+            if let Some(flag) = changed_set.get_mut(row_index) {
+                *flag = true;
+            }
+            let row = grid.rows.get(row_index)?;
+            let slot = old_range.start + row_index;
+            rendered.rows[slot] = build_table_row(
+                session,
+                block.id,
+                row,
+                row_index,
+                grid.rows.len(),
+                offsets.get(row_index).copied().unwrap_or(0),
+                bottom_gap,
+                layout.clone(),
+                theme,
+            );
+        }
+        for (row_index, changed) in changed_set.into_iter().enumerate() {
+            if changed {
+                continue;
+            }
+            let slot = old_range.start + row_index;
+            if let Some(entry) = rendered.rows.get_mut(slot)
+                && let DisplayRowKind::TableRow(table) = &mut Rc::make_mut(entry).kind
+            {
+                table.layout = layout.clone();
+            }
+        }
+        return Some(vec![RowUpdate::Remeasure(old_range)]);
+    }
+    let mut updates = Vec::with_capacity(changed_rows.len());
+    for (row_index, bottom_gap) in changed_rows {
+        let row = grid.rows.get(row_index)?;
+        let slot = old_range.start + row_index;
+        rendered.rows[slot] = build_table_row(
             session,
             block.id,
             row,
             row_index,
             grid.rows.len(),
             offsets.get(row_index).copied().unwrap_or(0),
-            *bottom_gap,
+            bottom_gap,
             layout.clone(),
             theme,
         );
-        let slot = old_range.start + row_index;
-        rendered.rows[slot] = replacement;
         updates.push(RowUpdate::Remeasure(slot..slot + 1));
     }
     Some(updates)
@@ -3887,75 +3937,111 @@ fn rebuild_table_bands_incremental(
     if old_range.len() != bands.len() {
         return None;
     }
-    let old_rows = rendered.rows.get(old_range.clone())?;
-    let old_layout = match &old_rows.first()?.kind {
-        DisplayRowKind::TableBand(band) => band.layout.clone(),
-        _ => return None,
-    };
-    let mut fingerprints = Vec::with_capacity(old_rows.len());
-    for row in old_rows {
-        let DisplayRowKind::TableBand(band) = &row.kind else {
-            return None;
-        };
-        fingerprints.push((
-            band.fingerprint,
-            band.start_row,
-            band.end_row,
-            band.width,
-            band.leaf_range_len(),
-        ));
-    }
+    let index = grid.layout_index().ok()?;
     let map = table::table_map(grid).ok()?;
-    let columns = table_view::table_cell_columns(grid, &map);
-    let offsets = table_row_leaf_offsets(grid);
-    let expected_layout = table_view::TableColumnLayout::from_grid_mapped(
-        grid,
-        map.width,
-        &columns,
-        |row_index, cell_index, paragraph_index, _| {
-            projected_table_paragraph(
-                session,
-                block.id,
-                grid,
-                &offsets,
-                row_index,
-                cell_index,
-                paragraph_index,
-            )
-        },
-    );
-    if old_layout.as_ref() != &expected_layout {
+    let metrics = rendered.table_metrics.get_mut(&block.id)?;
+    if metrics.row_count() != grid.rows.len() || metrics.columns() != map.width {
         return None;
     }
-    let mut updates = Vec::new();
-    for (band_index, ((start, end), old)) in bands.iter().zip(&fingerprints).enumerate() {
-        let (fingerprint, old_start, old_end, old_width, old_leaf_count) = *old;
-        if old_start != *start || old_end != *end || old_width != map.width {
+    let columns = table_view::table_cell_columns(grid, &map);
+    let offsets = &index.row_leaf_offsets;
+    let old_rows = rendered.rows.get(old_range.clone())?;
+    let mut changed_bands: Vec<(usize, usize, usize)> = Vec::new();
+    let mut layout_changed = false;
+    for (band_index, ((start, end), old_row)) in bands.iter().zip(old_rows.iter()).enumerate() {
+        let DisplayRowKind::TableBand(band) = &old_row.kind else {
+            return None;
+        };
+        if band.start_row != *start || band.end_row != *end || band.width != map.width {
             return None;
         }
         let leaf_count = (offsets.get(*end).copied().unwrap_or(0)
             - offsets.get(*start).copied().unwrap_or(0)) as usize;
-        if old_leaf_count != leaf_count {
+        if band.leaf_range_len() != leaf_count {
             return None;
         }
-        if table_band_fingerprint(grid, *start, *end) == fingerprint {
-            continue;
+        let currently_composing = range_has_composition(session, block.id, &old_row.leaf_range);
+        let mut band_changed = band.has_composition || currently_composing;
+        for (offset, row_index) in (*start..*end).enumerate() {
+            let row = grid.rows.get(row_index)?;
+            let old_revision = band.row_revisions.get(offset).copied();
+            if old_revision != Some(row.revision) || band.has_composition || currently_composing {
+                band_changed = true;
+                if metrics.update_row(
+                    row_index,
+                    row,
+                    columns.get(row_index).map(Vec::as_slice),
+                    |cell_index, paragraph_index, _| {
+                        projected_table_paragraph(
+                            session,
+                            block.id,
+                            grid,
+                            offsets,
+                            row_index,
+                            cell_index,
+                            paragraph_index,
+                        )
+                    },
+                ) {
+                    layout_changed = true;
+                }
+            }
         }
-        let replacement = build_table_band(
+        if band_changed {
+            changed_bands.push((band_index, *start, *end));
+        }
+    }
+    let layout = metrics.layout();
+    if layout_changed {
+        let mut changed_set = vec![false; bands.len()];
+        for &(band_index, start, end) in &changed_bands {
+            if let Some(flag) = changed_set.get_mut(band_index) {
+                *flag = true;
+            }
+            let slot = old_range.start + band_index;
+            rendered.rows[slot] = build_table_band(
+                session,
+                block.id,
+                grid,
+                &map,
+                &columns,
+                offsets,
+                start,
+                end,
+                band_index,
+                layout.clone(),
+                theme,
+            );
+        }
+        for (band_index, changed) in changed_set.into_iter().enumerate() {
+            if changed {
+                continue;
+            }
+            let slot = old_range.start + band_index;
+            if let Some(entry) = rendered.rows.get_mut(slot)
+                && let DisplayRowKind::TableBand(band) = &mut Rc::make_mut(entry).kind
+            {
+                band.layout = layout.clone();
+            }
+        }
+        return Some(vec![RowUpdate::Remeasure(old_range)]);
+    }
+    let mut updates = Vec::with_capacity(changed_bands.len());
+    for (band_index, start, end) in changed_bands {
+        let slot = old_range.start + band_index;
+        rendered.rows[slot] = build_table_band(
             session,
             block.id,
             grid,
             &map,
             &columns,
-            &offsets,
-            *start,
-            *end,
+            offsets,
+            start,
+            end,
             band_index,
-            old_layout.clone(),
+            layout.clone(),
             theme,
         );
-        let slot = old_range.start + band_index;
-        rendered.rows[slot] = replacement;
         updates.push(RowUpdate::Remeasure(slot..slot + 1));
     }
     Some(updates)
@@ -3980,8 +4066,6 @@ fn assign_flows(rows: &mut [Rc<DisplayRow>]) {
     let last_row = rows.len().saturating_sub(1);
     let mut previous = Some(PrevFlow::Start);
     let mut previous_node: Option<&BlockNode> = None;
-    // Collected first: rewriting a row needs the previous row's node, which
-    // borrows the same slice.
     let mut updates: Vec<(usize, FlowKey, FlowPosition)> = Vec::new();
     for (index, row) in rows.iter().enumerate() {
         let DisplayRowKind::Kit { node, key, .. } = &row.kind else {
@@ -3995,9 +4079,6 @@ fn assign_flows(rows: &mut [Rc<DisplayRow>]) {
             previous,
         };
         if *key != flow_key {
-            // A list item or table row between two blocks still separates them:
-            // it stands in as the previous block so the gap after it is a gap
-            // after ordinary content, not after the block before it.
             let flow = match previous_node {
                 Some(previous_node) => FlowPosition::at(&[previous_node, node], 1, is_last),
                 None if previous == Some(PrevFlow::Start) => FlowPosition::at(&[node], 0, is_last),
@@ -4069,16 +4150,17 @@ fn rebuild_table_display_row(
             let BlockContent::Table(grid) = block.content() else {
                 return None;
             };
+            let index = grid.layout_index().ok()?;
             let map = table::table_map(grid).ok()?;
             let columns = table_view::table_cell_columns(grid, &map);
-            let offsets = table_row_leaf_offsets(grid);
+            let offsets = &index.row_leaf_offsets;
             let replacement = build_table_band(
                 session,
                 block.id,
                 grid,
                 &map,
                 &columns,
-                &offsets,
+                offsets,
                 band.start_row,
                 band.end_row,
                 old.slot as usize,
@@ -4111,6 +4193,7 @@ fn rebuild_block_rows(
         session,
         source,
         index + 1 == session.document().blocks.len(),
+        &mut rendered.table_metrics,
         theme,
     );
     let count = rows.len();
@@ -4176,8 +4259,13 @@ fn rebuild_rendered_blocks(
             .take(splice.inserted)
             .enumerate()
         {
-            let block_rows =
-                rows_for_block(session, block, splice.at + offset + 1 == block_count, theme);
+            let block_rows = rows_for_block(
+                session,
+                block,
+                splice.at + offset + 1 == block_count,
+                &mut rendered.table_metrics,
+                theme,
+            );
             let start = old_range.start + rows.len();
             let count = block_rows.len();
             rows.extend(block_rows);
@@ -4334,14 +4422,14 @@ fn kit_paragraph(
 ) -> Paragraph {
     let projection = match session {
         Some(session) => session.projection_for(block_id, index, leaf, heading, false),
-        None => crate::document::project_leaf(
+        None => Arc::new(crate::document::project_leaf(
             leaf,
             heading,
             false,
             &ReferenceCatalog::default(),
             true,
             |_| false,
-        ),
+        )),
     };
     let mut paragraph = Paragraph::default();
     push_inline_runs(
@@ -4820,23 +4908,25 @@ fn empty_table(rows: usize, columns: usize) -> Result<TableGrid, EditError> {
     if rows == 0 || columns == 0 {
         return Err(EditError::InvalidEdit);
     }
-    Ok(TableGrid {
-        rows: (0..rows)
-            .map(|row| TableRow {
-                cells: (0..columns)
-                    .map(|_| TableCell {
-                        header: row == 0,
-                        row_span: 1,
-                        col_span: 1,
-                        col_widths: None,
-                        align: None,
-                        paragraphs: vec![Leaf::default()],
-                    })
-                    .collect(),
+    Ok(TableGrid::from_rows(
+        (0..rows)
+            .map(|row| {
+                TableRow::new(
+                    (0..columns)
+                        .map(|_| TableCell {
+                            header: row == 0,
+                            row_span: 1,
+                            col_span: 1,
+                            col_widths: None,
+                            align: None,
+                            paragraphs: vec![Leaf::default()],
+                        })
+                        .collect(),
+                )
             })
             .collect(),
-        column_aligns: vec![None; columns],
-    })
+        vec![None; columns],
+    ))
 }
 
 #[cfg(test)]
@@ -5355,26 +5445,29 @@ mod tests {
         host: &Entity<NestedEditorHost>,
         window: &mut VisualTestContext,
     ) -> ListOffset {
-        host.editor
-            .read_with(window, |editor, _| editor.list_state.logical_scroll_top())
+        host.read_with(window, |host, cx| {
+            host.editor.read(cx).list_state.logical_scroll_top()
+        })
     }
 
     fn editor_scroll_pixels(
         host: &Entity<NestedEditorHost>,
         window: &mut VisualTestContext,
     ) -> Pixels {
-        -host
-            .editor
-            .read_with(window, |editor, _| {
-                editor.list_state.scroll_px_offset_for_scrollbar().y
-            })
+        -host.read_with(window, |host, cx| {
+            host.editor
+                .read(cx)
+                .list_state
+                .scroll_px_offset_for_scrollbar()
+                .y
+        })
     }
 
     fn scroll_editor_to_end(host: &Entity<NestedEditorHost>, window: &mut VisualTestContext) {
         for _ in 0..200 {
-            let at_end = host
-                .editor
-                .read_with(window, |editor, _| editor.list_state.is_scrolled_to_end());
+            let at_end = host.read_with(window, |host, cx| {
+                host.editor.read(cx).list_state.is_scrolled_to_end()
+            });
             if at_end == Some(true) {
                 return;
             }
@@ -5384,7 +5477,8 @@ mod tests {
     }
 
     fn focus_editor_at_end(host: &Entity<NestedEditorHost>, window: &mut VisualTestContext) {
-        host.editor.update_in(window, |editor, window, cx| {
+        let editor = host.read_with(window, |host, _| host.editor.clone());
+        editor.update_in(window, |editor, window, cx| {
             editor.focus_handle.focus(window, cx);
             let end = editor
                 .session
@@ -5400,7 +5494,8 @@ mod tests {
         host: &Entity<NestedEditorHost>,
         window: &mut VisualTestContext,
     ) {
-        let (caret, viewport) = host.editor.read_with(window, |editor, _| {
+        let (caret, viewport) = host.read_with(window, |host, cx| {
+            let editor = host.editor.read(cx);
             (editor.caret_rect(), editor.list_state.viewport_bounds())
         });
         let caret = caret.expect("the caret is laid out");
@@ -5541,9 +5636,9 @@ mod tests {
         assert!(scrolled_down, "moving the caret below scrolls down");
         let end_scroll = editor_scroll_pixels(&host, window);
 
-        let rows_before = host
-            .editor
-            .read_with(window, |editor, _| editor.list_state.item_count());
+        let rows_before = host.read_with(window, |host, cx| {
+            host.editor.read(cx).list_state.item_count()
+        });
         for _ in 0..4 {
             window.simulate_keystrokes("enter");
             settle_editor(window);
@@ -5554,9 +5649,9 @@ mod tests {
                 "inserting newlines at the bottom never scrolls up: {scroll:?} vs {end_scroll:?}"
             );
         }
-        let rows_after = host
-            .editor
-            .read_with(window, |editor, _| editor.list_state.item_count());
+        let rows_after = host.read_with(window, |host, cx| {
+            host.editor.read(cx).list_state.item_count()
+        });
         assert!(rows_after > rows_before);
         assert!(
             editor_scroll_pixels(&host, window) > end_scroll,
@@ -5672,7 +5767,8 @@ mod tests {
                 .unwrap_or(px(0.))
         });
         assert!((shifted - px(60.)).abs() <= px(0.5), "{shifted:?}");
-        host.editor.update_in(window, |editor, window, cx| {
+        let editor = host.read_with(window, |host, _| host.editor.clone());
+        editor.update_in(window, |editor, window, cx| {
             editor
                 .set_source_text("plain paragraph\n", window, cx)
                 .expect("source resets");
@@ -5699,7 +5795,8 @@ mod tests {
                 .leaves();
             (block, leaves.len().saturating_sub(1) as u32)
         });
-        host.editor.update_in(window, |editor, window, cx| {
+        let editor = host.read_with(window, |host, _| host.editor.clone());
+        editor.update_in(window, |editor, window, cx| {
             editor.focus_handle.focus(window, cx);
             editor.set_head(
                 Position {
@@ -5770,7 +5867,8 @@ mod tests {
         let (host, window) = mount_nested_editor(cx, source);
         window.simulate_resize(size(px(360.), px(600.)));
         window.update(|_, cx| {
-            host.editor.update(cx, |editor, cx| {
+            let editor = host.read(cx).editor.clone();
+            editor.update(cx, |editor, cx| {
                 editor.set_references(chip_catalog(), cx);
             });
         });

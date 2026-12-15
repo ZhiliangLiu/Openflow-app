@@ -10,8 +10,10 @@ use gpui_kit::Focusable as _;
 use gpui_kit::InteractiveElement as _;
 use gpui_kit::IntoElement;
 use gpui_kit::KeyDownEvent;
+use gpui_kit::MouseDownEvent;
 use gpui_kit::ParentElement as _;
 use gpui_kit::Render;
+use gpui_kit::ScrollEvent;
 use gpui_kit::Styled as _;
 use gpui_kit::Window;
 use gpui_kit::WindowBounds;
@@ -29,6 +31,7 @@ const GFM_ROWS: usize = 1_000;
 const LEGACY_ROWS: usize = 200;
 const SCROLL_INTERVAL_LIMIT: Duration = Duration::from_millis(100);
 const SCROLL_WINDOW: Duration = Duration::from_secs(2);
+const ACTIVE_SAMPLING_WINDOW: Duration = Duration::from_secs(2);
 const INPUT_SAMPLES: usize = 20;
 const TITLE_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -42,6 +45,8 @@ struct Measure {
     pending_keys: Vec<Instant>,
     input_samples: VecDeque<Duration>,
     last_title: Option<Instant>,
+    active_until: Option<Instant>,
+    frame_scheduled: bool,
 }
 
 impl Measure {
@@ -60,10 +65,28 @@ impl Measure {
             pending_keys: Vec::new(),
             input_samples: VecDeque::new(),
             last_title: None,
+            active_until: Some(started + ACTIVE_SAMPLING_WINDOW),
+            frame_scheduled: false,
         }
     }
 
-    fn tick(&mut self, now: Instant) -> Option<String> {
+    fn is_sampling(&self, now: Instant) -> bool {
+        self.first_frame.is_none()
+            || !self.pending_keys.is_empty()
+            || self.active_until.is_some_and(|until| now < until)
+    }
+
+    fn activate_sampling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        self.active_until = Some(now + ACTIVE_SAMPLING_WINDOW);
+        if !self.frame_scheduled {
+            self.frame_scheduled = true;
+            schedule_frames(window, cx.entity().clone());
+        }
+        window.request_animation_frame();
+    }
+
+    fn tick(&mut self, now: Instant) -> (Option<String>, bool) {
         let mut refresh_title = false;
         if self.first_frame.is_none() {
             self.first_frame = Some(now.saturating_duration_since(self.started));
@@ -89,7 +112,14 @@ impl Measure {
                 self.input_samples.pop_front();
             }
         }
-        if refresh_title
+        let keep_sampling = self.is_sampling(now);
+        if !keep_sampling {
+            self.frame_scheduled = false;
+            self.active_until = None;
+            self.last_frame = None;
+        }
+        let title = if refresh_title
+            || !keep_sampling
             || self
                 .last_title
                 .is_none_or(|last| now.saturating_duration_since(last) >= TITLE_INTERVAL)
@@ -98,7 +128,8 @@ impl Measure {
             Some(self.title())
         } else {
             None
-        }
+        };
+        (title, keep_sampling)
     }
 
     fn title(&self) -> String {
@@ -115,17 +146,35 @@ impl Measure {
         )
     }
 
-    fn record_key(&mut self, _: &KeyDownEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn record_key(&mut self, _: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_keys.push(Instant::now());
+        self.activate_sampling(window, cx);
+    }
+
+    fn record_scroll(&mut self, _: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate_sampling(window, cx);
+    }
+
+    fn record_mouse_down(
+        &mut self,
+        _: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.activate_sampling(window, cx);
     }
 }
 
 impl Render for Measure {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        window.request_animation_frame();
+        if self.is_sampling(Instant::now()) {
+            window.request_animation_frame();
+        }
         div()
             .size_full()
             .capture_key_down(cx.listener(Self::record_key))
+            .on_scroll(cx.listener(Self::record_scroll))
+            .on_mouse_down(gpui_kit::MouseButton::Left, cx.listener(Self::record_mouse_down))
             .children(self.editor.clone())
     }
 }
@@ -146,11 +195,14 @@ fn p95(samples: impl Iterator<Item = Duration>) -> f64 {
 
 fn schedule_frames(window: &mut Window, view: Entity<Measure>) {
     window.on_next_frame(move |window, cx| {
-        let title = view.update(cx, |view, _| view.tick(Instant::now()));
+        let (title, keep_sampling) = view.update(cx, |view, _| view.tick(Instant::now()));
         if let Some(title) = title {
             window.set_window_title(&title);
         }
-        schedule_frames(window, view.clone());
+        if keep_sampling {
+            schedule_frames(window, view.clone());
+            window.request_animation_frame();
+        }
     });
 }
 
@@ -223,7 +275,11 @@ fn main() {
             let open_started = Instant::now();
             let editor = RichTextEditor::open(&source, window, cx).ok();
             let open_duration = open_started.elapsed();
-            let view = cx.new(|_| Measure::new(editor, open_duration, started));
+            let view = cx.new(|_| {
+                let mut measure = Measure::new(editor, open_duration, started);
+                measure.frame_scheduled = true;
+                measure
+            });
             if let Some(editor) = view.read(cx).editor.clone() {
                 let focus_handle = editor.read(cx).focus_handle(cx);
                 window.focus(&focus_handle, cx);

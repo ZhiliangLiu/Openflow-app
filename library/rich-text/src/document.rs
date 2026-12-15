@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use crate::contracts::{EditError, ReferenceCatalog, ReferenceCategory, ReferenceDisposition};
@@ -10,6 +10,25 @@ pub(crate) const LEAF_INDEX_LIMIT: u32 = 1 << 20;
 pub(crate) const OBJECT_REPLACEMENT: char = '\u{FFFC}';
 
 static NEXT_BLOCK_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_CONTENT_REVISION: AtomicU64 = AtomicU64::new(1);
+static NEXT_TABLE_ROW_REVISION: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn next_content_revision() -> u64 {
+    NEXT_CONTENT_REVISION.fetch_add(1, AtomicOrdering::Relaxed)
+}
+
+pub(crate) fn next_table_row_revision() -> u64 {
+    NEXT_TABLE_ROW_REVISION.fetch_add(1, AtomicOrdering::Relaxed)
+}
+
+pub(crate) fn content_fingerprint(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3u64);
+    }
+    hash
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct BlockId(pub(crate) u64);
@@ -49,12 +68,20 @@ pub(crate) struct SourceDocument {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct SerializedBlock {
+    pub(crate) text: Arc<str>,
+    pub(crate) fingerprint: u64,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct Block {
     pub(crate) id: BlockId,
     pub(crate) gap_before: Arc<str>,
     pub(crate) source: Option<std::ops::Range<usize>>,
     pub(crate) baseline: Option<Arc<BlockContent>>,
     pub(crate) content: Arc<BlockContent>,
+    pub(crate) content_revision: u64,
+    pub(crate) serialized_cache: Option<SerializedBlock>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -135,15 +162,79 @@ pub(crate) struct ListItem {
     pub(crate) children: Vec<BlockContent>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct TableGrid {
-    pub(crate) rows: Vec<TableRow>,
+    pub(crate) rows: Vec<Arc<TableRow>>,
     pub(crate) column_aligns: Vec<Option<Align>>,
+    layout_cache: Arc<OnceLock<Result<Arc<crate::table::TableLayoutIndex>, EditError>>>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+impl PartialEq for TableGrid {
+    fn eq(&self, other: &Self) -> bool {
+        if self.column_aligns != other.column_aligns || self.rows.len() != other.rows.len() {
+            return false;
+        }
+        self.rows
+            .iter()
+            .zip(&other.rows)
+            .all(|(left, right)| Arc::ptr_eq(left, right) || left == right)
+    }
+}
+
+impl TableGrid {
+    pub(crate) fn new(rows: Vec<Arc<TableRow>>, column_aligns: Vec<Option<Align>>) -> TableGrid {
+        TableGrid {
+            rows,
+            column_aligns,
+            layout_cache: Arc::new(OnceLock::new()),
+        }
+    }
+
+    pub(crate) fn from_rows(rows: Vec<TableRow>, column_aligns: Vec<Option<Align>>) -> TableGrid {
+        TableGrid::new(rows.into_iter().map(Arc::new).collect(), column_aligns)
+    }
+
+    pub(crate) fn layout_index(&self) -> Result<Arc<crate::table::TableLayoutIndex>, EditError> {
+        self.layout_cache
+            .get_or_init(|| crate::table::build_table_layout_index(self).map(Arc::new))
+            .clone()
+    }
+
+    pub(crate) fn invalidate_layout_cache(&mut self) {
+        self.layout_cache = Arc::new(OnceLock::new());
+    }
+
+    pub(crate) fn row_mut(&mut self, index: usize) -> Option<&mut TableRow> {
+        let row_arc = self.rows.get_mut(index)?;
+        let row = Arc::make_mut(row_arc);
+        row.bump_revision();
+        Some(row)
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct TableRow {
     pub(crate) cells: Vec<TableCell>,
+    pub(crate) revision: u64,
+}
+
+impl PartialEq for TableRow {
+    fn eq(&self, other: &Self) -> bool {
+        self.cells == other.cells
+    }
+}
+
+impl TableRow {
+    pub(crate) fn new(cells: Vec<TableCell>) -> TableRow {
+        TableRow {
+            cells,
+            revision: next_table_row_revision(),
+        }
+    }
+
+    pub(crate) fn bump_revision(&mut self) {
+        self.revision = next_table_row_revision();
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -401,6 +492,11 @@ impl BlockContent {
     }
 
     pub(crate) fn leaf_count(&self) -> usize {
+        if let BlockContent::Table(grid) = self
+            && let Ok(index) = grid.layout_index()
+        {
+            return index.leaf_to_cell.len();
+        }
         let mut count = 0;
         self.visit_leaves(&mut |_| count += 1);
         count
@@ -490,6 +586,25 @@ impl BlockContent {
                 None
             }
             BlockContent::Table(grid) => {
+                if let Ok(index) = grid.layout_index() {
+                    let target = *remaining as usize;
+                    if let Some(&(row_index, cell_index)) = index.leaf_to_cell.get(target) {
+                        let range = index
+                            .cell_leaf_ranges
+                            .get(row_index)
+                            .and_then(|row| row.get(cell_index))?;
+                        let paragraph_index = target.checked_sub(range.start as usize)?;
+                        return grid
+                            .rows
+                            .get(row_index)?
+                            .cells
+                            .get(cell_index)?
+                            .paragraphs
+                            .get(paragraph_index);
+                    }
+                    *remaining = remaining.saturating_sub(index.leaf_to_cell.len() as u32);
+                    return None;
+                }
                 for row in &grid.rows {
                     for cell in &row.cells {
                         for paragraph in &cell.paragraphs {
@@ -572,7 +687,32 @@ impl BlockContent {
                 None
             }
             BlockContent::Table(grid) => {
-                for row in &mut grid.rows {
+                if let Ok(index) = grid.layout_index() {
+                    let target = *remaining as usize;
+                    if let Some(&(row_index, cell_index)) = index.leaf_to_cell.get(target) {
+                        let range = index
+                            .cell_leaf_ranges
+                            .get(row_index)
+                            .and_then(|row| row.get(cell_index))?;
+                        let paragraph_index = target.checked_sub(range.start as usize)?;
+                        let row = grid.row_mut(row_index)?;
+                        return row.cells.get_mut(cell_index)?.paragraphs.get_mut(paragraph_index);
+                    }
+                    *remaining = remaining.saturating_sub(index.leaf_to_cell.len() as u32);
+                    return None;
+                }
+                for row_arc in &mut grid.rows {
+                    let row_leaves: u32 = row_arc
+                        .cells
+                        .iter()
+                        .map(|cell| cell.paragraphs.len() as u32)
+                        .sum();
+                    if *remaining >= row_leaves {
+                        *remaining -= row_leaves;
+                        continue;
+                    }
+                    let row = Arc::make_mut(row_arc);
+                    row.bump_revision();
                     for cell in &mut row.cells {
                         for paragraph in &mut cell.paragraphs {
                             if *remaining == 0 {
@@ -597,6 +737,24 @@ impl Block {
             source: None,
             baseline: None,
             content: Arc::new(content),
+            content_revision: next_content_revision(),
+            serialized_cache: None,
+        }
+    }
+
+    pub(crate) fn from_parsed(
+        content: Arc<BlockContent>,
+        gap_before: Arc<str>,
+        source: Option<Range<usize>>,
+    ) -> Block {
+        Block {
+            id: BlockId::next(),
+            gap_before,
+            source,
+            baseline: Some(content.clone()),
+            content,
+            content_revision: next_content_revision(),
+            serialized_cache: None,
         }
     }
 
@@ -607,6 +765,8 @@ impl Block {
             source: self.source.clone(),
             baseline: self.baseline.clone(),
             content: Arc::new(content),
+            content_revision: next_content_revision(),
+            serialized_cache: None,
         }
     }
 
@@ -615,6 +775,8 @@ impl Block {
     }
 
     pub(crate) fn content_mut(&mut self) -> &mut BlockContent {
+        self.content_revision = next_content_revision();
+        self.serialized_cache = None;
         Arc::make_mut(&mut self.content)
     }
 
@@ -628,6 +790,37 @@ impl Block {
 
     pub(crate) fn is_empty_paragraph(&self) -> bool {
         matches!(self.content.as_ref(), BlockContent::Paragraph(leaf) if leaf.text.is_empty())
+    }
+
+    pub(crate) fn set_serialized_cache(&mut self, text: String) {
+        let fingerprint = content_fingerprint(text.as_bytes());
+        self.serialized_cache = Some(SerializedBlock {
+            text: Arc::from(text),
+            fingerprint,
+        });
+    }
+
+    pub(crate) fn body_len(&self, original: &str) -> Option<usize> {
+        if self.is_empty_paragraph() {
+            return Some(0);
+        }
+        if self.is_pristine() {
+            let range = self.source.as_ref()?;
+            return original.get(range.clone()).map(str::len);
+        }
+        self.serialized_cache.as_ref().map(|cached| cached.text.len())
+    }
+
+    pub(crate) fn body_fingerprint(&self, original: &str) -> Option<u64> {
+        if self.is_empty_paragraph() {
+            return Some(0);
+        }
+        if self.is_pristine() {
+            let range = self.source.as_ref()?;
+            let slice = original.get(range.clone())?;
+            return Some(content_fingerprint(slice.as_bytes()));
+        }
+        self.serialized_cache.as_ref().map(|cached| cached.fingerprint)
     }
 }
 
@@ -1284,12 +1477,13 @@ impl SourceDocument {
         &self,
         write_edited: impl Fn(&BlockContent) -> Result<String, EditError>,
     ) -> Result<String, EditError> {
+        crate::contracts::record_full_reassemble();
         let leading = self
             .blocks
             .first()
             .map(|block| block.gap_before.as_ref())
             .unwrap_or("");
-        let mut output = String::new();
+        let mut output = String::with_capacity(self.original.len());
         let mut emitted = false;
         for block in &self.blocks {
             if block.is_empty_paragraph() {
@@ -1303,6 +1497,8 @@ impl SourceDocument {
             if block.is_pristine() {
                 let range = block.source.clone().ok_or(EditError::InvalidEdit)?;
                 output.push_str(self.original.get(range).ok_or(EditError::InvalidEdit)?);
+            } else if let Some(cached) = &block.serialized_cache {
+                output.push_str(&cached.text);
             } else {
                 output.push_str(&write_edited(&block.content)?);
             }

@@ -568,25 +568,21 @@ mod tests {
 
     #[test]
     fn gfm_table_writes_compact_rows() {
-        let grid = TableGrid {
-            rows: vec![
-                TableRow {
-                    cells: vec![
-                        cell("a", true, None),
-                        cell("b", true, Some(Align::Center)),
-                        cell("", true, None),
-                    ],
-                },
-                TableRow {
-                    cells: vec![
-                        cell("d", false, None),
-                        cell("", false, Some(Align::Center)),
-                        cell("f", false, None),
-                    ],
-                },
+        let grid = TableGrid::from_rows(
+            vec![
+                TableRow::new(vec![
+                    cell("a", true, None),
+                    cell("b", true, Some(Align::Center)),
+                    cell("", true, None),
+                ]),
+                TableRow::new(vec![
+                    cell("d", false, None),
+                    cell("", false, Some(Align::Center)),
+                    cell("f", false, None),
+                ]),
             ],
-            column_aligns: vec![None, Some(Align::Center), None],
-        };
+            vec![None, Some(Align::Center), None],
+        );
         assert_eq!(
             write_block(&BlockContent::Table(grid), LineEnding::Lf).expect("table writes"),
             "| a | b |  |\n| --- | :---: | --- |\n| d |  | f |"
@@ -680,23 +676,19 @@ mod tests {
 
     #[test]
     fn justified_tables_write_html_alignment() {
-        let grid = TableGrid {
-            rows: vec![
-                TableRow {
-                    cells: vec![
-                        cell("a", true, Some(Align::Justify)),
-                        cell("b", true, Some(Align::Justify)),
-                    ],
-                },
-                TableRow {
-                    cells: vec![
-                        cell("c", false, Some(Align::Justify)),
-                        cell("d", false, Some(Align::Justify)),
-                    ],
-                },
+        let grid = TableGrid::from_rows(
+            vec![
+                TableRow::new(vec![
+                    cell("a", true, Some(Align::Justify)),
+                    cell("b", true, Some(Align::Justify)),
+                ]),
+                TableRow::new(vec![
+                    cell("c", false, Some(Align::Justify)),
+                    cell("d", false, Some(Align::Justify)),
+                ]),
             ],
-            column_aligns: vec![Some(Align::Justify), Some(Align::Justify)],
-        };
+            vec![Some(Align::Justify), Some(Align::Justify)],
+        );
         let content = BlockContent::Table(grid);
         assert!(needs_html(&content));
         let document = SourceDocument::new(
@@ -786,55 +778,55 @@ mod tests {
 
     #[test]
     fn needs_html_matches_legacy_rules() {
-        let plain = TableGrid {
-            rows: vec![TableRow {
-                cells: vec![cell("a", true, None), cell("b", true, None)],
-            }],
-            column_aligns: vec![None, None],
-        };
+        let plain = TableGrid::from_rows(
+            vec![TableRow::new(vec![
+                cell("a", true, None),
+                cell("b", true, None),
+            ])],
+            vec![None, None],
+        );
         assert!(!needs_html(&BlockContent::Table(plain.clone())));
 
         let mut ragged = plain.clone();
-        ragged.rows.push(TableRow {
-            cells: vec![cell("a", false, None)],
-        });
+        ragged
+            .rows
+            .push(std::sync::Arc::new(TableRow::new(vec![cell("a", false, None)])));
         assert!(needs_html(&BlockContent::Table(ragged)));
 
         let mut header = plain.clone();
-        header.rows[0].cells[0].header = false;
+        header.row_mut(0).expect("row").cells[0].header = false;
         assert!(needs_html(&BlockContent::Table(header)));
 
         let mut second_header = plain.clone();
-        second_header.rows.push(TableRow {
-            cells: vec![cell("a", true, None), cell("b", false, None)],
-        });
+        second_header.rows.push(std::sync::Arc::new(TableRow::new(vec![
+            cell("a", true, None),
+            cell("b", false, None),
+        ])));
         assert!(needs_html(&BlockContent::Table(second_header)));
 
         let mut spans = plain.clone();
-        spans.rows[0].cells[0].row_span = 2;
+        spans.row_mut(0).expect("row").cells[0].row_span = 2;
         assert!(needs_html(&BlockContent::Table(spans)));
 
         let mut widths = plain.clone();
-        widths.rows[0].cells[0].col_widths = Some(vec![25]);
+        widths.row_mut(0).expect("row").cells[0].col_widths = Some(vec![25]);
         assert!(needs_html(&BlockContent::Table(widths)));
 
         let mut paragraphs = plain.clone();
-        paragraphs.rows[0].cells[0]
+        paragraphs.row_mut(0).expect("row").cells[0]
             .paragraphs
             .push(paragraph("另一个"));
         assert!(needs_html(&BlockContent::Table(paragraphs)));
 
         let mut alignment = plain.clone();
-        alignment.rows.push(TableRow {
-            cells: vec![
-                cell("a", false, Some(Align::Center)),
-                cell("b", false, None),
-            ],
-        });
+        alignment.rows.push(std::sync::Arc::new(TableRow::new(vec![
+            cell("a", false, Some(Align::Center)),
+            cell("b", false, None),
+        ])));
         assert!(needs_html(&BlockContent::Table(alignment)));
 
         let mut newline = plain.clone();
-        newline.rows[0].cells[0].paragraphs[0] = paragraph("a\nb");
+        newline.row_mut(0).expect("row").cells[0].paragraphs[0] = paragraph("a\nb");
         assert!(needs_html(&BlockContent::Table(newline)));
 
         for mark in [

@@ -8,6 +8,7 @@ struct CanvasUniforms {
     background_color: vec4<f32>,
     grid_color: vec4<f32>,
     scale_params: vec4<f32>,
+    edge_dim_params: vec4<f32>,
 }
 
 @group(0) @binding(0)
@@ -96,7 +97,13 @@ fn vs_edge(@builtin(vertex_index) vertex_index: u32, instance: EdgeInstance) -> 
     let p2 = world_to_screen_px(instance.point2);
     let p3 = world_to_screen_px(instance.point3);
     let stroke_width = instance.width_and_style.x * uniforms.scale_params.x;
-    let style = instance.width_and_style.y;
+    let raw_style = instance.width_and_style.y;
+    let is_high_fanout = raw_style >= 3.5;
+    let is_dynamic = raw_style >= 1.5 && !is_high_fanout;
+    let style = select(select(raw_style, raw_style - 2.0, is_dynamic), raw_style - 4.0, is_high_fanout);
+    let static_alpha_scale = select(uniforms.edge_dim_params.x, uniforms.edge_dim_params.y, is_high_fanout);
+    let alpha_scale = select(static_alpha_scale, 1.0, is_dynamic);
+    let effective_color = vec4<f32>(instance.color.rgb, instance.color.a * alpha_scale);
     let pad = stroke_width * 0.5 + 2.5;
 
     let min_xy = min(min(p0, p1), min(p2, p3)) - vec2<f32>(pad, pad);
@@ -107,10 +114,12 @@ fn vs_edge(@builtin(vertex_index) vertex_index: u32, instance: EdgeInstance) -> 
     out.point1 = p1;
     out.point2 = p2;
     out.point3 = p3;
-    out.color = instance.color;
+    out.color = effective_color;
     out.width_and_style = vec2<f32>(stroke_width, style);
 
-    if max_xy.x < 0.0
+    if stroke_width <= 0.0
+        || effective_color.a <= 0.001
+        || max_xy.x < 0.0
         || max_xy.y < 0.0
         || min_xy.x > uniforms.viewport_size.x
         || min_xy.y > uniforms.viewport_size.y

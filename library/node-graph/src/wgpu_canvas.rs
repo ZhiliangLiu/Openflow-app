@@ -2,10 +2,16 @@ use std::sync::Arc;
 
 use bytemuck::Pod;
 use bytemuck::Zeroable;
+use gpui_kit::Bounds;
+use gpui_kit::DevicePixels;
+use gpui_kit::DynamicTexture;
 use gpui_kit::GpuSpecs;
 use gpui_kit::Hsla;
+use gpui_kit::Point as GpuiPoint;
 use gpui_kit::RenderImage;
 use gpui_kit::Rgba;
+use gpui_kit::Size as GpuiSize;
+use gpui_kit::Window;
 use image::Frame;
 use image::RgbaImage;
 use tracing::debug;
@@ -70,6 +76,7 @@ pub(crate) struct CanvasUniforms {
     pub(crate) background_color: [f32; 4],
     pub(crate) grid_color: [f32; 4],
     pub(crate) scale_params: [f32; 4],
+    pub(crate) edge_dim_params: [f32; 4],
 }
 
 impl CanvasUniforms {
@@ -83,6 +90,7 @@ impl CanvasUniforms {
             && f32x4_eq(self.background_color, other.background_color)
             && f32x4_eq(self.grid_color, other.grid_color)
             && f32x4_eq(self.scale_params, other.scale_params)
+            && f32x4_eq(self.edge_dim_params, other.edge_dim_params)
     }
 }
 
@@ -132,6 +140,17 @@ pub(crate) struct WgpuCanvasFrameInput<'a> {
     pub(crate) circles: &'a [CircleInstance],
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DynamicCanvasOverlay<'a> {
+    pub(crate) dynamic_key: u64,
+    pub(crate) edges: &'a [EdgeInstance],
+    pub(crate) cards: &'a [CardInstance],
+    pub(crate) circles: &'a [CircleInstance],
+    pub(crate) static_edge_patches: &'a [(usize, EdgeInstance)],
+    pub(crate) static_card_patches: &'a [(usize, CardInstance)],
+    pub(crate) static_circle_patches: &'a [(usize, CircleInstance)],
+}
+
 struct OffscreenTarget {
     width: u32,
     height: u32,
@@ -179,6 +198,27 @@ impl ReusableInstanceBuffer {
             queue.write_buffer(&existing.buffer, 0, bytes);
         }
         required
+    }
+
+    fn patch_items<T: Pod>(
+        slot: &Option<Self>,
+        queue: &wgpu::Queue,
+        patches: &[(usize, T)],
+        uploaded_bytes: u64,
+    ) {
+        let Some(existing) = slot.as_ref() else {
+            return;
+        };
+        let stride = std::mem::size_of::<T>() as u64;
+        if stride == 0 {
+            return;
+        }
+        for (index, item) in patches {
+            let offset = (*index as u64).saturating_mul(stride);
+            if offset.saturating_add(stride) <= uploaded_bytes {
+                queue.write_buffer(&existing.buffer, offset, bytemuck::bytes_of(item));
+            }
+        }
     }
 }
 
@@ -243,13 +283,23 @@ pub(crate) struct WgpuCanvasRenderer {
     edge_buffer: Option<ReusableInstanceBuffer>,
     card_buffer: Option<ReusableInstanceBuffer>,
     circle_buffer: Option<ReusableInstanceBuffer>,
+    dynamic_edge_buffer: Option<ReusableInstanceBuffer>,
+    dynamic_card_buffer: Option<ReusableInstanceBuffer>,
+    dynamic_circle_buffer: Option<ReusableInstanceBuffer>,
     uploaded_scene_key: Option<u64>,
+    uploaded_dynamic_key: Option<u64>,
     uploaded_edge_bytes: u64,
     uploaded_edge_count: u32,
     uploaded_card_bytes: u64,
     uploaded_card_count: u32,
     uploaded_circle_bytes: u64,
     uploaded_circle_count: u32,
+    uploaded_dynamic_edge_bytes: u64,
+    uploaded_dynamic_edge_count: u32,
+    uploaded_dynamic_card_bytes: u64,
+    uploaded_dynamic_card_count: u32,
+    uploaded_dynamic_circle_bytes: u64,
+    uploaded_dynamic_circle_count: u32,
     upload_count: u64,
     target: Option<OffscreenTarget>,
 }
@@ -503,19 +553,38 @@ impl WgpuCanvasRenderer {
             edge_buffer: None,
             card_buffer: None,
             circle_buffer: None,
+            dynamic_edge_buffer: None,
+            dynamic_card_buffer: None,
+            dynamic_circle_buffer: None,
             uploaded_scene_key: None,
+            uploaded_dynamic_key: None,
             uploaded_edge_bytes: 0,
             uploaded_edge_count: 0,
             uploaded_card_bytes: 0,
             uploaded_card_count: 0,
             uploaded_circle_bytes: 0,
             uploaded_circle_count: 0,
+            uploaded_dynamic_edge_bytes: 0,
+            uploaded_dynamic_edge_count: 0,
+            uploaded_dynamic_card_bytes: 0,
+            uploaded_dynamic_card_count: 0,
+            uploaded_dynamic_circle_bytes: 0,
+            uploaded_dynamic_circle_count: 0,
             upload_count: 0,
             target: None,
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn render(&mut self, input: &WgpuCanvasFrameInput<'_>) -> Option<Arc<RenderImage>> {
+        self.render_with_overlay(input, &DynamicCanvasOverlay::default())
+    }
+
+    pub(crate) fn render_with_overlay(
+        &mut self,
+        input: &WgpuCanvasFrameInput<'_>,
+        overlay: &DynamicCanvasOverlay<'_>,
+    ) -> Option<Arc<RenderImage>> {
         let width = input.width.clamp(1, MAX_OFFSCREEN_DIMENSION);
         let height = input.height.clamp(1, MAX_OFFSCREEN_DIMENSION);
         self.ensure_target(width, height);
@@ -550,7 +619,55 @@ impl WgpuCanvasRenderer {
             );
             self.uploaded_circle_count = input.circles.len() as u32;
             self.uploaded_scene_key = Some(input.scene_key);
+            self.uploaded_dynamic_key = None;
             self.upload_count = self.upload_count.wrapping_add(1);
+        } else {
+            ReusableInstanceBuffer::patch_items(
+                &self.edge_buffer,
+                &self.queue,
+                overlay.static_edge_patches,
+                self.uploaded_edge_bytes,
+            );
+            ReusableInstanceBuffer::patch_items(
+                &self.card_buffer,
+                &self.queue,
+                overlay.static_card_patches,
+                self.uploaded_card_bytes,
+            );
+            ReusableInstanceBuffer::patch_items(
+                &self.circle_buffer,
+                &self.queue,
+                overlay.static_circle_patches,
+                self.uploaded_circle_bytes,
+            );
+        }
+
+        if self.uploaded_dynamic_key != Some(overlay.dynamic_key) {
+            self.uploaded_dynamic_edge_bytes = ReusableInstanceBuffer::upload(
+                &mut self.dynamic_edge_buffer,
+                &self.device,
+                &self.queue,
+                "openflow-canvas-dynamic-edges",
+                overlay.edges,
+            );
+            self.uploaded_dynamic_edge_count = overlay.edges.len() as u32;
+            self.uploaded_dynamic_card_bytes = ReusableInstanceBuffer::upload(
+                &mut self.dynamic_card_buffer,
+                &self.device,
+                &self.queue,
+                "openflow-canvas-dynamic-cards",
+                overlay.cards,
+            );
+            self.uploaded_dynamic_card_count = overlay.cards.len() as u32;
+            self.uploaded_dynamic_circle_bytes = ReusableInstanceBuffer::upload(
+                &mut self.dynamic_circle_buffer,
+                &self.device,
+                &self.queue,
+                "openflow-canvas-dynamic-circles",
+                overlay.circles,
+            );
+            self.uploaded_dynamic_circle_count = overlay.circles.len() as u32;
+            self.uploaded_dynamic_key = Some(overlay.dynamic_key);
         }
 
         let mut encoder = self
@@ -587,6 +704,13 @@ impl WgpuCanvasRenderer {
                 pass.set_vertex_buffer(0, slot.buffer.slice(..self.uploaded_edge_bytes));
                 pass.draw(0..6, 0..self.uploaded_edge_count);
             }
+            if self.uploaded_dynamic_edge_bytes > 0
+                && let Some(slot) = &self.dynamic_edge_buffer
+            {
+                pass.set_pipeline(&self.edge_pipeline);
+                pass.set_vertex_buffer(0, slot.buffer.slice(..self.uploaded_dynamic_edge_bytes));
+                pass.draw(0..6, 0..self.uploaded_dynamic_edge_count);
+            }
             if self.uploaded_card_bytes > 0
                 && let Some(slot) = &self.card_buffer
             {
@@ -600,6 +724,20 @@ impl WgpuCanvasRenderer {
                 pass.set_pipeline(&self.circle_pipeline);
                 pass.set_vertex_buffer(0, slot.buffer.slice(..self.uploaded_circle_bytes));
                 pass.draw(0..6, 0..self.uploaded_circle_count);
+            }
+            if self.uploaded_dynamic_card_bytes > 0
+                && let Some(slot) = &self.dynamic_card_buffer
+            {
+                pass.set_pipeline(&self.card_pipeline);
+                pass.set_vertex_buffer(0, slot.buffer.slice(..self.uploaded_dynamic_card_bytes));
+                pass.draw(0..6, 0..self.uploaded_dynamic_card_count);
+            }
+            if self.uploaded_dynamic_circle_bytes > 0
+                && let Some(slot) = &self.dynamic_circle_buffer
+            {
+                pass.set_pipeline(&self.circle_pipeline);
+                pass.set_vertex_buffer(0, slot.buffer.slice(..self.uploaded_dynamic_circle_bytes));
+                pass.draw(0..6, 0..self.uploaded_dynamic_circle_count);
             }
         }
 
@@ -783,13 +921,99 @@ pub(crate) struct SoftwareCanvasRenderer {
     height: u32,
     pixels: Vec<u8>,
     last_scene_key: Option<u64>,
+    last_dynamic_key: Option<u64>,
     last_uniforms: Option<CanvasUniforms>,
+    dynamic_texture: Option<DynamicTexture>,
+    dynamic_texture_size: Option<(u32, u32)>,
     scroll_blit_count: u64,
     full_redraw_count: u64,
 }
 
 impl SoftwareCanvasRenderer {
+    #[cfg(test)]
     pub(crate) fn render(&mut self, input: &WgpuCanvasFrameInput<'_>) -> Option<Arc<RenderImage>> {
+        self.render_with_overlay(input, &DynamicCanvasOverlay::default())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn render_with_overlay(
+        &mut self,
+        input: &WgpuCanvasFrameInput<'_>,
+        overlay: &DynamicCanvasOverlay<'_>,
+    ) -> Option<Arc<RenderImage>> {
+        self.rasterize_frame_with_overlay(input, overlay)?;
+        let image_buffer = RgbaImage::from_raw(input.width, input.height, self.pixels.clone())?;
+        let frame = Frame::new(image_buffer);
+        Some(Arc::new(RenderImage::new(vec![frame])))
+    }
+
+    pub(crate) fn render_to_dynamic_texture(
+        &mut self,
+        input: &WgpuCanvasFrameInput<'_>,
+        overlay: &DynamicCanvasOverlay<'_>,
+        window: &mut Window,
+    ) -> Result<DynamicTexture, ()> {
+        let changed = self.rasterize_frame_with_overlay(input, overlay).ok_or(())?;
+        let bytes_per_row = input.width.checked_mul(4).ok_or(())?;
+        let texture_width = i32::try_from(input.width).map_err(|_| ())?;
+        let texture_height = i32::try_from(input.height).map_err(|_| ())?;
+        let texture_size = GpuiSize::new(DevicePixels(texture_width), DevicePixels(texture_height));
+
+        if let Some(texture) = self.dynamic_texture
+            && self.dynamic_texture_size == Some((input.width, input.height))
+        {
+            if !changed {
+                return Ok(texture);
+            }
+            let full_bounds = Bounds::new(GpuiPoint::default(), texture_size);
+            if window
+                .update_dynamic_texture(texture, full_bounds, &self.pixels, bytes_per_row)
+                .is_ok()
+            {
+                return Ok(texture);
+            }
+            window.remove_dynamic_texture(texture);
+            self.dynamic_texture = None;
+            self.dynamic_texture_size = None;
+        } else if let Some(previous) = self.dynamic_texture.take() {
+            window.remove_dynamic_texture(previous);
+            self.dynamic_texture_size = None;
+        }
+
+        match window.create_dynamic_texture(texture_size, &self.pixels, bytes_per_row) {
+            Ok(texture) => {
+                self.dynamic_texture = Some(texture);
+                self.dynamic_texture_size = Some((input.width, input.height));
+                Ok(texture)
+            }
+            Err(error) => {
+                debug!(?error, "dynamic texture creation unavailable, falling back");
+                Err(())
+            }
+        }
+    }
+
+    pub(crate) fn release_dynamic_texture(&mut self, window: &mut Window) {
+        if let Some(texture) = self.dynamic_texture.take() {
+            window.remove_dynamic_texture(texture);
+        }
+        self.dynamic_texture_size = None;
+    }
+
+    pub(crate) fn current_image(&self) -> Option<Arc<RenderImage>> {
+        if self.width == 0 || self.height == 0 {
+            return None;
+        }
+        let image_buffer = RgbaImage::from_raw(self.width, self.height, self.pixels.clone())?;
+        let frame = Frame::new(image_buffer);
+        Some(Arc::new(RenderImage::new(vec![frame])))
+    }
+
+    fn rasterize_frame_with_overlay(
+        &mut self,
+        input: &WgpuCanvasFrameInput<'_>,
+        overlay: &DynamicCanvasOverlay<'_>,
+    ) -> Option<bool> {
         if input.width == 0 || input.height == 0 {
             return None;
         }
@@ -798,9 +1022,9 @@ impl SoftwareCanvasRenderer {
         let pixel_count = width.checked_mul(height)?;
         let byte_count = pixel_count.checked_mul(4)?;
 
-        let scroll_delta = self.detect_integer_pan(input);
-        match scroll_delta {
-            Some((0, 0)) => {}
+        let scroll_delta = self.detect_integer_pan(input, overlay.dynamic_key);
+        let pixels_changed = match scroll_delta {
+            Some((0, 0)) => false,
             Some((dx, dy)) => {
                 let mut shifted_uniforms = self.last_uniforms.unwrap_or(input.uniforms);
                 shifted_uniforms.camera_origin[0] += dx as f32;
@@ -819,11 +1043,13 @@ impl SoftwareCanvasRenderer {
                             height,
                             clip,
                             &shifted_input,
+                            overlay,
                         );
                     }
                 }
                 self.last_uniforms = Some(shifted_uniforms);
                 self.scroll_blit_count = self.scroll_blit_count.wrapping_add(1);
+                true
             }
             None => {
                 if self.pixels.len() != byte_count {
@@ -835,26 +1061,31 @@ impl SoftwareCanvasRenderer {
                     max_x: width as i32,
                     max_y: height as i32,
                 };
-                render_software_region(&mut self.pixels, width, height, full_clip, input);
+                render_software_region(&mut self.pixels, width, height, full_clip, input, overlay);
                 self.last_uniforms = Some(input.uniforms);
                 self.full_redraw_count = self.full_redraw_count.wrapping_add(1);
+                true
             }
-        }
+        };
 
         self.width = input.width;
         self.height = input.height;
         self.last_scene_key = Some(input.scene_key);
-
-        let image_buffer = RgbaImage::from_raw(input.width, input.height, self.pixels.clone())?;
-        let frame = Frame::new(image_buffer);
-        Some(Arc::new(RenderImage::new(vec![frame])))
+        self.last_dynamic_key = Some(overlay.dynamic_key);
+        Some(pixels_changed)
     }
 
-    fn detect_integer_pan(&self, input: &WgpuCanvasFrameInput<'_>) -> Option<(i32, i32)> {
+    fn detect_integer_pan(
+        &self,
+        input: &WgpuCanvasFrameInput<'_>,
+        dynamic_key: u64,
+    ) -> Option<(i32, i32)> {
         if self.width != input.width || self.height != input.height {
             return None;
         }
-        if self.last_scene_key != Some(input.scene_key) {
+        if self.last_scene_key != Some(input.scene_key)
+            || self.last_dynamic_key != Some(dynamic_key)
+        {
             return None;
         }
         let previous = self.last_uniforms?;
@@ -960,6 +1191,7 @@ fn render_software_region(
     height: usize,
     clip: ClipRect,
     input: &WgpuCanvasFrameInput<'_>,
+    overlay: &DynamicCanvasOverlay<'_>,
 ) {
     let bg = rgba_f32_to_bgra_u8(input.uniforms.background_color);
     fill_rect_bg(pixels, width, clip, bg);
@@ -970,10 +1202,19 @@ fn render_software_region(
     for edge in input.edges {
         draw_software_edge(pixels, width, height, clip, edge, &input.uniforms);
     }
+    for edge in overlay.edges {
+        draw_software_edge(pixels, width, height, clip, edge, &input.uniforms);
+    }
     for card in input.cards {
         draw_software_card(pixels, width, height, clip, card, &input.uniforms);
     }
     for circle in input.circles {
+        draw_software_circle(pixels, width, height, clip, circle, &input.uniforms);
+    }
+    for card in overlay.cards {
+        draw_software_card(pixels, width, height, clip, card, &input.uniforms);
+    }
+    for circle in overlay.circles {
         draw_software_circle(pixels, width, height, clip, circle, &input.uniforms);
     }
 }
@@ -1155,14 +1396,37 @@ fn draw_software_edge(
     edge: &EdgeInstance,
     uniforms: &CanvasUniforms,
 ) {
-    let color = rgba_f32_to_bgra_u8(edge.color);
-    if color[3] == 0 {
+    let raw_style = edge.width_and_style[1];
+    let is_high_fanout = raw_style >= 3.5;
+    let is_dynamic = raw_style >= 1.5 && !is_high_fanout;
+    let style = if is_high_fanout {
+        raw_style - 4.0
+    } else if is_dynamic {
+        raw_style - 2.0
+    } else {
+        raw_style
+    };
+    let alpha_scale = if is_dynamic {
+        1.0
+    } else if is_high_fanout {
+        uniforms.edge_dim_params[1]
+    } else {
+        uniforms.edge_dim_params[0]
+    };
+    let scaled_rgba = [
+        edge.color[0],
+        edge.color[1],
+        edge.color[2],
+        (edge.color[3] * alpha_scale).clamp(0.0, 1.0),
+    ];
+    let color = rgba_f32_to_bgra_u8(scaled_rgba);
+    if color[3] == 0 || edge.width_and_style[0] <= 0.0 {
         return;
     }
     let p0 = world_to_screen_px(edge.point0, uniforms);
     let p3 = world_to_screen_px(edge.point3, uniforms);
     let stroke_width = (edge.width_and_style[0] * uniforms.scale_params[0]).max(1.0);
-    if edge.width_and_style[1] < 0.5 {
+    if style < 0.5 {
         draw_software_segment(pixels, width, height, clip, p0, p3, stroke_width, color);
         return;
     }
@@ -1505,6 +1769,7 @@ mod tests {
             background_color: [0.1, 0.1, 0.12, 1.0],
             grid_color: [0.3, 0.3, 0.35, 1.0],
             scale_params: [scale, 3.0 * scale, 1.0, 1.0],
+            edge_dim_params: [1.0, 1.0, 0.0, 0.0],
         }
     }
 
@@ -1677,6 +1942,7 @@ mod tests {
             background_color: [0.0, 0.0, 0.0, 1.0],
             grid_color: [1.0, 1.0, 1.0, 1.0],
             scale_params: [1.0, 3.0, 1.0, 1.0],
+            edge_dim_params: [1.0, 1.0, 0.0, 0.0],
         };
         let image = render_software_canvas(&WgpuCanvasFrameInput {
             width: 8,
@@ -1705,6 +1971,7 @@ mod tests {
             background_color: [1.0, 0.5, 0.25, 1.0],
             grid_color: [0.0, 0.0, 0.0, 0.0],
             scale_params: [1.0, 3.0, 1.0, 1.0],
+            edge_dim_params: [1.0, 1.0, 0.0, 0.0],
         };
         let image = render_software_canvas(&WgpuCanvasFrameInput {
             width: 2,
@@ -2075,5 +2342,58 @@ mod tests {
             (120..=135).contains(&r),
             "expected blended red ~128, got {r}"
         );
+    }
+
+    #[test]
+    fn software_edge_applies_high_fanout_dim_alpha_independently_of_normal_and_dynamic_edges() {
+        let mut uniforms = test_uniforms(64.0, 64.0, 1.0, 1.0);
+        uniforms.show_grid = 0;
+        uniforms.background_color = [0.0, 0.0, 0.0, 1.0];
+        uniforms.edge_dim_params = [1.0, 0.25, 0.0, 0.0];
+        let edges = vec![
+            EdgeInstance {
+                point0: [8.0, 16.0],
+                point1: [24.0, 16.0],
+                point2: [40.0, 16.0],
+                point3: [56.0, 16.0],
+                color: [1.0, 1.0, 1.0, 1.0],
+                width_and_style: [4.0, 0.0],
+            },
+            EdgeInstance {
+                point0: [8.0, 32.0],
+                point1: [24.0, 32.0],
+                point2: [40.0, 32.0],
+                point3: [56.0, 32.0],
+                color: [1.0, 1.0, 1.0, 1.0],
+                width_and_style: [4.0, 4.0],
+            },
+            EdgeInstance {
+                point0: [8.0, 48.0],
+                point1: [24.0, 48.0],
+                point2: [40.0, 48.0],
+                point3: [56.0, 48.0],
+                color: [1.0, 1.0, 1.0, 1.0],
+                width_and_style: [4.0, 2.0],
+            },
+        ];
+        let mut sw = SoftwareCanvasRenderer::default();
+        let _ = sw.render(&WgpuCanvasFrameInput {
+            width: 64,
+            height: 64,
+            scene_key: 1,
+            uniforms,
+            edges: &edges,
+            cards: &[],
+            circles: &[],
+        });
+        let normal_r = sw.pixels[(16 * 64 + 32) * 4 + 2];
+        let high_fanout_r = sw.pixels[(32 * 64 + 32) * 4 + 2];
+        let dynamic_r = sw.pixels[(48 * 64 + 32) * 4 + 2];
+        assert!(normal_r >= 240, "expected normal edge ~255, got {normal_r}");
+        assert!(
+            (55..=75).contains(&high_fanout_r),
+            "expected high-fanout edge ~64, got {high_fanout_r}"
+        );
+        assert!(dynamic_r >= 240, "expected dynamic edge ~255, got {dynamic_r}");
     }
 }

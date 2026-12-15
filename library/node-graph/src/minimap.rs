@@ -126,7 +126,7 @@ struct MiniMapFrame {
 
 struct MiniMapGeometry {
     mapping: MiniMapMapping,
-    nodes: Vec<MiniMapNode>,
+    nodes: Rc<Vec<MiniMapNode>>,
     viewport: Option<Bounds<Pixels>>,
     hitbox: Hitbox,
 }
@@ -134,6 +134,51 @@ struct MiniMapGeometry {
 struct MiniMapNode {
     id: NodeId,
     pixels: Bounds<Pixels>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MiniMapSnapshotKey {
+    graph_identity: u64,
+    geometry_version: u64,
+    appearance_version: u64,
+    world_bits: [u32; 4],
+    bounds_bits: [u32; 4],
+    minimum_bits: u32,
+}
+
+impl MiniMapSnapshotKey {
+    fn new(
+        graph_identity: u64,
+        graph: &GraphData,
+        world_bounds: Rect,
+        bounds: Bounds<Pixels>,
+        minimum: Pixels,
+    ) -> Self {
+        Self {
+            graph_identity,
+            geometry_version: graph.geometry_version(),
+            appearance_version: graph.appearance_version(),
+            world_bits: [
+                world_bounds.origin.x.to_bits(),
+                world_bounds.origin.y.to_bits(),
+                world_bounds.size.width.to_bits(),
+                world_bounds.size.height.to_bits(),
+            ],
+            bounds_bits: [
+                f32::from(bounds.origin.x).to_bits(),
+                f32::from(bounds.origin.y).to_bits(),
+                f32::from(bounds.size.width).to_bits(),
+                f32::from(bounds.size.height).to_bits(),
+            ],
+            minimum_bits: f32::from(minimum).to_bits(),
+        }
+    }
+}
+
+struct MiniMapSnapshot {
+    key: MiniMapSnapshotKey,
+    mapping: MiniMapMapping,
+    nodes: Rc<Vec<MiniMapNode>>,
 }
 
 #[derive(Clone, Copy)]
@@ -170,6 +215,67 @@ struct MiniMapState {
     hovered: Option<NodeId>,
     pressed: Option<PixelPoint>,
     dragging: bool,
+    snapshot: Option<MiniMapSnapshot>,
+    snapshot_rebuilds: u64,
+    snapshot_hits: u64,
+}
+
+impl MiniMapState {
+    fn resolve_snapshot(
+        &mut self,
+        graph_identity: u64,
+        graph: &GraphData,
+        content: Option<Rect>,
+        visible: Option<Rect>,
+        bounds: Bounds<Pixels>,
+        minimum: Pixels,
+    ) -> (MiniMapMapping, Rc<Vec<MiniMapNode>>) {
+        let union = match (content, visible) {
+            (Some(content), Some(visible)) => content.union(&visible),
+            (Some(content), None) => content,
+            (None, Some(visible)) => visible,
+            (None, None) => Rect::default(),
+        };
+        let key = MiniMapSnapshotKey::new(graph_identity, graph, union, bounds, minimum);
+        if let Some(snapshot) = &self.snapshot
+            && snapshot.key == key
+        {
+            self.snapshot_hits = self.snapshot_hits.wrapping_add(1);
+            return (snapshot.mapping, snapshot.nodes.clone());
+        }
+        let mapping = mapping_for(bounds, union);
+        let mut occupied_cells = std::collections::HashSet::new();
+        let decimate = graph.node_count() > 400;
+        let mut nodes = Vec::with_capacity(graph.node_count().min(512));
+        for node in graph.nodes() {
+            let world = Rect::new(node.position, node.size.unwrap_or_default());
+            let mut pixels = mapping.rect_to_pixels(world);
+            if decimate {
+                let cell = (
+                    (f32::from(pixels.origin.x) * 0.5).floor() as i32,
+                    (f32::from(pixels.origin.y) * 0.5).floor() as i32,
+                );
+                if !occupied_cells.insert(cell) {
+                    continue;
+                }
+            }
+            if pixels.size.width < minimum || pixels.size.height < minimum {
+                pixels = pixels.dilate(minimum);
+            }
+            nodes.push(MiniMapNode {
+                id: node.id.clone(),
+                pixels,
+            });
+        }
+        let nodes = Rc::new(nodes);
+        self.snapshot = Some(MiniMapSnapshot {
+            key,
+            mapping,
+            nodes: nodes.clone(),
+        });
+        self.snapshot_rebuilds = self.snapshot_rebuilds.wrapping_add(1);
+        (mapping, nodes)
+    }
 }
 
 impl MiniMapGeometry {
@@ -244,37 +350,11 @@ impl Element for MiniMapCanvas {
             Some(theme) => theme.clone(),
             None => ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
         };
-        let union = match (content, visible) {
-            (Some(content), Some(visible)) => content.union(&visible),
-            (Some(content), None) => content,
-            (None, Some(visible)) => visible,
-            (None, None) => Rect::default(),
-        };
-        let mapping = mapping_for(bounds, union);
-        let mut occupied_cells = std::collections::HashSet::new();
-        let decimate = graph.node_count() > 400;
         let minimum = theme.style.focus_ring_width();
-        let mut nodes = Vec::with_capacity(graph.node_count().min(512));
-        for node in graph.nodes() {
-            let world = Rect::new(node.position, node.size.unwrap_or_default());
-            let mut pixels = mapping.rect_to_pixels(world);
-            if decimate {
-                let cell = (
-                    (f32::from(pixels.origin.x) * 0.5).floor() as i32,
-                    (f32::from(pixels.origin.y) * 0.5).floor() as i32,
-                );
-                if !occupied_cells.insert(cell) {
-                    continue;
-                }
-            }
-            if pixels.size.width < minimum || pixels.size.height < minimum {
-                pixels = pixels.dilate(minimum);
-            }
-            nodes.push(MiniMapNode {
-                id: node.id.clone(),
-                pixels,
-            });
-        }
+        let graph_identity = self.graph.entity_id().as_non_zero_u64().get();
+        let (mapping, nodes) = state
+            .borrow_mut()
+            .resolve_snapshot(graph_identity, graph, content, visible, bounds, minimum);
         let viewport = visible.map(|visible| mapping.rect_to_pixels(visible));
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::BlockMouse);
         let geometry = Rc::new(MiniMapGeometry {
@@ -329,7 +409,7 @@ impl Element for MiniMapCanvas {
                 bounds: frame.bounds,
             }),
             |window| {
-                for node in &frame.geometry.nodes {
+                for node in frame.geometry.nodes.iter() {
                     window.paint_quad(quad(
                         node.pixels,
                         frame.theme.style.radius.xs,
@@ -589,5 +669,63 @@ fn mapping_for(bounds: Bounds<Pixels>, world: Rect) -> MiniMapMapping {
         scale,
         world_origin: world.origin,
         pixel_origin: point(px(origin_x), px(origin_y)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contracts::{GraphDelta, GraphNode, NodePatch};
+
+    fn test_node(id: &str, x: f32, y: f32, width: f32, height: f32) -> GraphNode {
+        let mut node = GraphNode::default();
+        node.id = NodeId::new(id);
+        node.position = Point::new(x, y);
+        node.size = Some(Size::new(width, height));
+        node
+    }
+
+    #[test]
+    fn minimap_snapshot_hits_cache_within_content_and_invalidates_on_pan_out_of_bounds() {
+        let mut graph = GraphData::new(
+            vec![
+                test_node("a", 0.0, 0.0, 200.0, 100.0),
+                test_node("b", 800.0, 600.0, 200.0, 100.0),
+            ],
+            Vec::new(),
+        );
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), PixelSize::new(px(200.0), px(140.0)));
+        let minimum = px(2.0);
+        let content = graph.content_bounds(None);
+        let mut state = MiniMapState::default();
+
+        let inside_first = Some(Rect::new(Point::new(100.0, 100.0), Size::new(300.0, 200.0)));
+        let (_, first_nodes) = state.resolve_snapshot(1, &graph, content, inside_first, bounds, minimum);
+        assert_eq!(state.snapshot_rebuilds, 1);
+        assert_eq!(state.snapshot_hits, 0);
+
+        let inside_second = Some(Rect::new(Point::new(250.0, 200.0), Size::new(300.0, 200.0)));
+        let (_, second_nodes) = state.resolve_snapshot(1, &graph, content, inside_second, bounds, minimum);
+        assert_eq!(state.snapshot_rebuilds, 1);
+        assert_eq!(state.snapshot_hits, 1);
+        assert!(Rc::ptr_eq(&first_nodes, &second_nodes));
+
+        let outside = Some(Rect::new(Point::new(1400.0, 900.0), Size::new(300.0, 200.0)));
+        let (_, third_nodes) = state.resolve_snapshot(1, &graph, content, outside, bounds, minimum);
+        assert_eq!(state.snapshot_rebuilds, 2);
+        assert!(!Rc::ptr_eq(&second_nodes, &third_nodes));
+
+        let _ = graph.apply_delta(GraphDelta {
+            update_nodes: vec![NodePatch {
+                id: NodeId::new("a"),
+                position: Some(Point::new(20.0, 10.0)),
+                ..NodePatch::default()
+            }],
+            ..GraphDelta::default()
+        });
+        let updated_content = graph.content_bounds(None);
+        let (_, fourth_nodes) = state.resolve_snapshot(1, &graph, updated_content, outside, bounds, minimum);
+        assert_eq!(state.snapshot_rebuilds, 3);
+        assert!(!Rc::ptr_eq(&third_nodes, &fourth_nodes));
     }
 }

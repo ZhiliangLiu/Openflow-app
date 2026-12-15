@@ -11,7 +11,7 @@ use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, TypographyRole};
+use theme::{SharedAppTheme, TypographyRole};
 
 use crate::design::icons::{Concept, concept};
 use crate::design::{Row, SearchField, action_button, icon_button, input_style, typography};
@@ -26,7 +26,6 @@ enum SearchRow {
         file_index: usize,
         path: String,
         match_count: usize,
-        selected: bool,
         exceeded_cap: bool,
     },
     Match {
@@ -56,68 +55,152 @@ struct SearchFileSummary {
     exceeded_cap: bool,
 }
 
-fn flatten_search_rows(files: &[SearchFileSummary], selected: &BTreeSet<String>) -> Vec<SearchRow> {
-    let mut rows = Vec::new();
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SearchFileMeta {
+    path: String,
+    match_count: usize,
+    exceeded_cap: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct SearchResultsState {
+    files: Vec<SearchFileMeta>,
+    rows: Arc<Vec<SearchRow>>,
+    selected: BTreeSet<String>,
+    selected_file_count: usize,
+    selected_match_count: usize,
+}
+
+impl SearchResultsState {
+    fn from_summaries(summaries: &[SearchFileSummary]) -> Self {
+        let mut files = Vec::with_capacity(summaries.len());
+        let mut selected = BTreeSet::new();
+        let mut selected_file_count = 0usize;
+        let mut selected_match_count = 0usize;
+        for file in summaries {
+            let match_count = file.matches.len();
+            if !file.exceeded_cap && selected.insert(file.path.clone()) {
+                selected_file_count += 1;
+                selected_match_count += match_count;
+            }
+            files.push(SearchFileMeta {
+                path: file.path.clone(),
+                match_count,
+                exceeded_cap: file.exceeded_cap,
+            });
+        }
+        Self {
+            files,
+            rows: Arc::new(flatten_search_rows(summaries)),
+            selected,
+            selected_file_count,
+            selected_match_count,
+        }
+    }
+
+    fn from_report(report: &app::TextSearchReport) -> Self {
+        let summaries = report
+            .files()
+            .iter()
+            .enumerate()
+            .map(|(file_index, file)| SearchFileSummary {
+                file_index,
+                path: file.path().as_str().to_owned(),
+                exceeded_cap: file.exceeded_cap(),
+                matches: file
+                    .matches()
+                    .iter()
+                    .map(|matched| SearchMatchSummary {
+                        line: matched.line(),
+                        column: matched.column(),
+                        before: matched.snippet().before().to_owned(),
+                        matched: matched.snippet().matched().to_owned(),
+                        after: matched.snippet().after().to_owned(),
+                    })
+                    .collect(),
+            })
+            .collect::<Vec<_>>();
+        Self::from_summaries(&summaries)
+    }
+
+    fn clear(&mut self) {
+        self.files.clear();
+        self.rows = Arc::new(Vec::new());
+        self.selected.clear();
+        self.selected_file_count = 0;
+        self.selected_match_count = 0;
+    }
+
+    fn toggle_file(&mut self, file_index: usize, checked: bool, replacing: bool) -> bool {
+        if replacing {
+            return false;
+        }
+        let Some(meta) = self.files.get(file_index) else {
+            return false;
+        };
+        if meta.exceeded_cap {
+            return false;
+        }
+        if checked {
+            if self.selected.insert(meta.path.clone()) {
+                self.selected_file_count += 1;
+                self.selected_match_count += meta.match_count;
+                true
+            } else {
+                false
+            }
+        } else if self.selected.remove(&meta.path) {
+            self.selected_file_count = self.selected_file_count.saturating_sub(1);
+            self.selected_match_count = self
+                .selected_match_count
+                .saturating_sub(meta.match_count);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn is_file_selected(&self, path: &str, exceeded_cap: bool) -> bool {
+        !exceeded_cap && self.selected.contains(path)
+    }
+
+    fn selected_counts(&self) -> (usize, usize) {
+        (self.selected_file_count, self.selected_match_count)
+    }
+
+    fn selected_paths(&self) -> &BTreeSet<String> {
+        &self.selected
+    }
+
+    fn has_selected(&self) -> bool {
+        !self.selected.is_empty()
+    }
+
+    fn rows(&self) -> Arc<Vec<SearchRow>> {
+        self.rows.clone()
+    }
+}
+
+fn flatten_search_rows(files: &[SearchFileSummary]) -> Vec<SearchRow> {
+    let total_rows = files.iter().map(|file| 1 + file.matches.len()).sum();
+    let mut rows = Vec::with_capacity(total_rows);
     for file in files {
         rows.push(SearchRow::File {
             file_index: file.file_index,
             path: file.path.clone(),
             match_count: file.matches.len(),
-            selected: !file.exceeded_cap && selected.contains(&file.path),
             exceeded_cap: file.exceeded_cap,
         });
-        rows.extend(file.matches.iter().map(|mat| SearchRow::Match {
+        rows.extend(file.matches.iter().map(|matched| SearchRow::Match {
             file_index: file.file_index,
-            line: mat.line,
-            column: mat.column,
-            before: mat.before.clone(),
-            matched: mat.matched.clone(),
-            after: mat.after.clone(),
+            line: matched.line,
+            column: matched.column,
+            before: matched.before.clone(),
+            matched: matched.matched.clone(),
+            after: matched.after.clone(),
         }));
     }
     rows
-}
-
-fn search_rows(report: &app::TextSearchReport, selected: &BTreeSet<String>) -> Vec<SearchRow> {
-    let files = report
-        .files()
-        .iter()
-        .enumerate()
-        .map(|(file_index, file)| SearchFileSummary {
-            file_index,
-            path: file.path().as_str().to_owned(),
-            exceeded_cap: file.exceeded_cap(),
-            matches: file
-                .matches()
-                .iter()
-                .map(|mat| SearchMatchSummary {
-                    line: mat.line(),
-                    column: mat.column(),
-                    before: mat.snippet().before().to_owned(),
-                    matched: mat.snippet().matched().to_owned(),
-                    after: mat.snippet().after().to_owned(),
-                })
-                .collect(),
-        })
-        .collect::<Vec<_>>();
-    flatten_search_rows(&files, selected)
-}
-
-fn selected_counts(rows: &[SearchRow]) -> (usize, usize) {
-    let mut files = 0;
-    let mut matches = 0;
-    for row in rows {
-        if let SearchRow::File {
-            selected: true,
-            match_count,
-            ..
-        } = row
-        {
-            files += 1;
-            matches += match_count;
-        }
-    }
-    (files, matches)
 }
 
 pub struct ProjectSearchPanel {
@@ -126,8 +209,7 @@ pub struct ProjectSearchPanel {
     replacement: Entity<InputState>,
     case_sensitive: bool,
     report: Option<app::TextSearchReport>,
-    selected: BTreeSet<String>,
-    rows: Arc<Vec<SearchRow>>,
+    results: SearchResultsState,
     running: bool,
     replacing: bool,
     task: Option<Task<()>>,
@@ -159,8 +241,7 @@ impl ProjectSearchPanel {
             replacement,
             case_sensitive: false,
             report: None,
-            selected: BTreeSet::new(),
-            rows: Arc::new(Vec::new()),
+            results: SearchResultsState::default(),
             running: false,
             replacing: false,
             task: None,
@@ -196,8 +277,7 @@ impl ProjectSearchPanel {
         self.stop(cx);
         self.notice = None;
         self.report = None;
-        self.selected.clear();
-        self.rows = Arc::new(Vec::new());
+        self.results.clear();
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
@@ -248,22 +328,14 @@ impl ProjectSearchPanel {
                         .project()
                         .map(|project| project.directory().to_path_buf());
                     if current_project != origin_project {
-                        panel.selected.clear();
-                        panel.rows = Arc::new(Vec::new());
+                        panel.results.clear();
                         panel.report = None;
                         cx.notify();
                         return;
                     }
                     match result {
                         Ok(report) => {
-                            panel.selected = report
-                                .files()
-                                .iter()
-                                .filter(|file| !file.exceeded_cap())
-                                .map(|file| file.path().as_str().to_owned())
-                                .collect();
-                            let rows = search_rows(&report, &panel.selected);
-                            panel.rows = Arc::new(rows);
+                            panel.results = SearchResultsState::from_report(&report);
                             panel.report = Some(report);
                         }
                         Err(error) => ErrorCenter::report("workspace.search", error, cx),
@@ -295,32 +367,14 @@ impl ProjectSearchPanel {
         cx.notify();
     }
 
-    fn rebuild_rows(&mut self) {
-        self.rows = Arc::new(
-            self.report
-                .as_ref()
-                .map(|report| search_rows(report, &self.selected))
-                .unwrap_or_default(),
-        );
+    fn toggle_file(&mut self, file_index: usize, checked: bool, cx: &mut Context<Self>) {
+        if self.results.toggle_file(file_index, checked, self.replacing) {
+            cx.notify();
+        }
     }
 
-    fn toggle_file(&mut self, file_index: usize, checked: bool, cx: &mut Context<Self>) {
-        let path = self
-            .report
-            .as_ref()
-            .and_then(|report| report.files().get(file_index))
-            .filter(|file| !file.exceeded_cap() && !self.replacing)
-            .map(|file| file.path().as_str().to_owned());
-        let Some(path) = path else {
-            return;
-        };
-        if checked {
-            self.selected.insert(path);
-        } else {
-            self.selected.remove(&path);
-        }
-        self.rebuild_rows();
-        cx.notify();
+    fn is_file_selected(&self, path: &str, exceeded_cap: bool) -> bool {
+        self.results.is_file_selected(path, exceeded_cap)
     }
 
     fn open_result(&mut self, file_index: usize, cx: &mut Context<Self>) {
@@ -336,7 +390,7 @@ impl ProjectSearchPanel {
     }
 
     fn replace(&mut self, cx: &mut Context<Self>) {
-        if self.replacing || self.selected.is_empty() {
+        if self.replacing || !self.results.has_selected() {
             return;
         }
         let Some(report) = self.report.as_ref() else {
@@ -347,18 +401,19 @@ impl ProjectSearchPanel {
             return;
         }
         let replacement = self.replacement.read(cx).value().to_string();
+        let selected_paths = self.results.selected_paths();
         let files = report
             .files()
             .iter()
-            .filter(|file| self.selected.contains(file.path().as_str()))
+            .filter(|file| !file.exceeded_cap() && selected_paths.contains(file.path().as_str()))
             .map(|file| {
                 let matches = file
                     .matches()
                     .iter()
-                    .map(|mat| {
+                    .map(|matched| {
                         app::TextReplaceExpectedMatch::new(
-                            mat.match_range(),
-                            mat.snippet().matched().to_owned(),
+                            matched.match_range(),
+                            matched.snippet().matched().to_owned(),
                         )
                     })
                     .collect();
@@ -394,8 +449,7 @@ impl ProjectSearchPanel {
                         .project()
                         .map(|project| project.directory().to_path_buf());
                     if current_project != origin_project {
-                        panel.selected.clear();
-                        panel.rows = Arc::new(Vec::new());
+                        panel.results.clear();
                         panel.report = None;
                         cx.notify();
                         return;
@@ -434,17 +488,17 @@ fn result_row(
     replacing: bool,
     cx: &mut App,
 ) -> AnyElement {
-    let theme = cx.global::<AppTheme>().clone();
+    let theme = SharedAppTheme::get(cx);
     let muted = theme.colors.text.muted;
     match row {
         SearchRow::File {
             file_index,
             path,
             match_count,
-            selected,
             exceeded_cap,
         } => {
             let file_index = *file_index;
+            let selected = panel.read(cx).is_file_selected(path, *exceeded_cap);
             let icon = if path.ends_with(".canvas.json") {
                 concept(Concept::Canvas)
             } else {
@@ -458,7 +512,7 @@ fn result_row(
                         .gap_2()
                         .child(
                             Checkbox::new(SharedString::from(format!("search-file-check-{path}")))
-                                .checked(*selected)
+                                .checked(selected)
                                 .disabled(*exceeded_cap || replacing)
                                 .when(*exceeded_cap, |checkbox| {
                                     checkbox.tooltip(t!("doc.search.over_cap_excluded"))
@@ -582,12 +636,12 @@ impl gpui_kit::EventEmitter<OpenSearchDocument> for ProjectSearchPanel {}
 
 impl Render for ProjectSearchPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self.rows.clone();
-        let (file_count, match_count) = selected_counts(&rows);
+        let rows = self.results.rows();
+        let (file_count, match_count) = self.results.selected_counts();
         let panel = cx.entity();
         let replacing = self.replacing;
         let can_search = !replacing && !self.query.read(cx).value().is_empty();
-        let theme = cx.global::<AppTheme>().clone();
+        let theme = SharedAppTheme::get(cx);
         let muted = theme.colors.text.muted;
         let empty_message = if self.running {
             t!("doc.search.running")
@@ -681,7 +735,7 @@ impl Render for ProjectSearchPanel {
                     .child(
                         action_button(
                             "search-replace",
-                            !self.replacing && !self.selected.is_empty(),
+                            !self.replacing && self.results.has_selected(),
                             cx,
                         )
                         .outline()
@@ -773,8 +827,11 @@ impl Render for ProjectSearchPanel {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::sync::Arc;
 
-    use super::{SearchFileSummary, SearchMatchSummary, SearchRow, flatten_search_rows};
+    use super::{
+        SearchFileSummary, SearchMatchSummary, SearchResultsState, SearchRow, flatten_search_rows,
+    };
 
     fn summary(file_index: usize, path: &str, lines: &[(usize, usize)]) -> SearchFileSummary {
         SearchFileSummary {
@@ -800,16 +857,14 @@ mod tests {
             summary(0, "notes.md", &[(2, 5), (9, 1)]),
             summary(1, "scene.canvas.json", &[(1, 1)]),
         ];
-        let selected = BTreeSet::from(["notes.md".to_owned()]);
 
-        let rows = flatten_search_rows(&files, &selected);
+        let rows = flatten_search_rows(&files);
 
         let expected = vec![
             SearchRow::File {
                 file_index: 0,
                 path: "notes.md".to_owned(),
                 match_count: 2,
-                selected: true,
                 exceeded_cap: false,
             },
             SearchRow::Match {
@@ -832,7 +887,6 @@ mod tests {
                 file_index: 1,
                 path: "scene.canvas.json".to_owned(),
                 match_count: 1,
-                selected: false,
                 exceeded_cap: false,
             },
             SearchRow::Match {
@@ -856,16 +910,58 @@ mod tests {
             capped,
             summary(2, "unchecked.md", &[(1, 1)]),
         ];
-        let selected = BTreeSet::from(["notes.md".to_owned(), "large.md".to_owned()]);
-        let rows = flatten_search_rows(&files, &selected);
-        assert_eq!(super::selected_counts(&rows), (1, 2));
+        let mut state = SearchResultsState::from_summaries(&files);
+        assert_eq!(state.selected_counts(), (2, 3));
+        assert!(state.toggle_file(2, false, false));
+        assert!(!state.toggle_file(1, true, false));
+        assert_eq!(state.selected_counts(), (1, 2));
+        assert_eq!(
+            state.selected_paths(),
+            &BTreeSet::from(["notes.md".to_owned()])
+        );
+    }
+
+    #[test]
+    fn toggling_file_checkbox_does_not_rebuild_rows_and_preserves_replacement_set() {
+        let mut capped = summary(2, "capped.md", &[(4, 1)]);
+        capped.exceeded_cap = true;
+        let files = vec![
+            summary(0, "alpha.md", &[(1, 1), (2, 2)]),
+            summary(1, "beta.md", &[(3, 4), (5, 6), (7, 8)]),
+            capped,
+        ];
+        let mut state = SearchResultsState::from_summaries(&files);
+        let rows_before = state.rows();
+        assert_eq!(state.selected_counts(), (2, 5));
+
+        assert!(state.toggle_file(0, false, false));
+        assert!(Arc::ptr_eq(&rows_before, &state.rows()));
+        assert_eq!(state.selected_counts(), (1, 3));
+        assert!(!state.is_file_selected("alpha.md", false));
+        assert!(state.is_file_selected("beta.md", false));
+        assert_eq!(
+            state.selected_paths(),
+            &BTreeSet::from(["beta.md".to_owned()])
+        );
+
+        assert!(!state.toggle_file(1, false, true));
+        assert!(Arc::ptr_eq(&rows_before, &state.rows()));
+        assert_eq!(state.selected_counts(), (1, 3));
+
+        assert!(state.toggle_file(0, true, false));
+        assert!(Arc::ptr_eq(&rows_before, &state.rows()));
+        assert_eq!(state.selected_counts(), (2, 5));
+        assert_eq!(
+            state.selected_paths(),
+            &BTreeSet::from(["alpha.md".to_owned(), "beta.md".to_owned()])
+        );
     }
 
     #[test]
     fn flatten_keeps_a_file_without_matches_as_a_single_row() {
         let files = vec![summary(3, "empty.md", &[])];
 
-        let rows = flatten_search_rows(&files, &BTreeSet::new());
+        let rows = flatten_search_rows(&files);
 
         assert_eq!(
             rows,
@@ -873,7 +969,6 @@ mod tests {
                 file_index: 3,
                 path: "empty.md".to_owned(),
                 match_count: 0,
-                selected: false,
                 exceeded_cap: false,
             }]
         );

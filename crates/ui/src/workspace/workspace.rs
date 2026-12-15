@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,7 +25,7 @@ use project_model::{
     SubgraphRecipe, SymbolId, TakeDecision,
 };
 use rust_i18n::t;
-use theme::{AppTheme, TypographyRole};
+use theme::{AppTheme, SharedAppTheme, TypographyRole};
 
 use crate::agent::panel::{AgentPanel, LocateMention, LocateReference, OpenSkill};
 use crate::assets::{EmptyArtScene, empty_art_path};
@@ -267,6 +269,22 @@ enum WorkspaceChromeSurface {
 
 type PendingLocalStateUpdate = Box<dyn FnOnce(&mut app::ProjectLocalState) + Send>;
 
+const DOCUMENT_CACHE_MAX_ENTRIES: usize = 10;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StatusNodesEdgesCache {
+    canvas_entity_id: EntityId,
+    metrics_version: (u64, Option<u64>),
+    locale: String,
+    text: String,
+}
+
+fn content_hash(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
 pub struct WorkspaceShell {
     app_state: Entity<AppState>,
     prefs: Entity<UiPreferences>,
@@ -284,8 +302,10 @@ pub struct WorkspaceShell {
     restoring_canvas: bool,
     canvas_restore_attempted: bool,
     pending_canvas_focus: Option<(app::WorkspacePath, app::NodeId)>,
-    document: Option<Entity<DocumentPanel>>,
-    document_subscription: Option<Subscription>,
+    active_document_path: Option<app::WorkspacePath>,
+    document_cache: HashMap<app::WorkspacePath, Entity<DocumentPanel>>,
+    document_lru: VecDeque<app::WorkspacePath>,
+    document_subscriptions: HashMap<app::WorkspacePath, [Subscription; 2]>,
     agent: Entity<AgentPanel>,
     left: Entity<LeftSidebarPanel>,
     library: Entity<SemanticLibrary>,
@@ -328,7 +348,13 @@ pub struct WorkspaceShell {
     continuity_checks_in_flight: BTreeSet<String>,
     recipe_instantiate_in_flight: bool,
     recipe_instance_counter: u64,
-    document_reference_subscription: Option<Subscription>,
+    mini_player_visible: bool,
+    script_canvas_index: app::IncrementalScriptCanvasIndex,
+    script_index_snapshot_version: Option<u64>,
+    script_index_known_nodes: BTreeSet<String>,
+    script_index_document_hashes: HashMap<String, u64>,
+    script_index_drawer_synced: bool,
+    status_nodes_edges_cache: Option<StatusNodesEdgesCache>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -356,6 +382,7 @@ impl WorkspaceShell {
         let search = cx.new(|cx| ProjectSearchPanel::new(app_state.clone(), window, cx));
         let task_center = cx.new(|cx| TaskCenterPopover::new(app_state.clone(), cx));
         let mini_player = cx.new(MiniPlayer::new);
+        let mini_player_visible = mini_player.read(cx).visible(cx);
         let history = cx.new(|cx| ProjectHistoryPanel::new(app_state.clone(), window, cx));
         let trash = cx.new(|cx| ProjectTrashPanel::new(app_state.clone(), window, cx));
         let creative_studio = cx.new(|cx| CreativeStudioPanel::new(app_state.clone(), window, cx));
@@ -378,8 +405,10 @@ impl WorkspaceShell {
             restoring_canvas: false,
             canvas_restore_attempted: false,
             pending_canvas_focus: None,
-            document: None,
-            document_subscription: None,
+            active_document_path: None,
+            document_cache: HashMap::new(),
+            document_lru: VecDeque::new(),
+            document_subscriptions: HashMap::new(),
             agent,
             left,
             library,
@@ -422,7 +451,13 @@ impl WorkspaceShell {
             continuity_checks_in_flight: BTreeSet::new(),
             recipe_instantiate_in_flight: false,
             recipe_instance_counter: 0,
-            document_reference_subscription: None,
+            mini_player_visible,
+            script_canvas_index: app::IncrementalScriptCanvasIndex::new(),
+            script_index_snapshot_version: None,
+            script_index_known_nodes: BTreeSet::new(),
+            script_index_document_hashes: HashMap::new(),
+            script_index_drawer_synced: false,
+            status_nodes_edges_cache: None,
             _subscriptions: Vec::new(),
         };
         let state_subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
@@ -732,7 +767,13 @@ impl WorkspaceShell {
             }));
         shell
             ._subscriptions
-            .push(cx.observe(&shell.mini_player, |_, _, cx| cx.notify()));
+            .push(cx.observe(&shell.mini_player, |this, mini_player, cx| {
+                let visible = mini_player.read(cx).visible(cx);
+                if visible != this.mini_player_visible {
+                    this.mini_player_visible = visible;
+                    cx.notify();
+                }
+            }));
         shell.refresh_project(cx);
         shell
     }
@@ -750,9 +791,9 @@ impl WorkspaceShell {
             self.restoring_canvas = false;
             self.canvas_restore_attempted = false;
             self.pending_canvas_focus = None;
-            self.document = None;
-            self.document_subscription = None;
-            self.document_reference_subscription = None;
+            self.clear_document_cache();
+            self.reset_script_canvas_index();
+            self.status_nodes_edges_cache = None;
             self.tabs = TabStripModel::new();
             self.mode = CenterMode::Canvas;
             self.library_overlay = false;
@@ -792,32 +833,24 @@ impl WorkspaceShell {
             };
             let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
             let digests = local.adopted_digests();
+            self.sync_incremental_script_index(cx);
+            let sync_drawer = self.creative_studio.read(cx).state().active_drawer
+                == CreativeStudioDrawer::ScriptCanvasSync;
+            let drawer_index = if sync_drawer && !self.script_index_drawer_synced {
+                self.script_index_drawer_synced = true;
+                Some(self.script_canvas_index.to_link_index())
+            } else {
+                None
+            };
             self.creative_studio.update(cx, |panel, cx| {
                 panel.set_project_studio_state(local.budget_ledger(), recipes, cx);
                 if let Some(snapshot) = snapshot.as_ref() {
                     panel
                         .state_mut()
                         .refresh_staleness_from_snapshot(snapshot.core(), &digests);
-                    let mut documents = BTreeMap::new();
-                    let mut known_nodes = BTreeSet::new();
-                    for row in snapshot.core().symbols() {
-                        match row.category() {
-                            project_model::SymbolCategory::Document => {
-                                if let Some(text) = snapshot.core().text(row.file()) {
-                                    documents.insert(row.file().to_owned(), text.to_owned());
-                                }
-                            }
-                            project_model::SymbolCategory::GenerationNode => {
-                                known_nodes.insert(row.root().as_str().to_owned());
-                            }
-                            _ => {}
-                        }
-                    }
-                    panel.state_mut().script_canvas_index =
-                        app::CreativeWorkflowService::build_script_canvas_index(
-                            &documents,
-                            &known_nodes,
-                        );
+                }
+                if let Some(index) = drawer_index {
+                    panel.state_mut().script_canvas_index = index;
                 }
             });
         }
@@ -835,9 +868,9 @@ impl WorkspaceShell {
             self.restoring_canvas = false;
             self.canvas_restore_attempted = false;
             self.pending_canvas_focus = None;
-            self.document = None;
-            self.document_subscription = None;
-            self.document_reference_subscription = None;
+            self.clear_document_cache();
+            self.reset_script_canvas_index();
+            self.status_nodes_edges_cache = None;
             self.tabs = TabStripModel::new();
             self.template_preview_open = false;
             self.template_preview
@@ -1324,7 +1357,55 @@ impl WorkspaceShell {
     }
 
     pub fn document_panel(&self) -> Option<&Entity<DocumentPanel>> {
-        self.document.as_ref()
+        self.active_document()
+    }
+
+    fn active_document(&self) -> Option<&Entity<DocumentPanel>> {
+        self.active_document_path
+            .as_ref()
+            .and_then(|path| self.document_cache.get(path))
+    }
+
+    fn clear_document_cache(&mut self) {
+        self.active_document_path = None;
+        self.document_cache.clear();
+        self.document_lru.clear();
+        self.document_subscriptions.clear();
+    }
+
+    fn reset_script_canvas_index(&mut self) {
+        self.script_canvas_index = app::IncrementalScriptCanvasIndex::new();
+        self.script_index_snapshot_version = None;
+        self.script_index_known_nodes.clear();
+        self.script_index_document_hashes.clear();
+        self.script_index_drawer_synced = false;
+    }
+
+    fn touch_document_lru(&mut self, path: &app::WorkspacePath) {
+        self.document_lru.retain(|entry| entry != path);
+        self.document_lru.push_back(path.clone());
+    }
+
+    fn evict_document_cache_if_needed(&mut self, cx: &App) {
+        while self.document_cache.len() > DOCUMENT_CACHE_MAX_ENTRIES {
+            let candidate_index = self.document_lru.iter().position(|candidate| {
+                if self.active_document_path.as_ref() == Some(candidate) {
+                    return false;
+                }
+                let Some(document) = self.document_cache.get(candidate) else {
+                    return true;
+                };
+                let panel = document.read(cx);
+                !panel.is_dirty() && !panel.is_saving() && !panel.is_composing(cx)
+            });
+            let Some(index) = candidate_index else {
+                break;
+            };
+            if let Some(evicted_path) = self.document_lru.remove(index) {
+                self.document_cache.remove(&evicted_path);
+                self.document_subscriptions.remove(&evicted_path);
+            }
+        }
     }
 
     pub fn library(&self) -> &Entity<SemanticLibrary> {
@@ -1574,7 +1655,7 @@ impl WorkspaceShell {
                 let doc_path = app::WorkspacePath::parse("docs/script.md")
                     .map_err(|error| format!("invalid snapshot document path: {error:?}"))?;
                 self.open_target(WorkspaceTabTarget::Document(doc_path), true, window, cx);
-                let Some(document) = self.document.clone() else {
+                let Some(document) = self.active_document().cloned() else {
                     return Ok(false);
                 };
                 document.update(cx, |doc, cx| {
@@ -1587,7 +1668,7 @@ impl WorkspaceShell {
                 let doc_path = app::WorkspacePath::parse("docs/script.md")
                     .map_err(|error| format!("invalid snapshot document path: {error:?}"))?;
                 self.open_target(WorkspaceTabTarget::Document(doc_path), true, window, cx);
-                let Some(document) = self.document.clone() else {
+                let Some(document) = self.active_document().cloned() else {
                     return Ok(false);
                 };
                 document.update(cx, |doc, cx| {
@@ -2021,8 +2102,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             SnapshotFixture::WorkspaceSplitView => {
                 self.mode == CenterMode::Split
                     && self
-                        .document
-                        .as_ref()
+                        .active_document()
                         .is_some_and(|document| document.read(cx).is_loaded())
             }
             SnapshotFixture::WorkspaceSearch => {
@@ -2030,8 +2110,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             }
             SnapshotFixture::WorkspaceLeftAssets | SnapshotFixture::SkillsTab => true,
             SnapshotFixture::DocumentSourceMode | SnapshotFixture::DocumentPreviewMode => self
-                .document
-                .as_ref()
+                .active_document()
                 .is_some_and(|document| document.read(cx).is_loaded()),
             SnapshotFixture::CreativeStudioRoughCut
             | SnapshotFixture::CreativeStudioLightbox
@@ -2124,7 +2203,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             return;
         };
         self.open_target(WorkspaceTabTarget::Document(path), false, window, cx);
-        if let Some(document) = self.document.clone() {
+        if let Some(document) = self.active_document().cloned() {
             document.update(cx, |panel, cx| {
                 panel.reveal_source_range(range, window, cx);
             });
@@ -2462,14 +2541,19 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         if let Some((path, node)) = self.pending_canvas_focus.take() {
             self.pending_canvas_focus = Some((rekey_path(&path, &from, &to), node));
         }
-        if self
-            .document
-            .as_ref()
-            .is_some_and(|document| path_matches(document.read(cx).path().as_str(), &from))
-        {
-            self.document = None;
-            self.document_subscription = None;
-            self.document_reference_subscription = None;
+        let affected_documents: Vec<app::WorkspacePath> = self
+            .document_cache
+            .keys()
+            .filter(|cached_path| path_matches(cached_path.as_str(), &from))
+            .cloned()
+            .collect();
+        for cached_path in affected_documents {
+            self.document_cache.remove(&cached_path);
+            self.document_subscriptions.remove(&cached_path);
+            self.document_lru.retain(|entry| entry != &cached_path);
+            if self.active_document_path.as_ref() == Some(&cached_path) {
+                self.active_document_path = None;
+            }
         }
         self.sync_file_tree_tab(cx);
         self.show_active_target(window, cx);
@@ -2482,7 +2566,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(document) = self.document.clone() else {
+        let Some(document) = self.active_document().cloned() else {
             return;
         };
         document.update(cx, |document, cx| {
@@ -2760,21 +2844,26 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .document
-            .as_ref()
-            .is_some_and(|document| document.read(cx).path() == &path)
+        if self.active_document_path.as_ref() == Some(&path)
+            && self.document_cache.contains_key(&path)
         {
+            return;
+        }
+        if self.document_cache.contains_key(&path) {
+            self.active_document_path = Some(path.clone());
+            self.touch_document_lru(&path);
+            self.sync_creative_script_cursor(cx);
+            cx.notify();
             return;
         }
         let app_state = self.app_state.clone();
         let prefs = self.prefs.clone();
-        let document = cx.new(|cx| DocumentPanel::open(path, app_state, prefs, window, cx));
-        let subscription = cx.subscribe(&document, |this, _, _: &DocumentDirtyChanged, cx| {
+        let document =
+            cx.new(|cx| DocumentPanel::open(path.clone(), app_state, prefs, window, cx));
+        let dirty_subscription = cx.subscribe(&document, |this, _, _: &DocumentDirtyChanged, cx| {
             this.arm_save_badge_settle(cx);
             cx.notify();
         });
-        self.document_subscription = Some(subscription);
         let reference_subscription = cx.subscribe_in(
             &document,
             window,
@@ -2787,8 +2876,12 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 }
             },
         );
-        self.document_reference_subscription = Some(reference_subscription);
-        self.document = Some(document);
+        self.document_cache.insert(path.clone(), document);
+        self.document_subscriptions
+            .insert(path.clone(), [dirty_subscription, reference_subscription]);
+        self.active_document_path = Some(path.clone());
+        self.touch_document_lru(&path);
+        self.evict_document_cache_if_needed(cx);
         self.sync_creative_script_cursor(cx);
         cx.notify();
     }
@@ -2918,10 +3011,10 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
     fn target_modified(&self, target: &WorkspaceTabTarget, cx: &App) -> bool {
         match target {
             WorkspaceTabTarget::Canvas(_) => false,
-            WorkspaceTabTarget::Document(path) => self.document.as_ref().is_some_and(|document| {
-                let document = document.read(cx);
-                document.path() == path && document.is_dirty()
-            }),
+            WorkspaceTabTarget::Document(path) => self
+                .document_cache
+                .get(path)
+                .is_some_and(|document| document.read(cx).is_dirty()),
         }
     }
 
@@ -2930,7 +3023,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             self.tabs.active_target(),
             Some(WorkspaceTabTarget::Document(_))
         ) {
-            let document = self.document.as_ref()?.read(cx);
+            let document = self.active_document()?.read(cx);
             if !document.is_loaded() {
                 return None;
             }
@@ -2969,7 +3062,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
     }
 
     fn document_saved_at(&self, cx: &App) -> Option<Instant> {
-        let document = self.document.as_ref()?.read(cx);
+        let document = self.active_document()?.read(cx);
         let id = document.document_id()?;
         self.app_state
             .read(cx)
@@ -3293,8 +3386,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                     .into_any_element()
                 }),
             CenterMode::Document => self
-                .document
-                .as_ref()
+                .active_document()
                 .map(|document| document.clone().cached(full_size()).into_any_element())
                 .unwrap_or_else(|| {
                     v_flex()
@@ -3313,8 +3405,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                     .map(|canvas| canvas.clone().cached(full_size()).into_any_element())
                     .unwrap_or_else(|| div().into_any_element());
                 let document = self
-                    .document
-                    .as_ref()
+                    .active_document()
                     .map(|document| document.clone().cached(full_size()).into_any_element())
                     .unwrap_or_else(|| div().into_any_element());
                 AppSplit::horizontal("workspace-split-view", &self.split_state)
@@ -3337,7 +3428,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             .map(|key| format!("workspace-columns-{key}"))
             .unwrap_or_else(|| "workspace-columns".to_owned());
         let workspace = cx.entity().downgrade();
-        let theme = cx.global::<AppTheme>().clone();
+        let theme = SharedAppTheme::get(cx);
         let available = self.viewport_width - theme.style.space.panel_inset * 2.;
         let canvas_surface = theme.colors.surface.canvas;
         let inspector = self.inspector_active(cx);
@@ -3457,10 +3548,11 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         if self.creative_studio.read(cx).is_drawer_open() {
             container = container.child(self.creative_studio_overlay(cx));
         }
-        if let Some(inline_bar) = self
-            .creative_studio
-            .update(cx, |panel, cx| panel.render_inline_prompt_bar(window, cx))
-        {
+        if let Some(inline_bar) = CreativeStudioPanel::render_inline_prompt_bar_for_entity(
+            &self.creative_studio,
+            window,
+            cx,
+        ) {
             container = container.child(
                 div()
                     .absolute()
@@ -4629,8 +4721,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             }
             CreativeStudioDrawer::AudioFirstPlanner => {
                 let script_path = self
-                    .document
-                    .as_ref()
+                    .active_document()
                     .map(|document| document.read(cx).path().as_str().to_owned())
                     .or_else(|| {
                         snapshot
@@ -4678,8 +4769,80 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         }
     }
 
+    fn sync_incremental_script_index(&mut self, cx: &App) -> bool {
+        let state = self.app_state.read(cx);
+        let version = state.semantic_snapshot_version();
+        if version.is_some() && version == self.script_index_snapshot_version {
+            return false;
+        }
+        let Some(snapshot) = state.semantic_snapshot() else {
+            if self.script_index_snapshot_version.is_some()
+                || !self.script_index_document_hashes.is_empty()
+            {
+                self.reset_script_canvas_index();
+                return true;
+            }
+            return false;
+        };
+        let mut next_known_nodes = BTreeSet::new();
+        let mut seen_documents: HashMap<String, u64> = HashMap::new();
+        for row in snapshot.core().symbols() {
+            match row.category() {
+                project_model::SymbolCategory::Document => {
+                    let file = row.file();
+                    if let Some(text) = snapshot.core().text(file) {
+                        seen_documents
+                            .entry(file.to_owned())
+                            .or_insert_with(|| content_hash(text));
+                    }
+                }
+                project_model::SymbolCategory::GenerationNode => {
+                    next_known_nodes.insert(row.root().as_str().to_owned());
+                }
+                _ => {}
+            }
+        }
+        let mut changed = false;
+        if next_known_nodes != self.script_index_known_nodes {
+            self.script_index_known_nodes = next_known_nodes;
+            self.script_canvas_index
+                .update_known_nodes(&self.script_index_known_nodes);
+            changed = true;
+        }
+        let removed_documents: Vec<String> = self
+            .script_index_document_hashes
+            .keys()
+            .filter(|path| !seen_documents.contains_key(*path))
+            .cloned()
+            .collect();
+        for removed in removed_documents {
+            self.script_index_document_hashes.remove(&removed);
+            self.script_canvas_index.remove_document(&removed);
+            changed = true;
+        }
+        for (file, hash) in seen_documents {
+            let previous_hash = self.script_index_document_hashes.get(&file).copied();
+            if previous_hash != Some(hash) {
+                if let Some(text) = snapshot.core().text(&file) {
+                    self.script_canvas_index.update_document(
+                        &file,
+                        text,
+                        &self.script_index_known_nodes,
+                    );
+                }
+                self.script_index_document_hashes.insert(file, hash);
+                changed = true;
+            }
+        }
+        self.script_index_snapshot_version = version;
+        if changed {
+            self.script_index_drawer_synced = false;
+        }
+        changed
+    }
+
     fn sync_creative_script_cursor(&mut self, cx: &mut Context<Self>) {
-        let (document_path, offset) = match self.document.as_ref() {
+        let (document_path, offset) = match self.active_document() {
             Some(document) => {
                 let panel = document.read(cx);
                 (
@@ -4689,60 +4852,57 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             }
             None => (None, 0),
         };
-        let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
-        if let Some(snapshot) = snapshot.as_ref() {
-            let mut documents = BTreeMap::new();
-            let mut known_nodes = BTreeSet::new();
-            for row in snapshot.core().symbols() {
-                match row.category() {
-                    project_model::SymbolCategory::Document => {
-                        if let Some(text) = snapshot.core().text(row.file()) {
-                            documents.insert(row.file().to_owned(), text.to_owned());
-                        }
-                    }
-                    project_model::SymbolCategory::GenerationNode => {
-                        known_nodes.insert(row.root().as_str().to_owned());
-                    }
-                    _ => {}
-                }
-            }
-            self.creative_studio.update(cx, |panel, cx| {
-                panel.state_mut().script_canvas_index =
-                    app::CreativeWorkflowService::build_script_canvas_index(
-                        &documents,
-                        &known_nodes,
-                    );
-                cx.notify();
-            });
-        }
+        self.sync_incremental_script_index(cx);
+        let drawer_open = self.creative_studio.read(cx).state().active_drawer
+            == CreativeStudioDrawer::ScriptCanvasSync;
+        let drawer_index = if drawer_open && !self.script_index_drawer_synced {
+            self.script_index_drawer_synced = true;
+            Some(self.script_canvas_index.to_link_index())
+        } else {
+            None
+        };
         let from_document = document_path.is_some();
         let path = document_path.or_else(|| {
-            snapshot.as_ref().and_then(|snapshot| {
-                snapshot
-                    .core()
-                    .symbols()
-                    .find(|row| row.category() == project_model::SymbolCategory::Document)
-                    .map(|row| row.file().to_owned())
-            })
+            self.script_index_document_hashes
+                .keys()
+                .min()
+                .cloned()
         });
         let Some(path) = path else {
+            if let Some(index) = drawer_index {
+                self.creative_studio.update(cx, |panel, cx| {
+                    panel.state_mut().script_canvas_index = index;
+                    cx.notify();
+                });
+            }
             return;
         };
         let offset = if !from_document {
-            self.creative_studio
-                .read(cx)
-                .state()
-                .script_canvas_index
-                .anchors()
-                .iter()
-                .find(|anchor| anchor.doc_path == path)
+            self.script_canvas_index
+                .first_anchor_for_document(&path)
                 .map_or(offset, |anchor| anchor.byte_range.start)
         } else {
             offset
         };
+        let highlighted: Vec<String> = self
+            .script_canvas_index
+            .nodes_for_cursor(&path, offset)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
         self.creative_studio.update(cx, |panel, cx| {
-            panel.state_mut().sync_from_script_cursor(&path, offset);
-            cx.notify();
+            let mut changed = false;
+            if let Some(index) = drawer_index {
+                panel.state_mut().script_canvas_index = index;
+                changed = true;
+            }
+            if panel.state().highlighted_canvas_nodes != highlighted {
+                panel.state_mut().highlighted_canvas_nodes = highlighted;
+                changed = true;
+            }
+            if changed {
+                cx.notify();
+            }
         });
     }
 
@@ -5400,23 +5560,45 @@ impl Render for WorkspaceShell {
             });
         let degraded_label =
             localize_count("workspace.status.capabilities_degraded", degraded_count);
-        let nodes_edges = self
-            .semantic_canvas
-            .as_ref()
-            .map(|canvas| {
-                let projection = canvas.read(cx).projection();
-                t!(
-                    "workspace.status.nodes_edges",
-                    nodes = localize_count("workspace.status.nodes", projection.cards().len()),
-                    edges = localize_count("workspace.status.edges", projection.lines().len())
-                )
-                .into_owned()
-            })
-            .unwrap_or_default();
+        let nodes_edges = match self.semantic_canvas.as_ref() {
+            Some(canvas) => {
+                let canvas_entity_id = canvas.entity_id();
+                let metrics_version = canvas.read(cx).status_metrics_version(cx);
+                let locale = rust_i18n::locale().to_string();
+                let cache_hit = self.status_nodes_edges_cache.as_ref().is_some_and(|cached| {
+                    cached.canvas_entity_id == canvas_entity_id
+                        && cached.metrics_version == metrics_version
+                        && cached.locale == locale
+                });
+                if !cache_hit {
+                    let projection = canvas.read(cx).projection();
+                    let text = t!(
+                        "workspace.status.nodes_edges",
+                        nodes = localize_count("workspace.status.nodes", projection.cards().len()),
+                        edges = localize_count("workspace.status.edges", projection.lines().len())
+                    )
+                    .into_owned();
+                    self.status_nodes_edges_cache = Some(StatusNodesEdgesCache {
+                        canvas_entity_id,
+                        metrics_version,
+                        locale,
+                        text,
+                    });
+                }
+                self.status_nodes_edges_cache
+                    .as_ref()
+                    .map(|cached| cached.text.clone())
+                    .unwrap_or_default()
+            }
+            None => {
+                self.status_nodes_edges_cache = None;
+                String::new()
+            }
+        };
         let show_canvas = self.semantic_canvas.is_some() && self.mode != CenterMode::Document;
-        let show_document = self.document.is_some() && self.mode != CenterMode::Canvas;
+        let show_document = self.active_document().is_some() && self.mode != CenterMode::Canvas;
         let document_type = if show_document {
-            self.document.as_ref().and_then(|document| {
+            self.active_document().and_then(|document| {
                 let path = document.read(cx).path().as_str();
                 if path.is_empty() {
                     None
@@ -5429,7 +5611,7 @@ impl Render for WorkspaceShell {
         };
         let has_node_metrics = show_canvas && !nodes_edges.is_empty();
         let has_document_type = document_type.is_some();
-        let theme = cx.global::<AppTheme>().clone();
+        let theme = SharedAppTheme::get(cx);
         let run_active = self.run_active(cx);
         let assistant_visible = self.right_tab == WorkspaceRightTab::Assistant
             && if self.is_compact() {

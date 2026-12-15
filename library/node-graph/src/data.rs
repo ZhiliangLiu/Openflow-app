@@ -7,10 +7,11 @@ use tracing::trace;
 use tracing::warn;
 
 use crate::contracts::{
-    EdgeId, EdgeStyle, GraphEdge, GraphNode, NodeId, Point, PortId, PortRef, PortSide, Rect,
-    Selection, Size,
+    EdgeId, EdgeStyle, GraphEdge, GraphNode, GraphPort, NodeId, Point, PortId, PortRef, PortSide,
+    Rect, Selection, Size,
 };
 use crate::edge_path::EdgeGeometry;
+use crate::edge_path::EdgeHitDetail;
 use crate::edge_path::FORWARD_SPAN_MIN_FOR_ARCH;
 use crate::edge_path::OBSTACLE_BAND_PADDING;
 use crate::edge_path::OBSTACLE_SPAN_INSET;
@@ -23,6 +24,63 @@ use crate::spatial::marquee_selects;
 
 const REPLACE_BUDGET: Duration = Duration::from_millis(16);
 const GROUP_CONTENT_FALLBACK_HEIGHT: f32 = 32.0;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct NodePatch {
+    pub id: NodeId,
+    pub position: Option<Point>,
+    pub size: Option<Option<Size>>,
+    pub size_is_provisional: Option<bool>,
+    pub content_size: Option<Option<Size>>,
+    pub layer: Option<i32>,
+    pub ports: Option<Vec<GraphPort>>,
+    pub resizable: Option<bool>,
+    pub draggable: Option<bool>,
+    pub fixed_size: Option<bool>,
+    pub appearance_dirty: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct EdgePatch {
+    pub id: EdgeId,
+    pub from: Option<PortRef>,
+    pub to: Option<PortRef>,
+    pub style: Option<EdgeStyle>,
+    pub label: Option<Option<String>>,
+    pub dim_when_inactive: Option<bool>,
+    pub appearance_dirty: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct GraphDelta {
+    pub expected_version: Option<u64>,
+    pub upsert_nodes: Vec<GraphNode>,
+    pub update_nodes: Vec<NodePatch>,
+    pub remove_nodes: Vec<NodeId>,
+    pub upsert_edges: Vec<GraphEdge>,
+    pub update_edges: Vec<EdgePatch>,
+    pub remove_edges: Vec<EdgeId>,
+    pub appearance_dirty: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GraphDeltaResult {
+    pub geometry_changed: bool,
+    pub appearance_changed: bool,
+    pub version: u64,
+    pub geometry_version: u64,
+    pub appearance_version: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GraphDeltaError {
+    VersionMismatch { expected: u64, actual: u64 },
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum InvalidReason {
@@ -52,6 +110,7 @@ struct NodeRecord {
     sequence: u32,
     rect: Rect,
     raise: u64,
+    slot_generation: u64,
 }
 
 struct EdgeRecord {
@@ -68,9 +127,12 @@ struct FilteredInput {
 }
 
 pub struct GraphData {
-    nodes: Vec<NodeRecord>,
+    nodes: Vec<Option<NodeRecord>>,
+    free_node_slots: Vec<usize>,
+    slot_generations: Vec<u64>,
     node_indices: HashMap<NodeId, usize>,
-    edges: Vec<EdgeRecord>,
+    edges: Vec<Option<EdgeRecord>>,
+    free_edge_slots: Vec<usize>,
     edge_indices: HashMap<EdgeId, usize>,
     edges_of_node: HashMap<NodeId, Vec<EdgeId>>,
     node_index: SpatialIndex<NodeId>,
@@ -79,6 +141,10 @@ pub struct GraphData {
     warned_reasons: HashSet<InvalidReason>,
     slow_update_warned: bool,
     version: u64,
+    geometry_version: u64,
+    appearance_version: u64,
+    next_node_sequence: u32,
+    next_edge_sequence: u32,
     raise_counter: u64,
     overlapping: HashSet<NodeId>,
 }
@@ -95,15 +161,19 @@ impl GraphData {
             let id = node.id.clone();
             data.node_index.insert(id.clone(), rect, sequence);
             Self::set_ports(&mut data.port_grid, &node, sequence);
-            let index = data.nodes.len();
-            data.nodes.push(NodeRecord {
-                node,
-                sequence,
-                rect,
-                raise: 0,
-            });
-            data.node_indices.insert(id.clone(), index);
+            let (slot, slot_generation) = data.allocate_node_slot();
+            if let Some(target_slot) = data.nodes.get_mut(slot) {
+                *target_slot = Some(NodeRecord {
+                    node,
+                    sequence,
+                    rect,
+                    raise: 0,
+                    slot_generation,
+                });
+            }
+            data.node_indices.insert(id.clone(), slot);
             data.record_inserted_overlaps(&id, rect);
+            data.next_node_sequence = data.next_node_sequence.max(sequence.saturating_add(1));
         }
         let mut outgoing_slots: HashMap<NodeId, usize> = HashMap::with_capacity(data.nodes.len());
         for (sequence, edge) in filtered.edges.into_iter().enumerate() {
@@ -118,25 +188,22 @@ impl GraphData {
                 data.edge_index
                     .insert(edge.id.clone(), geometry.bounds, sequence);
             }
-            data.edge_indices.insert(edge.id.clone(), data.edges.len());
-            data.edges_of_node
-                .entry(edge.from.node.clone())
-                .or_default()
-                .push(edge.id.clone());
-            data.edges_of_node
-                .entry(edge.to.node.clone())
-                .or_default()
-                .push(edge.id.clone());
-            data.edges.push(EdgeRecord {
-                edge,
-                sequence,
-                geometry,
-                outgoing_slot,
-            });
+            let slot = data.allocate_edge_slot();
+            data.edge_indices.insert(edge.id.clone(), slot);
+            data.add_edge_adjacency(&edge);
+            if let Some(target_slot) = data.edges.get_mut(slot) {
+                *target_slot = Some(EdgeRecord {
+                    edge,
+                    sequence,
+                    geometry,
+                    outgoing_slot,
+                });
+            }
+            data.next_edge_sequence = data.next_edge_sequence.max(sequence.saturating_add(1));
         }
         trace!(
-            nodes = data.nodes.len(),
-            edges = data.edges.len(),
+            nodes = data.node_count(),
+            edges = data.edge_count(),
             "graph projection built"
         );
         trace!(
@@ -144,8 +211,8 @@ impl GraphData {
             "spatial index rebuilt"
         );
         debug!(
-            nodes = data.nodes.len(),
-            edges = data.edges.len(),
+            nodes = data.node_count(),
+            edges = data.edge_count(),
             duration_us = started.elapsed().as_micros() as u64,
             "graph data created"
         );
@@ -157,81 +224,112 @@ impl GraphData {
         let filtered = filter_input(nodes, edges);
         self.report_ignored(&filtered.ignored);
 
-        let mut old_nodes: HashMap<NodeId, NodeRecord> = std::mem::take(&mut self.nodes)
-            .into_iter()
-            .map(|record| (record.node.id.clone(), record))
-            .collect();
+        let mut old_nodes: HashMap<NodeId, (usize, NodeRecord)> =
+            HashMap::with_capacity(self.node_indices.len());
+        let old_indices = std::mem::take(&mut self.node_indices);
+        for (id, slot) in old_indices {
+            if let Some(record) = self.nodes.get_mut(slot).and_then(Option::take) {
+                old_nodes.insert(id, (slot, record));
+            }
+        }
+
         let mut dirty_nodes = HashSet::new();
         let mut dirty_rects: Vec<Rect> = Vec::new();
-        let mut changed_nodes = 0;
+        let mut geometry_changed = false;
+        let mut appearance_changed = false;
+        let mut changed_nodes = 0usize;
         let mut overlap_changes = Vec::new();
         let mut removed_neighbors = HashSet::new();
-        let mut new_nodes = Vec::with_capacity(filtered.nodes.len());
-        let mut node_indices = HashMap::with_capacity(filtered.nodes.len());
+        let mut new_node_indices = HashMap::with_capacity(filtered.nodes.len());
+        let mut max_node_sequence = 0u32;
+
         for (sequence, node) in filtered.nodes.into_iter().enumerate() {
             let sequence = sequence as u32;
+            max_node_sequence = max_node_sequence.max(sequence.saturating_add(1));
             let rect = node_rect(&node);
-            let record = match old_nodes.remove(&node.id) {
-                Some(mut old) => {
-                    if old.node == node && old.sequence == sequence {
-                        old
-                    } else {
-                        let geometry_changed = old.node.position != node.position
+            let id = node.id.clone();
+            match old_nodes.remove(&id) {
+                Some((slot, mut old)) => {
+                    if old.node != node || old.sequence != sequence {
+                        let node_geometry_changed = old.node.position != node.position
                             || old.node.size != node.size
                             || old.node.ports != node.ports;
                         let layer_changed = old.node.layer != node.layer;
-                        let overlap_changed = geometry_changed
+                        let overlap_changed = node_geometry_changed
                             || old.node.content_size != node.content_size
                             || layer_changed;
-                        if geometry_changed {
-                            dirty_nodes.insert(node.id.clone());
+                        let metadata_changed = old.node.resizable != node.resizable
+                            || old.node.draggable != node.draggable
+                            || old.node.fixed_size() != node.fixed_size()
+                            || old.node.size_is_provisional != node.size_is_provisional;
+                        if node_geometry_changed {
+                            dirty_nodes.insert(id.clone());
                         }
-                        if geometry_changed || layer_changed {
+                        if node_geometry_changed || layer_changed {
                             dirty_rects.push(old.rect);
                             dirty_rects.push(rect);
                         }
-                        if geometry_changed || old.sequence != sequence {
-                            self.node_index.update(&node.id, rect, sequence);
+                        if node_geometry_changed || overlap_changed || old.sequence != sequence {
+                            geometry_changed = true;
+                        }
+                        if metadata_changed {
+                            appearance_changed = true;
+                        }
+                        if node_geometry_changed || old.sequence != sequence {
+                            self.node_index.update(&id, rect, sequence);
                             Self::set_ports(&mut self.port_grid, &node, sequence);
                         }
                         if overlap_changed {
-                            overlap_changes.push((node.id.clone(), old.rect, rect));
+                            overlap_changes.push((id.clone(), old.rect, rect));
                         }
                         old.node = node;
                         old.sequence = sequence;
                         old.rect = rect;
                         changed_nodes += 1;
-                        old
                     }
+                    if let Some(target_slot) = self.nodes.get_mut(slot) {
+                        *target_slot = Some(old);
+                    }
+                    new_node_indices.insert(id, slot);
                 }
                 None => {
-                    self.node_index.insert(node.id.clone(), rect, sequence);
+                    self.node_index.insert(id.clone(), rect, sequence);
                     Self::set_ports(&mut self.port_grid, &node, sequence);
-                    overlap_changes.push((node.id.clone(), rect, rect));
-                    dirty_nodes.insert(node.id.clone());
+                    overlap_changes.push((id.clone(), rect, rect));
+                    dirty_nodes.insert(id.clone());
                     dirty_rects.push(rect);
                     changed_nodes += 1;
-                    NodeRecord {
-                        node,
-                        sequence,
-                        rect,
-                        raise: 0,
+                    geometry_changed = true;
+                    appearance_changed = true;
+                    let (slot, slot_generation) = self.allocate_node_slot();
+                    if let Some(target_slot) = self.nodes.get_mut(slot) {
+                        *target_slot = Some(NodeRecord {
+                            node,
+                            sequence,
+                            rect,
+                            raise: 0,
+                            slot_generation,
+                        });
                     }
+                    new_node_indices.insert(id, slot);
                 }
-            };
-            node_indices.insert(record.node.id.clone(), new_nodes.len());
-            new_nodes.push(record);
+            }
         }
         let removed_nodes = old_nodes.len();
-        for (id, record) in &old_nodes {
+        if removed_nodes > 0 {
+            geometry_changed = true;
+            appearance_changed = true;
+        }
+        for (id, (slot, record)) in &old_nodes {
             dirty_rects.push(record.rect);
             removed_neighbors.extend(self.rect_neighbors(record.rect, id));
             self.node_index.remove(id);
             self.port_grid.remove_node(id);
             self.overlapping.remove(id);
+            self.free_node_slot(*slot);
         }
-        self.nodes = new_nodes;
-        self.node_indices = node_indices;
+        self.node_indices = new_node_indices;
+        self.next_node_sequence = self.next_node_sequence.max(max_node_sequence);
         for neighbor in removed_neighbors {
             if self.node_record(&neighbor).is_some() && !self.node_has_overlap(&neighbor) {
                 self.overlapping.remove(&neighbor);
@@ -241,100 +339,153 @@ impl GraphData {
             self.refresh_changed_overlaps(&id, previous, current);
         }
 
-        let mut old_edges: HashMap<EdgeId, EdgeRecord> = std::mem::take(&mut self.edges)
-            .into_iter()
-            .map(|record| (record.edge.id.clone(), record))
-            .collect();
-        let mut changed_edges = 0;
-        let mut new_edges = Vec::with_capacity(filtered.edges.len());
-        let mut edge_indices = HashMap::with_capacity(filtered.edges.len());
-        let mut edges_of_node: HashMap<NodeId, Vec<EdgeId>> = HashMap::new();
+        let mut old_edges: HashMap<EdgeId, (usize, EdgeRecord)> =
+            HashMap::with_capacity(self.edge_indices.len());
+        let old_edge_indices = std::mem::take(&mut self.edge_indices);
+        for (id, slot) in old_edge_indices {
+            if let Some(record) = self.edges.get_mut(slot).and_then(Option::take) {
+                old_edges.insert(id, (slot, record));
+            }
+        }
+        self.edges_of_node.clear();
+        let mut changed_edges = 0usize;
+        let mut new_edge_indices = HashMap::with_capacity(filtered.edges.len());
+        let mut max_edge_sequence = 0u32;
         let dirty_union = dirty_rects
             .iter()
             .copied()
             .reduce(|acc, rect| acc.union(&rect));
-        let mut outgoing_slots: HashMap<NodeId, usize> = HashMap::with_capacity(self.nodes.len());
+        let mut outgoing_slots: HashMap<NodeId, usize> =
+            HashMap::with_capacity(self.node_indices.len());
+
         for (sequence, edge) in filtered.edges.into_iter().enumerate() {
             let sequence = sequence as u32;
+            max_edge_sequence = max_edge_sequence.max(sequence.saturating_add(1));
             let outgoing_slot = outgoing_slots.get(&edge.from.node).copied().unwrap_or(0);
             outgoing_slots.insert(edge.from.node.clone(), outgoing_slot + 1);
             let endpoint_dirty =
                 dirty_nodes.contains(&edge.from.node) || dirty_nodes.contains(&edge.to.node);
-            let (geometry, sequence_changed, rebuilt) = match old_edges.remove(&edge.id) {
-                Some(old)
-                    if old.edge == edge
-                        && !endpoint_dirty
-                        && dirty_union.is_none()
-                        && old.outgoing_slot == outgoing_slot =>
-                {
-                    (old.geometry, old.sequence != sequence, false)
-                }
-                Some(old) if old.edge == edge && !endpoint_dirty => {
-                    let spans_dirty = old.geometry.as_ref().is_some_and(|geom| {
-                        edge.style != EdgeStyle::Polyline
-                            && geom.from_side == PortSide::Right
-                            && geom.to_side == PortSide::Left
-                            && corridor_band(geom.from, geom.to).is_some_and(|band| {
-                                dirty_union.is_some_and(|union| union.intersects(&band))
-                                    && (dirty_rects.len() > 16
-                                        || dirty_rects.iter().any(|rect| rect.intersects(&band)))
-                            })
-                    });
-                    if old.outgoing_slot != outgoing_slot || spans_dirty {
+            let id = edge.id.clone();
+            match old_edges.remove(&id) {
+                Some((slot, old)) => {
+                    let structural_same = !endpoint_dirty
+                        && old.edge.from == edge.from
+                        && old.edge.to == edge.to
+                        && old.edge.style == edge.style;
+                    let appearance_diff = old.edge.label != edge.label
+                        || old.edge.dim_when_inactive != edge.dim_when_inactive;
+                    let spans_dirty = structural_same
+                        && dirty_union.is_some()
+                        && old.geometry.as_ref().is_some_and(|geom| {
+                            edge.style != EdgeStyle::Polyline
+                                && geom.from_side == PortSide::Right
+                                && geom.to_side == PortSide::Left
+                                && corridor_band(geom.from, geom.to).is_some_and(|band| {
+                                    dirty_union.is_some_and(|union| union.intersects(&band))
+                                        && (dirty_rects.len() > 16
+                                            || dirty_rects
+                                                .iter()
+                                                .any(|rect| rect.intersects(&band)))
+                                })
+                        });
+                    let (geometry, rebuilt, sequence_changed) = if structural_same
+                        && old.outgoing_slot == outgoing_slot
+                        && !spans_dirty
+                    {
+                        (old.geometry, false, old.sequence != sequence)
+                    } else if structural_same {
                         let geometry = self.compute_geometry_with_slot(&edge, outgoing_slot);
                         if geometry.is_some() {
                             trace!("edge geometry computed");
                         }
-                        let changed = geometry != old.geometry;
-                        (geometry, old.sequence != sequence || changed, changed)
+                        let geom_changed = geometry != old.geometry;
+                        (geometry, geom_changed, old.sequence != sequence || geom_changed)
                     } else {
-                        (old.geometry, old.sequence != sequence, false)
+                        let geometry = self.compute_geometry_with_slot(&edge, outgoing_slot);
+                        if geometry.is_some() {
+                            trace!("edge geometry computed");
+                        }
+                        (geometry, true, true)
+                    };
+                    let mut edge_changed = false;
+                    if rebuilt || sequence_changed {
+                        match &geometry {
+                            Some(geometry) => {
+                                self.edge_index.update(&id, geometry.bounds, sequence);
+                            }
+                            None => self.edge_index.remove(&id),
+                        }
+                        geometry_changed = true;
+                        edge_changed = true;
                     }
+                    if appearance_diff || old.edge.style != edge.style {
+                        appearance_changed = true;
+                        edge_changed = true;
+                    }
+                    if edge_changed {
+                        changed_edges += 1;
+                    }
+                    self.add_edge_adjacency(&edge);
+                    if let Some(target_slot) = self.edges.get_mut(slot) {
+                        *target_slot = Some(EdgeRecord {
+                            edge,
+                            sequence,
+                            geometry,
+                            outgoing_slot,
+                        });
+                    }
+                    new_edge_indices.insert(id, slot);
                 }
-                _ => {
+                None => {
                     let geometry = self.compute_geometry_with_slot(&edge, outgoing_slot);
                     if geometry.is_some() {
                         trace!("edge geometry computed");
                     }
-                    (geometry, true, true)
-                }
-            };
-            let record = EdgeRecord {
-                edge,
-                sequence,
-                geometry,
-                outgoing_slot,
-            };
-            if rebuilt || sequence_changed {
-                match &record.geometry {
-                    Some(geometry) => {
-                        self.edge_index
-                            .update(&record.edge.id, geometry.bounds, sequence)
+                    if let Some(geometry) = &geometry {
+                        self.edge_index.insert(id.clone(), geometry.bounds, sequence);
                     }
-                    None => self.edge_index.remove(&record.edge.id),
+                    self.add_edge_adjacency(&edge);
+                    let slot = self.allocate_edge_slot();
+                    if let Some(target_slot) = self.edges.get_mut(slot) {
+                        *target_slot = Some(EdgeRecord {
+                            edge,
+                            sequence,
+                            geometry,
+                            outgoing_slot,
+                        });
+                    }
+                    new_edge_indices.insert(id, slot);
+                    geometry_changed = true;
+                    appearance_changed = true;
+                    changed_edges += 1;
                 }
-                changed_edges += 1;
             }
-            let id = record.edge.id.clone();
-            edge_indices.insert(id.clone(), new_edges.len());
-            edges_of_node
-                .entry(record.edge.from.node.clone())
-                .or_default()
-                .push(id.clone());
-            edges_of_node
-                .entry(record.edge.to.node.clone())
-                .or_default()
-                .push(id);
-            new_edges.push(record);
         }
         let removed_edges = old_edges.len();
-        for id in old_edges.keys() {
-            self.edge_index.remove(id);
+        if removed_edges > 0 {
+            geometry_changed = true;
+            appearance_changed = true;
         }
-        self.edges = new_edges;
-        self.edge_indices = edge_indices;
-        self.edges_of_node = edges_of_node;
-        if changed_nodes > 0 || removed_nodes > 0 || changed_edges > 0 || removed_edges > 0 {
+        for (id, (slot, _)) in old_edges {
+            self.edge_index.remove(&id);
+            self.free_edge_slot(slot);
+        }
+        self.edge_indices = new_edge_indices;
+        self.next_edge_sequence = self.next_edge_sequence.max(max_edge_sequence);
+
+        if geometry_changed {
+            self.geometry_version = self.geometry_version.wrapping_add(1);
+        }
+        if appearance_changed {
+            self.appearance_version = self.appearance_version.wrapping_add(1);
+        }
+        if geometry_changed
+            || appearance_changed
+            || changed_nodes > 0
+            || removed_nodes > 0
+            || changed_edges > 0
+            || removed_edges > 0
+        {
             self.version = self.version.wrapping_add(1);
         }
 
@@ -344,16 +495,16 @@ impl GraphData {
             if self.slow_update_warned {
                 debug!(
                     duration_ms,
-                    nodes = self.nodes.len(),
-                    edges = self.edges.len(),
+                    nodes = self.node_count(),
+                    edges = self.edge_count(),
                     "graph projection update exceeded budget"
                 );
             } else {
                 self.slow_update_warned = true;
                 warn!(
                     duration_ms,
-                    nodes = self.nodes.len(),
-                    edges = self.edges.len(),
+                    nodes = self.node_count(),
+                    edges = self.edge_count(),
                     "graph projection update exceeded budget"
                 );
             }
@@ -364,6 +515,454 @@ impl GraphData {
         );
     }
 
+    pub fn apply_delta(&mut self, delta: GraphDelta) -> Result<GraphDeltaResult, GraphDeltaError> {
+        if let Some(expected) = delta.expected_version
+            && expected != self.version
+        {
+            return Err(GraphDeltaError::VersionMismatch {
+                expected,
+                actual: self.version,
+            });
+        }
+
+        let mut geometry_changed = false;
+        let mut appearance_changed = delta.appearance_dirty;
+        let mut dirty_geometry_nodes: HashSet<NodeId> = HashSet::new();
+        let mut dirty_rects: Vec<Rect> = Vec::new();
+        let mut dirty_outgoing_sources: HashSet<NodeId> = HashSet::new();
+        let mut overlap_changes: Vec<(NodeId, Rect, Rect)> = Vec::new();
+        let mut removed_neighbors: HashSet<NodeId> = HashSet::new();
+
+        for edge_id in delta.remove_edges {
+            let source_node = self.edge(&edge_id).map(|edge| edge.from.node.clone());
+            if self.remove_edge_by_id(&edge_id) {
+                if let Some(source_node) = source_node {
+                    dirty_outgoing_sources.insert(source_node);
+                }
+                geometry_changed = true;
+                appearance_changed = true;
+            }
+        }
+
+        for node_id in delta.remove_nodes {
+            if let Some(incident_edges) = self.edges_of_node.get(&node_id) {
+                for edge_id in incident_edges {
+                    if let Some(edge) = self.edge(edge_id)
+                        && edge.from.node != node_id
+                    {
+                        dirty_outgoing_sources.insert(edge.from.node.clone());
+                    }
+                }
+            }
+            if let Some(previous_rect) = self.remove_node_by_id(&node_id) {
+                dirty_rects.push(previous_rect);
+                removed_neighbors.extend(self.rect_neighbors(previous_rect, &node_id));
+                geometry_changed = true;
+                appearance_changed = true;
+            }
+        }
+
+        for mut node in delta.upsert_nodes {
+            sanitize_node_ports(&mut node);
+            if !valid_geometry(&node) {
+                continue;
+            }
+            let rect = node_rect(&node);
+            let id = node.id.clone();
+            if let Some(&slot) = self.node_indices.get(&id) {
+                if let Some(Some(existing)) = self.nodes.get_mut(slot)
+                    && existing.node != node
+                {
+                    let node_geometry_changed = existing.node.position != node.position
+                        || existing.node.size != node.size
+                        || existing.node.ports != node.ports;
+                    let layer_changed = existing.node.layer != node.layer;
+                    let overlap_changed = node_geometry_changed
+                        || existing.node.content_size != node.content_size
+                        || layer_changed;
+                    let metadata_changed = existing.node.resizable != node.resizable
+                        || existing.node.draggable != node.draggable
+                        || existing.node.fixed_size() != node.fixed_size()
+                        || existing.node.size_is_provisional != node.size_is_provisional;
+                    let previous_rect = existing.rect;
+                    let sequence = existing.sequence;
+                    existing.node = node;
+                    existing.rect = rect;
+                    if node_geometry_changed || layer_changed {
+                        dirty_rects.push(previous_rect);
+                        dirty_rects.push(rect);
+                    }
+                    if node_geometry_changed {
+                        self.node_index.update(&id, rect, sequence);
+                        if let Some(Some(updated)) = self.nodes.get(slot) {
+                            Self::set_ports(&mut self.port_grid, &updated.node, sequence);
+                        }
+                        dirty_geometry_nodes.insert(id.clone());
+                        geometry_changed = true;
+                    }
+                    if overlap_changed {
+                        overlap_changes.push((id, previous_rect, rect));
+                        geometry_changed = true;
+                    }
+                    if metadata_changed {
+                        appearance_changed = true;
+                    }
+                }
+            } else {
+                let sequence = self.next_node_sequence;
+                self.next_node_sequence = self.next_node_sequence.saturating_add(1);
+                let (slot, slot_generation) = self.allocate_node_slot();
+                self.node_index.insert(id.clone(), rect, sequence);
+                Self::set_ports(&mut self.port_grid, &node, sequence);
+                if let Some(target_slot) = self.nodes.get_mut(slot) {
+                    *target_slot = Some(NodeRecord {
+                        node,
+                        sequence,
+                        rect,
+                        raise: 0,
+                        slot_generation,
+                    });
+                }
+                self.node_indices.insert(id.clone(), slot);
+                dirty_rects.push(rect);
+                overlap_changes.push((id.clone(), rect, rect));
+                dirty_geometry_nodes.insert(id);
+                geometry_changed = true;
+                appearance_changed = true;
+            }
+        }
+
+        for patch in delta.update_nodes {
+            let Some(&slot) = self.node_indices.get(&patch.id) else {
+                continue;
+            };
+            let Some(Some(existing)) = self.nodes.get(slot) else {
+                continue;
+            };
+            let mut candidate = existing.node.clone();
+            if let Some(position) = patch.position {
+                candidate.position = position;
+            }
+            if let Some(size) = patch.size {
+                candidate.size = size;
+            }
+            if let Some(size_is_provisional) = patch.size_is_provisional {
+                candidate.size_is_provisional = size_is_provisional;
+            }
+            if let Some(content_size) = patch.content_size {
+                candidate.content_size = content_size;
+            }
+            if let Some(layer) = patch.layer {
+                candidate.layer = layer;
+            }
+            if let Some(ports) = patch.ports {
+                candidate.ports = ports;
+                sanitize_node_ports(&mut candidate);
+            }
+            if let Some(resizable) = patch.resizable {
+                candidate.resizable = resizable;
+            }
+            if let Some(draggable) = patch.draggable {
+                candidate.draggable = draggable;
+            }
+            if let Some(fixed_size) = patch.fixed_size {
+                candidate = candidate.with_fixed_size(fixed_size);
+            }
+            if !valid_geometry(&candidate) {
+                continue;
+            }
+            if patch.appearance_dirty {
+                appearance_changed = true;
+            }
+            if candidate == existing.node {
+                continue;
+            }
+            let node_geometry_changed = existing.node.position != candidate.position
+                || existing.node.size != candidate.size
+                || existing.node.ports != candidate.ports;
+            let layer_changed = existing.node.layer != candidate.layer;
+            let overlap_changed = node_geometry_changed
+                || existing.node.content_size != candidate.content_size
+                || layer_changed;
+            let metadata_changed = existing.node.resizable != candidate.resizable
+                || existing.node.draggable != candidate.draggable
+                || existing.node.fixed_size() != candidate.fixed_size()
+                || existing.node.size_is_provisional != candidate.size_is_provisional;
+            let previous_rect = existing.rect;
+            let sequence = existing.sequence;
+            let current_rect = node_rect(&candidate);
+            if let Some(Some(record)) = self.nodes.get_mut(slot) {
+                record.node = candidate;
+                record.rect = current_rect;
+            }
+            if node_geometry_changed || layer_changed {
+                dirty_rects.push(previous_rect);
+                dirty_rects.push(current_rect);
+            }
+            if node_geometry_changed {
+                self.node_index.update(&patch.id, current_rect, sequence);
+                if let Some(Some(updated)) = self.nodes.get(slot) {
+                    Self::set_ports(&mut self.port_grid, &updated.node, sequence);
+                }
+                dirty_geometry_nodes.insert(patch.id.clone());
+                geometry_changed = true;
+            }
+            if overlap_changed {
+                overlap_changes.push((patch.id.clone(), previous_rect, current_rect));
+                geometry_changed = true;
+            }
+            if metadata_changed {
+                appearance_changed = true;
+            }
+        }
+
+        for neighbor in removed_neighbors {
+            if self.node_record(&neighbor).is_some() && !self.node_has_overlap(&neighbor) {
+                self.overlapping.remove(&neighbor);
+            }
+        }
+        for (id, previous, current) in overlap_changes {
+            if self.node_record(&id).is_some() {
+                self.refresh_changed_overlaps(&id, previous, current);
+            }
+        }
+
+        if !dirty_geometry_nodes.is_empty() {
+            let mut affected_edges: HashSet<EdgeId> = HashSet::new();
+            for node_id in &dirty_geometry_nodes {
+                if let Some(edge_ids) = self.edges_of_node.get(node_id) {
+                    affected_edges.extend(edge_ids.iter().cloned());
+                }
+            }
+            let mut dangling_edges = Vec::new();
+            for edge_id in affected_edges {
+                let Some(&edge_slot) = self.edge_indices.get(&edge_id) else {
+                    continue;
+                };
+                let Some(Some(edge_record)) = self.edges.get(edge_slot) else {
+                    continue;
+                };
+                if !self.edge_endpoints_valid(&edge_record.edge) {
+                    dangling_edges.push(edge_id);
+                    continue;
+                }
+                let geometry = self.compute_geometry_with_slot(
+                    &edge_record.edge,
+                    edge_record.outgoing_slot,
+                );
+                let sequence = edge_record.sequence;
+                match &geometry {
+                    Some(geometry) => self.edge_index.update(&edge_id, geometry.bounds, sequence),
+                    None => self.edge_index.remove(&edge_id),
+                }
+                if let Some(Some(record)) = self.edges.get_mut(edge_slot) {
+                    record.geometry = geometry;
+                }
+            }
+            for edge_id in dangling_edges {
+                let source_node = self.edge(&edge_id).map(|edge| edge.from.node.clone());
+                if self.remove_edge_by_id(&edge_id) {
+                    if let Some(source_node) = source_node {
+                        dirty_outgoing_sources.insert(source_node);
+                    }
+                    geometry_changed = true;
+                    appearance_changed = true;
+                }
+            }
+        }
+
+        for edge in delta.upsert_edges {
+            if !self.edge_endpoints_valid(&edge) {
+                continue;
+            }
+            let id = edge.id.clone();
+            if let Some(&slot) = self.edge_indices.get(&id) {
+                let Some(Some(existing)) = self.edges.get(slot) else {
+                    continue;
+                };
+                if existing.edge == edge {
+                    continue;
+                }
+                let endpoints_or_style_changed = existing.edge.from != edge.from
+                    || existing.edge.to != edge.to
+                    || existing.edge.style != edge.style;
+                let appearance_diff = existing.edge.label != edge.label
+                    || existing.edge.dim_when_inactive != edge.dim_when_inactive;
+                let source_changed = existing.edge.from.node != edge.from.node;
+                let previous_edge = existing.edge.clone();
+                let sequence = existing.sequence;
+                let outgoing_slot = existing.outgoing_slot;
+                if endpoints_or_style_changed {
+                    self.remove_edge_adjacency(&previous_edge);
+                    self.add_edge_adjacency(&edge);
+                    if source_changed {
+                        dirty_outgoing_sources.insert(previous_edge.from.node.clone());
+                        dirty_outgoing_sources.insert(edge.from.node.clone());
+                    }
+                    let geometry = self.compute_geometry_with_slot(&edge, outgoing_slot);
+                    match &geometry {
+                        Some(geometry) => self.edge_index.update(&id, geometry.bounds, sequence),
+                        None => self.edge_index.remove(&id),
+                    }
+                    let style_changed = previous_edge.style != edge.style;
+                    if let Some(Some(record)) = self.edges.get_mut(slot) {
+                        record.edge = edge;
+                        record.geometry = geometry;
+                    }
+                    geometry_changed = true;
+                    if appearance_diff || style_changed {
+                        appearance_changed = true;
+                    }
+                } else if appearance_diff {
+                    if let Some(Some(record)) = self.edges.get_mut(slot) {
+                        record.edge.label = edge.label;
+                        record.edge.dim_when_inactive = edge.dim_when_inactive;
+                    }
+                    appearance_changed = true;
+                }
+            } else {
+                let sequence = self.next_edge_sequence;
+                self.next_edge_sequence = self.next_edge_sequence.saturating_add(1);
+                let outgoing_slot = self.count_outgoing_edges(&edge.from.node);
+                dirty_outgoing_sources.insert(edge.from.node.clone());
+                let geometry = self.compute_geometry_with_slot(&edge, outgoing_slot);
+                if let Some(geometry) = &geometry {
+                    self.edge_index.insert(id.clone(), geometry.bounds, sequence);
+                }
+                self.add_edge_adjacency(&edge);
+                let slot = self.allocate_edge_slot();
+                if let Some(target_slot) = self.edges.get_mut(slot) {
+                    *target_slot = Some(EdgeRecord {
+                        edge,
+                        sequence,
+                        geometry,
+                        outgoing_slot,
+                    });
+                }
+                self.edge_indices.insert(id, slot);
+                geometry_changed = true;
+                appearance_changed = true;
+            }
+        }
+
+        for patch in delta.update_edges {
+            let Some(&slot) = self.edge_indices.get(&patch.id) else {
+                continue;
+            };
+            let Some(Some(existing)) = self.edges.get(slot) else {
+                continue;
+            };
+            let mut candidate = existing.edge.clone();
+            if let Some(from) = patch.from {
+                candidate.from = from;
+            }
+            if let Some(to) = patch.to {
+                candidate.to = to;
+            }
+            if let Some(style) = patch.style {
+                candidate.style = style;
+            }
+            if let Some(label) = patch.label {
+                candidate.label = label;
+            }
+            if let Some(dim_when_inactive) = patch.dim_when_inactive {
+                candidate.dim_when_inactive = dim_when_inactive;
+            }
+            if !self.edge_endpoints_valid(&candidate) {
+                continue;
+            }
+            if patch.appearance_dirty {
+                appearance_changed = true;
+            }
+            if candidate == existing.edge {
+                continue;
+            }
+            let endpoints_or_style_changed = existing.edge.from != candidate.from
+                || existing.edge.to != candidate.to
+                || existing.edge.style != candidate.style;
+            let appearance_diff = existing.edge.label != candidate.label
+                || existing.edge.dim_when_inactive != candidate.dim_when_inactive;
+            let style_changed = existing.edge.style != candidate.style;
+            let source_changed = existing.edge.from.node != candidate.from.node;
+            let previous_edge = existing.edge.clone();
+            let sequence = existing.sequence;
+            let outgoing_slot = existing.outgoing_slot;
+            if endpoints_or_style_changed {
+                self.remove_edge_adjacency(&previous_edge);
+                self.add_edge_adjacency(&candidate);
+                if source_changed {
+                    dirty_outgoing_sources.insert(previous_edge.from.node.clone());
+                    dirty_outgoing_sources.insert(candidate.from.node.clone());
+                }
+                let geometry = self.compute_geometry_with_slot(&candidate, outgoing_slot);
+                match &geometry {
+                    Some(geometry) => self.edge_index.update(&patch.id, geometry.bounds, sequence),
+                    None => self.edge_index.remove(&patch.id),
+                }
+                if let Some(Some(record)) = self.edges.get_mut(slot) {
+                    record.edge = candidate;
+                    record.geometry = geometry;
+                }
+                geometry_changed = true;
+                if appearance_diff || style_changed {
+                    appearance_changed = true;
+                }
+            } else if appearance_diff {
+                if let Some(Some(record)) = self.edges.get_mut(slot) {
+                    record.edge.label = candidate.label;
+                    record.edge.dim_when_inactive = candidate.dim_when_inactive;
+                }
+                appearance_changed = true;
+            }
+        }
+
+        if !dirty_outgoing_sources.is_empty()
+            && self.refresh_outgoing_slots(&dirty_outgoing_sources)
+        {
+            geometry_changed = true;
+        }
+        if !dirty_rects.is_empty() && self.reroute_crossing_edges(&dirty_rects) {
+            geometry_changed = true;
+        }
+
+        if geometry_changed {
+            self.geometry_version = self.geometry_version.wrapping_add(1);
+        }
+        if appearance_changed {
+            self.appearance_version = self.appearance_version.wrapping_add(1);
+        }
+        if geometry_changed || appearance_changed {
+            self.version = self.version.wrapping_add(1);
+        }
+
+        Ok(GraphDeltaResult {
+            geometry_changed,
+            appearance_changed,
+            version: self.version,
+            geometry_version: self.geometry_version,
+            appearance_version: self.appearance_version,
+        })
+    }
+
+    pub fn node_slot_generation(&self, id: &NodeId) -> Option<u64> {
+        self.node_record(id).map(|record| record.slot_generation)
+    }
+
+    pub fn set_node_measured_size_for_generation(
+        &mut self,
+        id: &NodeId,
+        expected_generation: u64,
+        size: Size,
+    ) -> bool {
+        let Some(current_generation) = self.node_slot_generation(id) else {
+            return false;
+        };
+        if current_generation != expected_generation {
+            return false;
+        }
+        self.set_node_measured_size(id, size)
+    }
+
     pub fn set_node_measured_size(&mut self, id: &NodeId, size: Size) -> bool {
         if !valid_size(size) {
             return false;
@@ -371,7 +970,7 @@ impl GraphData {
         let Some(index) = self.node_indices.get(id).copied() else {
             return false;
         };
-        let Some(record) = self.nodes.get_mut(index) else {
+        let Some(Some(record)) = self.nodes.get_mut(index) else {
             return false;
         };
         let geometry_changed = record.node.size != Some(size);
@@ -388,7 +987,7 @@ impl GraphData {
         let current = record.rect;
         let sequence = record.sequence;
         self.node_index.update(id, current, sequence);
-        if let Some(record) = self.nodes.get(index) {
+        if let Some(Some(record)) = self.nodes.get(index) {
             Self::set_ports(&mut self.port_grid, &record.node, sequence);
         }
         self.refresh_changed_overlaps(id, previous, current);
@@ -399,6 +998,7 @@ impl GraphData {
             let Some(outgoing_slot) = self
                 .edges
                 .get(edge_index)
+                .and_then(Option::as_ref)
                 .map(|record| record.outgoing_slot)
             else {
                 continue;
@@ -406,57 +1006,19 @@ impl GraphData {
             let Some(geometry) = self
                 .edges
                 .get(edge_index)
+                .and_then(Option::as_ref)
                 .and_then(|record| self.compute_geometry_with_slot(&record.edge, outgoing_slot))
             else {
                 continue;
             };
-            if let Some(record) = self.edges.get_mut(edge_index) {
+            if let Some(Some(record)) = self.edges.get_mut(edge_index) {
                 self.edge_index
                     .update(edge_id, geometry.bounds, record.sequence);
                 record.geometry = Some(geometry);
             }
         }
-        let mut crossing = Vec::new();
-        for (edge_index, record) in self.edges.iter().enumerate() {
-            if record.edge.from.node == *id || record.edge.to.node == *id {
-                continue;
-            }
-            if let Some(geometry) = &record.geometry
-                && record.edge.style != EdgeStyle::Polyline
-                && geometry.from_side == PortSide::Right
-                && geometry.to_side == PortSide::Left
-                && corridor_band(geometry.from, geometry.to).is_some_and(|band| {
-                    band.intersects(&previous) || band.intersects(&current)
-                })
-            {
-                crossing.push(edge_index);
-            }
-        }
-        for edge_index in crossing {
-            let Some(outgoing_slot) = self
-                .edges
-                .get(edge_index)
-                .map(|record| record.outgoing_slot)
-            else {
-                continue;
-            };
-            let Some((edge_id, sequence)) = self.edges.get(edge_index).map(|record| {
-                (record.edge.id.clone(), record.sequence)
-            }) else {
-                continue;
-            };
-            let Some(geometry) = self
-                .edges
-                .get(edge_index)
-                .and_then(|record| self.compute_geometry_with_slot(&record.edge, outgoing_slot))
-            else {
-                continue;
-            };
-            self.edge_index.update(&edge_id, geometry.bounds, sequence);
-            if let Some(record) = self.edges.get_mut(edge_index) {
-                record.geometry = Some(geometry);
-            }
-        }
+        self.reroute_crossing_edges(&[previous, current]);
+        self.geometry_version = self.geometry_version.wrapping_add(1);
         self.version = self.version.wrapping_add(1);
         true
     }
@@ -464,6 +1026,7 @@ impl GraphData {
     pub(crate) fn edges(&self) -> impl Iterator<Item = (&GraphEdge, Option<&Arc<EdgeGeometry>>)> {
         self.edges
             .iter()
+            .flatten()
             .map(|record| (&record.edge, record.geometry.as_ref()))
     }
 
@@ -476,7 +1039,7 @@ impl GraphData {
     }
 
     pub(crate) fn nodes(&self) -> impl Iterator<Item = &GraphNode> {
-        self.nodes.iter().map(|record| &record.node)
+        self.nodes.iter().flatten().map(|record| &record.node)
     }
 
     pub(crate) fn node_sequence(&self, id: &NodeId) -> Option<u32> {
@@ -485,6 +1048,10 @@ impl GraphData {
 
     pub(crate) fn nodes_in(&self, area: Rect) -> Vec<NodeId> {
         self.node_index.query(area)
+    }
+
+    pub(crate) fn nodes_in_unordered(&self, area: Rect) -> Vec<NodeId> {
+        self.node_index.query_unordered(area)
     }
 
     pub(crate) fn node_overlaps(&self, id: &NodeId) -> bool {
@@ -499,19 +1066,24 @@ impl GraphData {
                 continue;
             };
             if skip_top
-                && self.nodes.get(index).is_some_and(|record| {
-                    record.raise == self.raise_counter && self.raise_counter != 0
-                })
+                && self
+                    .nodes
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|record| {
+                        record.raise == self.raise_counter && self.raise_counter != 0
+                    })
             {
                 continue;
             }
             self.raise_counter = self.raise_counter.saturating_add(1);
-            if let Some(record) = self.nodes.get_mut(index) {
+            if let Some(Some(record)) = self.nodes.get_mut(index) {
                 record.raise = self.raise_counter;
                 raised = true;
             }
         }
         if raised {
+            self.geometry_version = self.geometry_version.wrapping_add(1);
             self.version = self.version.wrapping_add(1);
         }
         raised
@@ -519,7 +1091,7 @@ impl GraphData {
 
     pub fn clear_raises(&mut self) {
         let mut cleared = false;
-        for record in &mut self.nodes {
+        for record in self.nodes.iter_mut().flatten() {
             if record.raise != 0 {
                 record.raise = 0;
                 cleared = true;
@@ -527,6 +1099,7 @@ impl GraphData {
         }
         self.raise_counter = 0;
         if cleared {
+            self.geometry_version = self.geometry_version.wrapping_add(1);
             self.version = self.version.wrapping_add(1);
         }
     }
@@ -579,6 +1152,20 @@ impl GraphData {
         self.version
     }
 
+    pub fn geometry_version(&self) -> u64 {
+        self.geometry_version
+    }
+
+    pub fn appearance_version(&self) -> u64 {
+        self.appearance_version
+    }
+
+    pub fn bump_appearance_version(&mut self) -> u64 {
+        self.appearance_version = self.appearance_version.wrapping_add(1);
+        self.version = self.version.wrapping_add(1);
+        self.appearance_version
+    }
+
     pub(crate) fn edges_in(&self, area: Rect) -> Vec<EdgeId> {
         self.edge_index.query(area)
     }
@@ -587,14 +1174,26 @@ impl GraphData {
         self.edges_of_node.get(id).map_or(&[], Vec::as_slice)
     }
 
+    #[cfg(test)]
     pub(crate) fn edge_at(&self, point: Point, tolerance: f32) -> Option<EdgeId> {
         self.edge_at_if(point, tolerance, |_| true)
     }
 
+    #[cfg(test)]
     pub(crate) fn edge_at_if(
         &self,
         point: Point,
         tolerance: f32,
+        predicate: impl Fn(&GraphEdge) -> bool,
+    ) -> Option<EdgeId> {
+        self.edge_at_with_detail(point, tolerance, |_| EdgeHitDetail::Full, predicate)
+    }
+
+    pub(crate) fn edge_at_with_detail(
+        &self,
+        point: Point,
+        tolerance: f32,
+        detail_for: impl Fn(&GraphEdge) -> EdgeHitDetail,
         predicate: impl Fn(&GraphEdge) -> bool,
     ) -> Option<EdgeId> {
         if !tolerance.is_finite() || tolerance < 0.0 {
@@ -605,7 +1204,7 @@ impl GraphData {
             Size::new(tolerance * 2.0, tolerance * 2.0),
         );
         let mut best: Option<(f32, u32, EdgeId)> = None;
-        for id in self.edge_index.query(area) {
+        for id in self.edge_index.query_unordered(area) {
             let Some(record) = self.edge_record(&id) else {
                 continue;
             };
@@ -615,7 +1214,8 @@ impl GraphData {
             let Some(geometry) = &record.geometry else {
                 continue;
             };
-            let distance = geometry.distance_to(point);
+            let detail = detail_for(&record.edge);
+            let distance = geometry.distance_to_with_detail(point, detail);
             if distance > tolerance {
                 continue;
             }
@@ -670,6 +1270,7 @@ impl GraphData {
     pub fn fully_measured(&self) -> bool {
         self.nodes
             .iter()
+            .flatten()
             .all(|record| !record.node.size_is_provisional)
     }
 
@@ -679,11 +1280,7 @@ impl GraphData {
                 .iter()
                 .filter_map(|id| self.node_rect(id))
                 .reduce(|bounds, rect| bounds.union(&rect)),
-            None => self
-                .nodes
-                .iter()
-                .map(|record| record.rect)
-                .reduce(|bounds, rect| bounds.union(&rect)),
+            None => self.node_index.root_bounds(),
         }
     }
 
@@ -693,25 +1290,28 @@ impl GraphData {
                 record.node.layer,
                 record.raise,
                 selection.contains_node(id),
-                self.node_sequence(id).unwrap_or(record.sequence),
+                record.sequence,
             ),
             None => (i32::MIN, 0, false, u32::MAX),
         });
     }
 
     pub fn node_count(&self) -> usize {
-        self.nodes.len()
+        self.node_indices.len()
     }
 
     pub fn edge_count(&self) -> usize {
-        self.edges.len()
+        self.edge_indices.len()
     }
 
     fn empty() -> Self {
         Self {
             nodes: Vec::new(),
+            free_node_slots: Vec::new(),
+            slot_generations: Vec::new(),
             node_indices: HashMap::new(),
             edges: Vec::new(),
+            free_edge_slots: Vec::new(),
             edge_indices: HashMap::new(),
             edges_of_node: HashMap::new(),
             node_index: SpatialIndex::new(),
@@ -720,14 +1320,133 @@ impl GraphData {
             warned_reasons: HashSet::new(),
             slow_update_warned: false,
             version: 0,
+            geometry_version: 0,
+            appearance_version: 0,
+            next_node_sequence: 0,
+            next_edge_sequence: 0,
             raise_counter: 0,
             overlapping: HashSet::new(),
         }
     }
 
+    fn allocate_node_slot(&mut self) -> (usize, u64) {
+        if let Some(slot) = self.free_node_slots.pop() {
+            let generation = if let Some(slot_generation) = self.slot_generations.get_mut(slot) {
+                *slot_generation = slot_generation.wrapping_add(1).max(1);
+                *slot_generation
+            } else {
+                1
+            };
+            (slot, generation)
+        } else {
+            let slot = self.nodes.len();
+            self.nodes.push(None);
+            self.slot_generations.push(1);
+            (slot, 1)
+        }
+    }
+
+    fn free_node_slot(&mut self, slot: usize) {
+        if let Some(entry) = self.nodes.get_mut(slot) {
+            *entry = None;
+        }
+        if let Some(slot_generation) = self.slot_generations.get_mut(slot) {
+            *slot_generation = slot_generation.wrapping_add(1).max(1);
+        }
+        self.free_node_slots.push(slot);
+    }
+
+    fn allocate_edge_slot(&mut self) -> usize {
+        if let Some(slot) = self.free_edge_slots.pop() {
+            slot
+        } else {
+            let slot = self.edges.len();
+            self.edges.push(None);
+            slot
+        }
+    }
+
+    fn free_edge_slot(&mut self, slot: usize) {
+        if let Some(entry) = self.edges.get_mut(slot) {
+            *entry = None;
+        }
+        self.free_edge_slots.push(slot);
+    }
+
+    fn add_edge_adjacency(&mut self, edge: &GraphEdge) {
+        self.edges_of_node
+            .entry(edge.from.node.clone())
+            .or_default()
+            .push(edge.id.clone());
+        if edge.to.node != edge.from.node {
+            self.edges_of_node
+                .entry(edge.to.node.clone())
+                .or_default()
+                .push(edge.id.clone());
+        }
+    }
+
+    fn remove_edge_adjacency(&mut self, edge: &GraphEdge) {
+        if let Some(list) = self.edges_of_node.get_mut(&edge.from.node) {
+            list.retain(|candidate| candidate != &edge.id);
+        }
+        if edge.to.node != edge.from.node
+            && let Some(list) = self.edges_of_node.get_mut(&edge.to.node)
+        {
+            list.retain(|candidate| candidate != &edge.id);
+        }
+    }
+
+    fn remove_edge_by_id(&mut self, edge_id: &EdgeId) -> bool {
+        let Some(slot) = self.edge_indices.remove(edge_id) else {
+            return false;
+        };
+        if let Some(record) = self.edges.get_mut(slot).and_then(Option::take) {
+            self.remove_edge_adjacency(&record.edge);
+        }
+        self.edge_index.remove(edge_id);
+        self.free_edge_slot(slot);
+        true
+    }
+
+    fn remove_node_by_id(&mut self, node_id: &NodeId) -> Option<Rect> {
+        let slot = self.node_indices.remove(node_id)?;
+        let record = self.nodes.get_mut(slot).and_then(Option::take)?;
+        let previous_rect = record.rect;
+        self.node_index.remove(node_id);
+        self.port_grid.remove_node(node_id);
+        self.overlapping.remove(node_id);
+        self.free_node_slot(slot);
+        if let Some(incident_edges) = self.edges_of_node.remove(node_id) {
+            for edge_id in incident_edges {
+                self.remove_edge_by_id(&edge_id);
+            }
+        }
+        Some(previous_rect)
+    }
+
+    fn edge_endpoints_valid(&self, edge: &GraphEdge) -> bool {
+        let Some(from_record) = self.node_record(&edge.from.node) else {
+            return false;
+        };
+        let Some(to_record) = self.node_record(&edge.to.node) else {
+            return false;
+        };
+        from_record
+            .node
+            .ports
+            .iter()
+            .any(|port| port.id == edge.from.port)
+            && to_record
+                .node
+                .ports
+                .iter()
+                .any(|port| port.id == edge.to.port)
+    }
+
     fn rect_neighbors(&self, rect: Rect, exclude: &NodeId) -> Vec<NodeId> {
         self.node_index
-            .query(rect)
+            .query_unordered(rect)
             .into_iter()
             .filter(|id| {
                 id != exclude
@@ -938,7 +1657,7 @@ impl GraphData {
             && let Some(band) = corridor_band(from_anchor, to_anchor)
         {
             let mut obstacles = Vec::new();
-            for candidate_id in self.node_index.query(band) {
+            for candidate_id in self.node_index.query_unordered(band) {
                 if candidate_id == edge.from.node || candidate_id == edge.to.node {
                     continue;
                 }
@@ -976,12 +1695,130 @@ impl GraphData {
         self.node_indices
             .get(id)
             .and_then(|index| self.nodes.get(*index))
+            .and_then(Option::as_ref)
+    }
+
+    fn count_outgoing_edges(&self, source_node: &NodeId) -> usize {
+        self.edges_of_node
+            .get(source_node)
+            .into_iter()
+            .flatten()
+            .filter(|edge_id| {
+                self.edge_record(edge_id)
+                    .is_some_and(|record| record.edge.from.node == *source_node)
+            })
+            .count()
+    }
+
+    fn refresh_outgoing_slots(&mut self, sources: &HashSet<NodeId>) -> bool {
+        let mut changed = false;
+        for source in sources {
+            let mut outgoing: Vec<(u32, usize)> = self
+                .edges_of_node
+                .get(source)
+                .into_iter()
+                .flatten()
+                .filter_map(|edge_id| {
+                    let &slot = self.edge_indices.get(edge_id)?;
+                    let record = self.edges.get(slot).and_then(Option::as_ref)?;
+                    (record.edge.from.node == *source).then_some((record.sequence, slot))
+                })
+                .collect();
+            outgoing.sort_unstable_by_key(|(sequence, _)| *sequence);
+            for (new_outgoing_slot, (_, edge_slot)) in outgoing.into_iter().enumerate() {
+                let Some(record) = self.edges.get(edge_slot).and_then(Option::as_ref) else {
+                    continue;
+                };
+                if record.outgoing_slot == new_outgoing_slot {
+                    continue;
+                }
+                let edge_id = record.edge.id.clone();
+                let sequence = record.sequence;
+                let geometry = self.compute_geometry_with_slot(&record.edge, new_outgoing_slot);
+                let geom_changed = geometry != record.geometry;
+                if geom_changed {
+                    match &geometry {
+                        Some(geometry) => self.edge_index.update(&edge_id, geometry.bounds, sequence),
+                        None => self.edge_index.remove(&edge_id),
+                    }
+                    changed = true;
+                }
+                if let Some(Some(record)) = self.edges.get_mut(edge_slot) {
+                    record.outgoing_slot = new_outgoing_slot;
+                    record.geometry = geometry;
+                }
+            }
+        }
+        changed
+    }
+
+    fn reroute_crossing_edges(&mut self, dirty_rects: &[Rect]) -> bool {
+        let Some(dirty_union) = dirty_rects
+            .iter()
+            .copied()
+            .reduce(|acc, rect| acc.union(&rect))
+        else {
+            return false;
+        };
+        let mut crossing = Vec::new();
+        for (edge_index, slot) in self.edges.iter().enumerate() {
+            let Some(record) = slot else {
+                continue;
+            };
+            if let Some(geometry) = &record.geometry
+                && record.edge.style != EdgeStyle::Polyline
+                && geometry.from_side == PortSide::Right
+                && geometry.to_side == PortSide::Left
+                && corridor_band(geometry.from, geometry.to).is_some_and(|band| {
+                    dirty_union.intersects(&band)
+                        && (dirty_rects.len() > 16
+                            || dirty_rects.iter().any(|rect| rect.intersects(&band)))
+                })
+            {
+                crossing.push(edge_index);
+            }
+        }
+        let mut changed = false;
+        for edge_index in crossing {
+            let Some((edge_id, sequence, outgoing_slot, old_geometry)) = self
+                .edges
+                .get(edge_index)
+                .and_then(Option::as_ref)
+                .map(|record| {
+                    (
+                        record.edge.id.clone(),
+                        record.sequence,
+                        record.outgoing_slot,
+                        record.geometry.clone(),
+                    )
+                })
+            else {
+                continue;
+            };
+            let Some(geometry) = self
+                .edges
+                .get(edge_index)
+                .and_then(Option::as_ref)
+                .and_then(|record| self.compute_geometry_with_slot(&record.edge, outgoing_slot))
+            else {
+                continue;
+            };
+            if Some(&geometry) != old_geometry.as_ref() {
+                self.edge_index.update(&edge_id, geometry.bounds, sequence);
+                if let Some(Some(record)) = self.edges.get_mut(edge_index) {
+                    record.geometry = Some(geometry);
+                }
+                changed = true;
+            }
+        }
+        changed
     }
 
     fn edge_record(&self, id: &EdgeId) -> Option<&EdgeRecord> {
         self.edge_indices
             .get(id)
             .and_then(|index| self.edges.get(*index))
+            .and_then(Option::as_ref)
     }
 }
 
@@ -999,6 +1836,17 @@ fn corridor_band(from: Point, to: Point) -> Option<Rect> {
             from.y.max(to.y) + OBSTACLE_BAND_PADDING,
         ),
     ))
+}
+
+fn sanitize_node_ports(node: &mut GraphNode) {
+    let mut seen_ports = HashSet::new();
+    let mut ports = Vec::with_capacity(node.ports.len());
+    for port in node.ports.drain(..) {
+        if seen_ports.insert(port.id.clone()) {
+            ports.push(port);
+        }
+    }
+    node.ports = ports;
 }
 
 fn filter_input(nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> FilteredInput {
@@ -1513,5 +2361,198 @@ mod tests {
         data2.replace(vec![a, b, far_moved], vec![graph_edge]);
         let after_far_arc = data2.edge_geometry(&edge_id).expect("after far geometry");
         assert!(Arc::ptr_eq(&initial_arc, &after_far_arc));
+    }
+
+    #[test]
+    fn apply_delta_updates_geometry_appearance_and_rejects_stale_slot_generation() {
+        let mut source = node("a", 0.0, 0.0, 100.0, 50.0);
+        source.ports = vec![port("out", PortSide::Right)];
+        let mut target = node("b", 300.0, 0.0, 100.0, 50.0);
+        target.ports = vec![port("in", PortSide::Left)];
+        let connection = edge("e", ("a", "out"), ("b", "in"));
+        let mut data = GraphData::new(vec![source.clone(), target.clone()], vec![connection]);
+
+        let generation_a_initial = data.node_slot_generation(&source.id).expect("gen a");
+        let geometry_before = data.geometry_version();
+        let appearance_before = data.appearance_version();
+
+        let move_delta = GraphDelta {
+            expected_version: Some(data.version()),
+            update_nodes: vec![NodePatch {
+                id: source.id.clone(),
+                position: Some(Point::new(0.0, 120.0)),
+                ..NodePatch::default()
+            }],
+            ..GraphDelta::default()
+        };
+        let move_result = data.apply_delta(move_delta).expect("move delta");
+        assert!(move_result.geometry_changed);
+        assert!(!move_result.appearance_changed);
+        assert_eq!(data.geometry_version(), geometry_before + 1);
+        assert_eq!(data.appearance_version(), appearance_before);
+        assert_eq!(
+            data.edge_geometry(&EdgeId::new("e"))
+                .map(|geometry| geometry.from),
+            Some(Point::new(100.0, 145.0))
+        );
+
+        let label_delta = GraphDelta {
+            expected_version: Some(data.version()),
+            update_edges: vec![EdgePatch {
+                id: EdgeId::new("e"),
+                label: Some(Some("step".to_string())),
+                ..EdgePatch::default()
+            }],
+            ..GraphDelta::default()
+        };
+        let label_result = data.apply_delta(label_delta).expect("label delta");
+        assert!(!label_result.geometry_changed);
+        assert!(label_result.appearance_changed);
+        assert_eq!(data.geometry_version(), geometry_before + 1);
+        assert_eq!(data.appearance_version(), appearance_before + 1);
+
+        let remove_and_reinsert = GraphDelta {
+            remove_nodes: vec![source.id.clone()],
+            upsert_nodes: vec![source.clone()],
+            ..GraphDelta::default()
+        };
+        data.apply_delta(remove_and_reinsert)
+            .expect("reinsert delta");
+        let generation_a_reused = data.node_slot_generation(&source.id).expect("gen a reused");
+        assert!(generation_a_reused > generation_a_initial);
+        assert!(!data.set_node_measured_size_for_generation(
+            &source.id,
+            generation_a_initial,
+            Size::new(250.0, 90.0),
+        ));
+        assert!(data.set_node_measured_size_for_generation(
+            &source.id,
+            generation_a_reused,
+            Size::new(250.0, 90.0),
+        ));
+        assert_eq!(
+            data.node(&source.id).and_then(|item| item.size),
+            Some(Size::new(250.0, 90.0))
+        );
+
+        let mismatch = data.apply_delta(GraphDelta {
+            expected_version: Some(0),
+            ..GraphDelta::default()
+        });
+        assert_eq!(
+            mismatch,
+            Err(GraphDeltaError::VersionMismatch {
+                expected: 0,
+                actual: data.version(),
+            })
+        );
+    }
+
+    #[test]
+    fn root_bounds_matches_content_bounds_for_empty_and_unmeasured_nodes() {
+        let empty = GraphData::new(Vec::new(), Vec::new());
+        assert_eq!(empty.content_bounds(None), None);
+
+        let mut unmeasured = node("u", 40.0, 60.0, 0.0, 0.0);
+        unmeasured.size = None;
+        let measured = node("m", 200.0, 100.0, 80.0, 50.0);
+        let data = GraphData::new(vec![unmeasured, measured], Vec::new());
+        assert_eq!(
+            data.content_bounds(None),
+            Some(Rect::new(Point::new(40.0, 60.0), Size::new(240.0, 90.0)))
+        );
+    }
+
+    #[test]
+    fn far_zoom_edge_hit_geometry_matches_displayed_simplified_path() {
+        let mut source = node("a", 0.0, 0.0, 100.0, 50.0);
+        source.ports = vec![port("out", PortSide::Right)];
+        let mut target = node("b", 300.0, 200.0, 100.0, 50.0);
+        target.ports = vec![port("in", PortSide::Left)];
+        let graph_edge = edge("e", ("a", "out"), ("b", "in"));
+        let data = GraphData::new(vec![source, target], vec![graph_edge]);
+
+        let elbow_point = Point::new(200.0, 25.0);
+        assert_eq!(
+            data.edge_at_with_detail(
+                elbow_point,
+                3.0,
+                |_| EdgeHitDetail::OrthogonalFast,
+                |_| true
+            ),
+            Some(EdgeId::new("e"))
+        );
+        assert_eq!(
+            data.edge_at_with_detail(elbow_point, 3.0, |_| EdgeHitDetail::Full, |_| true),
+            None
+        );
+
+        let chord_midpoint = Point::new(200.0, 125.0);
+        assert_eq!(
+            data.edge_at_with_detail(
+                chord_midpoint,
+                2.0,
+                |_| EdgeHitDetail::SimplifiedBezier,
+                |_| true
+            ),
+            Some(EdgeId::new("e"))
+        );
+    }
+
+    #[test]
+    fn delta_reroutes_crossing_obstacle_and_dim_patch_skips_geometry_bump() {
+        let mut source = node("a", 0.0, 0.0, 100.0, 60.0);
+        source.ports = vec![port("out", PortSide::Right)];
+        let mut target = node("b", 600.0, 0.0, 100.0, 60.0);
+        target.ports = vec![port("in", PortSide::Left)];
+        let obstacle = node("obstacle", 300.0, 800.0, 100.0, 60.0);
+        let mut data = GraphData::new(
+            vec![source, target, obstacle],
+            vec![edge("e", ("a", "out"), ("b", "in"))],
+        );
+        let direct = data
+            .edge_geometry(&EdgeId::new("e"))
+            .expect("baseline geometry");
+        assert_eq!(direct.points.len(), 4);
+
+        let mut move_obstacle = GraphDelta::default();
+        move_obstacle.update_nodes.push(NodePatch {
+            id: NodeId::new("obstacle"),
+            position: Some(Point::new(300.0, 0.0)),
+            size: None,
+            size_is_provisional: None,
+            content_size: None,
+            ports: None,
+            layer: None,
+            draggable: None,
+            resizable: None,
+            fixed_size: None,
+            appearance_dirty: false,
+        });
+        assert!(data.apply_delta(move_obstacle).is_ok());
+        let rerouted = data
+            .edge_geometry(&EdgeId::new("e"))
+            .expect("rerouted geometry");
+        assert!(
+            rerouted.points.len() > 4,
+            "moving an obstacle into the corridor should reroute the crossing edge"
+        );
+
+        let geometry_before = data.geometry_version();
+        let appearance_before = data.appearance_version();
+        let mut dim_patch = GraphDelta::default();
+        dim_patch.update_edges.push(EdgePatch {
+            id: EdgeId::new("e"),
+            from: None,
+            to: None,
+            style: None,
+            label: None,
+            dim_when_inactive: Some(true),
+            appearance_dirty: false,
+        });
+        assert!(data.apply_delta(dim_patch).is_ok());
+        assert_eq!(data.geometry_version(), geometry_before);
+        assert!(data.appearance_version() > appearance_before);
+        assert!(data.edge(&EdgeId::new("e")).expect("edge").dim_when_inactive);
     }
 }

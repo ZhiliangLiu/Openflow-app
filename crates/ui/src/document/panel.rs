@@ -14,7 +14,7 @@ use rich_text::{
     CaretSource, EditError, EditorEvent, ReferenceBounds, RichTextEditor, RichTextSession,
 };
 use rust_i18n::t;
-use theme::{AppTheme, StyleTokens, TypographyRole};
+use theme::{SharedAppTheme, StyleTokens, TypographyRole};
 
 use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icon_button::markdown_with_code_copy;
@@ -172,6 +172,9 @@ pub struct DocumentPanel {
     mode: DocumentViewMode,
     error: Option<app::AppError>,
     saved_text: Arc<str>,
+    saved_matches_initial: bool,
+    saved_revision: Option<u64>,
+    in_flight_saves: usize,
     dirty: bool,
     conflict: bool,
     pending_reveal: Option<Range<usize>>,
@@ -227,6 +230,9 @@ impl DocumentPanel {
             mode: DocumentViewMode::RichText,
             error: None,
             saved_text: Arc::from(""),
+            saved_matches_initial: true,
+            saved_revision: None,
+            in_flight_saves: 0,
             dirty: false,
             conflict: false,
             pending_reveal: None,
@@ -309,6 +315,8 @@ impl DocumentPanel {
         let text = document.text().to_string();
         let (references, project_id) = self.reference_catalog(&text, cx);
         self.saved_text = document.text().clone();
+        self.saved_matches_initial = true;
+        self.saved_revision = None;
         self.path = document.path().clone();
         self.document = Some(document);
         self.conflict = false;
@@ -403,6 +411,7 @@ impl DocumentPanel {
                 cx.notify(panel.entity_id());
             }
         });
+        self.saved_revision = Some(editor.read(cx).revision());
         self.caret_bounds = Some(caret_bounds);
         self.editor = Some(editor);
         self.apply_mode(window, cx);
@@ -617,9 +626,12 @@ impl DocumentPanel {
     }
 
     fn clear_mention(&mut self, cx: &mut Context<Self>) {
+        let had_mention = self.mention.is_active() || self.mention_target.is_some();
         self.mention.clear();
         self.mention_target = None;
-        cx.notify();
+        if had_mention {
+            cx.notify();
+        }
     }
 
     fn refresh_mention(&mut self, cx: &mut Context<Self>) {
@@ -828,8 +840,14 @@ impl DocumentPanel {
 
     fn refresh_dirty(&mut self, cx: &mut Context<Self>) {
         let dirty = self.editor.as_ref().is_some_and(|editor| {
-            let source = editor.read(cx).source_text();
-            source != &*self.saved_text
+            let editor = editor.read(cx);
+            if self.saved_revision == Some(editor.revision()) {
+                return false;
+            }
+            if self.saved_matches_initial {
+                return editor.is_edited();
+            }
+            editor.source_text() != &*self.saved_text
         });
         if self.dirty != dirty {
             self.dirty = dirty;
@@ -886,14 +904,20 @@ impl DocumentPanel {
         }
         self.save_generation = self.save_generation.wrapping_add(1);
         let generation = self.save_generation;
+        let saving_revision = self
+            .editor
+            .as_ref()
+            .map(|editor| editor.read(cx).revision());
         let id = *document.id();
         let text = self.editor_text(cx);
         let handle = self.app_state.read(cx).handle().clone();
+        self.in_flight_saves = self.in_flight_saves.saturating_add(1);
         cx.spawn(async move |this, cx| {
             let result = handle.save_document(&id, text, None).await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {
-                    panel.apply_save_result(id, generation, &result, cx)
+                    panel.in_flight_saves = panel.in_flight_saves.saturating_sub(1);
+                    panel.apply_save_result(id, generation, saving_revision, &result, cx)
                 });
             }
             result.map(|_| ())
@@ -904,6 +928,7 @@ impl DocumentPanel {
         &mut self,
         expected_id: app::DocumentId,
         generation: u64,
+        saving_revision: Option<u64>,
         result: &Result<app::DocumentView, app::AppError>,
         cx: &mut Context<Self>,
     ) {
@@ -915,6 +940,10 @@ impl DocumentPanel {
         match result {
             Ok(document) => {
                 self.saved_text = document.text().clone();
+                self.saved_revision = saving_revision;
+                if self.editor.as_ref().is_some_and(|editor| editor.read(cx).is_edited()) {
+                    self.saved_matches_initial = false;
+                }
                 self.path = document.path().clone();
                 self.document = Some(document.clone());
                 self.conflict = false;
@@ -1038,10 +1067,15 @@ impl DocumentPanel {
         };
         self.save_generation = self.save_generation.wrapping_add(1);
         let generation = self.save_generation;
+        let saving_revision = self
+            .editor
+            .as_ref()
+            .map(|editor| editor.read(cx).revision());
         let id = *document.id();
         let revision = document.revision().clone();
         let text = self.editor_text(cx);
         let handle = self.app_state.read(cx).handle().clone();
+        self.in_flight_saves = self.in_flight_saves.saturating_add(1);
         cx.spawn(async move |this, cx| {
             let result = handle
                 .save_document(
@@ -1054,7 +1088,8 @@ impl DocumentPanel {
                 .await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {
-                    panel.apply_save_result(id, generation, &result, cx)
+                    panel.in_flight_saves = panel.in_flight_saves.saturating_sub(1);
+                    panel.apply_save_result(id, generation, saving_revision, &result, cx)
                 });
             }
         })
@@ -1151,6 +1186,16 @@ impl DocumentPanel {
         self.dirty
     }
 
+    pub fn is_saving(&self) -> bool {
+        self.in_flight_saves > 0
+    }
+
+    pub fn is_composing(&self, cx: &App) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|editor| editor.read(cx).is_composing())
+    }
+
     pub fn document_id(&self) -> Option<app::DocumentId> {
         self.document.as_ref().map(|document| *document.id())
     }
@@ -1192,7 +1237,7 @@ impl DocumentPanel {
         measured: Entity<MeasuredToolbarWidths>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let theme = cx.global::<AppTheme>().clone();
+        let theme = SharedAppTheme::get(cx);
         let style = &theme.style;
         let gap = style.space.control_gap;
         let loaded = self.document.is_some();
@@ -1279,7 +1324,7 @@ impl DocumentPanel {
     }
 
     fn toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.global::<AppTheme>().clone();
+        let theme = SharedAppTheme::get(cx);
         let gap = theme.style.space.control_gap;
         let measured = window.use_keyed_state(
             (ElementId::from("document"), "toolbar-widths"),
@@ -1368,7 +1413,7 @@ fn copy_file_name(path: &str) -> String {
 
 impl Render for DocumentPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.global::<AppTheme>().clone();
+        let theme = SharedAppTheme::get(cx);
         let style = &theme.style;
         let colors = &theme.colors;
         let loaded = self.document.is_some();

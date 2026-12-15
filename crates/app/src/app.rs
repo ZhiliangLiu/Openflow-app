@@ -47,6 +47,7 @@ pub use creative_workflow::{
     AudioFirstPlan, BudgetedMatrixPlan, CascadeRerunDispatch, CreativeWorkflowService,
     MatrixShootDispatchResult, NleExportFormat, ScratchAudioTrack,
 };
+pub use project_model::IncrementalScriptCanvasIndex;
 #[cfg(feature = "test-support")]
 pub use pose_studio::PoseExportGate;
 pub use pose_studio::{
@@ -74,6 +75,7 @@ pub use semantic_run::{
 };
 pub use startup::App;
 pub use template_catalog::{TemplateDocument, TemplateEntry, TemplateKind, TemplateScope};
+pub use watcher::WatchBatchMetrics;
 
 pub(crate) use documents::DocumentSlot;
 pub(crate) use logging::LogGuard;

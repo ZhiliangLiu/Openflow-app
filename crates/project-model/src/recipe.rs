@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
@@ -545,35 +545,277 @@ fn split_markdown_sections(content: &str) -> Vec<(String, Range<usize>)> {
     sections
 }
 
-fn extract_matching_refs(text: &str, known_nodes: &BTreeSet<String>) -> Vec<String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ParsedDocumentSection {
+    heading: String,
+    byte_range: Range<usize>,
+    extracted_references: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IncrementalScriptCanvasIndex {
+    sections_by_document: BTreeMap<String, Vec<ParsedDocumentSection>>,
+    anchors_by_document: BTreeMap<String, Vec<DocumentShotAnchor>>,
+    reference_to_documents: HashMap<String, BTreeSet<String>>,
+    known_nodes: BTreeSet<String>,
+    parsed_document_count: u64,
+    resolved_document_count: u64,
+}
+
+impl IncrementalScriptCanvasIndex {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn from_documents(
+        documents: &BTreeMap<String, String>,
+        known_nodes: &BTreeSet<String>,
+    ) -> Self {
+        let mut index = Self {
+            known_nodes: known_nodes.clone(),
+            ..Self::default()
+        };
+        for (document_path, content) in documents {
+            index.upsert_document_with_current_nodes(document_path, content);
+        }
+        index
+    }
+
+    pub fn update_document(
+        &mut self,
+        path: &str,
+        text: &str,
+        known_nodes: &BTreeSet<String>,
+    ) {
+        if self.known_nodes != *known_nodes {
+            self.update_known_nodes(known_nodes);
+        }
+        self.upsert_document_with_current_nodes(path, text);
+    }
+
+    pub fn remove_document(&mut self, path: &str) {
+        if let Some(previous_sections) = self.sections_by_document.remove(path) {
+            for section in previous_sections {
+                for reference in section.extracted_references {
+                    let remove_entry =
+                        if let Some(documents) = self.reference_to_documents.get_mut(&reference) {
+                            documents.remove(path);
+                            documents.is_empty()
+                        } else {
+                            false
+                        };
+                    if remove_entry {
+                        self.reference_to_documents.remove(&reference);
+                    }
+                }
+            }
+        }
+        self.anchors_by_document.remove(path);
+    }
+
+    pub fn update_known_nodes(&mut self, known_nodes: &BTreeSet<String>) {
+        let mut affected_documents = BTreeSet::new();
+        for node_id in self.known_nodes.symmetric_difference(known_nodes) {
+            if let Some(documents) = self.reference_to_documents.get(node_id) {
+                for document_path in documents {
+                    affected_documents.insert(document_path.clone());
+                }
+            }
+        }
+        self.known_nodes = known_nodes.clone();
+        for document_path in affected_documents {
+            self.resolve_document(&document_path);
+        }
+    }
+
+    pub fn cursor_anchor(&self, path: &str, offset: usize) -> Option<&DocumentShotAnchor> {
+        let anchors = self.anchors_by_document.get(path)?;
+        let partition_index = anchors.partition_point(|anchor| anchor.byte_range.start <= offset);
+        let candidate_index = partition_index.checked_sub(1)?;
+        let candidate = anchors.get(candidate_index)?;
+        (offset <= candidate.byte_range.end).then_some(candidate)
+    }
+
+    pub fn nodes_for_cursor(&self, path: &str, offset: usize) -> Vec<&str> {
+        self.cursor_anchor(path, offset)
+            .map(|anchor| anchor.linked_nodes.iter().map(String::as_str).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn anchors_for_document(&self, path: &str) -> &[DocumentShotAnchor] {
+        self.anchors_by_document
+            .get(path)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn first_anchor_for_document(&self, path: &str) -> Option<&DocumentShotAnchor> {
+        self.anchors_by_document.get(path).and_then(|anchors| anchors.first())
+    }
+
+    pub fn anchors_for_node(&self, node_id: &str) -> Vec<&DocumentShotAnchor> {
+        if !self.known_nodes.contains(node_id) {
+            return Vec::new();
+        }
+        let Some(documents) = self.reference_to_documents.get(node_id) else {
+            return Vec::new();
+        };
+        let mut matched = Vec::new();
+        for document_path in documents {
+            if let Some(anchors) = self.anchors_by_document.get(document_path) {
+                for anchor in anchors {
+                    if anchor.linked_nodes.iter().any(|linked| linked == node_id) {
+                        matched.push(anchor);
+                    }
+                }
+            }
+        }
+        matched
+    }
+
+    pub fn document_paths_for_reference(&self, target: &str) -> Option<&BTreeSet<String>> {
+        self.reference_to_documents.get(target)
+    }
+
+    pub fn parsed_document_count(&self) -> u64 {
+        self.parsed_document_count
+    }
+
+    pub fn resolved_document_count(&self) -> u64 {
+        self.resolved_document_count
+    }
+
+    pub fn to_link_index(&self) -> ScriptCanvasLinkIndex {
+        let mut anchors = Vec::new();
+        let mut node_to_anchors: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for document_anchors in self.anchors_by_document.values() {
+            for anchor in document_anchors {
+                let anchor_index = anchors.len();
+                for node in &anchor.linked_nodes {
+                    node_to_anchors
+                        .entry(node.clone())
+                        .or_default()
+                        .push(anchor_index);
+                }
+                anchors.push(anchor.clone());
+            }
+        }
+        ScriptCanvasLinkIndex {
+            anchors,
+            node_to_anchors,
+        }
+    }
+
+    fn upsert_document_with_current_nodes(&mut self, path: &str, text: &str) {
+        self.remove_document(path);
+        let parsed_sections = parse_document_sections(text);
+        self.parsed_document_count = self.parsed_document_count.saturating_add(1);
+        if !parsed_sections.is_empty() {
+            for section in &parsed_sections {
+                for reference in &section.extracted_references {
+                    self.reference_to_documents
+                        .entry(reference.clone())
+                        .or_default()
+                        .insert(path.to_owned());
+                }
+            }
+            self.sections_by_document
+                .insert(path.to_owned(), parsed_sections);
+        }
+        self.resolve_document(path);
+    }
+
+    fn resolve_document(&mut self, path: &str) {
+        self.resolved_document_count = self.resolved_document_count.saturating_add(1);
+        let Some(sections) = self.sections_by_document.get(path) else {
+            self.anchors_by_document.remove(path);
+            return;
+        };
+        let mut resolved = Vec::new();
+        for section in sections {
+            let linked_nodes = section
+                .extracted_references
+                .iter()
+                .filter(|reference| self.known_nodes.contains(reference.as_str()))
+                .cloned()
+                .collect::<Vec<_>>();
+            if !linked_nodes.is_empty() {
+                resolved.push(DocumentShotAnchor {
+                    doc_path: path.to_owned(),
+                    heading: section.heading.clone(),
+                    byte_range: section.byte_range.clone(),
+                    linked_nodes,
+                });
+            }
+        }
+        if resolved.is_empty() {
+            self.anchors_by_document.remove(path);
+        } else {
+            self.anchors_by_document.insert(path.to_owned(), resolved);
+        }
+    }
+}
+
+fn parse_document_sections(content: &str) -> Vec<ParsedDocumentSection> {
+    let sections = split_markdown_sections(content);
+    let mut parsed = Vec::new();
+    for (heading, byte_range) in sections {
+        let Some(slice) = content.get(byte_range.clone()) else {
+            continue;
+        };
+        let extracted_references = extract_all_refs(slice);
+        if !extracted_references.is_empty() {
+            parsed.push(ParsedDocumentSection {
+                heading,
+                byte_range,
+                extracted_references,
+            });
+        }
+    }
+    parsed
+}
+
+fn extract_all_refs(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut seen = BTreeSet::new();
     let bytes = text.as_bytes();
-    let mut i = 0usize;
-    while i + 2 < bytes.len() {
-        if bytes[i] == b'@' && bytes[i + 1] == b'{' {
-            if i > 0 && bytes.get(i - 1) == Some(&b'\\') {
-                i += 2;
+    let mut index = 0usize;
+    while index + 2 < bytes.len() {
+        if bytes.get(index) == Some(&b'@') && bytes.get(index + 1) == Some(&b'{') {
+            if index > 0 && bytes.get(index - 1) == Some(&b'\\') {
+                index += 2;
                 continue;
             }
-            let start = i + 2;
-            if let Some(rel_end) = text[start..].find('}') {
-                let raw = &text[start..start + rel_end];
+            let start = index + 2;
+            if let Some(remaining) = text.get(start..)
+                && let Some(relative_end) = remaining.find('}')
+            {
+                let Some(raw) = remaining.get(..relative_end) else {
+                    index += 2;
+                    continue;
+                };
                 if raw.contains('{') || raw.contains('\n') {
-                    i += 2;
+                    index += 2;
                     continue;
                 }
                 let root = raw.split(['/', '#']).next().unwrap_or("").trim();
-                if known_nodes.contains(root) && seen.insert(root.to_string()) {
+                if seen.insert(root.to_string()) {
                     found.push(root.to_string());
                 }
-                i = start + rel_end + 1;
+                index = start + relative_end + 1;
                 continue;
             }
         }
-        i += 1;
+        index += 1;
     }
     found
+}
+
+fn extract_matching_refs(text: &str, known_nodes: &BTreeSet<String>) -> Vec<String> {
+    extract_all_refs(text)
+        .into_iter()
+        .filter(|root| known_nodes.contains(root.as_str()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -765,5 +1007,146 @@ Escaped \\@{shot_01} and real @{shot_02}.
         let anchors = index.anchors_for_node("shot_02");
         assert_eq!(anchors.len(), 1);
         assert_eq!(anchors[0].heading, "Real Heading");
+    }
+
+    fn assert_incremental_matches_full(
+        incremental: &IncrementalScriptCanvasIndex,
+        documents: &BTreeMap<String, String>,
+        known_nodes: &BTreeSet<String>,
+    ) {
+        let full = ScriptCanvasLinkIndex::build(documents, known_nodes);
+        assert_eq!(incremental.to_link_index(), full);
+        for (document_path, content) in documents {
+            for offset in 0..=content.len() {
+                assert_eq!(
+                    incremental.nodes_for_cursor(document_path, offset),
+                    full.nodes_for_cursor(document_path, offset),
+                    "cursor mismatch at {document_path}:{offset}"
+                );
+            }
+        }
+        for node_id in known_nodes {
+            assert_eq!(
+                incremental.anchors_for_node(node_id),
+                full.anchors_for_node(node_id),
+                "node anchors mismatch for {node_id}"
+            );
+        }
+    }
+
+    #[test]
+    fn incremental_script_canvas_index_matches_full_build_across_edits_and_node_changes() {
+        let mut documents = BTreeMap::new();
+        documents.insert(
+            "docs/ep01.md".to_owned(),
+            "# Intro
+Unresolved @{shot_future}.
+# Shot 1
+Use @{shot_01}.
+# Shot 2
+Use @{shot_02#first}.
+"
+                .to_owned(),
+        );
+        documents.insert(
+            "docs/ep02.md".to_owned(),
+            "# Scene A
+Only @{shot_03}.
+# Empty
+No refs here.
+# Scene B
+Link @{shot_01} and @{shot_02}.
+"
+                .to_owned(),
+        );
+        let mut known_nodes = BTreeSet::from(["shot_01".to_owned(), "shot_02".to_owned()]);
+
+        let mut incremental = IncrementalScriptCanvasIndex::from_documents(&documents, &known_nodes);
+        assert_eq!(incremental.parsed_document_count(), 2);
+        assert_eq!(incremental.resolved_document_count(), 2);
+        assert_incremental_matches_full(&incremental, &documents, &known_nodes);
+
+        assert!(
+            incremental
+                .document_paths_for_reference("shot_future")
+                .is_some_and(|paths| paths.contains("docs/ep01.md"))
+        );
+
+        let updated_ep01 = "# Intro
+Now @{shot_future} and @{shot_01}.
+# Shot 2
+Use @{shot_02}.
+".to_owned();
+        documents.insert("docs/ep01.md".to_owned(), updated_ep01.clone());
+        incremental.update_document("docs/ep01.md", &updated_ep01, &known_nodes);
+        assert_eq!(incremental.parsed_document_count(), 3);
+        assert_eq!(incremental.resolved_document_count(), 3);
+        assert_incremental_matches_full(&incremental, &documents, &known_nodes);
+
+        known_nodes.insert("shot_future".to_owned());
+        incremental.update_known_nodes(&known_nodes);
+        assert_eq!(incremental.parsed_document_count(), 3);
+        assert_eq!(incremental.resolved_document_count(), 4);
+        assert_incremental_matches_full(&incremental, &documents, &known_nodes);
+
+        known_nodes.remove("shot_02");
+        known_nodes.insert("shot_02_renamed".to_owned());
+        incremental.update_known_nodes(&known_nodes);
+        assert_eq!(incremental.parsed_document_count(), 3);
+        assert_incremental_matches_full(&incremental, &documents, &known_nodes);
+
+        known_nodes.insert("shot_03".to_owned());
+        incremental.update_known_nodes(&known_nodes);
+        assert_eq!(incremental.parsed_document_count(), 3);
+        assert_incremental_matches_full(&incremental, &documents, &known_nodes);
+
+        documents.remove("docs/ep02.md");
+        incremental.remove_document("docs/ep02.md");
+        assert!(incremental.document_paths_for_reference("shot_03").is_none());
+        assert_incremental_matches_full(&incremental, &documents, &known_nodes);
+    }
+
+    #[test]
+    fn incremental_script_canvas_index_preserves_shared_boundary_later_match_wins() {
+        let content = "# First
+@{shot_a}
+# Second
+@{shot_b}
+# Gap
+no link
+# Third
+@{shot_c}
+";
+        let mut documents = BTreeMap::new();
+        documents.insert("docs/script.md".to_owned(), content.to_owned());
+        let known_nodes = BTreeSet::from([
+            "shot_a".to_owned(),
+            "shot_b".to_owned(),
+            "shot_c".to_owned(),
+        ]);
+
+        let incremental = IncrementalScriptCanvasIndex::from_documents(&documents, &known_nodes);
+        let full = ScriptCanvasLinkIndex::build(&documents, &known_nodes);
+
+        let second_boundary = content.find("# Second").expect("second heading");
+        assert_eq!(
+            incremental.nodes_for_cursor("docs/script.md", second_boundary),
+            vec!["shot_b"]
+        );
+        assert_eq!(
+            incremental.cursor_anchor("docs/script.md", second_boundary).map(|anchor| anchor.heading.as_str()),
+            Some("Second")
+        );
+
+        let gap_boundary = content.find("# Gap").expect("gap heading");
+        assert_eq!(
+            incremental.nodes_for_cursor("docs/script.md", gap_boundary),
+            full.nodes_for_cursor("docs/script.md", gap_boundary)
+        );
+        assert_eq!(
+            incremental.nodes_for_cursor("docs/script.md", gap_boundary + 4),
+            Vec::<&str>::new()
+        );
+        assert_incremental_matches_full(&incremental, &documents, &known_nodes);
     }
 }

@@ -740,12 +740,12 @@ fn write_text_segment(leaf: &Leaf, start: usize, end: usize, output: &mut String
             atoms_before += 1;
             continue;
         }
-        output.push_str(&match character {
-            '&' => "&amp;".to_string(),
-            '<' => "&lt;".to_string(),
-            '>' => "&gt;".to_string(),
-            _ => character.to_string(),
-        });
+        match character {
+            '&' => output.push_str("&amp;"),
+            '<' => output.push_str("&lt;"),
+            '>' => output.push_str("&gt;"),
+            _ => output.push(character),
+        }
     }
 }
 

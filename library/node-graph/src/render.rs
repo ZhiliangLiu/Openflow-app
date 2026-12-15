@@ -29,6 +29,7 @@ use crate::contracts::Rect;
 use crate::contracts::Size;
 use crate::contracts::Viewport;
 use crate::edge_path::EdgeGeometry;
+use crate::edge_path::EdgeHitDetail;
 use crate::viewport::AlignmentGuide;
 use crate::viewport::GuideAxis;
 use crate::viewport::screen_to_world;
@@ -599,6 +600,24 @@ pub(crate) const FAR_ZOOM_SHADOW_THRESHOLD: f32 = 0.45;
 pub(crate) const EDGE_LABEL_MIN_ZOOM: f32 = 0.45;
 pub(crate) const FAR_ZOOM_PORT_THRESHOLD: f32 = 0.40;
 pub(crate) const FAST_EDGE_COUNT_THRESHOLD: usize = 250;
+
+pub(crate) fn edge_hit_detail(
+    zoom: f32,
+    active: bool,
+    software_fast_batch: bool,
+    uses_offscreen_canvas: bool,
+) -> EdgeHitDetail {
+    if uses_offscreen_canvas {
+        return EdgeHitDetail::Full;
+    }
+    if !active && (zoom < FAR_ZOOM_SHADOW_THRESHOLD || software_fast_batch) {
+        return EdgeHitDetail::OrthogonalFast;
+    }
+    if zoom < SIMPLIFY_BEZIER_MAX_ZOOM {
+        return EdgeHitDetail::SimplifiedBezier;
+    }
+    EdgeHitDetail::Full
+}
 
 pub(crate) fn paint_edge_batch_fast<'a>(
     geometries: impl IntoIterator<Item = &'a EdgeGeometry>,

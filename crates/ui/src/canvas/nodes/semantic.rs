@@ -33,7 +33,7 @@ use node_graph::{
 use project_model::{EntityKind, SelectorValue};
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
-use theme::{AppTheme, Category, TypographyRole};
+use theme::{AppTheme, Category, SharedAppTheme, TypographyRole};
 
 use crate::canvas::candidate_strip::CandidateStrip;
 use crate::canvas::nodes::card_layout::{
@@ -48,7 +48,7 @@ use crate::design::dialog::{
 use crate::design::icons::{Concept, concept};
 use crate::design::media::audio::AudioPlayer;
 use crate::design::media::cache::{
-    DecodeTier, ThumbnailCache, ThumbnailPresentation, ThumbnailRequest,
+    DecodeTier, ThumbnailCache, ThumbnailPresentation, ThumbnailRequest, request_equals,
 };
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
 use crate::design::media::generation::{GenerationFrame, GenerationStatus};
@@ -2171,12 +2171,46 @@ type CardLayouts = RefCell<HashMap<NodeId, CardLayoutEntry>>;
 
 impl CanvasThumbnail {
     fn samples_the_same_request(&self, other: &Self) -> bool {
-        self.request.item.id() == other.request.item.id()
-            && self.request.frame == other.request.frame
-            && self.request.scale.to_bits() == other.request.scale.to_bits()
-            && self.request.fit == other.request.fit
-            && self.request.tier == other.request.tier
+        request_equals(&self.request, &other.request)
     }
+
+    fn matches_for_motion(&self, other: &Self, cache: &ThumbnailCache, in_motion: bool) -> bool {
+        if self.request.item.id() != other.request.item.id()
+            || self.request.item.revision_tag() != other.request.item.revision_tag()
+            || self.request.scale.to_bits() != other.request.scale.to_bits()
+            || self.request.fit != other.request.fit
+            || self.request.tier != other.request.tier
+        {
+            return false;
+        }
+        if self.samples_the_same_request(other) {
+            return true;
+        }
+        if let (Some(current_rung), Some(previous_rung)) = (
+            cache.known_needed_rung(&self.request),
+            cache.known_needed_rung(&other.request),
+        ) {
+            if current_rung == previous_rung {
+                return true;
+            }
+            if in_motion
+                && current_rung > previous_rung
+                && cache.has_resident_image(&self.request.item)
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn semantic_card_element_id(prefix: &'static str, card_id: &NodeId) -> ElementId {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in card_id.as_str().as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    ElementId::NamedInteger(SharedString::from(prefix), hash)
 }
 
 type CanvasThumbnails = Rc<RefCell<BTreeMap<NodeId, CanvasThumbnail>>>;
@@ -3003,6 +3037,10 @@ impl SemanticCanvasPanel {
 
     pub fn projection(&self) -> &SemanticProjection {
         &self.projection
+    }
+
+    pub fn status_metrics_version(&self, cx: &App) -> (u64, Option<u64>) {
+        (self.graph.read(cx).geometry_version(), self.snapshot_version)
     }
 
     pub fn viewport(&self) -> Viewport {
@@ -5664,6 +5702,7 @@ impl SemanticCanvasPanel {
         let margin = theme.style.layout.canvas_edge_margin;
         let minimap_width = minimap_required_width(&theme);
         let show_minimap = self.surface_size.get().is_some_and(|(width, _)| width >= minimap_width);
+        let in_motion = self.viewport_flush_active;
         let panel = cx.weak_entity();
         div()
             .flex_1()
@@ -5677,6 +5716,7 @@ impl SemanticCanvasPanel {
                         &thumbnails,
                         &measured_thumbnails,
                         &thumbnail_cache,
+                        in_motion,
                         window,
                         cx,
                     );
@@ -6385,6 +6425,7 @@ fn settle_canvas_thumbnails(
     thumbnails: &CanvasThumbnails,
     measured: &CanvasThumbnails,
     cache: &Entity<ThumbnailCache>,
+    in_motion: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -6398,18 +6439,30 @@ fn settle_canvas_thumbnails(
         }
         thumbnail.bounds.intersects(&viewport)
     });
-    let previous = thumbnails.replace(current);
-    let current = thumbnails.borrow();
-    let unchanged = current.len() == previous.len()
-        && current.iter().zip(&previous).all(|(current, previous)| {
-            let ((node, thumbnail), (other_node, other)) = (current, previous);
-            node == other_node && thumbnail.samples_the_same_request(other)
-        });
-    if !unchanged {
+    let unchanged = {
+        let previous = thumbnails.borrow();
+        let cache_ref = cache.read(cx);
+        current.len() == previous.len()
+            && current.iter().zip(previous.iter()).all(|(current, previous)| {
+                let ((node, thumbnail), (other_node, other)) = (current, previous);
+                node == other_node
+                    && thumbnail.matches_for_motion(other, cache_ref, in_motion)
+            })
+    };
+    if unchanged {
+        let mut previous = thumbnails.borrow_mut();
+        for (node, thumbnail) in current {
+            if let Some(existing) = previous.get_mut(&node) {
+                existing.bounds = thumbnail.bounds;
+                existing.presentation = thumbnail.presentation;
+            }
+        }
+    } else {
         let requests: Vec<ThumbnailRequest> = current
             .values()
             .map(|thumbnail| thumbnail.request.clone())
             .collect();
+        thumbnails.replace(current);
         let cache = cache.clone();
         window.defer(cx, move |window, cx| {
             cache.update(cx, |cache, cx| {
@@ -6594,9 +6647,7 @@ fn card_title_row(
         .child(
             card_typography(
                 div()
-                    .id(ElementId::Name(
-                        format!("semantic-card-title-{}", card.id().as_str()).into(),
-                    ))
+                    .id(semantic_card_element_id("semantic-card-title", card.id()))
                     .flex_1()
                     .min_w_0()
                     .line_clamp(title_lines)
@@ -6611,9 +6662,8 @@ fn card_title_row(
         )
         .when_some(text_running, |row, generation| {
             row.child(
-                StatusBadge::new(StatusTone::Running, generation.status_label()).id(ElementId::Name(
-                    format!("semantic-card-running-{}", card.id().as_str()).into(),
-                )),
+                StatusBadge::new(StatusTone::Running, generation.status_label())
+                    .id(semantic_card_element_id("semantic-card-running", card.id())),
             )
         })
 }
@@ -6624,7 +6674,7 @@ fn plain_media_thumbnail(
     image: Option<AnyElement>,
     cx: &mut App,
 ) -> AnyElement {
-    let theme = cx.global::<AppTheme>().clone();
+    let theme = SharedAppTheme::get(cx);
     let kind = card.media_kind().unwrap_or(MediaNodeKind::Image);
     let color = theme.category(category_for_media_kind(kind));
     if card.media_empty() {
@@ -6727,7 +6777,7 @@ fn semantic_card_element(
     plugin_status: Option<AnyElement>,
     cx: &mut App,
 ) -> AnyElement {
-    let theme = cx.global::<AppTheme>().clone();
+    let theme = SharedAppTheme::get(cx);
     let color = theme.category(card_category(card));
     let plain_media = card.card_type() == SemanticCardType::Media;
     let title = card.title().clone();
@@ -6848,12 +6898,9 @@ fn semantic_card_element(
                                                 StatusTone::Running,
                                                 generation.status_label(),
                                             )
-                                            .id(ElementId::Name(
-                                                format!(
-                                                    "semantic-card-status-{}",
-                                                    card.id().as_str()
-                                                )
-                                                .into(),
+                                            .id(semantic_card_element_id(
+                                                "semantic-card-status",
+                                                card.id(),
                                             )),
                                         )
                                         .when_some(generation.detail(), |row, detail| {
@@ -7014,8 +7061,9 @@ fn semantic_card_element(
                     .child(
                         card_typography(
                             div()
-                                .id(ElementId::Name(
-                                    format!("semantic-card-overlay-{}", card.id().as_str()).into(),
+                                .id(semantic_card_element_id(
+                                    "semantic-card-overlay",
+                                    card.id(),
                                 ))
                                 .line_clamp(2)
                                 .whitespace_normal(),
@@ -7039,9 +7087,9 @@ fn semantic_card_element(
                 let glyph = plan.tier == CardTier::Glyph;
                 card_element.child(
                     div()
-                        .id(ElementId::Name(
-                            format!("semantic-card-generating-overlay-{}", card.id().as_str())
-                                .into(),
+                        .id(semantic_card_element_id(
+                            "semantic-card-generating-overlay",
+                            card.id(),
                         ))
                         .absolute()
                         .top_0()
@@ -7057,12 +7105,9 @@ fn semantic_card_element(
                                         StatusTone::Running,
                                         generation.status_label(),
                                     )
-                                    .id(ElementId::Name(
-                                        format!(
-                                            "semantic-card-generating-badge-{}",
-                                            card.id().as_str()
-                                        )
-                                        .into(),
+                                    .id(semantic_card_element_id(
+                                        "semantic-card-generating-badge",
+                                        card.id(),
                                     )),
                                 )
                             })
@@ -7783,6 +7828,8 @@ mod tests {
         selection_roots, stepped_zoom, world_positions,
     };
     use crate::design::icons::Concept;
+    use crate::design::media::cache::{DecodeTier, ThumbnailRequest};
+    use crate::design::media::frame::{MediaFit, MediaItem, MediaSource, MediaState};
     use crate::state::AppState;
     use app::{
         CanvasDocumentV2, CanvasNode, CanvasNodeData, CreativeDefaults, GroupContent, MediaContent,
@@ -7791,7 +7838,7 @@ mod tests {
     };
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Entity, TestAppContext};
+    use gpui_kit::{AppContext as _, Bounds, Entity, TestAppContext, px};
     use project_model::EntityKind;
     use std::cell::RefCell;
     use std::collections::HashMap;
@@ -10345,5 +10392,68 @@ mod tests {
         }
         assert!(deleted, "confirming delete did not remove the symbol and canvas card");
         runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[test]
+    fn same_id_image_revision_change_invalidates_thumbnail_request() {
+        let frame_bounds = Bounds {
+            origin: gpui_kit::point(px(0.0), px(0.0)),
+            size: gpui_kit::size(px(240.0), px(135.0)),
+        };
+        let first_item = MediaItem::new(
+            "media-slot-1",
+            "frame.png",
+            app::AssetType::Image,
+            MediaSource::Placeholder(MediaState::Ready),
+        )
+        .revision(1);
+        let second_item = MediaItem::new(
+            "media-slot-1",
+            "frame.png",
+            app::AssetType::Image,
+            MediaSource::Placeholder(MediaState::Ready),
+        )
+        .revision(2);
+        let first = super::CanvasThumbnail {
+            bounds: frame_bounds,
+            request: ThumbnailRequest::new(
+                first_item,
+                frame_bounds.size,
+                2.0,
+                MediaFit::Cover,
+                DecodeTier::Thumbnail,
+            ),
+            presentation: None,
+        };
+        let same_revision = super::CanvasThumbnail {
+            bounds: frame_bounds,
+            request: ThumbnailRequest::new(
+                MediaItem::new(
+                    "media-slot-1",
+                    "frame.png",
+                    app::AssetType::Image,
+                    MediaSource::Placeholder(MediaState::Ready),
+                )
+                .revision(1),
+                frame_bounds.size,
+                2.0,
+                MediaFit::Cover,
+                DecodeTier::Thumbnail,
+            ),
+            presentation: None,
+        };
+        let updated_revision = super::CanvasThumbnail {
+            bounds: frame_bounds,
+            request: ThumbnailRequest::new(
+                second_item,
+                frame_bounds.size,
+                2.0,
+                MediaFit::Cover,
+                DecodeTier::Thumbnail,
+            ),
+            presentation: None,
+        };
+        assert!(first.samples_the_same_request(&same_revision));
+        assert!(!first.samples_the_same_request(&updated_revision));
     }
 }

@@ -1,6 +1,8 @@
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
+use std::sync::{Arc, OnceLock};
 
 use gpui_kit::base::UndoHistory;
 use unicode_segmentation::UnicodeSegmentation;
@@ -8,11 +10,63 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::contracts::{EditError, ReferenceCatalog, SearchMode};
 use crate::document::{
     Block, BlockContent, BlockId, Leaf, LeafProjection, Mark, MarkSpan, Position, Selection,
-    SourceDocument, heading_anchor, project_leaf,
+    SourceDocument, content_fingerprint, heading_anchor, project_leaf,
 };
-use crate::editing::{self, Direction, EditOperation, Granularity, Transaction, move_position};
-use crate::markdown_writer::serialize;
-use crate::search::{self, SearchMatch, SearchQuery};
+use crate::editing::{
+    self, BlockSplice, Direction, EditOperation, Granularity, Transaction, move_position,
+};
+use crate::markdown_writer::{serialize, write_block};
+use crate::search::{self, PreparedSearchQuery, SearchMatch, SearchQuery};
+
+const MAX_PROJECTION_CACHE_ENTRIES: usize = 2048;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ProjectionMode {
+    Display,
+    Full,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct ProjectionCacheKey {
+    block: BlockId,
+    leaf_index: u32,
+    content_revision: u64,
+    composition_revision: u64,
+    reference_catalog_version: u64,
+    revealed_revision: u64,
+    source_mode: bool,
+    heading: bool,
+    code: bool,
+    mode: ProjectionMode,
+}
+
+#[derive(Default)]
+struct ProjectionCache {
+    entries: HashMap<ProjectionCacheKey, Arc<LeafProjection>>,
+    order: VecDeque<ProjectionCacheKey>,
+}
+
+impl ProjectionCache {
+    fn get(&self, key: &ProjectionCacheKey) -> Option<Arc<LeafProjection>> {
+        self.entries.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: ProjectionCacheKey, value: Arc<LeafProjection>) {
+        if let Some(existing) = self.entries.get_mut(&key) {
+            *existing = value;
+            return;
+        }
+        while self.entries.len() >= MAX_PROJECTION_CACHE_ENTRIES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(key);
+        self.entries.insert(key, value);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Splice {
@@ -46,14 +100,21 @@ pub(crate) struct EditSession {
     typing_end: Option<Position>,
     composition: Option<Composition>,
     read_only: bool,
-    serialized: String,
+    serialized_cache: OnceLock<String>,
     edited: bool,
+    output_len: Option<usize>,
+    output_hash_sum: u64,
+    original_hash_sum: u64,
+    structure_matches_initial: bool,
     references: ReferenceCatalog,
+    reference_catalog_version: u64,
     source_mode: bool,
     project_id: Option<String>,
     revision: u64,
     composition_revision: u64,
     revealed: HashSet<(BlockId, u32, u32)>,
+    revealed_revision: u64,
+    projection_cache: RefCell<ProjectionCache>,
 }
 
 impl EditSession {
@@ -63,13 +124,17 @@ impl EditSession {
             .first_position()
             .map(Selection::caret)
             .ok_or(EditError::InvalidEdit)?;
-        let pristine = document.blocks.iter().all(Block::is_pristine);
-        let serialized = if pristine {
-            document.original.clone()
-        } else {
-            serialize(&document)?
-        };
-        let edited = serialized != document.original;
+        let line_ending = document.line_ending;
+        for block in &mut document.blocks {
+            if !block.is_pristine() && !block.is_empty_paragraph() && block.serialized_cache.is_none()
+            {
+                let written = write_block(&block.content, line_ending)?;
+                block.set_serialized_cache(written);
+            }
+        }
+        let (output_len, output_hash_sum) = compute_document_summary(&document);
+        let edited = !document_equals_original(&document)?;
+        let structure_matches_initial = !edited;
         Ok(EditSession {
             document,
             selection,
@@ -78,14 +143,21 @@ impl EditSession {
             typing_end: None,
             composition: None,
             read_only: false,
-            serialized,
+            serialized_cache: OnceLock::new(),
             edited,
+            output_len,
+            output_hash_sum,
+            original_hash_sum: output_hash_sum,
+            structure_matches_initial,
             references: ReferenceCatalog::default(),
+            reference_catalog_version: 0,
             source_mode: false,
             project_id: None,
             revision: 0,
             composition_revision: 0,
             revealed: HashSet::new(),
+            revealed_revision: 0,
+            projection_cache: RefCell::new(ProjectionCache::default()),
         })
     }
 
@@ -114,7 +186,7 @@ impl EditSession {
             return SessionChange::Unchanged;
         }
         self.source_mode = source_mode;
-        self.revealed.clear();
+        self.clear_revealed();
         if !source_mode {
             self.selection = self.normalized_selection(self.selection);
         }
@@ -126,11 +198,19 @@ impl EditSession {
             return SessionChange::Unchanged;
         }
         self.references = references;
-        self.revealed.clear();
+        self.reference_catalog_version = self.reference_catalog_version.wrapping_add(1);
+        self.clear_revealed();
         if !self.source_mode {
             self.selection = self.normalized_selection(self.selection);
         }
         SessionChange::Projection
+    }
+
+    fn clear_revealed(&mut self) {
+        if !self.revealed.is_empty() {
+            self.revealed.clear();
+            self.revealed_revision = self.revealed_revision.wrapping_add(1);
+        }
     }
 
     pub(crate) fn project_id(&self) -> Option<&str> {
@@ -141,11 +221,51 @@ impl EditSession {
         self.project_id = project_id;
     }
 
-    pub(crate) fn serialized(&self) -> &str {
-        &self.serialized
+    pub(crate) fn is_edited(&self) -> bool {
+        self.edited
     }
 
-    pub(crate) fn projection(&self, block: BlockId, leaf: u32) -> Option<LeafProjection> {
+    pub(crate) fn is_blank(&self) -> bool {
+        if !self.document.trailing.trim().is_empty() {
+            return false;
+        }
+        for block in &self.document.blocks {
+            if block.is_empty_paragraph() {
+                continue;
+            }
+            if !block.gap_before.trim().is_empty() {
+                return false;
+            }
+            if block.is_pristine() {
+                if let Some(range) = &block.source
+                    && let Some(slice) = self.document.original.get(range.clone())
+                    && !slice.trim().is_empty()
+                {
+                    return false;
+                }
+            } else if let Some(cached) = &block.serialized_cache {
+                if !cached.text.trim().is_empty() {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(crate) fn serialized(&self) -> &str {
+        if !self.edited {
+            return &self.document.original;
+        }
+        self.serialized_cache
+            .get_or_init(|| {
+                serialize(&self.document).unwrap_or_else(|_| self.document.original.clone())
+            })
+            .as_str()
+    }
+
+    pub(crate) fn projection(&self, block: BlockId, leaf: u32) -> Option<Arc<LeafProjection>> {
         let source = self.document.block(block)?;
         let target = source.content.leaf(leaf)?;
         Some(self.projection_for(
@@ -164,25 +284,62 @@ impl EditSession {
         source: &Leaf,
         heading: bool,
         code: bool,
-    ) -> LeafProjection {
+    ) -> Arc<LeafProjection> {
+        let content_revision = self
+            .document
+            .block(block)
+            .map(|item| item.content_revision)
+            .unwrap_or(0);
+        let composition_revision = if self.composition.as_ref().is_some_and(|composition| {
+            composition.position.block == block && composition.position.leaf == leaf
+        }) {
+            self.composition_revision
+        } else {
+            0
+        };
+        let key = ProjectionCacheKey {
+            block,
+            leaf_index: leaf,
+            content_revision,
+            composition_revision,
+            reference_catalog_version: self.reference_catalog_version,
+            revealed_revision: if self.revealed.is_empty() {
+                0
+            } else {
+                self.revealed_revision
+            },
+            source_mode: self.source_mode,
+            heading,
+            code,
+            mode: ProjectionMode::Display,
+        };
+        if content_revision != 0
+            && let Some(cached) = self.projection_cache.borrow().get(&key)
+        {
+            return cached;
+        }
         let display = self.display_leaf_for(block, leaf, source);
         let revealed = &self.revealed;
-        project_leaf(
+        let projected = Arc::new(project_leaf(
             &display,
             heading,
             code,
             &self.references,
             self.source_mode,
             move |ordinal| revealed.contains(&(block, leaf, ordinal as u32)),
-        )
+        ));
+        if content_revision != 0 {
+            self.projection_cache.borrow_mut().insert(key, projected.clone());
+        }
+        projected
     }
 
     pub(crate) fn coordinate_text(&self, block: BlockId, leaf: u32) -> Option<String> {
-        Some(self.projection(block, leaf)?.text)
+        Some(self.projection(block, leaf)?.text.clone())
     }
 
     pub(crate) fn display_text(&self, block: BlockId, leaf: u32) -> Option<String> {
-        Some(self.projection(block, leaf)?.visual)
+        Some(self.projection(block, leaf)?.visual.clone())
     }
 
     pub(crate) fn normalized_selection(&self, selection: Selection) -> Selection {
@@ -280,18 +437,46 @@ impl EditSession {
         Some(Position { offset, ..position })
     }
 
-    fn full_projection(&self, block: BlockId, leaf: u32) -> Option<LeafProjection> {
+    fn full_projection(&self, block: BlockId, leaf: u32) -> Option<Arc<LeafProjection>> {
         let source = self.document.block(block)?;
         let target = source.content.leaf(leaf)?;
+        let heading = matches!(source.content(), BlockContent::Heading { .. });
+        let code = matches!(source.content(), BlockContent::CodeBlock { .. });
+        let composition_revision = if self.composition.as_ref().is_some_and(|composition| {
+            composition.position.block == block && composition.position.leaf == leaf
+        }) {
+            self.composition_revision
+        } else {
+            0
+        };
+        let key = ProjectionCacheKey {
+            block,
+            leaf_index: leaf,
+            content_revision: source.content_revision,
+            composition_revision,
+            reference_catalog_version: self.reference_catalog_version,
+            revealed_revision: 0,
+            source_mode: false,
+            heading,
+            code,
+            mode: ProjectionMode::Full,
+        };
+        if let Some(cached) = self.projection_cache.borrow().get(&key) {
+            return Some(cached);
+        }
         let display = self.display_leaf_for(block, leaf, target);
-        Some(project_leaf(
+        let projected = Arc::new(project_leaf(
             &display,
-            matches!(source.content(), BlockContent::Heading { .. }),
-            matches!(source.content(), BlockContent::CodeBlock { .. }),
+            heading,
+            code,
             &self.references,
             false,
             |_| false,
-        ))
+        ));
+        self.projection_cache
+            .borrow_mut()
+            .insert(key, projected.clone());
+        Some(projected)
     }
 
     fn reference_ordinal_at(&self, position: Position) -> Option<usize> {
@@ -388,6 +573,7 @@ impl EditSession {
         if !self.revealed.remove(&key) {
             self.revealed.insert(key);
         }
+        self.revealed_revision = self.revealed_revision.wrapping_add(1);
         SessionChange::Projection
     }
 
@@ -424,6 +610,10 @@ impl EditSession {
         match query.mode {
             SearchMode::Source => search::find(&self.document, query),
             SearchMode::Displayed => {
+                let prepared = PreparedSearchQuery::new(query);
+                if prepared.is_empty() {
+                    return Vec::new();
+                }
                 let mut matches = Vec::new();
                 for block in &self.document.blocks {
                     let heading = matches!(block.content(), BlockContent::Heading { .. });
@@ -432,7 +622,7 @@ impl EditSession {
                     block.content.visit_leaves(&mut |leaf| {
                         let projection =
                             self.projection_for(block.id, leaf_index, leaf, heading, code);
-                        for visual in search::find_in_text(&projection.visual, query) {
+                        for visual in prepared.find_in_text(&projection.visual) {
                             let candidate = SearchMatch {
                                 block: block.id,
                                 leaf: leaf_index,
@@ -480,9 +670,11 @@ impl EditSession {
             .map(Some);
         }
         let fresh = self.search_matches(query);
+        let fresh_set: HashSet<(BlockId, u32, usize, usize)> =
+            fresh.iter().map(search::match_key).collect();
         if matches
             .iter()
-            .any(|candidate| !fresh.iter().any(|existing| existing == candidate))
+            .any(|candidate| !fresh_set.contains(&search::match_key(candidate)))
         {
             return Err(EditError::InvalidEdit);
         }
@@ -786,19 +978,28 @@ impl EditSession {
         if let Some(first) = transactions.last() {
             self.selection = self.normalized_selection(first.selection_before);
         }
-        self.serialized = serialize(&self.document)?;
-        self.edited = self.serialized != self.document.original;
-        self.revealed.clear();
+        self.serialized_cache = OnceLock::new();
+        self.output_len = None;
+        self.structure_matches_initial = false;
+        self.edited = !document_equals_original(&self.document)?;
+        self.clear_revealed();
         self.typing_end = None;
         self.revision = self.revision.wrapping_add(1);
-        let splices = transactions
-            .iter()
-            .map(|transaction| Splice {
+        let mut splices = Vec::new();
+        for transaction in &transactions {
+            splices.push(Splice {
                 at: transaction.at,
                 removed: transaction.inserted.len(),
                 inserted: transaction.removed.len(),
-            })
-            .collect();
+            });
+            for extra in &transaction.extra_splices {
+                splices.push(Splice {
+                    at: extra.at,
+                    removed: extra.inserted.len(),
+                    inserted: extra.removed.len(),
+                });
+            }
+        }
         tracing::trace!(transactions = transactions.len(), "rich text undo");
         Ok(SessionChange::Content(splices))
     }
@@ -826,19 +1027,28 @@ impl EditSession {
         if let Some(last) = transactions.last() {
             self.selection = self.normalized_selection(last.selection_after);
         }
-        self.serialized = serialize(&self.document)?;
-        self.edited = self.serialized != self.document.original;
-        self.revealed.clear();
+        self.serialized_cache = OnceLock::new();
+        self.output_len = None;
+        self.structure_matches_initial = false;
+        self.edited = !document_equals_original(&self.document)?;
+        self.clear_revealed();
         self.typing_end = None;
         self.revision = self.revision.wrapping_add(1);
-        let splices = transactions
-            .iter()
-            .map(|transaction| Splice {
+        let mut splices = Vec::new();
+        for transaction in &transactions {
+            for extra in transaction.extra_splices.iter().rev() {
+                splices.push(Splice {
+                    at: extra.at,
+                    removed: extra.removed.len(),
+                    inserted: extra.inserted.len(),
+                });
+            }
+            splices.push(Splice {
                 at: transaction.at,
                 removed: transaction.removed.len(),
                 inserted: transaction.inserted.len(),
-            })
-            .collect();
+            });
+        }
         tracing::trace!(transactions = transactions.len(), "rich text redo");
         Ok(SessionChange::Content(splices))
     }
@@ -998,7 +1208,7 @@ impl EditSession {
 
     pub(crate) fn edited_source(&self) -> Option<&str> {
         if self.edited {
-            Some(&self.serialized)
+            Some(self.serialized())
         } else {
             None
         }
@@ -1019,24 +1229,63 @@ impl EditSession {
         if !self.source_mode {
             preserve_heading_anchors(&mut transaction)?;
         }
-        editing::apply(&mut self.document, &transaction, true)?;
-        self.revealed.clear();
-        let serialized = match serialize(&self.document) {
-            Ok(serialized) => serialized,
-            Err(error) => {
-                if editing::apply(&mut self.document, &transaction, false).is_err() {
-                    tracing::error!(
-                        error.code = "rich_text.rollback_failed",
-                        "rich_text.rollback_failed"
-                    );
+        let line_ending = self.document.line_ending;
+        if let Err(error) = populate_transaction_caches(&mut transaction, &self.document.original, line_ending) {
+            tracing::warn!(
+                error.code = "rich_text.serialize_failed",
+                "rich text edit rolled back"
+            );
+            return Err(error);
+        }
+        let single_in_place = transaction.extra_splices.is_empty()
+            && transaction.removed.len() == 1
+            && transaction.inserted.len() == 1
+            && transaction.removed[0].id == transaction.inserted[0].id
+            && transaction.removed[0].gap_before == transaction.inserted[0].gap_before
+            && !transaction.removed[0].is_empty_paragraph()
+            && !transaction.inserted[0].is_empty_paragraph();
+        let incremental_delta = if single_in_place {
+            match (
+                self.output_len,
+                transaction.removed[0].body_len(&self.document.original),
+                transaction.inserted[0].body_len(&self.document.original),
+                block_entry_hash(&transaction.removed[0], &self.document.original),
+                block_entry_hash(&transaction.inserted[0], &self.document.original),
+            ) {
+                (Some(current_len), Some(old_len), Some(new_len), Some(old_hash), Some(new_hash)) => {
+                    let next_len = current_len.saturating_sub(old_len).saturating_add(new_len);
+                    let next_hash = self
+                        .output_hash_sum
+                        .wrapping_sub(old_hash)
+                        .wrapping_add(new_hash);
+                    Some((next_len, next_hash))
                 }
-                tracing::warn!(
-                    error.code = "rich_text.serialize_failed",
-                    "rich text edit rolled back"
-                );
-                return Err(error);
+                _ => None,
             }
+        } else {
+            None
         };
+        editing::apply(&mut self.document, &transaction, true)?;
+        self.clear_revealed();
+        self.serialized_cache = OnceLock::new();
+        match incremental_delta {
+            Some((next_len, next_hash)) => {
+                self.output_len = Some(next_len);
+                self.output_hash_sum = next_hash;
+                if next_len != self.document.original.len()
+                    || (self.structure_matches_initial && next_hash != self.original_hash_sum)
+                {
+                    self.edited = true;
+                } else {
+                    self.edited = !document_equals_original(&self.document)?;
+                }
+            }
+            None => {
+                self.output_len = None;
+                self.structure_matches_initial = false;
+                self.edited = !document_equals_original(&self.document)?;
+            }
+        }
         if coalesce {
             self.history.start_grouping();
             self.history.push(transaction.clone());
@@ -1045,14 +1294,21 @@ impl EditSession {
             self.history.push(transaction.clone());
         }
         self.selection = self.normalized_selection(transaction.selection_after);
-        self.serialized = serialized;
-        self.edited = self.serialized != self.document.original;
         self.revision = self.revision.wrapping_add(1);
-        Ok(SessionChange::Content(vec![Splice {
+        let mut splices = Vec::with_capacity(transaction.extra_splices.len() + 1);
+        for extra in transaction.extra_splices.iter().rev() {
+            splices.push(Splice {
+                at: extra.at,
+                removed: extra.removed.len(),
+                inserted: extra.inserted.len(),
+            });
+        }
+        splices.push(Splice {
             at: transaction.at,
             removed: transaction.removed.len(),
             inserted: transaction.inserted.len(),
-        }]))
+        });
+        Ok(SessionChange::Content(splices))
     }
 }
 
@@ -1081,13 +1337,142 @@ fn atomic_replace_range(projection: &LeafProjection, range: &Range<usize>) -> Ra
     start..end
 }
 
-fn preserve_heading_anchors(transaction: &mut Transaction) -> Result<(), EditError> {
-    for inserted in &mut transaction.inserted {
-        let Some(removed) = transaction
-            .removed
-            .iter()
-            .find(|block| block.id == inserted.id)
-        else {
+fn populate_block_cache(
+    block: &mut Block,
+    original: &str,
+    line_ending: crate::document::LineEnding,
+) -> Result<(), EditError> {
+    if block.is_empty_paragraph() {
+        return Ok(());
+    }
+    if block.is_pristine() {
+        let range = block.source.clone().ok_or(EditError::InvalidEdit)?;
+        original.get(range).ok_or(EditError::InvalidEdit)?;
+        return Ok(());
+    }
+    if block.serialized_cache.is_none() {
+        let written = write_block(&block.content, line_ending)?;
+        block.set_serialized_cache(written);
+    }
+    Ok(())
+}
+
+fn populate_transaction_caches(
+    transaction: &mut Transaction,
+    original: &str,
+    line_ending: crate::document::LineEnding,
+) -> Result<(), EditError> {
+    for block in &mut transaction.inserted {
+        populate_block_cache(block, original, line_ending)?;
+    }
+    for extra in &mut transaction.extra_splices {
+        for block in &mut extra.inserted {
+            populate_block_cache(block, original, line_ending)?;
+        }
+    }
+    Ok(())
+}
+
+fn block_entry_hash(block: &Block, original: &str) -> Option<u64> {
+    let body_hash = block.body_fingerprint(original)?;
+    let gap_hash = content_fingerprint(block.gap_before.as_bytes());
+    Some(block.id.0.wrapping_mul(0x9e3779b97f4a7c15) ^ gap_hash.rotate_left(17) ^ body_hash)
+}
+
+fn compute_document_summary(document: &SourceDocument) -> (Option<usize>, u64) {
+    let leading = document
+        .blocks
+        .first()
+        .map(|block| block.gap_before.len())
+        .unwrap_or(0);
+    let mut total_len = document.trailing.len();
+    let mut hash_sum = 0u64;
+    let mut emitted = false;
+    for block in &document.blocks {
+        if block.is_empty_paragraph() {
+            continue;
+        }
+        total_len += if emitted {
+            block.gap_before.len()
+        } else {
+            leading
+        };
+        let Some(body_len) = block.body_len(&document.original) else {
+            return (None, 0);
+        };
+        let Some(entry_hash) = block_entry_hash(block, &document.original) else {
+            return (None, 0);
+        };
+        total_len += body_len;
+        hash_sum = hash_sum.wrapping_add(entry_hash);
+        emitted = true;
+    }
+    (Some(total_len), hash_sum)
+}
+
+fn document_equals_original(document: &SourceDocument) -> Result<bool, EditError> {
+    let original = document.original.as_bytes();
+    let mut cursor = 0usize;
+    let leading = document
+        .blocks
+        .first()
+        .map(|block| block.gap_before.as_ref())
+        .unwrap_or("");
+    let mut emitted = false;
+    for block in &document.blocks {
+        if block.is_empty_paragraph() {
+            continue;
+        }
+        let gap = if emitted {
+            block.gap_before.as_bytes()
+        } else {
+            leading.as_bytes()
+        };
+        if original.get(cursor..cursor + gap.len()) != Some(gap) {
+            return Ok(false);
+        }
+        cursor += gap.len();
+        if block.is_pristine() {
+            let range = block.source.clone().ok_or(EditError::InvalidEdit)?;
+            if range.start == cursor && range.end <= original.len() {
+                cursor = range.end;
+            } else {
+                let slice = original.get(range).ok_or(EditError::InvalidEdit)?;
+                if original.get(cursor..cursor + slice.len()) != Some(slice) {
+                    return Ok(false);
+                }
+                cursor += slice.len();
+            }
+        } else if let Some(cached) = &block.serialized_cache {
+            let slice = cached.text.as_bytes();
+            if original.get(cursor..cursor + slice.len()) != Some(slice) {
+                return Ok(false);
+            }
+            cursor += slice.len();
+        } else {
+            let written = write_block(&block.content, document.line_ending)?;
+            let slice = written.as_bytes();
+            if original.get(cursor..cursor + slice.len()) != Some(slice) {
+                return Ok(false);
+            }
+            cursor += slice.len();
+        }
+        emitted = true;
+    }
+    let trailing = document.trailing.as_bytes();
+    if original.get(cursor..cursor + trailing.len()) != Some(trailing) {
+        return Ok(false);
+    }
+    cursor += trailing.len();
+    Ok(cursor == original.len())
+}
+
+fn preserve_splice_heading_anchors(
+    removed_blocks: &[Block],
+    inserted_blocks: &mut [Block],
+) -> Result<(), EditError> {
+    for inserted in inserted_blocks {
+        let Some(removed) = removed_blocks.iter().find(|block| block.id == inserted.id) else {
             continue;
         };
         let BlockContent::Heading {
@@ -1132,17 +1517,28 @@ fn preserve_heading_anchors(transaction: &mut Transaction) -> Result<(), EditErr
     Ok(())
 }
 
+fn preserve_heading_anchors(transaction: &mut Transaction) -> Result<(), EditError> {
+    preserve_splice_heading_anchors(&transaction.removed, &mut transaction.inserted)?;
+    for extra in &mut transaction.extra_splices {
+        preserve_splice_heading_anchors(&extra.removed, &mut extra.inserted)?;
+    }
+    Ok(())
+}
+
+fn splice_is_noop(removed: &[Block], inserted: &[Block]) -> bool {
+    removed.len() == inserted.len()
+        && removed.iter().zip(inserted).all(|(left, right)| {
+            (Arc::ptr_eq(&left.content, &right.content) || left.content == right.content)
+                && left.gap_before == right.gap_before
+        })
+}
+
 fn is_noop(transaction: &Transaction) -> bool {
-    transaction.removed.len() == transaction.inserted.len()
+    splice_is_noop(&transaction.removed, &transaction.inserted)
         && transaction
-            .removed
+            .extra_splices
             .iter()
-            .zip(&transaction.inserted)
-            .all(|(removed, inserted)| {
-                (std::sync::Arc::ptr_eq(&removed.content, &inserted.content)
-                    || removed.content == inserted.content)
-                    && removed.gap_before == inserted.gap_before
-            })
+            .all(|extra: &BlockSplice| splice_is_noop(&extra.removed, &extra.inserted))
 }
 
 fn operation_category(operation: &EditOperation) -> &'static str {
@@ -1191,7 +1587,7 @@ fn table_before_caret(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::document::{Align, Block, TableCell, TableGrid, TableRow};
+    use crate::document::{Align, TableCell, TableGrid, TableRow};
     use crate::editing::{BlockType, Granularity};
     use crate::parse::parse_document;
 
@@ -1542,33 +1938,26 @@ mod tests {
     #[test]
     fn failed_serialization_rolls_back() {
         let mut session = session("abc\n");
-        let original_serialized = session.serialized.clone();
+        let original_serialized = session.serialized().to_string();
         let original_selection = session.selection();
         let block = session.document().blocks[0].clone();
-        let grid = TableGrid {
-            rows: vec![TableRow {
-                cells: vec![TableCell {
-                    header: true,
-                    row_span: 2,
-                    col_span: 1,
-                    col_widths: None,
-                    align: Some(Align::Center),
-                    paragraphs: vec![Leaf::plain("cell")],
-                }],
-            }],
-            column_aligns: vec![Some(Align::Center)],
-        };
+        let grid = TableGrid::from_rows(
+            vec![TableRow::new(vec![TableCell {
+                header: true,
+                row_span: 2,
+                col_span: 1,
+                col_widths: None,
+                align: Some(Align::Center),
+                paragraphs: vec![Leaf::plain("cell")],
+            }])],
+            vec![Some(Align::Center)],
+        );
         let replacement = block.with_content(BlockContent::Table(grid));
         let transaction = Transaction {
             at: 0,
-            removed: vec![Block {
-                id: block.id,
-                gap_before: block.gap_before.clone(),
-                source: block.source.clone(),
-                baseline: block.baseline.clone(),
-                content: block.content.clone(),
-            }],
+            removed: vec![block.clone()],
             inserted: vec![replacement],
+            extra_splices: Vec::new(),
             selection_before: original_selection,
             selection_after: original_selection,
         };
@@ -1577,7 +1966,7 @@ mod tests {
             Err(EditError::UnsupportedStructure)
         );
         assert_eq!(session.selection(), original_selection);
-        assert_eq!(session.serialized, original_serialized);
+        assert_eq!(session.serialized(), original_serialized);
         assert_eq!(session.edited_source(), None);
         assert_eq!(leaf_text(&session, 0), "abc");
     }

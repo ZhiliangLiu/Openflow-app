@@ -1405,19 +1405,13 @@ impl SemanticProject {
         }
     }
 
-    pub(crate) fn touch_snapshot_with_invalidated_media(
+    pub(crate) fn touch_snapshot_with_invalidated_media_paths(
         &self,
-        path: &WorkspacePath,
+        paths: &[WorkspacePath],
     ) -> SemanticSnapshotChange {
         let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
         let previous = data.snapshot.core.clone();
-        let invalidated = collect_affected_nodes(
-            Some(&previous),
-            &previous,
-            std::slice::from_ref(path),
-            &[],
-            false,
-        );
+        let invalidated = collect_affected_nodes(Some(&previous), &previous, paths, &[], false);
         let mut update = SemanticUpdate::new();
         for node in &invalidated {
             update = update.without_freshness_input(node.clone());
@@ -2264,7 +2258,7 @@ impl AppHandle {
         .await
     }
 
-    #[expect(dead_code, reason = "generation wiring consumes this seam")]
+    #[cfg(test)]
     pub(crate) fn semantic_watch_generation(&self) -> Result<u64, AppError> {
         Ok(self.semantic_project()?.watch_generation())
     }
@@ -2481,7 +2475,7 @@ impl AppHandle {
         self.on_runtime(async move {
             let (workspace, semantic) = handle.semantic_workspace()?;
             let _lane = semantic.lane.lock().await;
-            let change = handle.rescan_semantic(&workspace, &semantic, None).await?;
+            let change = handle.rescan_semantic(&workspace, &semantic, None, None).await?;
             Ok(change
                 .map(|change| change.snapshot.version())
                 .unwrap_or_else(|| semantic.snapshot().version()))
@@ -2961,23 +2955,25 @@ impl AppHandle {
     }
 
     pub(crate) async fn semantic_watch(&self, change: &WorkspaceChange) -> Result<(), AppError> {
-        self.semantic_watch_inner(None, change).await
+        let batch = crate::watcher::CoalescedWatchBatch::from_single(change);
+        self.semantic_watch_batch_inner(None, &batch).await
     }
 
-    pub(crate) async fn semantic_watch_for_project(
+    pub(crate) async fn semantic_watch_batch_for_project(
         &self,
         project_id: u64,
-        change: &WorkspaceChange,
+        batch: &crate::watcher::CoalescedWatchBatch,
     ) -> Result<(), AppError> {
-        self.semantic_watch_inner(Some(project_id), change).await
+        self.semantic_watch_batch_inner(Some(project_id), batch)
+            .await
     }
 
-    async fn semantic_watch_inner(
+    async fn semantic_watch_batch_inner(
         &self,
         expected_project_id: Option<u64>,
-        change: &WorkspaceChange,
+        batch: &crate::watcher::CoalescedWatchBatch,
     ) -> Result<(), AppError> {
-        let (workspace, semantic) = {
+        let (workspace, semantic, watch_metrics) = {
             let state = self.state();
             let Some(project) = state.project.as_ref() else {
                 return Ok(());
@@ -2985,7 +2981,11 @@ impl AppHandle {
             if expected_project_id.is_some_and(|expected| project.id != expected) {
                 return Ok(());
             }
-            (project.workspace.clone(), Arc::clone(&project.semantic))
+            (
+                project.workspace.clone(),
+                Arc::clone(&project.semantic),
+                Arc::clone(&project.watch_metrics),
+            )
         };
         let _lane = semantic.lane.lock().await;
         {
@@ -2999,81 +2999,163 @@ impl AppHandle {
             }
         }
         semantic.history.note_activity();
-        match change {
-            WorkspaceChange::PathChanged(path) => {
-                let state = match workspace.stat(path).await {
-                    Ok(Some(info)) if info.entry_type() == EntryType::Directory => {
-                        semantic.forget_file_revisions_below(path);
-                        PathWatchState::Directory
-                    }
-                    Ok(Some(info)) => {
-                        semantic.forget_stale_file_revision(path, Some(&info));
-                        PathWatchState::File
-                    }
-                    Ok(None) | Err(WorkspaceError::NotFound) => {
-                        semantic.forget_file_revisions_below(path);
-                        PathWatchState::Missing
-                    }
-                    Err(error) => return Err(error.into()),
-                };
-                let known = || {
-                    semantic
-                        .snapshot_state()
-                        .sources
-                        .keys()
-                        .cloned()
-                        .collect::<Vec<_>>()
-                };
-                match state {
-                    PathWatchState::Directory => {
-                        let paths = source_paths_below(&workspace, &known(), path).await?;
-                        if !paths.is_empty() {
-                            self.rescan_semantic(&workspace, &semantic, Some(paths))
-                                .await?;
+        if batch.rescan_required {
+            semantic.forget_all_file_revisions();
+            semantic.bump_watch_generation();
+            let updated = self
+                .rescan_semantic(&workspace, &semantic, None, Some(watch_metrics.as_ref()))
+                .await?;
+            if updated.is_none() {
+                let change = semantic.touch_snapshot();
+                watch_metrics.record_semantic_publish();
+                self.publish_snapshot_change(&semantic, &change, Vec::new());
+            }
+            return Ok(());
+        }
+
+        let mut known_sources: Option<Vec<String>> = None;
+        let mut seen_source_paths = BTreeSet::new();
+        let mut source_paths = Vec::new();
+        let mut seen_media_paths = BTreeSet::new();
+        let mut media_paths = Vec::new();
+
+        for path in &batch.paths {
+            let watch_state = match workspace.stat(path).await {
+                Ok(Some(info)) if info.entry_type() == EntryType::Directory => {
+                    semantic.forget_file_revisions_below(path);
+                    PathWatchState::Directory
+                }
+                Ok(Some(info)) => {
+                    semantic.forget_stale_file_revision(path, Some(&info));
+                    PathWatchState::File
+                }
+                Ok(None) | Err(WorkspaceError::NotFound) => {
+                    semantic.forget_file_revisions_below(path);
+                    PathWatchState::Missing
+                }
+                Err(error) => {
+                    watch_metrics.record_isolated_read_error();
+                    logging::warn!(
+                        error.code = %AppError::from(error).code(),
+                        path = %path.as_str(),
+                        "app.semantic_snapshot_watch_refresh_failed"
+                    );
+                    continue;
+                }
+            };
+            match watch_state {
+                PathWatchState::Directory => {
+                    let known = known_sources.get_or_insert_with(|| {
+                        semantic
+                            .snapshot_state()
+                            .sources
+                            .keys()
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    });
+                    match source_paths_below(&workspace, known, path).await {
+                        Ok(paths) => {
+                            for candidate in paths {
+                                if seen_source_paths.insert(candidate.as_str().to_owned()) {
+                                    source_paths.push(candidate);
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            watch_metrics.record_isolated_read_error();
+                            logging::warn!(
+                                error.code = %error.code(),
+                                path = %path.as_str(),
+                                "app.semantic_snapshot_watch_refresh_failed"
+                            );
                         }
                     }
-                    PathWatchState::File => {
-                        if source_kind(path).is_some() {
-                            self.rescan_semantic(&workspace, &semantic, Some(vec![path.clone()]))
-                                .await?;
-                        } else if is_media_path(path) {
-                            self.handle_media_watch_change(&semantic, path);
+                }
+                PathWatchState::File => {
+                    if source_kind(path).is_some() {
+                        if seen_source_paths.insert(path.as_str().to_owned()) {
+                            source_paths.push(path.clone());
                         }
+                    } else if is_media_path(path)
+                        && seen_media_paths.insert(path.as_str().to_owned())
+                    {
+                        media_paths.push(path.clone());
                     }
-                    PathWatchState::Missing => {
-                        if source_kind(path).is_some() {
-                            self.rescan_semantic(&workspace, &semantic, Some(vec![path.clone()]))
-                                .await?;
-                        } else {
-                            let paths = source_paths_below(&workspace, &known(), path).await?;
-                            if !paths.is_empty() {
-                                self.rescan_semantic(&workspace, &semantic, Some(paths))
-                                    .await?;
-                            } else if is_media_path(path) {
-                                self.handle_media_watch_change(&semantic, path);
+                }
+                PathWatchState::Missing => {
+                    if source_kind(path).is_some() {
+                        if seen_source_paths.insert(path.as_str().to_owned()) {
+                            source_paths.push(path.clone());
+                        }
+                    } else {
+                        let known = known_sources.get_or_insert_with(|| {
+                            semantic
+                                .snapshot_state()
+                                .sources
+                                .keys()
+                                .cloned()
+                                .collect::<Vec<_>>()
+                        });
+                        match source_paths_below(&workspace, known, path).await {
+                            Ok(paths) if !paths.is_empty() => {
+                                for candidate in paths {
+                                    if seen_source_paths.insert(candidate.as_str().to_owned()) {
+                                        source_paths.push(candidate);
+                                    }
+                                }
+                            }
+                            Ok(_) => {
+                                if is_media_path(path)
+                                    && seen_media_paths.insert(path.as_str().to_owned())
+                                {
+                                    media_paths.push(path.clone());
+                                }
+                            }
+                            Err(error) => {
+                                watch_metrics.record_isolated_read_error();
+                                logging::warn!(
+                                    error.code = %error.code(),
+                                    path = %path.as_str(),
+                                    "app.semantic_snapshot_watch_refresh_failed"
+                                );
                             }
                         }
                     }
                 }
             }
-            WorkspaceChange::RescanRequired => {
-                semantic.forget_all_file_revisions();
-                semantic.bump_watch_generation();
-                let updated = self.rescan_semantic(&workspace, &semantic, None).await?;
-                if updated.is_none() {
-                    let change = semantic.touch_snapshot();
-                    self.publish_snapshot_change(&semantic, &change, Vec::new());
-                }
-            }
-            _ => {}
+        }
+
+        if !source_paths.is_empty() {
+            self.rescan_semantic(
+                &workspace,
+                &semantic,
+                Some(source_paths),
+                Some(watch_metrics.as_ref()),
+            )
+            .await?;
+        }
+        if !media_paths.is_empty() {
+            self.handle_media_watch_changes(
+                &semantic,
+                &media_paths,
+                Some(watch_metrics.as_ref()),
+            );
         }
         Ok(())
     }
 
-    fn handle_media_watch_change(&self, semantic: &Arc<SemanticProject>, path: &WorkspacePath) {
-        let change = semantic.touch_snapshot_with_invalidated_media(path);
+    fn handle_media_watch_changes(
+        &self,
+        semantic: &Arc<SemanticProject>,
+        paths: &[WorkspacePath],
+        watch_metrics: Option<&crate::watcher::WatchBatchCounters>,
+    ) {
+        let change = semantic.touch_snapshot_with_invalidated_media_paths(paths);
         let recompute_nodes = change.invalidated.clone();
-        self.publish_snapshot_change(semantic, &change, vec![path.clone()]);
+        if let Some(metrics) = watch_metrics {
+            metrics.record_semantic_publish();
+        }
+        self.publish_snapshot_change(semantic, &change, paths.to_vec());
         if !recompute_nodes.is_empty() {
             let handle = self.clone();
             let epoch = semantic.epoch().clone();
@@ -3100,6 +3182,7 @@ impl AppHandle {
         workspace: &Workspace,
         semantic: &Arc<SemanticProject>,
         paths: Option<Vec<WorkspacePath>>,
+        watch_metrics: Option<&crate::watcher::WatchBatchCounters>,
     ) -> Result<Option<SemanticSnapshotChange>, AppError> {
         let cancel = CancellationToken::new();
         let previous = semantic.snapshot_state();
@@ -3116,7 +3199,12 @@ impl AppHandle {
                 continue;
             };
             seen.insert(path.as_str().to_owned());
-            match workspace.read(&path, &cancel).await {
+            let read_result = match workspace.read(&path, &cancel).await {
+                Ok(content) => Ok(content),
+                Err(WorkspaceError::NotFound) => Err(WorkspaceError::NotFound),
+                Err(_) => workspace.read(&path, &cancel).await,
+            };
+            match read_result {
                 Ok(content) => {
                     let (bytes, revision) = content.into_parts();
                     let same = previous
@@ -3137,7 +3225,16 @@ impl AppHandle {
                         removed.push(path);
                     }
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) => {
+                    if let Some(metrics) = watch_metrics {
+                        metrics.record_isolated_read_error();
+                    }
+                    logging::warn!(
+                        error.code = %AppError::from(error).code(),
+                        path = %path.as_str(),
+                        "app.semantic_snapshot_watch_refresh_failed"
+                    );
+                }
             }
         }
         if full_scan {
@@ -3159,6 +3256,9 @@ impl AppHandle {
             let mut changed_paths = removed;
             changed_paths.extend(update_paths);
             let recompute_nodes = change.invalidated.clone();
+            if let Some(metrics) = watch_metrics {
+                metrics.record_semantic_publish();
+            }
             self.publish_snapshot_change(semantic, change, changed_paths);
             if !recompute_nodes.is_empty() {
                 let handle = self.clone();

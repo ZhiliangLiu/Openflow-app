@@ -1,3 +1,6 @@
+use std::ops::Range;
+use std::sync::Arc;
+
 use html5ever::interface::Attribute;
 use markup5ever_rcdom::{Handle, NodeData};
 
@@ -36,11 +39,22 @@ pub(crate) enum TabTarget {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CellRect {
-    top: usize,
-    left: usize,
-    bottom: usize,
-    right: usize,
+pub(crate) struct CellRect {
+    pub(crate) top: usize,
+    pub(crate) left: usize,
+    pub(crate) bottom: usize,
+    pub(crate) right: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TableLayoutIndex {
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    pub(crate) grid_occupancy: Vec<(usize, usize)>,
+    pub(crate) cell_rects: Vec<Vec<CellRect>>,
+    pub(crate) row_leaf_offsets: Vec<u32>,
+    pub(crate) cell_leaf_ranges: Vec<Vec<Range<u32>>>,
+    pub(crate) leaf_to_cell: Vec<(usize, usize)>,
 }
 
 pub(crate) fn parse_table_html(raw: &str) -> Result<TableGrid, EditError> {
@@ -102,10 +116,7 @@ pub(crate) fn parse_table_html(raw: &str) -> Result<TableGrid, EditError> {
         .first()
         .map(|row| row.cells.iter().map(|cell| cell.align).collect())
         .unwrap_or_default();
-    let grid = TableGrid {
-        rows,
-        column_aligns,
-    };
+    let grid = TableGrid::from_rows(rows, column_aligns);
     table_map(&grid).map_err(|_| refuse("invalid_layout"))?;
     Ok(grid)
 }
@@ -176,31 +187,45 @@ pub(crate) fn write_table_html(grid: &TableGrid) -> Result<String, EditError> {
     Ok(output)
 }
 
-pub(crate) fn table_map(grid: &TableGrid) -> Result<TableMap, EditError> {
+pub(crate) fn build_table_layout_index(grid: &TableGrid) -> Result<TableLayoutIndex, EditError> {
     let height = grid.rows.len();
-    let mut slots: Vec<Vec<Option<(usize, usize)>>> = Vec::new();
+    let mut slots: Vec<Vec<Option<(usize, usize)>>> = Vec::with_capacity(height);
+    let mut cell_rects: Vec<Vec<CellRect>> = Vec::with_capacity(height);
+    let mut row_leaf_offsets: Vec<u32> = Vec::with_capacity(height + 1);
+    let mut cell_leaf_ranges: Vec<Vec<Range<u32>>> = Vec::with_capacity(height);
+    let mut leaf_to_cell: Vec<(usize, usize)> = Vec::new();
+    let mut current_leaf = 0u32;
     for (row_index, row) in grid.rows.iter().enumerate() {
+        row_leaf_offsets.push(current_leaf);
         if slots.len() <= row_index {
             slots.resize_with(row_index + 1, Vec::new);
         }
-        let mut column = 0;
+        let mut column = 0usize;
+        let mut row_rects = Vec::with_capacity(row.cells.len());
+        let mut row_ranges = Vec::with_capacity(row.cells.len());
         for (cell_index, cell) in row.cells.iter().enumerate() {
             if cell.col_span == 0 || cell.row_span == 0 {
                 return Err(EditError::InvalidEdit);
             }
             let col_span = cell.col_span as usize;
             let row_span = cell.row_span as usize;
-            if row_index + row_span > height {
+            let bottom = row_index
+                .checked_add(row_span)
+                .ok_or(EditError::InvalidEdit)?;
+            if bottom > height {
                 return Err(EditError::InvalidEdit);
             }
-            while slots[row_index]
-                .get(column)
-                .is_some_and(|slot| slot.is_some())
+            while slots
+                .get(row_index)
+                .and_then(|row_slots| row_slots.get(column))
+                .is_some_and(Option::is_some)
             {
-                column += 1;
+                column = column.checked_add(1).ok_or(EditError::InvalidEdit)?;
             }
-            let end = column + col_span;
-            while slots.len() < row_index + row_span {
+            let end = column
+                .checked_add(col_span)
+                .ok_or(EditError::InvalidEdit)?;
+            while slots.len() < bottom {
                 slots.push(Vec::new());
             }
             for row_slots in slots.iter_mut().skip(row_index).take(row_span) {
@@ -214,20 +239,58 @@ pub(crate) fn table_map(grid: &TableGrid) -> Result<TableMap, EditError> {
                     *slot = Some((row_index, cell_index));
                 }
             }
-            column += col_span;
+            row_rects.push(CellRect {
+                top: row_index,
+                left: column,
+                bottom,
+                right: end,
+            });
+            let leaf_count = u32::try_from(cell.paragraphs.len()).map_err(|_| EditError::InvalidEdit)?;
+            let next_leaf = current_leaf
+                .checked_add(leaf_count)
+                .ok_or(EditError::InvalidEdit)?;
+            row_ranges.push(current_leaf..next_leaf);
+            for _ in 0..cell.paragraphs.len() {
+                leaf_to_cell.push((row_index, cell_index));
+            }
+            current_leaf = next_leaf;
+            column = end;
         }
+        cell_rects.push(row_rects);
+        cell_leaf_ranges.push(row_ranges);
     }
+    row_leaf_offsets.push(current_leaf);
     let width = slots.iter().map(Vec::len).max().unwrap_or(0);
+    let total_slots = width.checked_mul(height).ok_or(EditError::InvalidEdit)?;
     if slots
         .iter()
         .any(|row| row.len() != width || row.iter().any(Option::is_none))
     {
         return Err(EditError::InvalidEdit);
     }
-    Ok(TableMap {
+    let mut grid_occupancy = Vec::with_capacity(total_slots);
+    for row in slots {
+        for slot in row {
+            grid_occupancy.push(slot.ok_or(EditError::InvalidEdit)?);
+        }
+    }
+    Ok(TableLayoutIndex {
         width,
         height,
-        slots: slots.into_iter().flatten().flatten().collect(),
+        grid_occupancy,
+        cell_rects,
+        row_leaf_offsets,
+        cell_leaf_ranges,
+        leaf_to_cell,
+    })
+}
+
+pub(crate) fn table_map(grid: &TableGrid) -> Result<TableMap, EditError> {
+    let index = grid.layout_index()?;
+    Ok(TableMap {
+        width: index.width,
+        height: index.height,
+        slots: index.grid_occupancy.clone(),
     })
 }
 
@@ -239,22 +302,35 @@ pub(crate) fn cell_selection(
         return None;
     }
     let (_, block, grid) = table_of(document, selection)?;
-    let map = table_map(grid).ok()?;
-    let anchor_cell = cell_of_leaf(grid, selection.anchor.leaf)?;
-    let head_cell = cell_of_leaf(grid, selection.head.leaf)?;
-    if anchor_cell == head_cell {
+    let index = grid.layout_index().ok()?;
+    let &(anchor_row, anchor_cell) = index.leaf_to_cell.get(selection.anchor.leaf as usize)?;
+    let &(head_row, head_cell) = index.leaf_to_cell.get(selection.head.leaf as usize)?;
+    if (anchor_row, anchor_cell) == (head_row, head_cell) {
         return None;
     }
-    let anchor_rect = cell_rect(grid, &map, anchor_cell.0, anchor_cell.1)?;
-    let head_rect = cell_rect(grid, &map, head_cell.0, head_cell.1)?;
-    let rect = expand_rect(grid, &map, union_rect(anchor_rect, head_rect));
+    let anchor_rect = *index.cell_rects.get(anchor_row)?.get(anchor_cell)?;
+    let head_rect = *index.cell_rects.get(head_row)?.get(head_cell)?;
+    let rect = expand_rect_indexed(&index, union_rect(anchor_rect, head_rect));
     let mut leaves = Vec::new();
-    for (row_index, row) in grid.rows.iter().enumerate() {
-        for (cell_index, cell) in row.cells.iter().enumerate() {
-            let cell_rect = cell_rect(grid, &map, row_index, cell_index)?;
-            if contains_rect(rect, cell_rect) {
-                let start = cell_first_leaf(grid, row_index, cell_index);
-                leaves.extend(start..start + cell.paragraphs.len() as u32);
+    for row_index in rect.top..rect.bottom {
+        let Some(row_rects) = index.cell_rects.get(row_index) else {
+            continue;
+        };
+        let Some(row_ranges) = index.cell_leaf_ranges.get(row_index) else {
+            continue;
+        };
+        let start_cell = row_rects.partition_point(|cell_rect| cell_rect.left < rect.left);
+        for cell_index in start_cell..row_rects.len() {
+            let Some(&cell_rect) = row_rects.get(cell_index) else {
+                break;
+            };
+            if cell_rect.left >= rect.right {
+                break;
+            }
+            if contains_rect(rect, cell_rect)
+                && let Some(range) = row_ranges.get(cell_index)
+            {
+                leaves.extend(range.clone());
             }
         }
     }
@@ -323,6 +399,7 @@ pub(crate) fn plan_table_operation(
             at: index,
             removed: vec![block.clone()],
             inserted: vec![block.with_content(BlockContent::Paragraph(Leaf::default()))],
+            extra_splices: Vec::new(),
             selection_before: *selection,
             selection_after: Selection::caret(Position {
                 block: block.id,
@@ -404,6 +481,7 @@ pub(crate) fn plan_table_operation(
         }
         TableOperation::DeleteTable => return Err(EditError::InvalidEdit),
     };
+    result.invalidate_layout_cache();
     let result_map = table_map(&result)?;
     tracing::trace!(
         operation = operation_name(operation),
@@ -419,7 +497,8 @@ pub(crate) fn plan_table_operation(
         at: index,
         removed: vec![block.clone()],
         inserted: vec![block.with_content(BlockContent::Table(result))],
-        selection_before: *selection,
+        extra_splices: Vec::new(),
+            selection_before: *selection,
         selection_after,
     })
 }
@@ -454,7 +533,7 @@ fn parse_row(node: &Handle) -> Result<TableRow, EditError> {
             _ => return Err(refuse("unknown_markup")),
         }
     }
-    Ok(TableRow { cells })
+    Ok(TableRow::new(cells))
 }
 
 fn parse_cell(node: &Handle, header: bool, attrs: &[Attribute]) -> Result<TableCell, EditError> {
@@ -702,7 +781,105 @@ fn intersects_rect(left: CellRect, right: CellRect) -> bool {
         && right.top < left.bottom
 }
 
+fn expand_rect_indexed(index: &TableLayoutIndex, initial: CellRect) -> CellRect {
+    let mut current = initial;
+    if index.width == 0 || index.height == 0 {
+        return current;
+    }
+    let mut strips = Vec::new();
+    if current.top < current.bottom && current.left < current.right {
+        strips.push(CellRect {
+            top: current.top,
+            left: current.left,
+            bottom: current.top + 1,
+            right: current.right,
+        });
+        if current.bottom > current.top + 1 {
+            strips.push(CellRect {
+                top: current.bottom - 1,
+                left: current.left,
+                bottom: current.bottom,
+                right: current.right,
+            });
+        }
+        if current.bottom > current.top + 2 {
+            strips.push(CellRect {
+                top: current.top + 1,
+                left: current.left,
+                bottom: current.bottom - 1,
+                right: current.left + 1,
+            });
+            if current.right > current.left + 1 {
+                strips.push(CellRect {
+                    top: current.top + 1,
+                    left: current.right - 1,
+                    bottom: current.bottom - 1,
+                    right: current.right,
+                });
+            }
+        }
+    }
+    while let Some(strip) = strips.pop() {
+        for row in strip.top..strip.bottom {
+            for column in strip.left..strip.right {
+                let Some(&(cell_row, cell_index)) =
+                    index.grid_occupancy.get(row * index.width + column)
+                else {
+                    continue;
+                };
+                let Some(&rect) = index
+                    .cell_rects
+                    .get(cell_row)
+                    .and_then(|cells| cells.get(cell_index))
+                else {
+                    continue;
+                };
+                let expanded = union_rect(current, rect);
+                if expanded != current {
+                    if expanded.top < current.top {
+                        strips.push(CellRect {
+                            top: expanded.top,
+                            left: expanded.left,
+                            bottom: current.top,
+                            right: expanded.right,
+                        });
+                    }
+                    if expanded.bottom > current.bottom {
+                        strips.push(CellRect {
+                            top: current.bottom,
+                            left: expanded.left,
+                            bottom: expanded.bottom,
+                            right: expanded.right,
+                        });
+                    }
+                    if expanded.left < current.left {
+                        strips.push(CellRect {
+                            top: current.top,
+                            left: expanded.left,
+                            bottom: current.bottom,
+                            right: current.left,
+                        });
+                    }
+                    if expanded.right > current.right {
+                        strips.push(CellRect {
+                            top: current.top,
+                            left: current.right,
+                            bottom: current.bottom,
+                            right: expanded.right,
+                        });
+                    }
+                    current = expanded;
+                }
+            }
+        }
+    }
+    current
+}
+
 fn expand_rect(grid: &TableGrid, map: &TableMap, rect: CellRect) -> CellRect {
+    if let Ok(index) = grid.layout_index() {
+        return expand_rect_indexed(&index, rect);
+    }
     let mut current = rect;
     loop {
         let mut expanded = current;
@@ -780,8 +957,7 @@ fn insert_row(grid: &mut TableGrid, map: &TableMap, at: usize) -> Result<(), Edi
             if above.is_some() && above == below {
                 let (cell_row, cell_index) = above.ok_or(EditError::InvalidEdit)?;
                 let cell = grid
-                    .rows
-                    .get_mut(cell_row)
+                    .row_mut(cell_row)
                     .and_then(|row| row.cells.get_mut(cell_index))
                     .ok_or(EditError::InvalidEdit)?;
                 cell.row_span = cell.row_span.checked_add(1).ok_or(EditError::InvalidEdit)?;
@@ -806,7 +982,7 @@ fn insert_row(grid: &mut TableGrid, map: &TableMap, at: usize) -> Result<(), Edi
         });
         column += 1;
     }
-    grid.rows.insert(at, TableRow { cells });
+    grid.rows.insert(at, Arc::new(TableRow::new(cells)));
     Ok(())
 }
 
@@ -828,8 +1004,7 @@ fn insert_column(
                 let (cell_row, cell_index) = left.ok_or(EditError::InvalidEdit)?;
                 if cell_row == row_index {
                     let cell = grid
-                        .rows
-                        .get_mut(cell_row)
+                        .row_mut(cell_row)
                         .and_then(|row| row.cells.get_mut(cell_index))
                         .ok_or(EditError::InvalidEdit)?;
                     cell.col_span = cell.col_span.checked_add(1).ok_or(EditError::InvalidEdit)?;
@@ -851,7 +1026,10 @@ fn insert_column(
             .enumerate()
             .filter(|(_, rect)| rect.is_some_and(|rect| rect.left < at))
             .count();
-        grid.rows[row_index].cells.insert(
+        grid.row_mut(row_index)
+            .ok_or(EditError::InvalidEdit)?
+            .cells
+            .insert(
             position,
             TableCell {
                 header,
@@ -917,10 +1095,10 @@ fn delete_rows(
                 cells.push(cell.clone());
             }
         }
-        rows.push(TableRow { cells });
+        rows.push(Arc::new(TableRow::new(cells)));
     }
     if !moved.is_empty() {
-        let target = rows.get_mut(top).ok_or(EditError::InvalidEdit)?;
+        let target = Arc::make_mut(rows.get_mut(top).ok_or(EditError::InvalidEdit)?);
         let mut merged: Vec<(usize, TableCell)> = rects
             .get(bottom + 1)
             .ok_or(EditError::InvalidEdit)?
@@ -984,7 +1162,7 @@ fn delete_columns(
             }
             cells.push(cell);
         }
-        grid.rows[row_index].cells = cells;
+        grid.row_mut(row_index).ok_or(EditError::InvalidEdit)?.cells = cells;
     }
     Ok(())
 }
@@ -1078,7 +1256,7 @@ fn merge_cells(
             }
             cells.push(cell.clone());
         }
-        grid.rows[row_index].cells = cells;
+        grid.row_mut(row_index).ok_or(EditError::InvalidEdit)?.cells = cells;
     }
     Ok(())
 }
@@ -1115,13 +1293,15 @@ fn split_cell(
         col_widths: first_width,
         ..original.clone()
     };
-    for (at_row, table_row) in grid
+    for (at_row, table_row_arc) in grid
         .rows
         .iter_mut()
         .enumerate()
         .skip(rect.top)
         .take(rect.bottom - rect.top)
     {
+        let table_row = Arc::make_mut(table_row_arc);
+        table_row.bump_revision();
         let mut cells = Vec::new();
         for (cell_index, table_cell) in table_row.cells.iter().enumerate() {
             let column = rects
@@ -1202,10 +1382,10 @@ mod tests {
     }
 
     fn grid(rows: Vec<Vec<TableCell>>) -> TableGrid {
-        TableGrid {
-            rows: rows.into_iter().map(|cells| TableRow { cells }).collect(),
-            column_aligns: Vec::new(),
-        }
+        TableGrid::from_rows(
+            rows.into_iter().map(TableRow::new).collect(),
+            Vec::new(),
+        )
     }
 
     fn document_with(grid: TableGrid) -> SourceDocument {
@@ -1469,5 +1649,107 @@ mod tests {
             head: caret(&document, 3, 0).anchor,
         };
         assert!(cell_selection(&document, &range).is_some());
+    }
+
+    fn naive_cell_selection(
+        document: &SourceDocument,
+        selection: &Selection,
+    ) -> Option<(BlockId, Vec<u32>)> {
+        if selection.is_collapsed() || selection.anchor.block != selection.head.block {
+            return None;
+        }
+        let block = document.block(selection.anchor.block)?;
+        let BlockContent::Table(grid) = block.content() else {
+            return None;
+        };
+        let map = table_map(grid).ok()?;
+        let rects = cell_rects(grid, &map);
+        let first = cell_of_leaf(grid, selection.anchor.leaf)?;
+        let second = cell_of_leaf(grid, selection.head.leaf)?;
+        if first == second {
+            return None;
+        }
+        let first_rect = *rects.get(first.0)?.get(first.1)?.as_ref()?;
+        let second_rect = *rects.get(second.0)?.get(second.1)?.as_ref()?;
+        let mut rect = CellRect {
+            top: first_rect.top.min(second_rect.top),
+            left: first_rect.left.min(second_rect.left),
+            bottom: first_rect.bottom.max(second_rect.bottom),
+            right: first_rect.right.max(second_rect.right),
+        };
+        loop {
+            let mut grown = rect;
+            for row in &rects {
+                for candidate in row.iter().flatten() {
+                    if candidate.top < rect.bottom
+                        && candidate.bottom > rect.top
+                        && candidate.left < rect.right
+                        && candidate.right > rect.left
+                    {
+                        grown.top = grown.top.min(candidate.top);
+                        grown.left = grown.left.min(candidate.left);
+                        grown.bottom = grown.bottom.max(candidate.bottom);
+                        grown.right = grown.right.max(candidate.right);
+                    }
+                }
+            }
+            if grown == rect {
+                break;
+            }
+            rect = grown;
+        }
+        let mut leaves = Vec::new();
+        for (row_index, row) in grid.rows.iter().enumerate() {
+            for (cell_index, _) in row.cells.iter().enumerate() {
+                if let Some(candidate) = rects.get(row_index).and_then(|r| r.get(cell_index)).and_then(|r| r.as_ref())
+                    && candidate.top >= rect.top
+                    && candidate.bottom <= rect.bottom
+                    && candidate.left >= rect.left
+                    && candidate.right <= rect.right
+                {
+                    let start = cell_first_leaf(grid, row_index, cell_index);
+                    let count = row.cells[cell_index].paragraphs.len() as u32;
+                    leaves.extend(start..start + count);
+                }
+            }
+        }
+        Some((block.id, leaves))
+    }
+
+    #[test]
+    fn cell_selection_matches_naive_reference_on_merged_and_reverse_drags() {
+        let chained_grid = grid(vec![
+            vec![plain_cell(2, 1), plain_cell(1, 2), plain_cell(1, 1)],
+            vec![plain_cell(1, 1), plain_cell(2, 2)],
+            vec![plain_cell(1, 2)],
+            vec![plain_cell(1, 1), plain_cell(1, 2), plain_cell(1, 1)],
+        ]);
+        let fixture_grid = parse_table_html(fixture_table()).expect("fixture table parses");
+        for table_grid in [chained_grid, fixture_grid] {
+            let document = document_with(table_grid);
+            let block_id = document.blocks[0].id;
+            let leaf_count = document.blocks[0].content().leaf_count();
+            for anchor_leaf in 0..leaf_count {
+                for head_leaf in 0..leaf_count {
+                    let selection = Selection {
+                        anchor: Position {
+                            block: block_id,
+                            leaf: anchor_leaf as u32,
+                            offset: 0,
+                        },
+                        head: Position {
+                            block: block_id,
+                            leaf: head_leaf as u32,
+                            offset: usize::from(anchor_leaf == head_leaf),
+                        },
+                    };
+                    assert_eq!(
+                        cell_selection(&document, &selection),
+                        naive_cell_selection(&document, &selection),
+                        "mismatch for anchor={anchor_leaf} head={head_leaf}"
+                    );
+                }
+            }
+        }
     }
 }
