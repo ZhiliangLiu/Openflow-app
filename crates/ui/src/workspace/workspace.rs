@@ -278,6 +278,7 @@ pub struct WorkspaceShell {
     viewport_width: Pixels,
     semantic_canvas: Option<Entity<SemanticCanvasPanel>>,
     canvas_subscription: Option<Subscription>,
+    canvas_observation: Option<Subscription>,
     canvas_path: Option<app::WorkspacePath>,
     loading_canvas: Option<app::WorkspacePath>,
     canvas_load_generation: u64,
@@ -372,6 +373,7 @@ impl WorkspaceShell {
             viewport_width: window.viewport_size().width,
             semantic_canvas: None,
             canvas_subscription: None,
+            canvas_observation: None,
             canvas_path: None,
             loading_canvas: None,
             canvas_load_generation: 0,
@@ -743,7 +745,9 @@ impl WorkspaceShell {
             self.active_project_key = project_key.clone();
             self.semantic_canvas = None;
             self.sync_inspector_run_bar(cx);
+            self.sync_inspector_canvas(cx);
             self.canvas_subscription = None;
+            self.canvas_observation = None;
             self.canvas_path = None;
             self.loading_canvas = None;
             self.canvas_load_generation = self.canvas_load_generation.wrapping_add(1);
@@ -829,7 +833,9 @@ impl WorkspaceShell {
         if project_key.is_none() {
             self.semantic_canvas = None;
             self.sync_inspector_run_bar(cx);
+            self.sync_inspector_canvas(cx);
             self.canvas_subscription = None;
+            self.canvas_observation = None;
             self.canvas_path = None;
             self.loading_canvas = None;
             self.restoring_canvas = false;
@@ -1006,8 +1012,13 @@ impl WorkspaceShell {
         let app_state = self.app_state.clone();
         let panel = cx.new(|cx| SemanticCanvasPanel::from_view(app_state, view, cx));
         let subscription = subscribe_canvas_events(&panel, cx);
+        let observation = cx.observe(&panel, |this, _, cx| {
+            this.sync_inspector_canvas(cx);
+        });
         self.semantic_canvas = Some(panel);
+        self.canvas_observation = Some(observation);
         self.sync_inspector_run_bar(cx);
+        self.sync_inspector_canvas(cx);
         self.canvas_subscription = Some(subscription);
         self.canvas_path = Some(path.clone());
         self.app_state
@@ -2447,7 +2458,9 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         {
             self.semantic_canvas = None;
             self.sync_inspector_run_bar(cx);
+            self.sync_inspector_canvas(cx);
             self.canvas_subscription = None;
+            self.canvas_observation = None;
             self.canvas_path = None;
             self.canvas_load_generation = self.canvas_load_generation.wrapping_add(1);
         }
@@ -2877,6 +2890,15 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             .map(|canvas| canvas.read(cx).run_bar().clone());
         self.inspector
             .update(cx, |inspector, cx| inspector.set_run_bar(run_bar, cx));
+    }
+
+    fn sync_inspector_canvas(&mut self, cx: &mut Context<Self>) {
+        let canvas = self
+            .semantic_canvas
+            .as_ref()
+            .and_then(|canvas| canvas.read(cx).shared_document());
+        self.inspector
+            .update(cx, |inspector, cx| inspector.set_current_canvas(canvas, cx));
     }
 
     fn run_canvas(&mut self, cx: &mut Context<Self>) {

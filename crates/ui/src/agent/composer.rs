@@ -846,7 +846,7 @@ impl Composer {
             return;
         };
         match candidate.kind().clone() {
-            MentionCandidateKind::Symbol(_) => {
+            MentionCandidateKind::Symbol(_) | MentionCandidateKind::CanvasImage { .. } => {
                 if let Some(acceptance) = self.mention.acceptance() {
                     self.apply_mention(acceptance, window, cx);
                 }

@@ -14,8 +14,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
 };
 use project_model::{
-    CompletionItem, CompletionQuery, SemanticSnapshot, SelectorLabel, SymbolCategory, Target,
-    resolve,
+    CompletionItem, CompletionQuery, EntityKind, SemanticSnapshot, SelectorLabel, SelectorValue,
+    SymbolCategory, Target, resolve,
 };
 use rich_text::{
     ReferenceCatalog, ReferenceCategory, ReferenceDisplay, ReferenceDisposition, ReferenceSpan,
@@ -47,6 +47,9 @@ pub enum MentionCandidateKind {
     },
     CanvasFile {
         path: app::WorkspacePath,
+    },
+    CanvasImage {
+        path: String,
     },
     AssetFile {
         reference: app::MentionCandidateRef,
@@ -268,6 +271,61 @@ impl MentionCandidate {
             parent_label: None,
             is_selector: false,
         }
+    }
+
+    pub fn canvas_image(label: impl Into<String>, path: impl Into<String>) -> Self {
+        let path = path.into();
+        let target = Target::media(path.clone());
+        Self {
+            label: label.into(),
+            address: target.as_str().to_owned(),
+            insert_text: target.as_braced(),
+            preview: path.clone(),
+            category: SymbolCategory::Media,
+            kind: MentionCandidateKind::CanvasImage { path },
+            child_count: 0,
+            has_selectors: false,
+            parent_label: None,
+            is_selector: false,
+        }
+    }
+
+    pub fn description_only(snapshot: &SemanticSnapshot, candidate: &Self) -> Option<Self> {
+        if candidate.is_selector
+            || !matches!(
+                candidate.kind(),
+                MentionCandidateKind::Symbol(SymbolCategory::Entity | SymbolCategory::Variant)
+            )
+        {
+            return None;
+        }
+        let row = snapshot.row(candidate.address())?;
+        if !matches!(
+            row.category(),
+            SymbolCategory::Entity | SymbolCategory::Variant
+        ) || row.entity_kind()? == EntityKind::Voice
+        {
+            return None;
+        }
+        let target = Target::parse(candidate.address())
+            .ok()?
+            .with_selector(SelectorValue::Desc);
+        Some(Self {
+            label: t!(
+                "doc.mention.description_only.label",
+                name = candidate.label()
+            )
+            .into_owned(),
+            address: target.as_str().to_owned(),
+            insert_text: target.as_braced(),
+            preview: t!("doc.mention.description_only.hint").into_owned(),
+            category: candidate.category(),
+            kind: candidate.kind().clone(),
+            child_count: 0,
+            has_selectors: false,
+            parent_label: candidate.parent_label().map(str::to_owned),
+            is_selector: false,
+        })
     }
 
     pub fn from_app_candidate(item: &app::MentionCandidate) -> Option<Self> {
@@ -759,6 +817,21 @@ impl MentionCompletion {
     }
 }
 
+pub fn with_description_only(
+    snapshot: &project_model::SemanticSnapshot,
+    candidates: Vec<MentionCandidate>,
+) -> Vec<MentionCandidate> {
+    let mut expanded = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        let description_only = MentionCandidate::description_only(snapshot, &candidate);
+        expanded.push(candidate);
+        if let Some(description_only) = description_only {
+            expanded.push(description_only);
+        }
+    }
+    expanded
+}
+
 pub fn completion(
     snapshot: &project_model::SemanticSnapshot,
     source: &str,
@@ -1172,6 +1245,7 @@ fn candidate_concept(kind: &MentionCandidateKind) -> Concept {
         MentionCandidateKind::CanvasOutput { .. } | MentionCandidateKind::CanvasFile { .. } => {
             Concept::Canvas
         }
+        MentionCandidateKind::CanvasImage { .. } => Concept::Image,
         MentionCandidateKind::AssetFile { .. } => Concept::AssetLibrary,
         MentionCandidateKind::AssetDirectory { .. } => Concept::Folder,
     }
@@ -1184,6 +1258,9 @@ fn candidate_kind_label(kind: &MentionCandidateKind) -> String {
         MentionCandidateKind::Template { .. } => t!("agent.mention.group.templates").into_owned(),
         MentionCandidateKind::CanvasOutput { .. } | MentionCandidateKind::CanvasFile { .. } => {
             t!("agent.mention.group.canvas").into_owned()
+        }
+        MentionCandidateKind::CanvasImage { .. } => {
+            t!("doc.mention.group.this_canvas").into_owned()
         }
         MentionCandidateKind::AssetFile { .. } | MentionCandidateKind::AssetDirectory { .. } => {
             t!("agent.mention.group.assets").into_owned()
@@ -1198,6 +1275,9 @@ fn candidate_group_label(kind: &MentionCandidateKind) -> String {
         MentionCandidateKind::Template { .. } => t!("agent.mention.group.templates").into_owned(),
         MentionCandidateKind::CanvasOutput { .. } | MentionCandidateKind::CanvasFile { .. } => {
             t!("agent.mention.group.canvas").into_owned()
+        }
+        MentionCandidateKind::CanvasImage { .. } => {
+            t!("doc.mention.group.this_canvas").into_owned()
         }
         MentionCandidateKind::AssetFile { .. } | MentionCandidateKind::AssetDirectory { .. } => {
             t!("agent.mention.group.assets").into_owned()
@@ -1222,6 +1302,9 @@ fn candidate_badge(kind: &MentionCandidateKind) -> Option<String> {
                 app::TemplateScope::Project => t!("file_tree.template.scope.project").into_owned(),
             };
             Some(format!("{kind} · {scope}"))
+        }
+        MentionCandidateKind::CanvasImage { .. } => {
+            Some(t!("doc.mention.group.this_canvas").into_owned())
         }
         MentionCandidateKind::Category { .. }
         | MentionCandidateKind::CanvasFile { .. }
@@ -1914,6 +1997,7 @@ mod tests {
         diagnostic_message, format_diagnostic, format_diagnostic_error,
         reopen_closed_chip_for_refinement, reference_addresses, reference_at_offset,
         reference_catalog_for, reference_display_name, rewrite_reference_selector,
+        with_description_only,
     };
 
     const LINXIAO: &str = r#"<entity id="linxiao" kind="character" name="林霄">
@@ -2189,6 +2273,109 @@ mod tests {
         assert_eq!(
             result.breadcrumb().cloned(),
             Some(SharedString::from("林霄 · #"))
+        );
+    }
+
+    #[test]
+    fn description_only_candidates_follow_visual_entities_and_variants() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let snapshot = snapshot_with_sources(&[
+            (
+                "entities/hero.xml",
+                r#"<entity id="hero" kind="character" name="Hero">
+  <variant id="default" name="Base"><desc>Base look.</desc></variant>
+  <variant id="elder" name="Elder"><desc>Elder look.</desc></variant>
+</entity>
+"#,
+            ),
+            (
+                "entities/inn.xml",
+                r#"<entity id="inn" kind="location" name="Inn">
+  <variant id="default" name="Night"><desc>Night look.</desc></variant>
+</entity>
+"#,
+            ),
+            (
+                "entities/lantern.xml",
+                r#"<entity id="lantern" kind="prop" name="Lantern">
+  <variant id="default" name="Lit"><desc>Lit look.</desc></variant>
+</entity>
+"#,
+            ),
+            (
+                "entities/ink.xml",
+                r#"<entity id="ink" kind="style" name="Ink">
+  <variant id="default" name="Soft"><desc>Soft look.</desc></variant>
+</entity>
+"#,
+            ),
+            (
+                "entities/custom.xml",
+                r#"<entity id="custom" kind="other" name="Custom">
+  <variant id="default" name="Plain"><desc>Plain look.</desc></variant>
+</entity>
+"#,
+            ),
+            (
+                "entities/narrator.xml",
+                r#"<entity id="narrator" kind="voice" name="Narrator">
+  <variant id="default" name="Calm"><desc>Calm voice.</desc></variant>
+</entity>
+"#,
+            ),
+        ]);
+        let roots = completion(&snapshot, "@{", 2).candidates().to_vec();
+        let expanded = with_description_only(&snapshot, roots);
+        let mut index = 0;
+        while index < expanded.len() {
+            let candidate = &expanded[index];
+            if candidate.address() == "narrator" {
+                assert!(
+                    expanded
+                        .get(index + 1)
+                        .is_none_or(|next| next.address() != "narrator#desc")
+                );
+                index += 1;
+                continue;
+            }
+            let description_only = &expanded[index + 1];
+            assert_eq!(
+                description_only.label(),
+                format!("{} · description only", candidate.label())
+            );
+            assert_eq!(
+                description_only.address(),
+                format!("{}#desc", candidate.address())
+            );
+            assert_eq!(
+                description_only.insert_text(),
+                format!("@{{{}#desc}}", candidate.address())
+            );
+            assert_eq!(
+                description_only.preview(),
+                "Adds the description only, without a reference image"
+            );
+            index += 2;
+        }
+        let selectors = completion(&snapshot, "@{hero#", "@{hero#".len());
+        assert_eq!(
+            with_description_only(&snapshot, selectors.candidates().to_vec()),
+            selectors.candidates().to_vec()
+        );
+        let variants = completion(&snapshot, "@{hero/", "@{hero/".len()).candidates().to_vec();
+        let expanded = with_description_only(&snapshot, variants);
+        let variant_index = expanded
+            .iter()
+            .position(|candidate| candidate.address() == "hero/elder")
+            .expect("variant candidate");
+        assert_eq!(expanded[variant_index].label(), "Elder");
+        assert_eq!(
+            expanded[variant_index + 1].insert_text(),
+            "@{hero/elder#desc}"
+        );
+        assert_eq!(
+            expanded[variant_index + 1].label(),
+            "Elder · description only"
         );
     }
 

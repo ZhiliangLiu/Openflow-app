@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::{Selectable as _, h_flex, v_flex};
@@ -18,12 +19,16 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use project_model::{
     BoundSlot, GenerationKind, SelectorValue, SlotSource, SlotTransform, SymbolId,
+    completion_context, normalize_search_text,
 };
 use rich_text::{EditorEvent, RichTextEditor};
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
 
-use app::{CancellationToken, escape_xml_attribute, escape_xml_text};
+use app::{
+    CanvasDocumentV2, CanvasNodeData, CancellationToken, MediaNodeKind, escape_xml_attribute,
+    escape_xml_text,
+};
 
 use crate::canvas::nodes::semantic::{
     SemanticCardStatus, SemanticInspectorTarget, media_asset_type,
@@ -43,13 +48,13 @@ use crate::design::toast::Toast;
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, Disclosure,
     EmptyState, EmptyStateVariant, Field, FieldRow, HoldToConfirmButton, IconButton, InlineAlert,
-    MentionAcceptance, MentionPicker, MentionState, ReferenceAnchor, ReferenceDetails,
-    ReferenceDetailsEvent, ScrollRegion, SearchField, SegmentedControl, SegmentedItem, StatusBadge,
-    StatusDot, StatusTone, Surface, SurfaceVariant, action_button, apply_mention,
-    apply_reference_edit, check_menu_item, format_diagnostic, format_diagnostic_error, icon_button,
-    input_style, mention_refinement_marker, reference_addresses, reference_at_offset,
+    MentionAcceptance, MentionCandidate, MentionPicker, MentionState, ReferenceAnchor,
+    ReferenceDetails, ReferenceDetailsEvent, ScrollRegion, SearchField, SegmentedControl,
+    SegmentedItem, StatusBadge, StatusDot, StatusTone, Surface, SurfaceVariant, action_button,
+    apply_mention, apply_reference_edit, check_menu_item, format_diagnostic, format_diagnostic_error,
+    icon_button, input_style, mention_refinement_marker, reference_addresses, reference_at_offset,
     reference_catalog_for, reopen_closed_chip_for_refinement, select_style, selection_switch,
-    tab_style, textarea_style, typography,
+    tab_style, textarea_style, typography, with_description_only,
 };
 use crate::settings::{SettingsChoice, choice_select, is_select_confirm};
 use crate::state::{AppState, ErrorCenter};
@@ -502,6 +507,7 @@ pub struct SemanticInspector {
     run_bar: Option<Entity<RunBar>>,
     params_input: Entity<TextareaState>,
     prompt_mention: MentionState,
+    current_canvas: Option<Arc<CanvasDocumentV2>>,
     prompt_editor: Option<Entity<RichTextEditor>>,
     prompt_subscription: Option<Subscription>,
     reference_details: Entity<ReferenceDetails>,
@@ -807,6 +813,7 @@ impl SemanticInspector {
             run_bar: None,
             params_input,
             prompt_mention: MentionState::default(),
+            current_canvas: None,
             prompt_editor: None,
             prompt_subscription: None,
             reference_details,
@@ -1278,6 +1285,26 @@ impl SemanticInspector {
 
     pub fn selected_variant(&self) -> Option<&str> {
         self.selected_variant.as_deref()
+    }
+
+    pub fn set_current_canvas(
+        &mut self,
+        canvas: Option<Arc<CanvasDocumentV2>>,
+        cx: &mut Context<Self>,
+    ) {
+        let unchanged = match (&self.current_canvas, &canvas) {
+            (Some(current), Some(next)) => Arc::ptr_eq(current, next),
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        self.current_canvas = canvas;
+        if self.prompt_editor.is_some() {
+            self.refresh_prompt_mention(cx);
+            cx.notify();
+        }
     }
 
     pub fn set_run_bar(&mut self, run_bar: Option<Entity<RunBar>>, cx: &mut Context<Self>) {
@@ -7915,12 +7942,31 @@ impl SemanticInspector {
             return;
         }
         let result = crate::design::completion(snapshot.core(), caret.text(), caret.offset());
-        if result.candidates().is_empty() {
+        let context = completion_context(caret.text(), caret.offset());
+        let mut candidates =
+            with_description_only(snapshot.core(), result.candidates().to_vec());
+        if let Some(context) = context.as_ref()
+            && !context.body().contains('/')
+            && !context.body().contains('#')
+        {
+            let canvas_images =
+                canvas_image_candidates(self.current_canvas.as_deref(), context.body());
+            if !canvas_images.is_empty() {
+                let mut combined = canvas_images;
+                combined.extend(candidates);
+                candidates = combined;
+            }
+        }
+        if candidates.is_empty() {
             self.prompt_mention.clear();
         } else {
+            let range = context
+                .as_ref()
+                .map(|context| context.range().clone())
+                .unwrap_or_else(|| result.range().clone());
             self.prompt_mention.refresh_with_navigation(
-                result.candidates().to_vec(),
-                result.range().clone(),
+                candidates,
+                range,
                 result.breadcrumb().cloned(),
                 result.step_back(),
                 result.can_step_back_on_left(),
@@ -8171,6 +8217,54 @@ impl SemanticInspector {
         }
         false
     }
+}
+
+fn canvas_image_candidates(
+    canvas: Option<&CanvasDocumentV2>,
+    query: &str,
+) -> Vec<MentionCandidate> {
+    let Some(canvas) = canvas else {
+        return Vec::new();
+    };
+    let query = normalize_search_text(query);
+    let mut seen = BTreeSet::new();
+    let mut candidates = Vec::new();
+    for node in canvas.nodes() {
+        let CanvasNodeData::Media(media) = node.data() else {
+            continue;
+        };
+        if media.is_empty() || media.inferred_kind() != MediaNodeKind::Image {
+            continue;
+        }
+        let source = media.src();
+        if !seen.insert(source.to_owned()) {
+            continue;
+        }
+        let file_name = source.rsplit('/').next().unwrap_or(source);
+        let label = media
+            .label()
+            .map(str::to_owned)
+            .unwrap_or_else(|| file_name.to_owned());
+        if !query.is_empty()
+            && !canvas_image_matches(&query, &label)
+            && !canvas_image_matches(&query, file_name)
+        {
+            continue;
+        }
+        candidates.push(MentionCandidate::canvas_image(label, source));
+    }
+    candidates
+}
+
+fn canvas_image_matches(query: &str, text: &str) -> bool {
+    let text = normalize_search_text(text);
+    if text.starts_with(query) || text.contains(query) {
+        return true;
+    }
+    let mut characters = text.chars();
+    query
+        .chars()
+        .all(|needle| characters.any(|character| character == needle))
 }
 
 fn generation_output_key(row: &app::SymbolRow) -> &'static str {
@@ -11825,8 +11919,10 @@ mod tests {
     use std::rc::Rc;
     use std::sync::Arc;
 
-    use app::SemanticModelParameterType;
-    use app::WorkspacePath;
+    use app::{
+        CanvasDocumentV2, CanvasNode, CanvasNodeData, MediaContent, MediaNodeKind, NodeId, Point,
+        SemanticModelParameterType, Target, WorkspacePath,
+    };
     use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TextEvent};
     use app::{FinishReason, ModelConfig, ProviderConfig, Protocol, TextProviderChange};
     use project_model::SymbolId;
@@ -11835,11 +11931,11 @@ mod tests {
         AppState, CanvasCardSelection, DiffLine, GenerationModelChoice, GenerationPreview,
         GenerationWarningKind, MediaCardSelection, ParameterControl, PendingEdit,
         SemanticInspector, SemanticInspectorEvent, ThumbnailRequest, alias_replacement,
-        description_replacement, empty_state_variant, entity_name_value_range,
-        generation_model_options, generation_provider_options, generation_warning_kind,
-        image_extension, line_diff, media_display_name, media_element, media_info_rows,
-        media_insertion, media_path, media_reference, media_reorder_replacement, media_rows,
-        media_warning, parameter_control, parse_parameter_lines, pending_replacement,
+        canvas_image_candidates, description_replacement, empty_state_variant,
+        entity_name_value_range, generation_model_options, generation_provider_options,
+        generation_warning_kind, image_extension, line_diff, media_display_name, media_element,
+        media_info_rows, media_insertion, media_path, media_reference, media_reorder_replacement,
+        media_rows, media_warning, parameter_control, parse_parameter_lines, pending_replacement,
         select_options_changed, slugify, unique_id, variant_element_range, variant_insertion,
         variant_name_attribute, variant_name_error,
     };
@@ -13904,5 +14000,141 @@ summary: First episode
             .runtime
             .block_on(project.harness.shutdown())
             .expect("test shutdown");
+    }
+
+    fn media_canvas_node(id: &str, media: MediaContent) -> CanvasNode {
+        CanvasNode::new(
+            NodeId::parse(id).expect("node id"),
+            CanvasNodeData::Media(media),
+            Point::new(0.0, 0.0).expect("point"),
+        )
+    }
+
+    fn canvas_with_nodes(nodes: Vec<CanvasNode>) -> CanvasDocumentV2 {
+        CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+            .expect("canvas")
+            .with_nodes(nodes)
+            .expect("nodes")
+    }
+
+    #[test]
+    fn canvas_image_candidates_use_only_image_nodes() {
+        let document = canvas_with_nodes(vec![
+            media_canvas_node(
+                "image",
+                MediaContent::new("media/imports/hero.png".to_owned())
+                    .expect("media")
+                    .with_kind(MediaNodeKind::Image),
+            ),
+            media_canvas_node(
+                "video",
+                MediaContent::new("media/imports/clip.mp4".to_owned())
+                    .expect("media")
+                    .with_kind(MediaNodeKind::Video),
+            ),
+            media_canvas_node(
+                "audio",
+                MediaContent::new("media/imports/voice.wav".to_owned())
+                    .expect("media")
+                    .with_kind(MediaNodeKind::Audio),
+            ),
+            media_canvas_node("placeholder", MediaContent::placeholder(MediaNodeKind::Image)),
+        ]);
+        let candidates = canvas_image_candidates(Some(&document), "");
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].label(), "hero.png");
+    }
+
+    #[test]
+    fn canvas_image_candidates_deduplicate_by_source() {
+        let document = canvas_with_nodes(vec![
+            media_canvas_node(
+                "first",
+                MediaContent::new("media/imports/hero.png".to_owned())
+                    .expect("media")
+                    .with_kind(MediaNodeKind::Image)
+                    .with_label("First".to_owned())
+                    .expect("label"),
+            ),
+            media_canvas_node(
+                "second",
+                MediaContent::new("media/imports/hero.png".to_owned())
+                    .expect("media")
+                    .with_kind(MediaNodeKind::Image)
+                    .with_label("Second".to_owned())
+                    .expect("label"),
+            ),
+        ]);
+        let candidates = canvas_image_candidates(Some(&document), "");
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].label(), "First");
+    }
+
+    #[test]
+    fn canvas_image_candidates_fall_back_to_file_name_and_insert_media_reference() {
+        let document = canvas_with_nodes(vec![
+            media_canvas_node(
+                "hero",
+                MediaContent::new("media/imports/hero.png".to_owned())
+                    .expect("media")
+                    .with_kind(MediaNodeKind::Image)
+                    .with_label("Hero".to_owned())
+                    .expect("label"),
+            ),
+            media_canvas_node(
+                "backdrop",
+                MediaContent::new("media/outputs/backdrop.png".to_owned())
+                    .expect("media")
+                    .with_kind(MediaNodeKind::Image),
+            ),
+        ]);
+        let candidates = canvas_image_candidates(Some(&document), "");
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0].label(), "Hero");
+        assert_eq!(
+            candidates[0].insert_text(),
+            Target::media("media/imports/hero.png").as_braced()
+        );
+        assert_eq!(candidates[0].insert_text(), "@{media:imports/hero.png}");
+        assert_eq!(candidates[1].label(), "backdrop.png");
+        assert_eq!(
+            candidates[1].insert_text(),
+            Target::media("media/outputs/backdrop.png").as_braced()
+        );
+        assert_eq!(candidates[1].insert_text(), "@{media:outputs/backdrop.png}");
+    }
+
+    #[test]
+    fn canvas_image_candidates_are_absent_without_a_current_canvas() {
+        assert!(canvas_image_candidates(None, "").is_empty());
+        let empty = canvas_with_nodes(Vec::new());
+        assert!(canvas_image_candidates(Some(&empty), "").is_empty());
+    }
+
+    #[test]
+    fn canvas_image_candidates_filter_by_label_and_file_name() {
+        let document = canvas_with_nodes(vec![media_canvas_node(
+            "portrait",
+            MediaContent::new("media/imports/rain-inn.png".to_owned())
+                .expect("media")
+                .with_kind(MediaNodeKind::Image)
+                .with_label("Portrait".to_owned())
+                .expect("label"),
+        )]);
+        assert_eq!(
+            canvas_image_candidates(Some(&document), "port")
+                .iter()
+                .map(|candidate| candidate.label().to_owned())
+                .collect::<Vec<_>>(),
+            vec!["Portrait".to_owned()]
+        );
+        assert_eq!(
+            canvas_image_candidates(Some(&document), "rain")
+                .iter()
+                .map(|candidate| candidate.label().to_owned())
+                .collect::<Vec<_>>(),
+            vec!["Portrait".to_owned()]
+        );
+        assert!(canvas_image_candidates(Some(&document), "missing").is_empty());
     }
 }

@@ -65,7 +65,7 @@ pub use mention_picker::{
     format_diagnostic, format_diagnostic_error, insert_reference, mention_refinement_marker,
     reference_addresses, reference_at_offset, reference_catalog, reference_catalog_for,
     reference_category, reference_chips, reference_preview, reference_source_address,
-    reopen_closed_chip_for_refinement,
+    reopen_closed_chip_for_refinement, with_description_only,
 };
 pub use menu::{AppMenu, AppMenuItem};
 pub use overlay_panel::{OverlayHeader, OverlayPanel};

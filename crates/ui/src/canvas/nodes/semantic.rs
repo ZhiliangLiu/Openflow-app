@@ -2638,6 +2638,10 @@ impl SemanticCanvasPanel {
         &self.path
     }
 
+    pub fn shared_document(&self) -> Option<Arc<CanvasDocumentV2>> {
+        self.document.clone()
+    }
+
     pub fn is_loading(&self) -> bool {
         self.loading
     }

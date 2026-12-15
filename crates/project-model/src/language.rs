@@ -293,6 +293,29 @@ impl Repair {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletionContext {
+    body: String,
+    range: Range<usize>,
+}
+
+impl CompletionContext {
+    pub fn body(&self) -> &str {
+        &self.body
+    }
+
+    pub fn range(&self) -> &Range<usize> {
+        &self.range
+    }
+}
+
+pub fn completion_context(source: &str, cursor: usize) -> Option<CompletionContext> {
+    let context = ReferenceContext::at(source, cursor)?;
+    let range = context.reference_start..context.insertion_end;
+    let body = context.body;
+    Some(CompletionContext { body, range })
+}
+
 pub fn complete(snapshot: &SemanticSnapshot, query: CompletionQuery<'_>) -> Vec<CompletionItem> {
     let Some(context) = ReferenceContext::at(query.source, query.cursor_byte) else {
         return Vec::new();

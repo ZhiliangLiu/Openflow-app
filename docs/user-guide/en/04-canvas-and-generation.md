@@ -153,6 +153,12 @@ Explicit `<inputs>` diagnostics distinguish the cause instead of reporting a gen
 | `no_variant_media` | The referenced entity or variant has no media for the role. |
 | `missing_output` | Another referenced object has no adopted output for the input. |
 
+### Outfit or Alternate Look References
+
+To try an outfit or alternate look without attaching the character's primary image, keep the look in a canvas `Image node` with a clear label rather than adding it to the entity. In the generation prompt, type `@` and choose the character's `description only` row to insert `@{A#desc}`, then choose the image node from the `This canvas` group to insert its direct media reference such as `@{media:imports/outfit.png}`. The prompt then carries the character description and the canvas image, without sending the character's primary image as a reference.
+
+Use the entity's own variants instead when the look is used across multiple canvases: add the look as a variant with its description and media so every canvas and reference can target `@{A/variant}` consistently.
+
 ## Generation Recipe Editor (`Inspector`)
 
 Selecting a generation node opens the focused **Generation recipe** editor in the right-panel `Inspector`. The sticky header holds the editable `Name`, the generation kind tag, the freshness badge, `Locate on Canvas`, and `Send to Assistant`. The scrollable body keeps the prompt and model selection first; identity and advanced controls stay collapsed under **Identity & Advanced**.

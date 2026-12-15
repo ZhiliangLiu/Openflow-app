@@ -173,6 +173,15 @@ doc.mention.drill_tooltip:
 doc.mention.empty:
   en: 'No matching reference'
   zh-CN: '没有匹配的引用'
+doc.mention.group.this_canvas:
+  en: 'This canvas'
+  zh-CN: '当前画布'
+doc.mention.description_only.label:
+  en: '%{name} · description only'
+  zh-CN: '%{name} · 仅描述（不带参考图）'
+doc.mention.description_only.hint:
+  en: 'Adds the description only, without a reference image'
+  zh-CN: '仅添加文字描述，不带参考图'
 doc.mention.selector.name:
   en: 'Name only'
   zh-CN: '仅引用名称'
