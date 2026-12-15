@@ -390,8 +390,10 @@ impl AppShell {
         let tasks = cx.new(|cx| TaskCenterPopover::new(app_state.clone(), cx));
         let tasks_rail =
             cx.new(|cx| TaskCenterPopover::new(app_state.clone(), cx).icon_only_trigger(true));
+        let system_mode = resolved_mode(window.appearance());
+        crate::platform::set_application_icon_for_mode(system_mode);
         prefs.update(cx, |prefs, cx| {
-            prefs.set_system_mode(resolved_mode(window.appearance()), cx);
+            prefs.set_system_mode(system_mode, cx);
         });
         let mut subscriptions = vec![
             cx.subscribe_in(
@@ -426,6 +428,7 @@ impl AppShell {
             ),
             cx.observe_window_appearance(window, |this, window, cx| {
                 let mode = resolved_mode(window.appearance());
+                crate::platform::set_application_icon_for_mode(mode);
                 this.prefs
                     .update(cx, |prefs, cx| prefs.set_system_mode(mode, cx));
             }),

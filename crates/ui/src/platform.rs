@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::AtomicU8;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use app::{
@@ -15,6 +17,7 @@ use objc2_app_kit::{NSApplication, NSImage};
 #[cfg(target_os = "macos")]
 use objc2_foundation::NSData;
 use rfd::{AsyncFileDialog, AsyncMessageDialog, MessageButtons, MessageDialogResult};
+use theme::ResolvedMode;
 
 pub struct UiPortBridge {
     focused: AtomicBool,
@@ -44,19 +47,45 @@ impl UiPortBridge {
 pub struct PlatformPortReceiver;
 
 #[cfg(target_os = "macos")]
-pub(crate) fn set_application_icon() {
+static APPLIED_APPLICATION_ICON_MODE: AtomicU8 = AtomicU8::new(0);
+
+#[cfg(any(target_os = "macos", test))]
+fn application_icon_mode_code(mode: ResolvedMode) -> u8 {
+    match mode {
+        ResolvedMode::Light => 1,
+        ResolvedMode::Dark => 2,
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn application_icon_mode_needs_update(last_applied: u8, mode: ResolvedMode) -> bool {
+    last_applied != application_icon_mode_code(mode)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn set_application_icon_for_mode(mode: ResolvedMode) {
     let Some(marker) = MainThreadMarker::new() else {
         logging::warn!("application icon must be set on the main thread");
         return;
     };
-    let data = NSData::with_bytes(crate::assets::application_icon_png());
+    if !application_icon_mode_needs_update(
+        APPLIED_APPLICATION_ICON_MODE.load(Ordering::Relaxed),
+        mode,
+    ) {
+        return;
+    }
+    let data = NSData::with_bytes(crate::assets::application_icon_png_for_mode(mode));
     let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
         logging::warn!("application icon could not be decoded");
         return;
     };
     let application = NSApplication::sharedApplication(marker);
     unsafe { application.setApplicationIconImage(Some(&image)) };
+    APPLIED_APPLICATION_ICON_MODE.store(application_icon_mode_code(mode), Ordering::Relaxed);
 }
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn set_application_icon_for_mode(_mode: ResolvedMode) {}
 
 pub fn build_platform_ports(bridge: Arc<UiPortBridge>) -> PlatformPorts {
     PlatformPorts::default()
@@ -413,4 +442,24 @@ pub fn reveal_path(path: &Path) {
 
 pub fn notification_title(notification: &Notification) -> SharedString {
     SharedString::from(notification.code().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{application_icon_mode_code, application_icon_mode_needs_update};
+    use theme::ResolvedMode;
+
+    #[test]
+    fn application_icon_updates_only_when_mode_changes() {
+        let mut applied = 0;
+        let light = application_icon_mode_code(ResolvedMode::Light);
+        let dark = application_icon_mode_code(ResolvedMode::Dark);
+        assert!(application_icon_mode_needs_update(applied, ResolvedMode::Light));
+        applied = light;
+        assert!(!application_icon_mode_needs_update(applied, ResolvedMode::Light));
+        assert!(application_icon_mode_needs_update(applied, ResolvedMode::Dark));
+        applied = dark;
+        assert!(!application_icon_mode_needs_update(applied, ResolvedMode::Dark));
+        assert!(application_icon_mode_needs_update(applied, ResolvedMode::Light));
+    }
 }
