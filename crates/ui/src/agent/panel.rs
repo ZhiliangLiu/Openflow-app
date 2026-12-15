@@ -766,11 +766,26 @@ impl AgentPanel {
         }
     }
 
+    fn has_session_content(&self, cx: &App) -> bool {
+        header_title(self.session_name(cx)).is_some()
+            || self.transcript.read(cx).rows().iter().any(|row| {
+                matches!(
+                    row,
+                    TranscriptRow::UserMessage { .. } | TranscriptRow::AssistantChunk { .. }
+                )
+            })
+    }
+
     fn start_header_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(file) = self.current_file.clone() else {
             return;
         };
-        if self.opening || self.run.is_some() || self.session_running || self.session_readonly {
+        if self.opening
+            || self.run.is_some()
+            || self.session_running
+            || self.session_readonly
+            || !self.has_session_content(cx)
+        {
             return;
         }
         let title: SharedString = header_title(self.session_name(cx))
@@ -1192,6 +1207,10 @@ impl AgentPanel {
                             app::AgentEvent::Stats { context, .. } => Some(context.clone()),
                             _ => None,
                         };
+                        let session_name = match &event {
+                            app::AgentEvent::SessionInfoUpdated { name } => Some(name.clone()),
+                            _ => None,
+                        };
                         let current = this.update(cx, |panel, cx| {
                             if !panel.is_current_generation(generation, project_generation) {
                                 return false;
@@ -1199,6 +1218,17 @@ impl AgentPanel {
                             panel.transcript.update(cx, |model, cx| {
                                 model.push_stream_event(event, cx);
                             });
+                            if let Some(name) = session_name
+                                && let Some(file) = panel.current_file.clone()
+                            {
+                                panel.history.update(cx, |history, cx| {
+                                    history.apply_session_name(
+                                        &file,
+                                        SharedString::from(name),
+                                        cx,
+                                    );
+                                });
+                            }
                             if let Some(queue) = queue {
                                 if queue.revision > panel.queue.revision {
                                     panel.queue = queue;
@@ -2597,8 +2627,11 @@ impl AgentPanel {
         let panel = cx.weak_entity();
         let rename_label = SharedString::from(t!("agent.history.rename"));
         let running = self.opening || self.run.is_some() || self.session_running;
-        let can_rename =
-            file.is_some() && !running && !self.session_readonly && renaming.is_none();
+        let can_rename = file.is_some()
+            && !running
+            && !self.session_readonly
+            && renaming.is_none()
+            && self.has_session_content(cx);
         let size = control_size(cx);
         let theme = cx.global::<AppTheme>();
         let border_width = theme.style.border.width;

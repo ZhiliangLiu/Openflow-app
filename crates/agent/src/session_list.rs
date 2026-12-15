@@ -170,6 +170,9 @@ async fn load_summary(
         None
     };
     let child = is_subagent;
+    if !session_has_listed_content(confirmed.readonly(), &document) {
+        return None;
+    }
     Some((
         SessionSummary {
             file: file.clone(),
@@ -186,6 +189,10 @@ async fn load_summary(
     ))
 }
 
+fn session_has_listed_content(readonly: bool, document: &SessionDocument) -> bool {
+    readonly || document.message_count() > 0
+}
+
 fn session_state(
     inner: &RuntimeInner,
     workspace: &WorkspaceId,
@@ -199,4 +206,43 @@ fn session_state(
         .get(&key)
         .map(|state| (state.is_running(), state.active_run_id()))
         .unwrap_or((false, None))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::*;
+
+    #[test]
+    fn zero_message_legacy_sessions_are_hidden_while_messages_stay_visible() {
+        let empty = SessionDocument::new(
+            "empty-id".to_owned(),
+            "2026-01-01T00:00:00.000Z".to_owned(),
+            "workspace".to_owned(),
+        );
+        assert!(!session_has_listed_content(false, &empty));
+
+        let mut with_user = empty.clone();
+        with_user
+            .append_message(
+                "user",
+                Value::String("hello".to_owned()),
+                "2026-01-01T00:00:01.000Z",
+            )
+            .unwrap();
+        assert!(session_has_listed_content(false, &with_user));
+
+        let mut with_assistant = empty.clone();
+        with_assistant
+            .append_message(
+                "assistant",
+                Value::String("hi".to_owned()),
+                "2026-01-01T00:00:01.000Z",
+            )
+            .unwrap();
+        assert!(session_has_listed_content(false, &with_assistant));
+
+        assert!(session_has_listed_content(true, &empty));
+    }
 }

@@ -1492,6 +1492,11 @@ impl TranscriptModel {
             } => self.apply_thinking(block_id, delta, content, done, cx),
             AgentEvent::Tool { call, .. } => self.apply_tool(call, cx),
             AgentEvent::UserMessage(view) => self.apply_user_message(view, cx),
+            AgentEvent::SessionInfoUpdated { name } => {
+                self.set_session_name(Some(SharedString::from(name)), cx);
+                cx.notify();
+                return;
+            }
             _ => return,
         }
         self.schedule_flush(cx);

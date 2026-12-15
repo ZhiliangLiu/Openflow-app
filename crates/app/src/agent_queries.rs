@@ -84,6 +84,15 @@ impl AppHandle {
         let (project_id, _, workspace_id, workspace) = manager.ensure_current_project()?;
         let sessions = manager.runtime().list_sessions(&workspace_id).await?;
         let Some(session) = sessions.iter().find(|session| &session.file == file) else {
+            if manager
+                .runtime()
+                .discard_draft_session(&workspace_id, file)
+                .await?
+            {
+                manager.close_session_by_file(project_id, file).await?;
+                logging::info!(project_id = %project_id, "app.agent_session_deleted");
+                return Ok(());
+            }
             return Err(app_error("app.not_found"));
         };
         if session.running {

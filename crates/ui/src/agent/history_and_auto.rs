@@ -253,6 +253,29 @@ impl HistoryView {
             .map(|rename| &rename.input)
     }
 
+    pub(crate) fn apply_session_name(
+        &mut self,
+        file: &SessionFile,
+        name: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        let name = name.to_string();
+        let updated = self
+            .sessions
+            .iter_mut()
+            .find(|summary| &summary.file == file)
+            .is_some_and(|summary| {
+                if summary.name.as_deref() == Some(name.as_str()) {
+                    return false;
+                }
+                summary.name = Some(name.clone());
+                true
+            });
+        if updated {
+            cx.notify();
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn renaming_input(&self) -> Option<&Entity<InputState>> {
         self.renaming.as_ref().map(|rename| &rename.input)
