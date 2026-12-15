@@ -14,7 +14,7 @@ use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _, *};
 use rich_text::{EditorEvent, RichTextEditor};
 use rust_i18n::t;
 
-use theme::{AppTheme, FocusRingPlacement, Interaction, TypographyRole};
+use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
 use crate::builtin_names::{builtin_template_description, builtin_template_name};
 use crate::design::icons::{Concept, concept};
@@ -1777,7 +1777,6 @@ impl Composer {
         } else {
             theme.colors.text.muted
         };
-        let hover_background = theme.state_layer(theme.colors.surface.panel, Interaction::Hover);
         let progress_accessibility_label = summary.accessibility_label.clone();
         Some(
             h_flex()
@@ -1788,7 +1787,6 @@ impl Composer {
                 .px_1p5()
                 .py_0p5()
                 .rounded(theme.style.radius.md)
-                .hover(move |style| style.bg(hover_background))
                 .child(
                     ProgressCircle::new("agent-composer-context")
                         .small()
