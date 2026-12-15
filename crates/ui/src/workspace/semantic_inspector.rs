@@ -957,6 +957,7 @@ impl SemanticInspector {
         self.renaming = false;
         self.rename_error = None;
         self.identity_expanded = false;
+        self.generation_preview = None;
         self.generation_preview_expanded = false;
         self.pose_studio = None;
         self.pose_studio_open = false;
@@ -1160,6 +1161,7 @@ impl SemanticInspector {
         self.pending_selection = None;
         self.project_id_expanded = false;
         self.identity_expanded = false;
+        self.generation_preview = None;
         self.generation_preview_expanded = false;
         if self.pose_studio_target.as_deref() != Some(address.as_str()) {
             self.pose_studio = None;
@@ -13692,6 +13694,23 @@ summary: First episode
         });
         wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
             matches!(inspector.generation_preview(), Some(GenerationPreview::Ready { .. }))
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.select_card_now(
+                    SemanticInspectorTarget::Scene {
+                        title: "Scene".to_owned(),
+                        src: "scenes/inn/scene.json".to_owned(),
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            assert!(inspector.generation_preview().is_none());
+            assert!(!inspector.generation_preview_expanded);
         });
         project
             .runtime
