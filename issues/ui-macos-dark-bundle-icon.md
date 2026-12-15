@@ -18,7 +18,7 @@ A dark bundle icon needs an Icon Composer `.icon` source compiled by Xcode 26 `a
 
 ## Impact
 
-Users running Dark appearance see the light Openflow icon in Finder, Launchpad and the Dock until the app is running, and in Finder and Launchpad for as long as the app is closed. There is no data loss, payment or security risk; the mismatch is cosmetic and limited to the bundle icon surfaces.
+Users running Dark appearance see the light Openflow icon in Finder and Launchpad whether or not the app is running, and in the Dock before the app launches its first window. There is no data loss, payment or security risk; the mismatch is cosmetic and limited to the bundle icon surfaces.
 
 ## Suggested next steps
 
