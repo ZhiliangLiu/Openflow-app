@@ -132,6 +132,10 @@ fn builtin_skill_keys(name: &str) -> Option<(&'static str, &'static str)> {
             "file_tree.skill.video_prompting",
             "file_tree.skill.video_prompting.description",
         )),
+        "image-prompting" => Some((
+            "file_tree.skill.image_prompting",
+            "file_tree.skill.image_prompting.description",
+        )),
         "project-migration" => Some((
             "file_tree.skill.project_migration",
             "file_tree.skill.project_migration.description",
@@ -281,6 +285,11 @@ mod tests {
             "Model-specific video prompt syntax and structural constraints for Seedance and MiniMax H3 generation nodes.",
         ),
         (
+            "image-prompting",
+            "Image prompt writing",
+            "Write and minimally edit image generation prompts with Openflow @{...} references, model-specific phrasing, and composition vocabulary.",
+        ),
+        (
             "project-migration",
             "Project migration guide",
             "Migrate a legacy Openflow project into a new semantic project during a supervised migration turn.",
@@ -330,7 +339,7 @@ mod tests {
 
     #[test]
     fn every_built_in_skill_has_a_localized_name_and_description() {
-        assert_eq!(BUILTIN_SKILLS.len(), 13);
+        assert_eq!(BUILTIN_SKILLS.len(), 14);
         let _locale_guard = scope_locale(LocalePreference::En, None);
         for &(name, display_name, description) in BUILTIN_SKILLS {
             assert_eq!(builtin_skill_name(name, ""), display_name);
@@ -362,5 +371,6 @@ mod tests {
         assert_eq!(builtin_skill_name("project-migration", ""), "项目迁移指南");
         assert_eq!(builtin_skill_name("template-authoring", ""), "创建模板");
         assert_eq!(builtin_skill_name("long-video-chaining", ""), "长视频续接与连贯性");
+        assert_eq!(builtin_skill_name("image-prompting", ""), "图像提示词写作");
     }
 }

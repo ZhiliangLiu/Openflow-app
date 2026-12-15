@@ -31,9 +31,13 @@ use crate::adapters::team_catalog::WorkspaceTeamCatalog;
 use crate::adapters::tool_provider::AppToolProvider;
 use crate::project_library::LegacyMigrationSource;
 use crate::tasks::TaskDescriptor;
+use crate::prompt_help::{
+    PromptHelpRunContext, build_frozen_context, prompt_help_run_context,
+};
 use crate::{
     AgentCommandResult, AgentMessage, AgentOutput, AppError, AppHandle, PortFuture, ProjectSummary,
-    Shared, StateMutex, TaskHandle, TaskSource, TaskState, TaskType, app_error,
+    PromptHelpIntent, PromptHelpTurn, Shared, StateMutex, SymbolCategory, SymbolId, TaskHandle,
+    TaskSource, TaskState, TaskType, app_error,
 };
 
 const MAX_INLINE_TEXT_BYTES: usize = 400_000;
@@ -55,6 +59,7 @@ pub(crate) struct ActiveRunBinding {
     pub(crate) session: SessionHandle,
     pub(crate) scope: ToolScope,
     pub(crate) migration_source: Option<Arc<LegacyMigrationSource>>,
+    pub(crate) prompt_help: Option<PromptHelpRunContext>,
 }
 
 #[derive(Default)]
@@ -377,6 +382,9 @@ impl ToolProvider for GracefulConnectorToolProvider {
             if cancel.is_cancelled() {
                 return Err(AgentError::Cancelled);
             }
+            if request.scope == ToolScope::PromptHelp {
+                return Ok(Vec::new());
+            }
             let Some(handle) = self.handle.upgrade().map(AppHandle) else {
                 return Ok(Vec::new());
             };
@@ -457,9 +465,10 @@ impl RunAdmission for AppRunAdmission {
                         }
                         let child_scope = match parent.scope {
                             ToolScope::Scheduled => ToolScope::Scheduled,
-                            ToolScope::Main | ToolScope::Child | ToolScope::Temporary => {
-                                ToolScope::Child
-                            }
+                            ToolScope::Main
+                            | ToolScope::Child
+                            | ToolScope::Temporary
+                            | ToolScope::PromptHelp => ToolScope::Child,
                             _ => ToolScope::Child,
                         };
                         (
@@ -491,15 +500,26 @@ impl RunAdmission for AppRunAdmission {
                         if run.workspace.as_str() != expected {
                             return Err(AgentError::SessionNotFound);
                         }
+                        let scope = if run_session.prompt_help_node().is_some() {
+                            ToolScope::PromptHelp
+                        } else {
+                            ToolScope::Main
+                        };
                         (
                             project.id,
                             project.summary.clone(),
-                            ToolScope::Main,
+                            scope,
                             self.runs.migration_source_for(&run_session),
                         )
                     }
                 }
             };
+            let scope = if run_session.prompt_help_node().is_some() {
+                ToolScope::PromptHelp
+            } else {
+                scope
+            };
+            let prompt_help = prompt_help_run_context(&handle, &run.session, None);
             let cancel_callback = {
                 let token = cancel.clone();
                 Arc::new(move || token.cancel()) as Arc<dyn Fn() + Send + Sync>
@@ -525,6 +545,7 @@ impl RunAdmission for AppRunAdmission {
                 session: run.session,
                 scope,
                 migration_source,
+                prompt_help,
             });
             let watcher = if cfg!(target_os = "macos")
                 && let Ok(manager) = AgentManager::for_handle(&handle)
@@ -740,7 +761,7 @@ impl AgentManager {
         }
     }
 
-    fn verify_session_project(
+    pub(crate) fn verify_session_project(
         &self,
         session: &SessionHandle,
     ) -> Result<(u64, ProjectSummary, Workspace), AppError> {
@@ -751,7 +772,7 @@ impl AgentManager {
         Ok((project_id, summary, workspace))
     }
 
-    fn track_session(&self, project_id: u64, session: &SessionHandle) {
+    pub(crate) fn track_session(&self, project_id: u64, session: &SessionHandle) {
         let mut projects = self
             .projects
             .lock()
@@ -769,9 +790,16 @@ impl AgentManager {
         project_summary: ProjectSummary,
         session: SessionHandle,
         run_handle: RunHandle,
+        prompt_help: Option<PromptHelpRunContext>,
     ) -> Result<TaskHandle<AgentOutput>, AppError> {
         let handle = self.app_handle()?;
         let run_id = run_handle.id().clone();
+        let prompt_help = prompt_help.or_else(|| prompt_help_run_context(&handle, &session, None));
+        let scope = if session.file().prompt_help_node().is_some() {
+            ToolScope::PromptHelp
+        } else {
+            ToolScope::Main
+        };
         let on_cancel = {
             let runtime = self.runtime.clone();
             let runtime_handle = handle.0.runtime.clone();
@@ -805,8 +833,9 @@ impl AgentManager {
             task_id: registration.task_id.clone(),
             execution_id: registration.execution_id,
             session: session.clone(),
-            scope: ToolScope::Main,
+            scope,
             migration_source,
+            prompt_help,
         });
         let watcher = if cfg!(target_os = "macos") {
             self.runtime
@@ -1314,10 +1343,72 @@ impl AppHandle {
             let manager = AgentManager::for_handle(&handle)?;
             let (project_id, project_summary, workspace) =
                 manager.verify_session_project(request.session())?;
-            let message = inline_text_attachments(&workspace, request.message().clone()).await?;
+            let mut message =
+                inline_text_attachments(&workspace, request.message().clone()).await?;
+            let prompt_help_node = request
+                .session()
+                .file()
+                .prompt_help_node()
+                .map(str::to_owned);
+            let (context, run_prompt_help) = if let Some(node_id) = prompt_help_node {
+                let node = SymbolId::parse(&node_id)
+                    .map_err(|_| app_error("app.prompt_help_target_missing"))?;
+                let semantic_snapshot = handle.semantic_snapshot()?;
+                let Some(row) = semantic_snapshot.core().row(node.as_str()) else {
+                    return Err(app_error("app.prompt_help_target_missing"));
+                };
+                if row.category() != SymbolCategory::GenerationNode {
+                    return Err(app_error("app.prompt_help_target_missing"));
+                }
+                if row.generation_locked() {
+                    return Err(app_error("app.prompt_help_target_locked"));
+                }
+                let (session_snapshot, _stream) = manager
+                    .runtime()
+                    .subscribe(request.session())
+                    .await
+                    .map_err(AppError::from)?;
+                if session_snapshot.running {
+                    return Err(AgentError::RunActive.into());
+                }
+                let turn = match request.prompt_help() {
+                    Some(turn) => {
+                        if turn.node() != &node {
+                            return Err(app_error("app.prompt_help_target_missing"));
+                        }
+                        turn.clone()
+                    }
+                    None => PromptHelpTurn::new(
+                        node.clone(),
+                        row.generation_prompt().unwrap_or_default().to_owned(),
+                        PromptHelpIntent::Refine,
+                    ),
+                };
+                let frozen = build_frozen_context(
+                    &handle,
+                    &node,
+                    &mut message,
+                    &turn,
+                    &semantic_snapshot,
+                    &session_snapshot,
+                )
+                .await?;
+                let binding = PromptHelpRunContext {
+                    node,
+                    base_prompt: turn.live_prompt().to_owned(),
+                };
+                (Some(frozen), Some(binding))
+            } else {
+                (None, None)
+            };
             let outcome = manager
                 .runtime
-                .send(request.session(), message, request.options().clone())
+                .send_with_context(
+                    request.session(),
+                    message,
+                    request.options().clone(),
+                    context,
+                )
                 .await
                 .map_err(AppError::from)?;
             match outcome {
@@ -1328,6 +1419,7 @@ impl AppHandle {
                             project_summary,
                             request.session().clone(),
                             run_handle,
+                            run_prompt_help,
                         )
                         .await
                 }
@@ -1382,7 +1474,13 @@ impl AppHandle {
                 }
                 CommandOutcome::Prepared(run_handle) => {
                     let task = manager
-                        .bind_and_start_run(project_id, project_summary, session, run_handle)
+                        .bind_and_start_run(
+                            project_id,
+                            project_summary,
+                            session,
+                            run_handle,
+                            None,
+                        )
                         .await?;
                     Ok(AgentCommandResult::Started(task))
                 }

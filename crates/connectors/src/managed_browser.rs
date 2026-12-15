@@ -1521,13 +1521,45 @@ impl ManagedBrowserSession {
         {
             return Err(ConnectorError::new(ConnectorErrorCode::PermissionDenied));
         }
-        if self.tabs.lock().await.len() >= MAX_TABS_PER_SESSION {
-            return Err(ConnectorError::new(ConnectorErrorCode::TooLarge));
-        }
         let origin = canonical_origin(
             normalized.as_str(),
             self.config.origin_policy.allow_loopback_for_testing(),
         )?;
+        {
+            let existing = {
+                let tabs = self.tabs.lock().await;
+                tabs.iter()
+                    .find(|(_, entry)| entry.last_origin == origin)
+                    .map(|(tab_id, entry)| (tab_id.clone(), entry.page.clone()))
+            };
+            if let Some((tab_id, page)) = existing {
+                let reusable = match run_bounded(context, page.url()).await? {
+                    Ok(Some(current_url)) => match self
+                        .config
+                        .origin_policy
+                        .classify_url(&current_url)
+                    {
+                        ManagedOriginClass::SignIn => true,
+                        ManagedOriginClass::Control => canonical_origin(
+                            &current_url,
+                            self.config.origin_policy.allow_loopback_for_testing(),
+                        )
+                        .is_ok_and(|current_origin| current_origin == origin),
+                        ManagedOriginClass::External | ManagedOriginClass::Denied => false,
+                    },
+                    Ok(None) | Err(_) => false,
+                };
+                if reusable {
+                    return Ok(tab_id);
+                }
+                self.tabs.lock().await.remove(&tab_id);
+                lock_tracker(&self.tracker).invalidate_tab(&tab_id);
+                let close_result = run_bounded(context, page.close()).await;
+                if close_result.is_err() || close_result.is_ok_and(|result| result.is_err()) {
+                    logging::debug!("connectors.failed_to_close_a_stale_managed_tab");
+                }
+            }
+        }
         let browser_guard = self.browser.lock().await;
         let browser = browser_guard
             .as_ref()

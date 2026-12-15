@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 use gpui_kit::base::UndoHistory;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::contracts::{EditError, ReferenceCatalog, SearchMode};
+use crate::contracts::{EditError, ReferenceCatalog, SearchMode, SourceHighlight, SourceHighlightTone};
 use crate::document::{
     Block, BlockContent, BlockId, Leaf, LeafProjection, Mark, MarkSpan, Position, Selection,
     SourceDocument, content_fingerprint, heading_anchor, project_leaf,
@@ -115,6 +115,7 @@ pub(crate) struct EditSession {
     revealed: HashSet<(BlockId, u32, u32)>,
     revealed_revision: u64,
     projection_cache: RefCell<ProjectionCache>,
+    source_highlights: Vec<SourceHighlight>,
 }
 
 impl EditSession {
@@ -160,6 +161,7 @@ impl EditSession {
             revealed: HashSet::new(),
             revealed_revision: 0,
             projection_cache: RefCell::new(ProjectionCache::default()),
+            source_highlights: Vec::new(),
         })
     }
 
@@ -193,6 +195,76 @@ impl EditSession {
             self.selection = self.normalized_selection(self.selection);
         }
         SessionChange::Projection
+    }
+
+    pub(crate) fn set_source_highlights(
+        &mut self,
+        highlights: Vec<SourceHighlight>,
+    ) -> SessionChange {
+        if self.source_highlights == highlights {
+            return SessionChange::Unchanged;
+        }
+        self.source_highlights = highlights;
+        SessionChange::Projection
+    }
+
+    pub(crate) fn coordinate_source_highlights(
+        &self,
+        block_id: BlockId,
+        leaf: &Leaf,
+        projection: &LeafProjection,
+    ) -> Vec<(Range<usize>, SourceHighlightTone)> {
+        if self.source_highlights.is_empty() || leaf.text.is_empty() {
+            return Vec::new();
+        }
+        let Some(block) = self.document.block(block_id) else {
+            return Vec::new();
+        };
+        let Some(block_range) = block.source.as_ref() else {
+            return Vec::new();
+        };
+        let Some(raw) = self.document.original.get(block_range.clone()) else {
+            return Vec::new();
+        };
+        let mut occurrences = Vec::new();
+        let mut search_from = 0;
+        while search_from < raw.len() && let Some(found) = raw[search_from..].find(&leaf.text) {
+            let start = search_from + found;
+            occurrences.push(start..start + leaf.text.len());
+            let step = raw[start..]
+                .chars()
+                .next()
+                .map(char::len_utf8)
+                .unwrap_or(1);
+            search_from = start + step;
+        }
+        if occurrences.is_empty() {
+            occurrences.push(0..raw.len().min(leaf.text.len()));
+        }
+        let mut converted = Vec::new();
+        for highlight in &self.source_highlights {
+            let start = highlight.range.start.max(block_range.start);
+            let end = highlight.range.end.min(block_range.end);
+            if start >= end {
+                continue;
+            }
+            for occurrence in &occurrences {
+                let local_start = start.saturating_sub(block_range.start);
+                let local_end = end.saturating_sub(block_range.start);
+                let overlap_start = local_start.max(occurrence.start);
+                let overlap_end = local_end.min(occurrence.end);
+                if overlap_start >= overlap_end {
+                    continue;
+                }
+                let leaf_range = overlap_start - occurrence.start..overlap_end - occurrence.start;
+                let coordinate = projection.coordinate_range_for_source(&leaf_range);
+                if coordinate.start < coordinate.end {
+                    converted.push((coordinate, highlight.tone));
+                }
+            }
+        }
+        converted.sort_by_key(|(range, _)| (range.start, range.end));
+        converted
     }
 
     pub(crate) fn set_references(&mut self, references: ReferenceCatalog) -> SessionChange {
@@ -1596,6 +1668,7 @@ fn table_before_caret(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contracts::{SourceHighlight, SourceHighlightTone};
     use crate::document::{Align, TableCell, TableGrid, TableRow};
     use crate::editing::{BlockType, Granularity};
     use crate::parse::parse_document;
@@ -2070,4 +2143,50 @@ mod tests {
         );
         assert_eq!(session.selected_source_text(), "ok");
     }
+
+    #[test]
+    fn source_highlights_map_from_document_ranges_to_projection_coordinates() {
+        let mut session = session("alpha @{linxiao} beta\n");
+        let block = session.document().blocks[0].id;
+        let leaf = session.document().blocks[0]
+            .content
+            .leaves()
+            .into_iter()
+            .next()
+            .cloned()
+            .expect("leaf");
+        session.set_references(ReferenceCatalog::from_spans([
+            crate::contracts::ReferenceSpan::new(
+                "@{linxiao}",
+                crate::contracts::ReferenceDisplay::new("linxiao"),
+            ),
+        ]));
+        let projection = session.projection_for(block, 0, &leaf, false, false);
+        let raw = "alpha @{linxiao} beta";
+        let reference_start = raw.find("@{linxiao}").expect("reference");
+        session.set_source_highlights(vec![
+            SourceHighlight::new(0..5, SourceHighlightTone::Removed),
+            SourceHighlight::new(reference_start..reference_start + 10, SourceHighlightTone::Added),
+            SourceHighlight::new(reference_start + 10..raw.len(), SourceHighlightTone::Added),
+        ]);
+        let highlights = session.coordinate_source_highlights(block, &leaf, &projection);
+        assert_eq!(highlights[0].0, 0..5);
+        assert_eq!(highlights[0].1, SourceHighlightTone::Removed);
+        assert_eq!(highlights[1].0, 6..9);
+        assert_eq!(highlights[1].1, SourceHighlightTone::Added);
+        assert_eq!(highlights[2].0, 9..14);
+        let changed = session.set_source_highlights(vec![SourceHighlight::new(
+            0..5,
+            SourceHighlightTone::Added,
+        )]);
+        assert_eq!(changed, SessionChange::Projection);
+        assert_eq!(
+            session.set_source_highlights(vec![SourceHighlight::new(
+                0..5,
+                SourceHighlightTone::Added
+            )]),
+            SessionChange::Unchanged
+        );
+    }
+
 }

@@ -3578,19 +3578,18 @@ fn domain_error(code: &str) -> Option<ProviderError> {
 mod tests {
     use super::{
         CONNECTION_KEY_PATH, LEGACY_CONNECTION_KEY_PATH, LoopbackGrant, WasmLimits,
-        canonical_auth_origin, canonical_loopback_origin, classify_call_error,
+        canonical_auth_origin, classify_call_error,
         compress_image_to_fit, decode_base64, deferred_retry_delay, extract_provider_configs,
         extract_secret, hmac_sha256_hex, infer_mime, load_or_create_connection_key,
         load_template_bytes, media_type_from_url, parse_balance, parse_price,
-        parse_provider_catalog, parse_provider_rules, valid_auth_header,
-        validate_provider_settings, validate_staging_file,
+        parse_provider_catalog, parse_provider_rules, validate_provider_settings,
+        validate_staging_file, valid_auth_header,
     };
     use plugins::{PluginError, PluginErrorCode, PluginMediaType, ProviderCatalog, StagingFile};
     use providers::{PromptSlotSyntax, ProviderError, RequestBudget, SlotNumbering};
     use semver::Version;
     use serde_json::{Map, Value, json};
     use std::collections::BTreeSet;
-    use std::time::Duration;
     use types::CancellationToken;
     use workspace::{Workspace, WorkspacePath, WorkspaceRoot, WriteMode};
 
@@ -3749,230 +3748,6 @@ mod tests {
         assert_eq!(error.code().as_str(), "providers.invalid_config");
     }
 
-    fn loopback_descriptor() -> Value {
-        json!({
-            "id": "colab",
-            "label": "Colab",
-            "version": "1.2.0",
-            "supportsPrice": false,
-            "supportsBalance": false,
-            "timeouts": {
-                "submitMs": 120000,
-                "generateMs": 60000,
-                "readinessMs": 1800000,
-                "taskMs": 5400000,
-                "downloadMs": 120000
-            },
-            "auth": {
-                "header": "Authorization",
-                "scheme": "Bearer",
-                "originFromSetting": "baseUrl",
-                "pathPrefixes": ["/native/image/", "/native/video/"]
-            },
-            "rules": [
-                { "field": "baseUrl", "type": "input", "label": "Client address", "required": true }
-            ],
-            "models": [
-                { "id": "colab-image", "label": "Image", "type": "image" }
-            ]
-        })
-    }
-
-    fn loopback_schemas() -> Value {
-        json!({
-            "colab-image": {
-                "family": "colab-image",
-                "mediaType": "image",
-                "parameters": [],
-                "inputRoles": [],
-                "requiresPrompt": true
-            }
-        })
-    }
-
-    #[test]
-    fn wit_1_2_catalogs_accept_a_confirmed_loopback_origin_and_scheme() {
-        let mut settings = Map::new();
-        settings.insert("baseUrl".to_owned(), json!("http://127.0.0.1:8295"));
-        let parsed = parse_provider_catalog(
-            "colab",
-            &Version::new(1, 2, 0),
-            &catalog(loopback_descriptor(), loopback_schemas()),
-            &BTreeSet::new(),
-            LoopbackGrant {
-                permitted: true,
-                confirmed_origin: Some("http://127.0.0.1:8295"),
-            },
-            &settings,
-        )
-        .expect("loopback catalog");
-        assert!(parsed.descriptor.requires_secret);
-        assert!(parsed.descriptor.requires_loopback_confirmation);
-        assert_eq!(parsed.descriptor.auth_scheme.as_deref(), Some("Bearer"));
-        assert_eq!(
-            parsed.descriptor.timeouts.generate,
-            Duration::from_secs(60)
-        );
-        assert_eq!(
-            parsed.descriptor.timeouts.readiness,
-            Duration::from_secs(1800)
-        );
-        assert_eq!(parsed.descriptor.timeouts.task, Duration::from_secs(5400));
-        let auth = parsed.auth.expect("auth");
-        assert_eq!(auth.origin.as_deref(), Some("http://127.0.0.1:8295"));
-
-        settings.insert("baseUrl".to_owned(), json!("http://localhost:8295/"));
-        parse_provider_catalog(
-            "colab",
-            &Version::new(1, 2, 0),
-            &catalog(loopback_descriptor(), loopback_schemas()),
-            &BTreeSet::new(),
-            LoopbackGrant {
-                permitted: true,
-                confirmed_origin: Some("http://127.0.0.1:8295"),
-            },
-            &settings,
-        )
-        .expect("normalised loopback catalog");
-    }
-
-    #[test]
-    fn loopback_origin_from_a_non_base_url_setting_is_rejected() {
-        let mut descriptor = loopback_descriptor();
-        descriptor["auth"]["originFromSetting"] = json!("serverUrl");
-        let mut settings = Map::new();
-        settings.insert("serverUrl".to_owned(), json!("http://127.0.0.1:8295"));
-        let error = parse_provider_catalog(
-            "colab",
-            &Version::new(1, 2, 0),
-            &catalog(descriptor, loopback_schemas()),
-            &BTreeSet::new(),
-            LoopbackGrant {
-                permitted: true,
-                confirmed_origin: Some("http://127.0.0.1:8295"),
-            },
-            &settings,
-        )
-        .expect_err("originFromSetting must name baseUrl");
-        assert_eq!(error.code().as_str(), "providers.invalid_config");
-    }
-
-    #[test]
-    fn loopback_origin_needs_the_matching_grant_and_permission() {
-        let mut settings = Map::new();
-        settings.insert("baseUrl".to_owned(), json!("http://127.0.0.1:8295"));
-        for loopback in [
-            LoopbackGrant {
-                permitted: false,
-                confirmed_origin: Some("http://127.0.0.1:8295"),
-            },
-            LoopbackGrant {
-                permitted: true,
-                confirmed_origin: Some("http://127.0.0.1:9000"),
-            },
-            LoopbackGrant {
-                permitted: true,
-                confirmed_origin: None,
-            },
-        ] {
-            let error = parse_provider_catalog(
-                "colab",
-                &Version::new(1, 2, 0),
-                &catalog(loopback_descriptor(), loopback_schemas()),
-                &BTreeSet::new(),
-                loopback,
-                &settings,
-            )
-            .expect_err("grant mismatch");
-            assert_eq!(error.code().as_str(), "providers.invalid_config");
-        }
-
-        let parsed = parse_provider_catalog(
-            "colab",
-            &Version::new(1, 2, 0),
-            &catalog(loopback_descriptor(), loopback_schemas()),
-            &BTreeSet::new(),
-            LoopbackGrant {
-                permitted: true,
-                confirmed_origin: Some("http://127.0.0.1:8295"),
-            },
-            &Map::new(),
-        )
-        .expect("absent setting defers the origin");
-        assert!(parsed.auth.expect("auth").origin.is_none());
-    }
-
-    #[test]
-    fn loopback_origins_require_an_exact_local_ipv4_and_port() {
-        assert_eq!(
-            canonical_loopback_origin("http://localhost:8295/").as_deref(),
-            Some("http://127.0.0.1:8295")
-        );
-        assert_eq!(
-            canonical_loopback_origin("http://127.0.0.1:8295").as_deref(),
-            Some("http://127.0.0.1:8295")
-        );
-        for invalid in [
-            "http://127.0.0.1/",
-            "http://127.0.0.1:0/",
-            "https://127.0.0.1:8295/",
-            "http://0.0.0.0:8295/",
-            "http://[::1]:8295/",
-            "http://192.168.1.4:8295/",
-            "http://colab.local:8295/",
-            "http://127.0.0.1:8295/native/",
-            "http://user@127.0.0.1:8295/",
-            "http://127.0.0.1:8295/?x=1",
-        ] {
-            assert!(
-                canonical_loopback_origin(invalid).is_none(),
-                "accepted {invalid}"
-            );
-        }
-    }
-
-    #[test]
-    fn wit_1_1_catalogs_reject_the_new_fields() {
-        let mut descriptor = loopback_descriptor();
-        descriptor["auth"] = json!({
-            "header": "Authorization",
-            "origin": "https://example.com/",
-            "pathPrefixes": ["/v1/"]
-        });
-        descriptor["timeouts"] = json!({
-            "submitMs": 30000,
-            "taskMs": 60000,
-            "downloadMs": 30000
-        });
-        descriptor["rules"] = json!([]);
-        parse_provider_catalog(
-            "colab",
-            &Version::new(1, 1, 0),
-            &catalog(descriptor.clone(), loopback_schemas()),
-            &grants("https://example.com"),
-            no_loopback(),
-            &Map::new(),
-        )
-        .expect("plain 1.1 catalog");
-
-        descriptor["timeouts"] = json!({
-            "submitMs": 30000,
-            "generateMs": 60000,
-            "taskMs": 60000,
-            "downloadMs": 30000
-        });
-        let error = parse_provider_catalog(
-            "colab",
-            &Version::new(1, 1, 0),
-            &catalog(descriptor, loopback_schemas()),
-            &grants("https://example.com"),
-            no_loopback(),
-            &Map::new(),
-        )
-        .expect_err("new timeout field on 1.1");
-        assert_eq!(error.code().as_str(), "providers.invalid_config");
-    }
-
     #[test]
     fn authorization_is_a_valid_auth_header_but_cookies_are_not() {
         assert!(valid_auth_header("authorization"));
@@ -3992,46 +3767,6 @@ mod tests {
         assert_eq!(extract_secret(&config, Some("Bearer")), "sk-live");
         config.insert("apiKey".to_owned(), json!("Bearer sk-live"));
         assert_eq!(extract_secret(&config, None), "Bearer sk-live");
-    }
-
-    #[test]
-    fn generate_and_task_timeouts_are_capped() {
-        let mut descriptor = loopback_descriptor();
-        descriptor["timeouts"] = json!({
-            "submitMs": 600000,
-            "generateMs": 7200000,
-            "readinessMs": 7200000,
-            "taskMs": 72000000,
-            "downloadMs": 600000
-        });
-        let mut settings = Map::new();
-        settings.insert("baseUrl".to_owned(), json!("http://127.0.0.1:8295"));
-        let parsed = parse_provider_catalog(
-            "colab",
-            &Version::new(1, 2, 0),
-            &catalog(descriptor, loopback_schemas()),
-            &BTreeSet::new(),
-            LoopbackGrant {
-                permitted: true,
-                confirmed_origin: Some("http://127.0.0.1:8295"),
-            },
-            &settings,
-        )
-        .expect("capped catalog");
-        assert_eq!(parsed.descriptor.timeouts.submit, Duration::from_secs(120));
-        assert_eq!(
-            parsed.descriptor.timeouts.generate,
-            Duration::from_secs(1200)
-        );
-        assert_eq!(
-            parsed.descriptor.timeouts.readiness,
-            Duration::from_secs(3600)
-        );
-        assert_eq!(parsed.descriptor.timeouts.task, Duration::from_secs(7200));
-        assert_eq!(
-            parsed.descriptor.timeouts.download,
-            Duration::from_secs(300)
-        );
     }
 
     #[test]
@@ -4569,11 +4304,11 @@ mod tests {
     #[test]
     fn plugin_detail_keys_are_preserved_on_provider_errors() {
         for key in [
-            "providers.colab.service_unavailable",
-            "providers.colab.first_frame_conflict",
-            "providers.colab.media_too_large",
-            "providers.colab.out_of_memory",
-            "providers.colab.workflow_error",
+            "providers.example.service_unavailable",
+            "providers.example.first_frame_conflict",
+            "providers.example.media_too_large",
+            "providers.example.out_of_memory",
+            "providers.example.workflow_error",
         ] {
             let detailed = PluginError::new(PluginErrorCode::Trap)
                 .with_domain_code("providers.task_failed")

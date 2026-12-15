@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -16,8 +16,8 @@ use gpui_kit::{
     TextStyle, UniformListScrollHandle, Window, div, uniform_list,
 };
 use project_model::{
-    CompletionItem, CompletionQuery, EntityKind, SelectorLabel, SelectorValue, SemanticSnapshot,
-    SymbolCategory, Target, resolve,
+    CompletionItem, CompletionQuery, EntityKind, SearchForms, SearchMatcher, SearchQuery,
+    SemanticSnapshot, SelectorLabel, SelectorValue, SymbolCategory, Target, resolve,
 };
 use rich_text::{
     ReferenceCatalog, ReferenceCategory, ReferenceDisplay, ReferenceDisposition, ReferenceSpan,
@@ -1348,6 +1348,70 @@ pub fn reference_category(category: SymbolCategory) -> ReferenceCategory {
     }
 }
 
+pub fn canvas_image_candidates(
+    canvas: Option<&app::CanvasDocumentV2>,
+    query: &str,
+) -> Vec<MentionCandidate> {
+    let Some(canvas) = canvas else {
+        return Vec::new();
+    };
+    let search = SearchQuery::new(query);
+    let mut matcher = SearchMatcher::new();
+    let mut seen = BTreeSet::new();
+    let mut candidates = Vec::new();
+    for node in canvas.nodes() {
+        let app::CanvasNodeData::Media(media) = node.data() else {
+            continue;
+        };
+        if media.is_empty() || media.inferred_kind() != app::MediaNodeKind::Image {
+            continue;
+        }
+        let source = media.src();
+        if !seen.insert(source.to_owned()) {
+            continue;
+        }
+        let file_name = source.rsplit('/').next().unwrap_or(source);
+        let label = media
+            .label()
+            .map(str::to_owned)
+            .unwrap_or_else(|| file_name.to_owned());
+        if search.is_empty() {
+            candidates.push((
+                0,
+                SearchForms::default(),
+                MentionCandidate::canvas_image(label, source),
+            ));
+            continue;
+        }
+        let aliases = if file_name == label.as_str() {
+            Vec::new()
+        } else {
+            vec![file_name.to_owned()]
+        };
+        let forms = SearchForms::for_candidate(&label, &aliases, "", None);
+        if let Some(result) = matcher.match_forms(&forms, &search) {
+            let candidate = MentionCandidate::canvas_image(label, source).with_match(
+                result.label_ranges().to_vec(),
+                result.pinyin_only(),
+            );
+            candidates.push((result.score(), forms, candidate));
+        }
+    }
+    if !search.is_empty() {
+        candidates.sort_by(|left, right| {
+            right
+                .0
+                .cmp(&left.0)
+                .then_with(|| left.1.pinyin().cmp(right.1.pinyin()))
+                .then_with(|| left.1.normalized_name().cmp(right.1.normalized_name()))
+        });
+    }
+    candidates
+        .into_iter()
+        .map(|(_, _, candidate)| candidate)
+        .collect()
+}
+
 pub fn category_name(category: SymbolCategory) -> String {
     match category {
         SymbolCategory::Project => t!("doc.reference.category.unknown").into_owned(),
@@ -2127,7 +2191,7 @@ fn error_param(error: &app::AppError, key: &str) -> Option<String> {
     }
 }
 
-fn format_diagnostic_parts(code: &str, field: Option<&str>, expected: Option<&str>) -> String {
+pub(crate) fn format_diagnostic_parts(code: &str, field: Option<&str>, expected: Option<&str>) -> String {
     let key = diagnostic_key(code);
     let field = field.filter(|value| !value.is_empty());
     let expected = expected.filter(|value| !value.is_empty());

@@ -23,7 +23,8 @@ pub use compiler::{
     MediaFactRequest, MediaFactResult, MediaFacts, ModelSchema, ParameterEffect, ParameterRule,
     ParameterValueType, PromptPart, ReferenceEffect, ResolvedMedia, ResolvedTarget, SelectorLabel,
     SlotSource, SlotTransform, TextPromptPolicy, TypedParams, compile, compile_for_preview,
-    compile_with_mode, parse_source, reference_effect, resolve, update_snapshot,
+    compile_prompt_for_preview, compile_with_mode, parse_source, reference_effect, resolve,
+    update_snapshot,
 };
 pub use contracts::*;
 pub use creative_ops::{

@@ -502,10 +502,10 @@ impl SearchMatcher {
             if let Some(core) = match_name_substring(forms, needle) {
                 return Some(core);
             }
-            if let Some(core) = match_alias_substring(forms, needle) {
+            if let Some(core) = match_pinyin_boundary(forms, query) {
                 return Some(core);
             }
-            if let Some(core) = match_pinyin_boundary(forms, query) {
+            if let Some(core) = match_alias_substring(forms, needle) {
                 return Some(core);
             }
             if let Some(core) = self.match_fuzzy_direct(forms, needle) {

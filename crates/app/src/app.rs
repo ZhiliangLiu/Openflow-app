@@ -24,6 +24,7 @@ mod project_library;
 mod project_overview;
 mod project_transaction;
 mod project_trash;
+mod prompt_help;
 mod provider_settings;
 mod runtime;
 mod semantic;
@@ -228,6 +229,15 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "app.project_text_search_finished",
     "app.project_trash_expiry_failed_on_open",
     "app.project_trash_purged",
+    "app.prompt_help_attachment_stat_failed",
+    "app.prompt_help_image_unavailable",
+    "app.prompt_help_session_detach_failed",
+    "app.prompt_help_session_detach_skipped_running",
+    "app.prompt_help_session_detached",
+    "app.prompt_help_session_rename_failed",
+    "app.prompt_help_session_rename_skipped_running",
+    "app.prompt_help_session_rename_target_exists",
+    "app.prompt_help_session_renamed",
     "app.provider_credential_unavailable",
     "app.provider_settings_cleared",
     "app.provider_settings_updated",

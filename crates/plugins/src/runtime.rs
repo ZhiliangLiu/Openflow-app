@@ -3622,6 +3622,20 @@ impl StoreData {
         let call = self.require_call()?;
         if !matches!(
             call.purpose(),
+            CallPurpose::NodeAction
+                | CallPurpose::HostEvent
+                | CallPurpose::RenderSettings
+                | CallPurpose::SettingsEvent
+        ) {
+            return Ok(Err(permission_denied()));
+        }
+        Ok(Ok(call))
+    }
+
+    fn require_browser_write_call(&self) -> wasmtime::Result<Result<CallContext, PluginError>> {
+        let call = self.require_call()?;
+        if !matches!(
+            call.purpose(),
             CallPurpose::NodeAction | CallPurpose::HostEvent
         ) {
             return Ok(Err(permission_denied()));
@@ -3859,9 +3873,6 @@ impl StoreData {
             Ok(call) => call,
             Err(error) => return Ok(Err(error)),
         };
-        if call.purpose() != CallPurpose::NodeAction {
-            return Ok(Err(permission_denied()));
-        }
         let services = self.meta.services.clone();
         let binding = match services.browser_open_tab(&call, url).await {
             Ok(binding) => binding,
@@ -3939,7 +3950,7 @@ impl StoreData {
         selector: String,
         value: String,
     ) -> wasmtime::Result<Result<(), PluginError>> {
-        let call = match self.require_browser_call()? {
+        let call = match self.require_browser_write_call()? {
             Ok(call) => call,
             Err(error) => return Ok(Err(error)),
         };
@@ -3959,7 +3970,7 @@ impl StoreData {
         selector: String,
         files: Vec<MediaHandle>,
     ) -> wasmtime::Result<Result<(), PluginError>> {
-        let call = match self.require_browser_call()? {
+        let call = match self.require_browser_write_call()? {
             Ok(call) => call,
             Err(error) => return Ok(Err(error)),
         };
@@ -4033,7 +4044,7 @@ impl StoreData {
         &mut self,
         capture: CaptureLease,
     ) -> wasmtime::Result<Result<(), PluginError>> {
-        let call = match self.require_browser_call()? {
+        let call = match self.require_browser_write_call()? {
             Ok(call) => call,
             Err(error) => return Ok(Err(error)),
         };
@@ -4054,7 +4065,7 @@ impl StoreData {
         capture: CaptureLease,
         download: DownloadHandle,
     ) -> wasmtime::Result<Result<(), PluginError>> {
-        let call = match self.require_browser_call()? {
+        let call = match self.require_browser_write_call()? {
             Ok(call) => call,
             Err(error) => return Ok(Err(error)),
         };

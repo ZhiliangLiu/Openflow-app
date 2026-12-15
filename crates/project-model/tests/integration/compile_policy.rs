@@ -4,7 +4,8 @@ use project_model::{
     MarkdownFrontMatter, MarkdownHeading, MarkdownSourceView, MediaFactEntry, MediaFacts,
     ModelSchema, NodeCompileState, OutputVerification, ParameterRule, ParameterValueType,
     PromptPart, ResolvedTarget, SemanticSnapshot, SemanticUpdate, Severity, SlotSource,
-    SourceFile, SymbolId, Target, TextPromptPolicy, compile, compile_for_preview, complete,
+    SourceFile, SymbolId, Target, TextPromptPolicy, compile, compile_for_preview,
+    compile_prompt_for_preview, complete,
     definition, hover, parse_source, plan_reference_repair, plan_rename, plan_run,
     reference_effect, resolve, update_snapshot,
 };
@@ -2837,4 +2838,90 @@ fn control_pose_compiles_the_pose_description_into_the_prompt() {
         text.contains("control-pose:media:imports/pose_duo-render.png"),
         "{text}"
     );
+}
+
+
+#[test]
+fn preview_compile_with_prompt_matches_saved_prompt_effects_and_selectors() {
+    let snapshot = standard_project();
+    let saved = compile_for_preview(
+        &snapshot,
+        &symbol("shot02"),
+        &image_schema(),
+        &MediaFacts::new(),
+    );
+    let overridden = compile_prompt_for_preview(
+        &snapshot,
+        &symbol("shot02"),
+        &image_schema(),
+        &MediaFacts::new(),
+        "@{inn} 的雨夜定场。",
+    );
+    assert_eq!(plan_text(&saved), plan_text(&overridden));
+
+    let bare = compile_prompt_for_preview(
+        &snapshot,
+        &symbol("shot02"),
+        &image_schema(),
+        &MediaFacts::new(),
+        "雨夜中的 @{linxiao}",
+    );
+    let bare_plan = match bare {
+        CompileResult::Ready(plan) => plan,
+        other => panic!("bare entity preview should be ready: {}", plan_text(&other)),
+    };
+    assert_eq!(bare_plan.slots().len(), 1);
+    assert_eq!(bare_plan.slots()[0].role(), InputRole::ReferenceImage);
+    assert!(bare_plan.prompt().iter().any(|part| match part {
+        PromptPart::Text(text) => text.contains("林霄") || text.contains("黑发微乱"),
+        _ => false,
+    }));
+
+    let description_only = compile_prompt_for_preview(
+        &snapshot,
+        &symbol("shot02"),
+        &image_schema(),
+        &MediaFacts::new(),
+        "雨夜中的 @{linxiao#desc}",
+    );
+    let description_plan = match description_only {
+        CompileResult::Ready(plan) => plan,
+        other => panic!(
+            "description selector preview should be ready: {}",
+            plan_text(&other)
+        ),
+    };
+    assert!(description_plan.slots().is_empty());
+    assert!(description_plan.prompt().iter().any(|part| match part {
+        PromptPart::Text(text) => text.contains("黑发微乱，穿青色布衣。"),
+        _ => false,
+    }));
+    assert!(!description_plan.prompt().iter().any(|part| matches!(
+        part,
+        PromptPart::Text(text) if text.contains("@{linxiao}")
+    )));
+
+    let unresolved = compile_prompt_for_preview(
+        &snapshot,
+        &symbol("shot02"),
+        &image_schema(),
+        &MediaFacts::new(),
+        "missing @{does-not-exist}",
+    );
+    assert!(matches!(
+        unresolved,
+        CompileResult::Invalid(diagnostics)
+            if diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code().as_str() == "project_model.ref.root_missing")
+    ));
+
+    let malformed = compile_prompt_for_preview(
+        &snapshot,
+        &symbol("shot02"),
+        &image_schema(),
+        &MediaFacts::new(),
+        "broken @{linxiao",
+    );
+    assert!(matches!(malformed, CompileResult::Invalid(_)));
 }

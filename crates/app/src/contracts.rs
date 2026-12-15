@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::{Future, poll_fn};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -12,9 +13,9 @@ use tokio::sync::broadcast;
 
 pub use agent::{
     AgentApprovalPolicy, AgentCommand, AgentError, AgentEvent, Attachment, CommandApproval,
-    EventStream, ForkPoint, ForkedSession, PatchApproval, QuestionAnswer, QuestionRequest,
-    RunOptions, RunOutcome, SessionDelivery, SessionFile, SessionHandle, SessionSnapshot,
-    UserMessage, UserMessageDraft,
+    EventStream, ForkPoint, ForkedSession, PatchApproval, PromptDecision, PromptDecisionView,
+    QuestionAnswer, QuestionRequest, RunOptions, RunOutcome, SessionDelivery, SessionFile,
+    SessionHandle, SessionSnapshot, ToolScope, UserMessage, UserMessageDraft,
 };
 pub use agent::{
     AgentMention, AgentQueue, AgentStats, Automation, AutomationCommand, AutomationInput,
@@ -49,8 +50,8 @@ pub use project_model::{
     MediaFactError, ModelDefaults, ModelSchema, ModelTask, NodeCompileState, OutputVerification,
     ProjectId, ProjectManifest, RenamePlan, RenameSubject, ResolvedTarget, RunLayers, SkipReason,
     SkippedNode, SlotSource, SymbolCategory, SymbolId, SymbolRow, Target, TextEdit, Usage,
-    code_actions, complete, definition, escape_xml_attribute, escape_xml_text, hover,
-    rename_entity_variant_media,
+    code_actions, complete, compile_prompt_for_preview, definition, escape_xml_attribute,
+    escape_xml_text, hover, rename_entity_variant_media,
 };
 pub use providers::{
     AudioReference, AudioRequest, DiscoveredModel, ExclusiveRolePair, GeneratedMedia, ImageRequest,
@@ -2550,11 +2551,190 @@ impl RunSummary {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptHelpIntent {
+    Refine,
+    WriteFully,
+    AddDetail,
+    MoreCinematic,
+    Shorter,
+    ChangeScene,
+}
+
+impl PromptHelpIntent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Refine => "refine",
+            Self::WriteFully => "write_fully",
+            Self::AddDetail => "add_detail",
+            Self::MoreCinematic => "more_cinematic",
+            Self::Shorter => "shorter",
+            Self::ChangeScene => "change_scene",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptHelpTurn {
+    node: SymbolId,
+    live_prompt: String,
+    intent: PromptHelpIntent,
+}
+
+impl PromptHelpTurn {
+    pub fn new(node: SymbolId, live_prompt: impl Into<String>, intent: PromptHelpIntent) -> Self {
+        Self {
+            node,
+            live_prompt: live_prompt.into(),
+            intent,
+        }
+    }
+
+    pub fn node(&self) -> &SymbolId {
+        &self.node
+    }
+
+    pub fn live_prompt(&self) -> &str {
+        &self.live_prompt
+    }
+
+    pub fn intent(&self) -> PromptHelpIntent {
+        self.intent
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PromptProposalStatus {
+    Pending,
+    Valid,
+    Invalid,
+    Accepted,
+    Discarded,
+    Superseded,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptProposalDiagnostic {
+    code: String,
+    severity: String,
+    message: String,
+    field: Option<String>,
+    expected: Option<String>,
+    range: Option<Range<usize>>,
+}
+
+impl PromptProposalDiagnostic {
+    pub(crate) fn new(
+        code: impl Into<String>,
+        severity: impl Into<String>,
+        message: impl Into<String>,
+        field: Option<String>,
+        expected: Option<String>,
+        range: Option<Range<usize>>,
+    ) -> Self {
+        Self {
+            code: code.into(),
+            severity: severity.into(),
+            message: message.into(),
+            field,
+            expected,
+            range,
+        }
+    }
+
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn severity(&self) -> &str {
+        &self.severity
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    pub fn field(&self) -> Option<&str> {
+        self.field.as_deref()
+    }
+
+    pub fn expected(&self) -> Option<&str> {
+        self.expected.as_deref()
+    }
+
+    pub fn range(&self) -> Option<&Range<usize>> {
+        self.range.as_ref()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptProposal {
+    call_id: String,
+    node: SymbolId,
+    base_prompt: String,
+    proposed_prompt: String,
+    summary: Option<String>,
+    diagnostics: Vec<PromptProposalDiagnostic>,
+    status: PromptProposalStatus,
+}
+
+impl PromptProposal {
+    pub(crate) fn new(
+        call_id: String,
+        node: SymbolId,
+        base_prompt: String,
+        proposed_prompt: String,
+        summary: Option<String>,
+        diagnostics: Vec<PromptProposalDiagnostic>,
+        status: PromptProposalStatus,
+    ) -> Self {
+        Self {
+            call_id,
+            node,
+            base_prompt,
+            proposed_prompt,
+            summary,
+            diagnostics,
+            status,
+        }
+    }
+
+    pub fn call_id(&self) -> &str {
+        &self.call_id
+    }
+
+    pub fn node(&self) -> &SymbolId {
+        &self.node
+    }
+
+    pub fn base_prompt(&self) -> &str {
+        &self.base_prompt
+    }
+
+    pub fn proposed_prompt(&self) -> &str {
+        &self.proposed_prompt
+    }
+
+    pub fn summary(&self) -> Option<&str> {
+        self.summary.as_deref()
+    }
+
+    pub fn diagnostics(&self) -> &[PromptProposalDiagnostic] {
+        &self.diagnostics
+    }
+
+    pub fn status(&self) -> PromptProposalStatus {
+        self.status
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct AgentMessage {
     pub(crate) session: SessionHandle,
     pub(crate) message: UserMessage,
     pub(crate) options: RunOptions,
+    pub(crate) prompt_help: Option<PromptHelpTurn>,
 }
 
 impl AgentMessage {
@@ -2563,7 +2743,13 @@ impl AgentMessage {
             session,
             message,
             options,
+            prompt_help: None,
         }
+    }
+
+    pub fn with_prompt_help(mut self, turn: PromptHelpTurn) -> Self {
+        self.prompt_help = Some(turn);
+        self
     }
 
     pub fn session(&self) -> &SessionHandle {
@@ -2576,6 +2762,10 @@ impl AgentMessage {
 
     pub fn options(&self) -> &RunOptions {
         &self.options
+    }
+
+    pub fn prompt_help(&self) -> Option<&PromptHelpTurn> {
+        self.prompt_help.as_ref()
     }
 }
 

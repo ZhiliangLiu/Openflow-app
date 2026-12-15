@@ -394,6 +394,7 @@ impl WorkspaceShell {
         let left =
             cx.new(|cx| LeftSidebarPanel::new(app_state.clone(), library.clone(), window, cx));
         let inspector = cx.new(|cx| SemanticInspector::new(app_state.clone(), window, cx));
+        inspector.update(cx, |inspector, _| inspector.set_preferences(prefs.clone()));
         let search = cx.new(|cx| ProjectSearchPanel::new(app_state.clone(), window, cx));
         let task_center = cx.new(|cx| TaskCenterPopover::new(app_state.clone(), cx));
         let mini_player = cx.new(MiniPlayer::new);
@@ -685,6 +686,24 @@ impl WorkspaceShell {
                         Toast::info(t!("workspace.inspector.not_on_canvas").into_owned())
                             .push(window, cx);
                     }
+                }
+                SemanticInspectorEvent::OpenInAssistant { session, .. } => {
+                    let session = session.clone();
+                    this.right_tab = WorkspaceRightTab::Assistant;
+                    this.layout.right_collapsed = false;
+                    this.library_overlay = false;
+                    this.compact_left_overlay = false;
+                    if this.is_compact() {
+                        this.compact_right_open = true;
+                    }
+                    this.app_state.update(cx, |state, cx| {
+                        state.open_agent_session(session.clone(), cx);
+                    });
+                    this.agent.update(cx, |agent, cx| {
+                        agent.focus_composer(window, cx);
+                    });
+                    this.reset_columns(cx);
+                    cx.notify();
                 }
                 SemanticInspectorEvent::RunGeneration { node } => {
                     let Ok(symbol) = app::SymbolId::parse(node) else {
@@ -3701,6 +3720,9 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                                 if this.is_compact() {
                                     this.left_auto_collapsed = true;
                                 }
+                                this.inspector.update(cx, |inspector, cx| {
+                                    inspector.refresh_prompt_help_session(cx);
+                                });
                             }
                             this.persist_local_state(cx);
                             this.reset_columns(cx);

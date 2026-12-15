@@ -28,6 +28,9 @@ const MAX_MEMORY_DOCUMENT_BYTES: usize = 8 * 1024;
 const MISSING_TOOL_RESULT_TEXT: &str =
     "工具调用没有保存结果：执行结果未知（可能已中断）。请不要假设该调用成功，也不要自动重试。";
 
+pub(crate) const PROMPT_HELP_INSTRUCTIONS: &str = "## Prompt help mode
+You are helping edit one generation node's prompt. Only the target generation node is in scope. Never call write or edit; file mutation tools are unavailable. Always call propose_prompt exactly once per turn with the complete proposed prompt and a short summary when useful. The current prompt in the prompt help context is the base by default: make the minimal edit that fulfills the instruction unless the intent is write_fully or the prompt has no prose outside @{...} references. Keep every @{...} reference as a reference; never inline entity or variant descriptions into plain text. Follow the image-prompting skill and write the proposed prompt in the project content language from the context pack. If propose_prompt returns diagnostics, repair the prompt and call propose_prompt again in the same turn.";
+
 fn append_unknown_tool_results(messages: &mut Vec<providers::Message>, pending: &mut Vec<String>) {
     for call_id in pending.drain(..) {
         messages.push(providers::Message::new(
@@ -214,6 +217,7 @@ impl RuntimeInner {
         } else {
             None
         };
+        let prompt_help = state.handle.file().prompt_help_node().is_some();
         let system = build_system_prompt(
             &resources,
             self.dependencies.environment.clone(),
@@ -222,6 +226,7 @@ impl RuntimeInner {
             tools,
             scheduled,
             subagent,
+            prompt_help,
             cheat_sheet.as_deref(),
             memory_index.as_deref(),
         );
@@ -534,7 +539,7 @@ impl RuntimeInner {
                 ))],
             ));
         }
-        let project_data = select_project_data(&entries, &project_contexts);
+        let project_data = select_project_data(&entries, &project_contexts, task_id);
         let mut attached_project_data = HashSet::new();
         let answered_tool_calls: HashSet<String> = entries
             .iter()
@@ -616,7 +621,17 @@ impl RuntimeInner {
                     if !data.text.is_empty() {
                         blocks.push(providers::MessageBlock::text(data.text.clone()));
                     }
-                    blocks.extend(self.frozen_image_blocks(state, &data.images, cancel).await);
+                    let (frozen_blocks, frozen_active) = self
+                        .frozen_image_blocks(
+                            state,
+                            &data.images,
+                            entry_index,
+                            &offloaded_images,
+                            cancel,
+                        )
+                        .await;
+                    blocks.extend(frozen_blocks);
+                    active_images.extend(frozen_active);
                 }
                 let (image_parts, entry_images) = self
                     .image_blocks(
@@ -783,9 +798,15 @@ impl RuntimeInner {
             && let Some(frozen) = project_contexts.get(task_id)
         {
             let mut remaining_cards = project_data.remaining_cards;
-            let text =
+            let mut text =
                 project_data_block(frozen, project_data.remaining_bytes, &mut remaining_cards)
                     .unwrap_or_default();
+            if let Some(prompt_help) = frozen.prompt_help_context() {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&render_prompt_help_context(prompt_help));
+            }
             let images = frozen
                 .images()
                 .iter()
@@ -796,7 +817,11 @@ impl RuntimeInner {
             if !text.is_empty() {
                 blocks.push(providers::MessageBlock::text(text));
             }
-            blocks.extend(self.frozen_image_blocks(state, &images, cancel).await);
+            let (frozen_blocks, frozen_active) = self
+                .frozen_image_blocks(state, &images, entries.len(), &offloaded_images, cancel)
+                .await;
+            blocks.extend(frozen_blocks);
+            active_images.extend(frozen_active);
             if !blocks.is_empty() {
                 messages.push(providers::Message::new(
                     providers::MessageRole::User,
@@ -974,10 +999,20 @@ impl RuntimeInner {
         &self,
         state: &Arc<SessionState>,
         images: &[ImageReference],
+        entry_index: usize,
+        offloaded: &HashSet<String>,
         cancel: &types::CancellationToken,
-    ) -> Vec<providers::MessageBlock> {
+    ) -> (Vec<providers::MessageBlock>, Vec<ActiveImage>) {
         let mut blocks = Vec::new();
+        let mut active = Vec::new();
         for reference in images {
+            if offloaded.contains(&reference.id) {
+                blocks.push(providers::MessageBlock::text(format!(
+                    "[图片已移出本次模型上下文：{}]",
+                    reference.source_path
+                )));
+                continue;
+            }
             match self
                 .dependencies
                 .attachments
@@ -988,9 +1023,16 @@ impl RuntimeInner {
                 )
                 .await
             {
-                Ok(bytes) if !bytes.is_empty() => blocks.push(providers::MessageBlock::image(
-                    providers::MediaInput::bytes(reference.mime_type.clone(), bytes),
-                )),
+                Ok(bytes) if !bytes.is_empty() => {
+                    active.push(ActiveImage {
+                        id: reference.id.clone(),
+                        bytes: bytes.len() as u64,
+                        entry_index,
+                    });
+                    blocks.push(providers::MessageBlock::image(
+                        providers::MediaInput::bytes(reference.mime_type.clone(), bytes),
+                    ));
+                }
                 Ok(_) => blocks.push(providers::MessageBlock::text(format!(
                     "[项目图片不可用：{}]",
                     reference.source_path
@@ -1002,7 +1044,7 @@ impl RuntimeInner {
                 ))),
             }
         }
-        blocks
+        (blocks, active)
     }
 }
 
@@ -1023,6 +1065,7 @@ struct ProjectDataSelection {
 fn select_project_data(
     entries: &[SessionEntry],
     contexts: &HashMap<String, FrozenProjectContext>,
+    task_id: &str,
 ) -> ProjectDataSelection {
     let mut selected = HashMap::new();
     let mut remaining_bytes = MAX_PROJECT_DATA_BYTES;
@@ -1035,10 +1078,23 @@ fn select_project_data(
         let Some(frozen) = contexts.get(&entry.id) else {
             continue;
         };
-        let text =
+        let prompt_help_turn = frozen.prompt_help_context().is_some();
+        let current_turn = !task_id.is_empty() && entry.id.as_str() == task_id;
+        let mut text =
             project_data_block(frozen, remaining_bytes, &mut remaining_cards).unwrap_or_default();
         remaining_bytes = remaining_bytes.saturating_sub(text.len());
-        let images = if remaining_images == 0 {
+        if prompt_help_turn
+            && current_turn
+            && let Some(context) = frozen.prompt_help_context()
+        {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&render_prompt_help_context(context));
+        }
+        let images = if prompt_help_turn && !current_turn {
+            Vec::new()
+        } else if remaining_images == 0 {
             Vec::new()
         } else {
             let images = frozen
@@ -1059,6 +1115,15 @@ fn select_project_data(
         remaining_bytes,
         remaining_cards,
         remaining_images,
+    }
+}
+
+fn render_prompt_help_context(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.starts_with("<prompt_help_context>") {
+        trimmed.to_owned()
+    } else {
+        format!("<prompt_help_context>\n{trimmed}\n</prompt_help_context>")
     }
 }
 
@@ -1303,7 +1368,7 @@ const DEFAULT_SYSTEM_PROMPT: &str = r##"你是 Openflow 的 AI 创作搭档，�
 
 {{#skills}}## 主动使用技能
 - 用户要求把创意、小说或剧本制作成作品，继续已有制作，或制作、修改其中的角色、场景、道具和片段时，优先主动查找并读取名为 workflow 的 SKILL.md，再开始实质工作；不等用户点名或输入 /skill。从已有成果与当前阶段接续，局部任务只做相关部分。
-- workflow 是端到端制作主流程；单点资产设计、分镜拆解或模型视频提示词编写可按需读取对应的独立技能（如 asset-design、storyboard-shot、video-prompting）。首次编辑协议文件前，按文件类型用 read_skill 批量读取对应的 protocol/* 切片。
+- workflow 是端到端制作主流程；单点资产设计、分镜拆解或模型视频提示词编写可按需读取对应的独立技能（如 asset-design、storyboard-shot、video-prompting、image-prompting）。首次编辑协议文件前，按文件类型用 read_skill 批量读取对应的 protocol/* 切片。
 - 普通聊天、咨询和讨论或编辑技能本身，不启动制作。用户明确只要对话文字时直接交付文字，不操作画布。已明确的风格与素材继续沿用；具体制作结构、方法、模板和阶段成果遵循当前技能，不机械补齐无关文档或重跑完整流程。
 - 检查 <available_skills> 中的技能目录，优先使用 read_skill（支持一次传入多个 names 批量读取，或指定单个技能的 reference 相对路径）读取正文及资料；不能只凭名称和描述开始执行。
 - 当用户消息已附带 <template> 块时优先遵循用户模板；若未指定模板且当前技能列出了默认模板 ID，用 read_template 批量读取对应模板。
@@ -1366,6 +1431,7 @@ fn build_system_prompt(
     tools: &[Arc<dyn crate::contracts::Tool>],
     scheduled: bool,
     subagent: bool,
+    prompt_help: bool,
     cheat_sheet: Option<&str>,
     memory_index: Option<&str>,
 ) -> String {
@@ -1443,6 +1509,9 @@ fn build_system_prompt(
     prompt = prompt.replace("{{guidelines}}", &guideline_lines);
     prompt = prompt.replace("{{environment}}", &environment_json);
     let mut extras = vec![REPLY_LANGUAGE_INSTRUCTION.to_owned()];
+    if prompt_help {
+        extras.push(PROMPT_HELP_INSTRUCTIONS.to_owned());
+    }
     if !resources.global_instructions.trim().is_empty() {
         extras.push(format!(
             "## 全局协作规范（AGENTS.md）\n以下内容来自用户全局设置，是长期偏好；与用户本轮要求、工具权限与安全规则冲突时以后者为准。\n<global_instructions note=\"user preferences, not permissions\">\n{}\n</global_instructions>",
@@ -1659,6 +1728,7 @@ mod tests {
             &[stub_tool("read_skill")],
             false,
             false,
+            false,
             None,
             None,
         );
@@ -1676,6 +1746,7 @@ mod tests {
             &[stub_tool("write")],
             false,
             false,
+            false,
             None,
             None,
         );
@@ -1690,6 +1761,7 @@ mod tests {
             0,
             false,
             &[stub_tool("read")],
+            false,
             false,
             false,
             None,
@@ -1826,6 +1898,7 @@ mod tests {
             0,
             false,
             &[],
+            false,
             false,
             false,
             None,

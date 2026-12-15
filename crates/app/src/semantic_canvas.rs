@@ -1425,6 +1425,8 @@ impl AppHandle {
                 .row(symbol.as_str())
                 .ok_or_else(|| app_error("app.not_found"))?;
             ensure_deletable_symbol(row, &symbol)?;
+            let generation_node =
+                row.category() == project_model::SymbolCategory::GenerationNode;
             let file_path = WorkspacePath::parse(row.file())?;
             let content = workspace.read(&file_path, &cancel).await?;
             let (_, revision) = content.into_parts();
@@ -1453,6 +1455,14 @@ impl AppHandle {
                 .commit_locked(ProjectTransaction::new(epoch).with_patches(patches), cancel)
                 .await?;
             drop(lane);
+            if generation_node
+                && let Err(error) = handle.detach_prompt_help_session_in_runtime(&symbol).await
+            {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "app.prompt_help_session_detach_failed"
+                );
+            }
             Ok(receipt)
         })
         .await

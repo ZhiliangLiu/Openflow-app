@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use app::{
@@ -68,6 +68,7 @@ pub struct AppState {
     starting_generation_nodes: HashSet<app::SymbolId>,
     active_canvas: Option<WorkspacePath>,
     pending_agent_session: Option<app::SessionFile>,
+    prompt_drafts: BTreeMap<app::SymbolId, String>,
     resync_count: u64,
     update_status: UpdateStatus,
     queue: Vec<AppEventDelivery>,
@@ -111,6 +112,7 @@ impl AppState {
             starting_generation_nodes: HashSet::new(),
             active_canvas: local_state_canvas(&handle),
             pending_agent_session: None,
+            prompt_drafts: BTreeMap::new(),
             resync_count: 0,
             update_status: handle.update_status(),
             snapshot,
@@ -209,6 +211,7 @@ impl AppState {
         match event {
             AppEvent::ProjectChanged(project) => {
                 self.project = project;
+                self.prompt_drafts.clear();
                 self.semantic_candidates.clear();
                 self.active_generation_tasks.clear();
                 self.starting_generation_nodes.clear();
@@ -391,6 +394,40 @@ impl AppState {
 
     pub fn take_pending_agent_session(&mut self) -> Option<app::SessionFile> {
         self.pending_agent_session.take()
+    }
+
+    pub fn set_prompt_draft(
+        &mut self,
+        node: app::SymbolId,
+        prompt: String,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        if self.prompt_drafts.get(&node).map(String::as_str) == Some(prompt.as_str()) {
+            return;
+        }
+        self.prompt_drafts.insert(node, prompt);
+        cx.notify();
+    }
+
+    pub fn prompt_draft(&self, node: &app::SymbolId) -> Option<&str> {
+        self.prompt_drafts.get(node).map(String::as_str)
+    }
+
+    pub fn clear_prompt_draft(
+        &mut self,
+        node: &app::SymbolId,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        if self.prompt_drafts.remove(node).is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn clear_prompt_drafts(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        if !self.prompt_drafts.is_empty() {
+            self.prompt_drafts.clear();
+            cx.notify();
+        }
     }
 
     pub fn semantic_snapshot_version(&self) -> Option<u64> {
@@ -675,6 +712,7 @@ impl AppState {
             .map(|save| (*save.document(), save.clone()))
             .collect();
         self.semantic_candidates.clear();
+        self.prompt_drafts.clear();
         self.active_canvas = local_state_canvas(&self.handle);
         self.update_status = self.handle.update_status();
         self.refresh_semantic_snapshot();

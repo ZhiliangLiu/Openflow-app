@@ -111,6 +111,11 @@ pub enum TranscriptRow {
     SubAgent {
         view: app::SubAgentView,
     },
+    PromptProposal {
+        entry_id: SharedString,
+        proposal: app::PromptProposal,
+        expanded: bool,
+    },
     StatusNotice {
         code: SharedString,
         retryable: bool,
@@ -195,6 +200,9 @@ impl TranscriptRow {
             | Self::Question { .. }
             | Self::SubAgent { .. }
             | Self::StatusNotice { .. } => BlockMetrics::fixed(36.0).height_px,
+            Self::PromptProposal { expanded, .. } => {
+                BlockMetrics::fixed(if *expanded { 280.0 } else { 120.0 }).height_px
+            }
             Self::AssistantReferences { .. } => BlockMetrics::fixed(48.0).height_px,
             Self::CommandCall { tail_lines, .. } => {
                 BlockMetrics::fixed(44.0 + (tail_lines.len() as f32) * 18.0).height_px
@@ -740,6 +748,7 @@ pub struct TranscriptModel {
     skills: Vec<app::SkillEntry>,
     semantic_snapshot: Option<Arc<app::SemanticSnapshot>>,
     reply_diagnostics: HashMap<SharedString, Vec<app::SemanticAgentDiagnostic>>,
+    prompt_proposal_busy: HashSet<String>,
     _scroller_subscription: Subscription,
 }
 
@@ -794,6 +803,7 @@ impl TranscriptModel {
             skills: Vec::new(),
             semantic_snapshot: None,
             reply_diagnostics: HashMap::new(),
+            prompt_proposal_busy: HashSet::new(),
             _scroller_subscription: subscription,
         };
         model.rebuild_indices();
@@ -859,6 +869,7 @@ impl TranscriptModel {
                 | TranscriptRow::Question { .. }
                 | TranscriptRow::PlanChecklist { .. }
                 | TranscriptRow::SubAgent { .. }
+                | TranscriptRow::PromptProposal { .. }
                 | TranscriptRow::StatusNotice { .. } => {}
             }
         }
@@ -918,6 +929,7 @@ impl TranscriptModel {
                 | TranscriptRow::Question { .. }
                 | TranscriptRow::PlanChecklist { .. }
                 | TranscriptRow::SubAgent { .. }
+                | TranscriptRow::PromptProposal { .. }
                 | TranscriptRow::StatusNotice { .. } => {}
             }
         }
@@ -1087,6 +1099,45 @@ impl TranscriptModel {
         self.expanded_tools.contains(tool_id)
     }
 
+    pub fn toggle_prompt_proposal(&mut self, call_id: &str, cx: &mut Context<Self>) {
+        let mut changed = None;
+        for (index, row) in self.rows.iter_mut().enumerate() {
+            if let TranscriptRow::PromptProposal {
+                proposal, expanded, ..
+            } = row
+                && proposal.call_id() == call_id
+            {
+                *expanded = !*expanded;
+                changed = Some(index);
+                break;
+            }
+        }
+        if let Some(index) = changed {
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.remeasure_items(index..index + 1, cx);
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn prompt_proposal_busy(&self, call_id: &str) -> bool {
+        self.prompt_proposal_busy.contains(call_id)
+    }
+
+    pub fn set_prompt_proposal_busy(
+        &mut self,
+        call_id: String,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if busy {
+            self.prompt_proposal_busy.insert(call_id);
+        } else {
+            self.prompt_proposal_busy.remove(&call_id);
+        }
+        cx.notify();
+    }
+
     fn splice_detail_rows(
         &mut self,
         header_index: usize,
@@ -1242,7 +1293,7 @@ impl TranscriptModel {
                 content: PreparedContent::Text(chunk),
             });
         }
-        self.install_prepared(prepared, generation, cx);
+        self.install_prepared(prepared, Vec::new(), generation, cx);
     }
 
     pub(crate) fn snapshot_show_thinking_and_tools(&mut self, cx: &mut Context<Self>) {
@@ -1330,7 +1381,7 @@ impl TranscriptModel {
                 content: PreparedContent::Text(assistant_text.to_owned()),
             },
         ];
-        self.install_prepared(prepared, generation, cx);
+        self.install_prepared(prepared, Vec::new(), generation, cx);
         let mut checklist = app::Checklist::default();
         checklist.explanation = Some(if zh {
             "雨夜推门分镜核查计划".to_owned()
@@ -1471,7 +1522,7 @@ impl TranscriptModel {
                 }),
             },
         ];
-        self.install_prepared(prepared, generation, cx);
+        self.install_prepared(prepared, Vec::new(), generation, cx);
         self.rows.push(TranscriptRow::Approval {
             id: app::ApprovalId::from_host("snapshot-approval-patch"),
             expired: false,
@@ -1496,7 +1547,16 @@ impl TranscriptModel {
         self.reply_diagnostics.clear();
         self.clear_entrances(cx);
         self.reset_streaming_state();
-        self.set_session_name(snapshot.name.map(SharedString::from), cx);
+        self.set_session_name(snapshot.name.clone().map(SharedString::from), cx);
+        self.prompt_proposal_busy.clear();
+        let prompt_help_node = snapshot
+            .file
+            .prompt_help_node()
+            .and_then(|node| app::SymbolId::parse(node).ok());
+        let proposals = prompt_help_node
+            .as_ref()
+            .map(|node| app::AppHandle::prompt_proposals_from_snapshot(&snapshot, node))
+            .unwrap_or_default();
         let messages = snapshot.messages;
         logging::debug!(
             total_chars = snapshot.stats.total,
@@ -1509,7 +1569,7 @@ impl TranscriptModel {
                 .background_spawn(async move { prepare_rows(messages) })
                 .await;
             if let Err(error) = this.update(cx, |model, cx| {
-                model.install_prepared(prepared, generation, cx)
+                model.install_prepared(prepared, proposals, generation, cx)
             }) {
                 logging::warn!(reason = ?error, "transcript released before snapshot install");
             }
@@ -1546,6 +1606,7 @@ impl TranscriptModel {
     fn install_prepared(
         &mut self,
         prepared: Vec<PreparedRow>,
+        proposals: Vec<app::PromptProposal>,
         generation: u64,
         cx: &mut Context<Self>,
     ) {
@@ -1556,10 +1617,37 @@ impl TranscriptModel {
         let snapshot = self.semantic_snapshot.clone();
         let snapshot_core = snapshot.as_deref().map(|snapshot| snapshot.core());
         let skills = &self.skills;
-        let built = prepared
+        let mut remaining = proposals;
+        let mut built = prepared
             .into_iter()
-            .map(|row| build_prepared_row(row, snapshot_core, skills))
+            .filter_map(|row| {
+                let propose_call = match &row.content {
+                    PreparedContent::Tool(call) if call.name == "propose_prompt" => {
+                        Some(call.id.clone())
+                    }
+                    _ => None,
+                };
+                if let Some(call_id) = propose_call {
+                    let index = remaining
+                        .iter()
+                        .position(|proposal| proposal.call_id() == call_id)?;
+                    let proposal = remaining.remove(index);
+                    return Some(TranscriptRow::PromptProposal {
+                        entry_id: row.entry_id.clone(),
+                        proposal,
+                        expanded: false,
+                    });
+                }
+                Some(build_prepared_row(row, snapshot_core, skills))
+            })
             .collect::<Vec<_>>();
+        for proposal in remaining {
+            built.push(TranscriptRow::PromptProposal {
+                entry_id: SharedString::from(proposal.call_id().to_owned()),
+                proposal,
+                expanded: false,
+            });
+        }
         self.rows.extend(built);
         if self.rows.is_empty() {
             self.rows.push(TranscriptRow::Welcome);
@@ -1864,6 +1952,9 @@ impl TranscriptModel {
         self.flush_frame(cx);
         self.seal_active_text(cx);
         self.finish_thinking(cx);
+        if call.name == "propose_prompt" {
+            return;
+        }
         let call = Arc::new(call);
         let tool_key = SharedString::from(call.id.clone());
         if let Some(&index) = self.index.tool_index.get(&tool_key) {
@@ -3396,7 +3487,7 @@ mod tests {
         cx.update(|cx| {
             model.update(cx, |model, cx| {
                 let generation = model.load_generation;
-                model.install_prepared(prepared, generation, cx);
+                model.install_prepared(prepared, Vec::new(), generation, cx);
             });
         });
         cx.update(|cx| {

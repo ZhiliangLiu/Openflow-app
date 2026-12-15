@@ -639,3 +639,25 @@ error.app.entity_media_incompatible_primary:
 error.app.entity_primary_self_read_confirmation_required:
   en: 'Saving changes a primary image read by this node. Confirm to continue.'
   zh-CN: '保存会改变当前节点正在读取的主图，请确认后继续。'
+
+error.app.prompt_help_target_missing:
+  en: 'This generation node or its AI help session is no longer available.'
+  zh-CN: '该生成节点或其 AI 帮写会话已不可用。'
+error.app.prompt_help_target_locked:
+  en: 'This node is locked. Unlock it to use AI help.'
+  zh-CN: '该节点已锁定，请先解锁再使用 AI 帮写。'
+error.app.prompt_help_stale:
+  en: 'The prompt changed after this proposal was generated. Refine the proposal first.'
+  zh-CN: '提示词在此建议之后已更改，请先继续修改。'
+error.app.prompt_help_proposal_invalid:
+  en: 'This prompt proposal is no longer valid.'
+  zh-CN: '该提示词建议已失效。'
+error.app.prompt_help_proposal_decided:
+  en: 'This prompt proposal was already accepted or discarded.'
+  zh-CN: '该提示词建议已被采纳或丢弃。'
+error.app.prompt_help_tool_context_missing:
+  en: 'The AI help context is unavailable. Try sending the turn again.'
+  zh-CN: 'AI 帮写上下文不可用，请重新发送该轮内容。'
+error.app.prompt_help_session_running:
+  en: 'Wait for the current AI help turn to finish.'
+  zh-CN: '请等待当前 AI 帮写轮次结束。'
