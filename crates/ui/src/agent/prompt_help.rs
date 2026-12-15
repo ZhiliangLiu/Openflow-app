@@ -10,7 +10,7 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{AnyElement, App, Context, ElementId, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, Styled as _, Subscription, Window, div, rems};
 use project_model::{SemanticSnapshot, SymbolId, completion_context};
-use rich_text::{EditorEvent, ReferenceCatalog, RichTextEditor, SourceHighlight, SourceHighlightTone};
+use rich_text::{EditorEvent, RichTextEditor, SourceHighlight, SourceHighlightTone};
 use rust_i18n::t;
 use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
@@ -2983,6 +2983,7 @@ pub(crate) fn render_prompt_proposal_card(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::design::mention_picker::MentionCandidate;
 
     #[test]
     fn word_diff_reports_inserts_deletes_and_replacements() {
@@ -3022,6 +3023,27 @@ mod tests {
             assert!(display.source.is_char_boundary(highlight.range.start));
             assert!(display.source.is_char_boundary(highlight.range.end));
         }
+    }
+
+    #[test]
+    fn template_candidates_become_pending_template_mentions() {
+        let candidate = MentionCandidate::template_fixture(
+            "prompt/cinematic",
+            app::TemplateKind::Fragment,
+            app::TemplateScope::Project,
+        );
+        let pending = crate::agent::composer::pending_mention_from_candidate(&candidate)
+            .expect("template pending mention");
+        assert_eq!(pending.key, "template:prompt/cinematic");
+        assert_eq!(pending.template_kind, Some(app::TemplateKind::Fragment));
+        assert!(matches!(
+            pending.reference,
+            Some(app::MentionCandidateRef::Template {
+                kind: app::TemplateKind::Fragment,
+                scope: app::TemplateScope::Project,
+                ..
+            })
+        ));
     }
 
     #[test]
