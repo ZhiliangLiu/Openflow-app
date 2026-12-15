@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gpui_kit::base::{Selectable as _, h_flex, v_flex};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::tooltip::Tooltip;
@@ -417,7 +419,14 @@ fn candidate_thumbnail(
         .corner_radius(theme.style.radius.sm)
         .paint_size(Some(frame_size))
         .fill_container()
+        .when(
+            previewable && media.asset_type != app::AssetType::Image,
+            |frame| frame.state(MediaState::PosterUnavailable),
+        )
         .when_some(presentation, MediaFrame::presentation);
+    let on_click = Rc::new(on_click);
+    let click_handler = on_click.clone();
+    let key_click_handler = on_click;
     let trigger = div()
         .id(preview_id)
         .test_support()
@@ -425,22 +434,30 @@ fn candidate_thumbnail(
         .w_full()
         .h(frame_size.height)
         .rounded(theme.style.radius.sm)
-        .role(Role::Button)
-        .tab_index(0)
         .cursor_default()
-        .aria_label(tooltip_label.clone())
-        .focus_visible(move |style| style.shadow(focus_ring))
-        .on_click(on_click)
-        .child(frame);
-    Some(
-        trigger
-            .when(previewable, |trigger| {
-                trigger.tooltip(move |window, cx| {
-                    Tooltip::new(tooltip_label.clone()).build(window, cx)
+        .when(previewable, move |trigger| {
+            let tooltip_copy = tooltip_label.clone();
+            trigger
+                .role(Role::Button)
+                .tab_index(0)
+                .aria_label(tooltip_label.clone())
+                .focus_visible(move |style| style.shadow(focus_ring))
+                .on_click(move |event, window, cx| {
+                    cx.stop_propagation();
+                    click_handler.as_ref()(event, window, cx);
                 })
-            })
-            .into_any_element(),
-    )
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        cx.stop_propagation();
+                        key_click_handler.as_ref()(&ClickEvent::default(), window, cx);
+                    }
+                })
+                .tooltip(move |window, cx| {
+                    Tooltip::new(tooltip_copy.clone()).build(window, cx)
+                })
+        })
+        .child(frame);
+    Some(trigger.into_any_element())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1315,13 +1332,18 @@ impl CandidateStrip {
                 )
             })
             .when_some(preview_enabled, |row, enabled| {
+                let label = if enabled {
+                    t!("node.candidate.preview_media").into_owned()
+                } else {
+                    t!("media.frame.missing").into_owned()
+                };
                 row.child(
                     IconButton::new(
                         ElementId::Name(
                             format!("candidate-preview-button-{node_str}-{take_id}").into(),
                         ),
-                        concept(Concept::Expand),
-                        t!("node.candidate.preview_media").into_owned(),
+                        concept(Concept::Preview),
+                        label,
                     )
                     .variant(IconButtonVariant::Outline)
                     .with_size(ComponentSize::XSmall)
@@ -1390,12 +1412,7 @@ impl Render for CandidateStrip {
             .iter()
             .map(|(_, request)| request.clone())
             .collect::<Vec<_>>();
-        let thumbnail_cache = self.thumbnail_cache.clone();
-        window.defer(cx, move |window, cx| {
-            thumbnail_cache.update(cx, |cache, cx| {
-                cache.replace_interest(interest_requests, Vec::new(), window, cx)
-            });
-        });
+        let interest_cache = self.thumbnail_cache.clone();
         let recommended = self.recommended_entity_target(cx);
         let saves_to_entity = self
             .app_state
@@ -1552,8 +1569,9 @@ impl Render for CandidateStrip {
                     .w_full()
                     .min_w_0()
                     .child(card_body)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.select(index, cx);
+                        this.focus_handle.focus(window, cx);
                     }))
                     .into_any_element()
             })
@@ -1568,6 +1586,21 @@ impl Render for CandidateStrip {
                     .then_some(CandidateConfirmationReason::StaleTake)
             });
         v_flex()
+            .on_children_prepainted(move |_, window, cx| {
+                if interest_cache
+                    .read(cx)
+                    .matches_interest(&interest_requests, &[])
+                {
+                    return;
+                }
+                let interest_cache = interest_cache.clone();
+                let interest_requests = interest_requests.clone();
+                window.defer(cx, move |window, cx| {
+                    interest_cache.update(cx, |cache, cx| {
+                        cache.replace_interest(interest_requests, Vec::new(), window, cx)
+                    });
+                });
+            })
             .id(ElementId::Name(
                 format!("candidate-strip-{}", self.node.as_str()).into(),
             ))
