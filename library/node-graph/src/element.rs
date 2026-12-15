@@ -22,6 +22,7 @@ use gpui_kit::Element;
 use gpui_kit::ElementId;
 use gpui_kit::Entity;
 use gpui_kit::ExternalPaths;
+use gpui_kit::Font;
 use gpui_kit::GlobalElementId;
 use gpui_kit::Hitbox;
 use gpui_kit::HitboxBehavior;
@@ -34,19 +35,25 @@ use gpui_kit::ParentElement;
 use gpui_kit::Path;
 use gpui_kit::Pixels;
 use gpui_kit::RenderImage;
+use gpui_kit::SharedString;
 use gpui_kit::Size as PixelSize;
 use gpui_kit::Stateful;
 use gpui_kit::Styled;
 use gpui_kit::Subscription;
+use gpui_kit::TextAlign;
+use gpui_kit::TextRun;
 use gpui_kit::Window;
+use gpui_kit::component::Size as ComponentSize;
 use gpui_kit::div;
 use gpui_kit::fill;
+use gpui_kit::font;
 use gpui_kit::point;
 use gpui_kit::px;
 use theme::AppTheme;
 use theme::Category;
 use theme::ThemePreference;
 use theme::ThemeRegistry;
+use theme::TypographyRole;
 use tracing::debug;
 use tracing::trace;
 use tracing::warn;
@@ -336,6 +343,7 @@ pub(crate) struct CanvasFrame {
     batched_frames: render::FrameBatches,
     batched_ports: Vec<PortPaint>,
     edges: Vec<PaintedEdge>,
+    edge_labels: Vec<PaintedEdgeLabel>,
     graph_version: u64,
     inactive_edge_cache: Rc<RefCell<Option<CachedInactiveEdgePath>>>,
     rem_size: Pixels,
@@ -386,6 +394,11 @@ struct PaintedEdge {
     active: bool,
     running: bool,
     progress: Option<f32>,
+}
+
+struct PaintedEdgeLabel {
+    text: SharedString,
+    midpoint: Point,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -648,6 +661,7 @@ impl Element for GraphCanvas {
                         }
                     }
                 }
+                paint_edge_labels(frame, painted_with_wgpu, window, cx);
                 if let Some(connection) = &frame.preview.connection {
                     let resolved = {
                         let graph = inputs.graph.read(cx);
@@ -902,6 +916,152 @@ fn paint_inactive_edges(frame: &CanvasFrame, width: Pixels, window: &mut Window)
     }
 }
 
+fn collect_edge_labels(
+    data: &GraphData,
+    visible: Rect,
+    preview: &Preview,
+    selection: &Selection,
+    edge_presentation: &EdgePresentation,
+    hovered_edge: Option<&EdgeId>,
+) -> Vec<PaintedEdgeLabel> {
+    let running = edge_presentation.running_edges();
+    let highlighted = edge_presentation.highlighted_edges();
+    let mut edge_ids = data.edges_in(visible);
+    for id in preview.moved.keys() {
+        for edge_id in data.edges_of_node(id) {
+            if !edge_ids.contains(edge_id) {
+                edge_ids.push(edge_id.clone());
+            }
+        }
+    }
+    if let Some((id, _)) = &preview.resized {
+        for edge_id in data.edges_of_node(id) {
+            if !edge_ids.contains(edge_id) {
+                edge_ids.push(edge_id.clone());
+            }
+        }
+    }
+    edge_ids
+        .iter()
+        .filter_map(|id| {
+            let edge = data.edge(id)?;
+            let raw_label = edge.label.as_deref()?.trim();
+            if raw_label.is_empty() {
+                return None;
+            }
+            let active = selection.contains_edge(&edge.id)
+                || selection.contains_node(&edge.from.node)
+                || selection.contains_node(&edge.to.node)
+                || preview.moved.contains_key(&edge.from.node)
+                || preview.moved.contains_key(&edge.to.node)
+                || running.contains(&edge.id)
+                || matches!(&preview.resized, Some((id, _)) if id == &edge.from.node || id == &edge.to.node)
+                || highlighted.contains(&edge.id)
+                || hovered_edge == Some(&edge.id);
+            if !edge_presentation.visible() && !active {
+                return None;
+            }
+            let geometry = preview_edge_geometry(data, edge, preview)
+                .or_else(|| data.edge_geometry(id))?;
+            let midpoint = geometry.midpoint()?;
+            let text = raw_label.lines().collect::<Vec<_>>().join(" ");
+            Some(PaintedEdgeLabel {
+                text: SharedString::from(text),
+                midpoint,
+            })
+        })
+        .collect()
+}
+
+fn edge_label_visible(zoom: f32) -> bool {
+    zoom.is_finite() && zoom >= render::EDGE_LABEL_MIN_ZOOM
+}
+
+fn edge_label_center(midpoint: Point, viewport: Viewport, origin: PixelPoint) -> PixelPoint {
+    let screen = world_to_screen(viewport, midpoint);
+    point(origin.x + px(screen.x), origin.y + px(screen.y))
+}
+
+fn edge_label_bounds(
+    midpoint: Point,
+    viewport: Viewport,
+    origin: PixelPoint,
+    text_width: Pixels,
+    line_height: Pixels,
+    gap: Pixels,
+) -> Bounds<Pixels> {
+    let center = edge_label_center(midpoint, viewport, origin);
+    let size = PixelSize::new(text_width + gap * 2.0, line_height + gap);
+    Bounds::new(
+        point(center.x - size.width / 2.0, center.y - size.height / 2.0),
+        size,
+    )
+}
+
+fn edge_label_occluded(
+    label_bounds: Bounds<Pixels>,
+    nodes: &[PaintedNode],
+    batched_frames: &render::FrameBatches,
+) -> bool {
+    nodes
+        .iter()
+        .any(|node| !node.overlay && node.frame.intersects(&label_bounds))
+        || batched_frames
+            .iter()
+            .flat_map(|(_, frames)| frames.iter())
+            .any(|frame| frame.intersects(&label_bounds))
+}
+
+fn paint_edge_labels(
+    frame: &CanvasFrame,
+    painted_with_wgpu: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let viewport = frame.inputs.viewport;
+    if frame.edge_labels.is_empty() || !edge_label_visible(viewport.zoom) {
+        return;
+    }
+    let theme = &frame.theme;
+    let metrics = theme
+        .style
+        .typography(TypographyRole::Caption, ComponentSize::XSmall);
+    let gap = theme.style.space.control_gap;
+    let padding_y = gap * 0.5;
+    for label in &frame.edge_labels {
+        let run = TextRun {
+            len: label.text.len(),
+            font: Font {
+                weight: metrics.weight,
+                ..font(metrics.family)
+            },
+            color: theme.colors.text.muted,
+            ..TextRun::default()
+        };
+        let line = window
+            .text_system()
+            .shape_line(label.text.clone(), metrics.size, &[run], None);
+        let bounds = edge_label_bounds(
+            label.midpoint,
+            viewport,
+            frame.bounds.origin,
+            line.width(),
+            metrics.line_height,
+            gap,
+        );
+        if painted_with_wgpu && edge_label_occluded(bounds, &frame.nodes, &frame.batched_frames) {
+            continue;
+        }
+        render::paint_edge_label_pill(bounds, theme, window);
+        let text_origin = point(bounds.origin.x + gap, bounds.origin.y + padding_y);
+        if let Err(error) =
+            line.paint(text_origin, metrics.line_height, TextAlign::Left, None, window, cx)
+        {
+            trace!(?error, "edge label paint skipped");
+        }
+    }
+}
+
 impl GraphCanvas {
     fn prepaint_canvas(
         &mut self,
@@ -1045,6 +1205,7 @@ impl GraphCanvas {
             node_data,
             overlapping,
             painted_edges,
+            edge_labels,
             visible_nodes,
             visible_edges_count,
             actual_ids,
@@ -1109,34 +1270,31 @@ impl GraphCanvas {
                     hovered_node.as_ref(),
                 );
                 node_ids = per_node;
-                if !uses_offscreen_canvas {
-                    data.draw_order(&mut batched, &self.selection);
-                    let collect_ports = viewport.zoom >= render::FAR_ZOOM_PORT_THRESHOLD;
-                    batched_frames =
-                        render::group_frames_by_color(batched.iter().filter_map(|id| {
-                            let node = data.node(id)?;
-                            let frame =
-                                node_bounds(bounds.origin, viewport, node.position, node.size);
-                            if collect_ports {
-                                batched_ports.extend(node.ports.iter().map(|port| PortPaint {
-                                    position: port_screen(
-                                        node.position,
-                                        node.size,
-                                        port,
-                                        bounds.origin,
-                                        viewport,
-                                    ),
-                                    port: PortRef {
-                                        node: node.id.clone(),
-                                        port: port.id.clone(),
-                                    },
-                                    category: port.category(),
-                                    emphasis: PortEmphasis::Idle,
-                                }));
-                            }
-                            Some((color_of(id, cx), frame))
-                        }));
-                }
+                data.draw_order(&mut batched, &self.selection);
+                let collect_ports = viewport.zoom >= render::FAR_ZOOM_PORT_THRESHOLD;
+                batched_frames =
+                    render::group_frames_by_color(batched.iter().filter_map(|id| {
+                        let node = data.node(id)?;
+                        let frame = node_bounds(bounds.origin, viewport, node.position, node.size);
+                        if collect_ports {
+                            batched_ports.extend(node.ports.iter().map(|port| PortPaint {
+                                position: port_screen(
+                                    node.position,
+                                    node.size,
+                                    port,
+                                    bounds.origin,
+                                    viewport,
+                                ),
+                                port: PortRef {
+                                    node: node.id.clone(),
+                                    port: port.id.clone(),
+                                },
+                                category: port.category(),
+                                emphasis: PortEmphasis::Idle,
+                            }));
+                        }
+                        Some((color_of(id, cx), frame))
+                    }));
             }
             data.draw_order(&mut node_ids, &self.selection);
             raise_preview_nodes(&mut node_ids, &preview);
@@ -1242,10 +1400,19 @@ impl GraphCanvas {
                 let count = edges.len();
                 (edges, count)
             };
+            let edge_labels = collect_edge_labels(
+                data,
+                visible,
+                &preview,
+                &self.selection,
+                &self.edge_presentation,
+                hovered_edge.as_ref(),
+            );
             (
                 nodes,
                 overlapping,
                 edges,
+                edge_labels,
                 visible_node_count,
                 visible_edges_count,
                 actual_ids,
@@ -1578,6 +1745,7 @@ impl GraphCanvas {
             batched_frames,
             batched_ports,
             edges: painted_edges,
+            edge_labels,
             graph_version,
             inactive_edge_cache: state.inactive_edge_cache.clone(),
             rem_size: scaled_rem_size,
@@ -3258,5 +3426,82 @@ mod tests {
                 dot,
             )
         );
+    }
+
+    #[test]
+    fn edge_label_defaults_to_none_and_replace_tracks_label_changes() {
+        let default_edge = crate::contracts::GraphEdge::default();
+        assert_eq!(default_edge.label, None);
+        let labeled = default_edge.with_label("顺序");
+        assert_eq!(labeled.label.as_deref(), Some("顺序"));
+
+        let (nodes, mut edges) = edge_fixture();
+        let mut data = GraphData::new(nodes.clone(), edges.clone());
+        let version = data.version();
+        edges[0].label = Some("顺序".to_owned());
+        data.replace(nodes.clone(), edges.clone());
+        assert_eq!(
+            data.edge(&EdgeId::new("e"))
+                .and_then(|edge| edge.label.as_deref()),
+            Some("顺序")
+        );
+        assert!(data.version() > version);
+        let updated = data.version();
+        data.replace(nodes, edges);
+        assert_eq!(data.version(), updated);
+    }
+
+    #[test]
+    fn edge_label_bounds_center_on_projected_midpoint() {
+        let viewport = Viewport {
+            offset: Point::new(20.0, 30.0),
+            zoom: 2.0,
+        };
+        let origin = point(px(5.0), px(7.0));
+        let bounds = edge_label_bounds(
+            Point::new(10.0, 15.0),
+            viewport,
+            origin,
+            px(40.0),
+            px(17.0),
+            px(8.0),
+        );
+        assert_eq!(bounds.size, PixelSize::new(px(56.0), px(25.0)));
+        assert_eq!(bounds.origin, point(px(17.0), px(54.5)));
+        assert_eq!(bounds.center(), point(px(45.0), px(67.0)));
+    }
+
+    #[test]
+    fn edge_labels_hide_below_minimum_zoom() {
+        assert!(!edge_label_visible(0.44));
+        assert!(edge_label_visible(0.45));
+        assert!(edge_label_visible(1.0));
+        assert!(!edge_label_visible(f32::NAN));
+    }
+
+    #[test]
+    fn edge_label_occlusion_skips_non_overlay_node_frames() {
+        let empty = render::FrameBatches::new();
+        let color = Hsla {
+            h: 0.0,
+            s: 0.0,
+            l: 0.0,
+            a: 1.0,
+        };
+        let label = frame(80.0, 80.0, 60.0, 30.0);
+        let nodes = vec![painted(frame(90.0, 90.0, 100.0, 100.0))];
+        assert!(edge_label_occluded(label, &nodes, &empty));
+
+        let clear_nodes = vec![painted(frame(300.0, 300.0, 100.0, 100.0))];
+        assert!(!edge_label_occluded(label, &clear_nodes, &empty));
+
+        let mut overlay_nodes = vec![painted(frame(90.0, 90.0, 100.0, 100.0))];
+        overlay_nodes[0].overlay = true;
+        assert!(!edge_label_occluded(label, &overlay_nodes, &empty));
+
+        let batched = vec![(color, vec![frame(100.0, 90.0, 20.0, 20.0)])];
+        assert!(edge_label_occluded(label, &clear_nodes, &batched));
+        let clear_batched = vec![(color, vec![frame(300.0, 300.0, 20.0, 20.0)])];
+        assert!(!edge_label_occluded(label, &clear_nodes, &clear_batched));
     }
 }

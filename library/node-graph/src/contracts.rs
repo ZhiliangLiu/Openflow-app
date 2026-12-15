@@ -274,6 +274,14 @@ pub struct GraphEdge {
     pub from: PortRef,
     pub to: PortRef,
     pub style: EdgeStyle,
+    pub label: Option<String>,
+}
+
+impl GraphEdge {
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
