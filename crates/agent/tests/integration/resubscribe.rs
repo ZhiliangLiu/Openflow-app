@@ -399,9 +399,12 @@ impl ModelStream for ChannelModel {
     fn stream(
         &self,
         _selection: ModelSelection,
-        _request: providers::TextRequest,
+        request: providers::TextRequest,
         _cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        if let Some(stream) = agent::test_support::session_title_stream(&request) {
+            return Box::pin(async move { Ok(stream) });
+        }
         let next = self.streams.lock().unwrap().pop_front();
         Box::pin(async move {
             let Some(mut receiver) = next else {

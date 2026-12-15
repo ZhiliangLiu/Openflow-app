@@ -55,6 +55,12 @@ impl FakeProviderServer {
                     break;
                 };
                 let body = read_http_request(&mut stream);
+                if agent::test_support::is_session_title_request_body(&body) {
+                    drop(stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"));
+                    drop(stream.write_all(b"data: {\"id\":\"title\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"));
+                    drop(stream.flush());
+                    continue;
+                }
                 count_clone.fetch_add(1, Ordering::SeqCst);
                 requests_clone
                     .lock()
@@ -1492,11 +1498,23 @@ async fn rename_agent_session_persists_and_rejects_invalid_names() {
     let project_dir = temp.path().join("project-rename");
     let (mut app, handle) = start_app(&temp).await;
     create_semantic_project_at(&handle, &project_dir, "project-rename").await;
+    let server = FakeProviderServer::start(vec![sse_text_response(None, "first reply")]);
+    let selection = configure_provider(&handle, &server.base_url).await;
     handle
         .open_semantic_project(ProjectLocation::new(project_dir))
         .await
         .expect("open project");
     let session = handle.open_agent_session(None).await.expect("open session");
+    let task = handle
+        .send_agent_message(AgentMessage::new(
+            session.clone(),
+            UserMessage::new("first message"),
+            RunOptions::new(selection),
+        ))
+        .await
+        .expect("send first message");
+    let output = task.result().await.expect("first message result");
+    assert_eq!(output.outcome(), &RunOutcome::Completed);
 
     let renamed = handle
         .rename_agent_session(session.file(), "  Renamed history row  ")

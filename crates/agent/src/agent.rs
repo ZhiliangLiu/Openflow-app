@@ -83,6 +83,7 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "agent.session_read_failed",
     "agent.session_state_released",
     "agent.session_summaries_listed",
+    "agent.session_title_unavailable",
     "agent.stop_not_recorded",
     "agent.subagent_failure_not_saved",
     "agent.subagent_finished",

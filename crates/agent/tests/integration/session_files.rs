@@ -403,9 +403,12 @@ impl ModelStream for NoModel {
     fn stream(
         &self,
         _selection: ModelSelection,
-        _request: providers::TextRequest,
+        request: providers::TextRequest,
         _cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        if let Some(stream) = agent::test_support::session_title_stream(&request) {
+            return Box::pin(async move { Ok(stream) });
+        }
         Box::pin(async {
             let events: ModelEvents = Box::pin(futures::stream::iter(vec![Ok(
                 providers::TextEvent::Finished {
@@ -712,27 +715,48 @@ async fn damaged_session_files_are_listed_read_only_and_foreign_files_are_ignore
 }
 
 #[tokio::test]
-async fn empty_session_creation_writes_only_a_header() {
+async fn empty_draft_session_stays_in_memory_until_the_first_message() {
     let workspace = WorkspaceId::parse("/tmp/agent-empty-session-test").unwrap();
-    let sessions = Arc::new(FakeSessions::new(Arc::new(Counters::default())));
+    let counters = Arc::new(Counters::default());
+    let sessions = Arc::new(FakeSessions::new(counters.clone()));
     let runtime = runtime(sessions.clone());
 
     let session = runtime.open_session(workspace.clone(), None).await.unwrap();
-    let bytes = sessions.bytes(&workspace, session.file().as_str());
-    let lines = lines(&bytes);
-    assert_eq!(lines.len(), 1);
-    let header: Value = serde_json::from_str(&lines[0]).unwrap();
-    assert_eq!(header["format"], json!("openflow-session"));
-    assert_eq!(header["version"], json!(1));
-    assert_eq!(header["cwd"], json!(workspace.as_str()));
-    assert_eq!(header["id"], json!(session.session_id().as_str()));
-    assert!(header.get("type").is_none());
-    assert_eq!(sessions.revision(&workspace, session.file().as_str()), 1);
-
+    assert!(!sessions.contains(&workspace, session.file().as_str()));
+    assert_eq!(counters.creates.load(Ordering::SeqCst), 0);
+    assert_eq!(counters.writes.load(Ordering::SeqCst), 0);
+    assert!(runtime.list_sessions(&workspace).await.unwrap().is_empty());
     let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
     assert!(snapshot.messages.is_empty());
     assert!(snapshot.name.is_none());
     assert!(!snapshot.readonly);
+
+    let SendOutcome::Prepared(run) = runtime
+        .send(
+            &session,
+            UserMessage::new("first message"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run.start().unwrap();
+    assert!(matches!(run.completion().await, RunOutcome::Completed));
+    assert_eq!(counters.creates.load(Ordering::SeqCst), 1);
+    let bytes = sessions.bytes(&workspace, session.file().as_str());
+    let records = records(&bytes);
+    assert_eq!(records[0]["format"], json!("openflow-session"));
+    assert_eq!(records[0]["version"], json!(1));
+    assert_eq!(records[0]["cwd"], json!(workspace.as_str()));
+    assert_eq!(records[0]["id"], json!(session.session_id().as_str()));
+    assert!(records[0].get("type").is_none());
+    assert!(
+        records
+            .iter()
+            .any(|record| record["item"]["role"] == json!("user"))
+    );
 }
 
 #[tokio::test]

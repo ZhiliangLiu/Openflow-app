@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures::stream;
 use serde_json::Value;
 
 use crate::contracts::{
@@ -20,6 +21,24 @@ use crate::execution::SandboxedFiles;
 use crate::runtime::{RunAdmissionMode, RunKind, RuntimeInner, SessionOpenRequest};
 use crate::sandbox::{CommandRequest, SandboxPolicy};
 use crate::session::SubAgentRecord;
+
+pub fn is_session_title_request(request: &providers::TextRequest) -> bool {
+    request.system.as_deref() == Some(crate::runtime::SESSION_TITLE_SYSTEM_PROMPT)
+        && request.max_output_tokens == Some(crate::runtime::SESSION_TITLE_MAX_OUTPUT_TOKENS)
+}
+
+pub fn is_session_title_request_body(body: &str) -> bool {
+    body.contains("Generate a concise title for this conversation in the user's language.")
+}
+
+pub fn session_title_stream(request: &providers::TextRequest) -> Option<ModelEvents> {
+    is_session_title_request(request).then(|| {
+        let events = vec![Ok(providers::TextEvent::Finished {
+            reason: providers::FinishReason::Stop,
+        })];
+        Box::pin(stream::iter(events)) as ModelEvents
+    })
+}
 
 pub async fn apply_patch(
     files: Arc<dyn WorkspaceFiles>,

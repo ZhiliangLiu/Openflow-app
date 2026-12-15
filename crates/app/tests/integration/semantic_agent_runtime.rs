@@ -32,7 +32,12 @@ fn write_png(path: &Path) -> Vec<u8> {
 #[tokio::test]
 async fn semantic_sessions_use_openflow_sessions_and_revision_checks() {
     let temp = TempDir::new().expect("temp");
+    let server = FakeProviderServer::start(vec![
+        sse_text_response("first reply"),
+        sse_text_response("second reply"),
+    ]);
     let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_test_provider(&handle, &server.base_url).await;
     let directory = temp.path().join("semantic-sessions");
     std::fs::create_dir_all(&directory).expect("project directory");
     handle
@@ -46,13 +51,37 @@ async fn semantic_sessions_use_openflow_sessions_and_revision_checks() {
         .open_agent_session(None)
         .await
         .expect("first session");
-    let second = handle
-        .open_agent_session(None)
-        .await
-        .expect("second session");
     let session_root = directory.join(".openflow/sessions");
+    assert!(!session_root.join(first.file().as_str()).exists());
+    assert!(handle.list_agent_sessions().await.expect("sessions").is_empty());
+    let task = handle
+        .send_agent_message(AgentMessage::new(
+            first.clone(),
+            UserMessage::new("first message"),
+            RunOptions::new(selection.clone()),
+        ))
+        .await
+        .expect("send first message");
+    let output = task.result().await.expect("first message result");
+    assert_eq!(output.outcome(), &RunOutcome::Completed);
     let names = file_names(&session_root);
     assert!(names.contains(&first.file().as_str().to_owned()));
+
+    let second = handle
+        .create_agent_session()
+        .await
+        .expect("second session");
+    let task = handle
+        .send_agent_message(AgentMessage::new(
+            second.clone(),
+            UserMessage::new("second message"),
+            RunOptions::new(selection),
+        ))
+        .await
+        .expect("send second message");
+    let output = task.result().await.expect("second message result");
+    assert_eq!(output.outcome(), &RunOutcome::Completed);
+    let names = file_names(&session_root);
     assert!(names.contains(&second.file().as_str().to_owned()));
     assert!(!directory.join(".agent/sessions").exists());
 
@@ -129,7 +158,9 @@ async fn semantic_attachments_are_content_addressed_and_reused() {
 #[tokio::test]
 async fn existing_agent_directories_are_ignored_while_semantic_roots_are_used() {
     let temp = TempDir::new().expect("temp");
+    let server = FakeProviderServer::start(vec![sse_text_response("reply")]);
     let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_test_provider(&handle, &server.base_url).await;
     let directory = temp.path().join("semantic-with-agent-directory");
     std::fs::create_dir_all(&directory).expect("project directory");
     handle
@@ -150,6 +181,17 @@ async fn existing_agent_directories_are_ignored_while_semantic_roots_are_used() 
         .expect("legacy attachment");
     let session = handle.open_agent_session(None).await.expect("session");
     let session_root = directory.join(".openflow/sessions");
+    assert!(!session_root.join(session.file().as_str()).exists());
+    let task = handle
+        .send_agent_message(AgentMessage::new(
+            session.clone(),
+            UserMessage::new("hello"),
+            RunOptions::new(selection),
+        ))
+        .await
+        .expect("send message");
+    let output = task.result().await.expect("message result");
+    assert_eq!(output.outcome(), &RunOutcome::Completed);
     assert!(file_names(&session_root).contains(&session.file().as_str().to_owned()));
     let legacy_sessions = directory.join(".agent/sessions");
     assert_eq!(
@@ -209,6 +251,12 @@ impl FakeProviderServer {
                     break;
                 };
                 let body = read_http_request(&mut stream);
+                if agent::test_support::is_session_title_request_body(&body) {
+                    drop(stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"));
+                    drop(stream.write_all(b"data: {\"id\":\"title\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"));
+                    drop(stream.flush());
+                    continue;
+                }
                 requests_clone
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())

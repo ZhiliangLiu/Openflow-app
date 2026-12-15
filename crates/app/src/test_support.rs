@@ -251,6 +251,7 @@ impl ScriptedTextStep {
 
 pub struct ScriptedTextProvider {
     steps: Mutex<VecDeque<ScriptedTextStep>>,
+    title_steps: Mutex<VecDeque<ScriptedTextStep>>,
     models: Mutex<Vec<DiscoveredModel>>,
     requests: Mutex<Vec<TextRequest>>,
 }
@@ -265,6 +266,7 @@ impl ScriptedTextProvider {
     pub fn new() -> Self {
         Self {
             steps: Mutex::new(VecDeque::new()),
+            title_steps: Mutex::new(VecDeque::new()),
             models: Mutex::new(Vec::new()),
             requests: Mutex::new(Vec::new()),
         }
@@ -272,6 +274,13 @@ impl ScriptedTextProvider {
 
     pub fn push_step(&self, step: ScriptedTextStep) {
         self.steps
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push_back(step);
+    }
+
+    pub fn push_title_step(&self, step: ScriptedTextStep) {
+        self.title_steps
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .push_back(step);
@@ -307,6 +316,13 @@ impl ScriptedTextProvider {
 
     pub(crate) fn next_step(&self) -> Option<ScriptedTextStep> {
         self.steps
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .pop_front()
+    }
+
+    pub(crate) fn next_title_step(&self) -> Option<ScriptedTextStep> {
+        self.title_steps
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .pop_front()

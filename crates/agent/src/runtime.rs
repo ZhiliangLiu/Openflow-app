@@ -42,10 +42,10 @@ const MAX_TURNS_PER_RUN: usize = 64;
 const MAX_REPEATED_TOOL_FAILURES: u8 = 3;
 const MAX_COMPACTION_TRANSCRIPT_CHARS: usize = 120_000;
 const SESSION_TITLE_TIMEOUT: Duration = Duration::from_secs(15);
-const SESSION_TITLE_MAX_OUTPUT_TOKENS: u64 = 64;
+pub(crate) const SESSION_TITLE_MAX_OUTPUT_TOKENS: u64 = 64;
 const SESSION_TITLE_INPUT_LIMIT_CHARS: usize = 1_000;
 const SESSION_TITLE_OUTPUT_LIMIT_CHARS: usize = 60;
-const SESSION_TITLE_SYSTEM_PROMPT: &str = "Generate a concise title for this conversation in the user's language. Reply with plain text only: at most 20 Chinese characters or 8 English words, no quotes, no markdown, no trailing punctuation, and no prefix such as Title: or 标题：.";
+pub(crate) const SESSION_TITLE_SYSTEM_PROMPT: &str = "Generate a concise title for this conversation in the user's language. Reply with plain text only: at most 20 Chinese characters or 8 English words, no quotes, no markdown, no trailing punctuation, and no prefix such as Title: or 标题：.";
 
 const MAIN_BUILTIN_TOOLS: &[&str] = &[
     "exec_command",
@@ -133,6 +133,7 @@ pub(crate) enum SessionOpenRequest {
     Current,
     Existing(crate::contracts::SessionFile),
     New,
+    NewDraft,
 }
 
 impl SessionKey {
@@ -394,6 +395,7 @@ impl SessionState {
                 .branch()
                 .iter()
                 .any(|entry| entry.role() == Some("user"))
+            && !self.is_running()
     }
 }
 
@@ -1702,6 +1704,10 @@ fn bounded_session_title_input(text: &str) -> String {
 
 fn sanitize_generated_title(raw: &str) -> Option<String> {
     let line = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let line = line
+        .chars()
+        .map(|character| if character.is_control() { ' ' } else { character })
+        .collect::<String>();
     let mut text = line.split_whitespace().collect::<Vec<_>>().join(" ");
     loop {
         let before = text.clone();
@@ -1842,7 +1848,7 @@ impl RuntimeInner {
                 .into_iter()
                 .next()
                 .map(|(_, state)| state),
-            SessionOpenRequest::New => None,
+            SessionOpenRequest::New | SessionOpenRequest::NewDraft => None,
         };
         if let Some(existing) = existing {
             if !existing.is_closed() {
@@ -1877,7 +1883,7 @@ impl RuntimeInner {
                 };
                 (file, document, Some(stored.revision))
             }
-            SessionOpenRequest::Current | SessionOpenRequest::New => {
+            SessionOpenRequest::Current | SessionOpenRequest::New | SessionOpenRequest::NewDraft => {
                 if replace_draft {
                     self.discard_unpersisted_drafts(&workspace).await;
                 }
@@ -2562,7 +2568,6 @@ impl RuntimeInner {
                             .count();
                         if user_messages == 1
                             && loaded.revision.is_some()
-                            && loaded.document.name().is_none()
                             && !loaded.document.has_user_defined_name()
                             && loaded.document.subagent_info().is_none()
                             && loaded.document.parent_session().is_none()
@@ -3004,9 +3009,7 @@ impl RuntimeInner {
                 return;
             };
             match inner.apply_auto_session_title(&state, &title).await {
-                Ok(true) => {
-                    state.publish(AgentEvent::SessionInfoUpdated { name: title });
-                }
+                Ok(true) => {}
                 Ok(false) => logging::debug!(
                     reason = "session_title_discarded",
                     "agent.session_title_unavailable"
@@ -3097,8 +3100,8 @@ impl RuntimeInner {
                 return Ok(false);
             };
             if state.is_closed()
+                || loaded.document.readonly()
                 || loaded.document.has_user_defined_name()
-                || loaded.document.name().is_some()
             {
                 return Ok(false);
             }
@@ -3126,6 +3129,10 @@ impl RuntimeInner {
             .map_err(|_| AgentError::SessionInvalid)?;
         loaded.document = candidate;
         loaded.revision = Some(revision);
+        drop(loaded);
+        state.publish(AgentEvent::SessionInfoUpdated {
+            name: title.to_owned(),
+        });
         Ok(true)
     }
 
@@ -5881,6 +5888,144 @@ mod session_lifecycle_tests {
         assert_eq!(latest["data"]["source"], serde_json::json!("user"));
     }
 
+    #[tokio::test]
+    async fn new_draft_keeps_other_unpersisted_drafts() {
+        let sessions = Arc::new(TestSessions::new());
+        let model = Arc::new(TestModel::new(TitleMode::Reply("标题".to_owned())));
+        let runtime = AgentRuntime::new(dependencies(model, sessions.clone())).unwrap();
+        let workspace = test_workspace();
+        let first = runtime.create_session(workspace.clone()).await.unwrap();
+        let second = runtime
+            .inner
+            .clone()
+            .open_session(workspace.clone(), SessionOpenRequest::NewDraft)
+            .await
+            .unwrap();
+        assert_ne!(first.file(), second.file());
+        assert!(runtime.inner.session_state(&first).is_some());
+        assert!(runtime.inner.session_state(&second).is_some());
+        assert_eq!(sessions.create_count(), 0);
+        assert_eq!(sessions.file_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn new_chat_keeps_a_draft_with_an_active_send() {
+        let sessions = Arc::new(TestSessions::new());
+        let model = Arc::new(TestModel::new(TitleMode::Reply("标题".to_owned())));
+        let runtime = AgentRuntime::new(dependencies(model, sessions.clone())).unwrap();
+        let workspace = test_workspace();
+        let first = runtime.create_session(workspace.clone()).await.unwrap();
+        let SendOutcome::Prepared(run) = runtime
+            .send(
+                &first,
+                UserMessage::new("first message"),
+                RunOptions::new(test_selection()),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("unexpected queued message");
+        };
+        let second = runtime.create_session(workspace).await.unwrap();
+        assert_ne!(first.file(), second.file());
+        assert!(runtime.inner.session_state(&first).is_some());
+        drop(run);
+        assert!(runtime.inner.session_state(&first).is_some());
+    }
+
+    #[tokio::test]
+    async fn legacy_manual_session_info_blocks_automatic_title() {
+        let sessions = Arc::new(TestSessions::new());
+        let model = Arc::new(TestModel::new(TitleMode::Reply("自动标题".to_owned())));
+        let runtime = AgentRuntime::new(dependencies(model.clone(), sessions.clone())).unwrap();
+        let workspace = test_workspace();
+        let file = SessionFile::new();
+        let header = serde_json::json!({
+            "format": "openflow-session",
+            "version": 1,
+            "id": "22222222-2222-4222-8222-222222222222",
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "cwd": workspace.as_str(),
+        });
+        let info = serde_json::json!({
+            "id": "info-1",
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "customType": "session_info",
+            "data": {"name": "旧标题"},
+        });
+        sessions.files.lock().unwrap().insert(
+            (workspace.as_str().to_owned(), file.as_str().to_owned()),
+            (
+                format!("{header}\n{info}\n").into_bytes(),
+                "rev-0".to_owned(),
+            ),
+        );
+        let session = runtime
+            .open_session(workspace.clone(), Some(file))
+            .await
+            .unwrap();
+        let outcome = send_and_finish(&runtime, &session, "hello").await;
+        assert!(matches!(outcome, RunOutcome::Completed));
+        assert_eq!(model.title_calls(), 0);
+        let state = runtime.inner.session_state(&session).unwrap();
+        let loaded = state
+            .document
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert_eq!(loaded.document.name().as_deref(), Some("旧标题"));
+        assert!(loaded.document.has_user_defined_name());
+    }
+
+    #[tokio::test]
+    async fn automatic_title_replaces_an_automatic_mention_name() {
+        let sessions = Arc::new(TestSessions::new());
+        let model = Arc::new(TestModel::new(TitleMode::Reply("自动标题".to_owned())));
+        let runtime = AgentRuntime::new(dependencies(model.clone(), sessions.clone())).unwrap();
+        let workspace = test_workspace();
+        let session = runtime.create_session(workspace.clone()).await.unwrap();
+        let mention_id = "11111111-1111-4111-8111-111111111111";
+        let message = UserMessage::new(format!("看看 {{{{mention:{mention_id}}}}}")).with_mentions(
+            vec![crate::contracts::AgentMention {
+                id: mention_id.to_owned(),
+                label: "角色".to_owned(),
+                source: crate::contracts::MentionSource::Asset {
+                    path: "assets/a.png".to_owned(),
+                },
+                data_type: "STRING".to_owned(),
+                value: serde_json::Value::String("value".to_owned()),
+            }],
+        );
+        let SendOutcome::Prepared(run) = runtime
+            .send(&session, message, RunOptions::new(test_selection()))
+            .await
+            .unwrap()
+        else {
+            panic!("unexpected queued message");
+        };
+        run.start().unwrap();
+        assert!(matches!(run.completion().await, RunOutcome::Completed));
+        wait_until("the replacement automatic title", || {
+            let loaded = runtime
+                .inner
+                .session_state(&session)
+                .unwrap()
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .document
+                .name();
+            loaded.as_deref() == Some("自动标题")
+        })
+        .await;
+        let state = runtime.inner.session_state(&session).unwrap();
+        let loaded = state
+            .document
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(!loaded.document.has_user_defined_name());
+        assert_eq!(model.title_calls(), 1);
+    }
+
     #[test]
     fn generated_title_sanitizer_strips_markdown_quotes_and_trailing_punctuation() {
         assert_eq!(
@@ -5890,6 +6035,10 @@ mod session_lifecycle_tests {
         assert_eq!(
             sanitize_generated_title("`Title: Rainy Night Shot.`"),
             Some("Rainy Night Shot".to_owned())
+        );
+        assert_eq!(
+            sanitize_generated_title("雨\u{0007}夜\u{0000}推门"),
+            Some("雨 夜 推门".to_owned())
         );
         assert_eq!(sanitize_generated_title("   \n  "), None);
         let long = "a".repeat(100);

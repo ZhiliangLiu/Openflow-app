@@ -1215,10 +1215,17 @@ impl AgentPanel {
                             if !panel.is_current_generation(generation, project_generation) {
                                 return false;
                             }
-                            panel.transcript.update(cx, |model, cx| {
-                                model.push_stream_event(event, cx);
-                            });
-                            if let Some(name) = session_name
+                            let stale_auto_title = session_name.is_some()
+                                && panel.session_name_override.as_ref().is_some_and(
+                                    |(file, _)| panel.current_file.as_ref() == Some(file),
+                                );
+                            if !stale_auto_title {
+                                panel.transcript.update(cx, |model, cx| {
+                                    model.push_stream_event(event, cx);
+                                });
+                            }
+                            if !stale_auto_title
+                                && let Some(name) = session_name
                                 && let Some(file) = panel.current_file.clone()
                             {
                                 panel.history.update(cx, |history, cx| {
@@ -4116,6 +4123,22 @@ mod tests {
             .any(|request| format!("{:?}", request.messages).contains(needle))
     }
 
+    fn persist_session(
+        runtime: &tokio::runtime::Runtime,
+        handle: &AppHandle,
+        session: &app::SessionHandle,
+    ) {
+        let task = runtime
+            .block_on(handle.send_agent_message(app::AgentMessage::new(
+                session.clone(),
+                app::UserMessage::new("start"),
+                app::RunOptions::new(test_selection()),
+            )))
+            .expect("send first message");
+        let output = runtime.block_on(task.result()).expect("first message result");
+        assert_eq!(output.outcome(), &app::RunOutcome::Completed);
+    }
+
     #[test]
     fn skill_command_ends_with_a_space() {
         assert_eq!(super::skill_command_text("outline"), "/skill:outline ");
@@ -4433,6 +4456,58 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn auto_title_updates_the_header_and_history_live(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime,
+            harness,
+            provider,
+        } = environment;
+        let handle = harness.handle();
+        provider.push_title_step(ScriptedTextStep::events(vec![
+            TextEvent::TextDelta {
+                block_id: "title".to_owned(),
+                text: "雨夜推门".to_owned(),
+            },
+            TextEvent::Finished {
+                reason: FinishReason::Stop,
+            },
+        ]));
+        let (panel, window) = start_panel(cx, &handle);
+        wait_for_current_session(&runtime, window, &panel);
+        let file = current_session_file(window, &panel);
+        send_prompt(
+            &runtime,
+            window,
+            &panel,
+            &provider,
+            "帮我写一个雨夜推门的镜头",
+            1,
+        );
+        wait_until(&runtime, window, "the generated title header", |window| {
+            window.update(|_, cx| {
+                panel
+                    .read(cx)
+                    .session_name(cx)
+                    .map(|name| name.as_ref() == "雨夜推门")
+                    .unwrap_or(false)
+            })
+        });
+        open_history(&runtime, window, &panel);
+        wait_until(&runtime, window, "the generated history title", |window| {
+            window.update(|_, cx| {
+                let history = panel.read(cx).history_view().read(cx);
+                history.is_loaded()
+                    && history
+                        .sessions()
+                        .iter()
+                        .any(|session| session.file == file && session.name.as_deref() == Some("雨夜推门"))
+            })
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
     fn a_session_created_from_the_menu_sends_the_first_message(cx: &mut TestAppContext) {
         let (environment, _directory) = panel_environment();
         let PanelEnvironment {
@@ -4568,7 +4643,7 @@ mod tests {
             window.update(|_, cx| {
                 let panel = panel.read(cx);
                 let history = panel.history_view().read(cx);
-                panel.history_open() && history.is_loaded() && !history.sessions().is_empty()
+                panel.history_open() && history.is_loaded()
             })
         });
     }
@@ -5777,6 +5852,7 @@ mod tests {
         let migration = runtime
             .block_on(handle.create_agent_session())
             .expect("migration session");
+        persist_session(&runtime, &handle, &migration);
         let migration_file = migration.file().clone();
         let recorded_file = migration_file.clone();
         runtime
@@ -5846,6 +5922,7 @@ mod tests {
         let migration = runtime
             .block_on(handle.create_agent_session())
             .expect("migration session");
+        persist_session(&runtime, &handle, &migration);
         let migration_file = migration.file().clone();
         let recorded_file = migration_file.clone();
         runtime

@@ -863,7 +863,7 @@ async fn start_claimed(
             workspace.clone(),
             match task.input.session_file.clone() {
                 Some(file) => SessionOpenRequest::Existing(file),
-                None => SessionOpenRequest::Current,
+                None => SessionOpenRequest::NewDraft,
             },
         )
         .await

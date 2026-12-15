@@ -190,7 +190,12 @@ async fn load_summary(
 }
 
 fn session_has_listed_content(readonly: bool, document: &SessionDocument) -> bool {
-    readonly || document.message_count() > 0
+    readonly
+        || document.message_count() > 0
+        || document
+            .branch()
+            .iter()
+            .any(|entry| entry.custom_type() == Some("forked_from"))
 }
 
 fn session_state(
@@ -244,5 +249,20 @@ mod tests {
         assert!(session_has_listed_content(false, &with_assistant));
 
         assert!(session_has_listed_content(true, &empty));
+
+        let mut named = empty.clone();
+        named
+            .append_session_info("旧标题", "2026-01-01T00:00:01.000Z")
+            .unwrap();
+        assert!(!session_has_listed_content(false, &named));
+
+        let mut fork = empty.clone();
+        fork.append_custom(
+            "forked_from",
+            serde_json::json!({"session": "source", "entryId": "entry", "point": "before"}),
+            "2026-01-01T00:00:01.000Z",
+        )
+        .unwrap();
+        assert!(session_has_listed_content(false, &fork));
     }
 }

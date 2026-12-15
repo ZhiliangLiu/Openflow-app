@@ -387,9 +387,12 @@ impl ModelStream for ScriptedModel {
     fn stream(
         &self,
         _selection: ModelSelection,
-        _request: providers::TextRequest,
+        request: providers::TextRequest,
         cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        if let Some(stream) = agent::test_support::session_title_stream(&request) {
+            return Box::pin(async move { Ok(stream) });
+        }
         let turns = self.turns.clone();
         let started = self.started.clone();
         Box::pin(async move {
@@ -438,6 +441,9 @@ impl ModelStream for RecordingModel {
         request: providers::TextRequest,
         cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        if let Some(stream) = agent::test_support::session_title_stream(&request) {
+            return Box::pin(async move { Ok(stream) });
+        }
         let turns = self.turns.clone();
         let requests = self.requests.clone();
         Box::pin(async move {
@@ -525,9 +531,12 @@ impl ModelStream for BlockingModel {
     fn stream(
         &self,
         _selection: ModelSelection,
-        _request: providers::TextRequest,
+        request: providers::TextRequest,
         cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        if let Some(stream) = agent::test_support::session_title_stream(&request) {
+            return Box::pin(async move { Ok(stream) });
+        }
         let started = self.started.clone();
         let release = self.release.clone();
         Box::pin(async move {
@@ -553,9 +562,12 @@ impl ModelStream for FailingModel {
     fn stream(
         &self,
         _selection: ModelSelection,
-        _request: providers::TextRequest,
+        request: providers::TextRequest,
         _cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        if let Some(stream) = agent::test_support::session_title_stream(&request) {
+            return Box::pin(async move { Ok(stream) });
+        }
         Box::pin(async { Err(providers::ProviderError::Unauthorized { status: 401 }) })
     }
 }
@@ -782,9 +794,30 @@ async fn failed_commit_does_not_pollute_the_in_memory_document() {
         sessions.clone(),
     ))
     .unwrap();
-    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let file = SessionFile::parse("11111111-1111-4111-8111-111111111111.jsonl").unwrap();
+    let header = json!({
+        "format": "openflow-session",
+        "version": 1,
+        "id": "11111111-1111-4111-8111-111111111111",
+        "timestamp": "2026-01-01T00:00:00.000Z",
+        "cwd": workspace().as_str(),
+    });
+    let item = json!({
+        "id": "u1",
+        "timestamp": "2026-01-01T00:00:01.000Z",
+        "item": {"role": "user", "content": "hello"},
+    });
+    let bytes = format!("{header}\n{item}\n").into_bytes();
+    sessions.files.lock().unwrap().insert(
+        (workspace().as_str().to_owned(), file.as_str().to_owned()),
+        (bytes, "rev-0".to_owned()),
+    );
+    let session = runtime
+        .open_session(workspace(), Some(file))
+        .await
+        .unwrap();
     let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
-    assert!(snapshot.messages.is_empty());
+    assert_eq!(snapshot.messages.len(), 1);
     let result = runtime
         .apply(
             &session,
@@ -796,7 +829,8 @@ async fn failed_commit_does_not_pollute_the_in_memory_document() {
         .await;
     assert!(matches!(result, Err(AgentError::SessionWriteConflict)));
     let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
-    assert!(snapshot.messages.is_empty());
+    assert_eq!(snapshot.messages.len(), 1);
+    assert!(snapshot.name.is_none());
     runtime.close_session(&session).await.unwrap();
 }
 
@@ -815,6 +849,20 @@ async fn create_session_does_not_require_an_existing_file() {
         .expect("a session created from scratch");
     let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
     assert!(snapshot.messages.is_empty());
+    assert!(runtime.list_sessions(&workspace()).await.unwrap().is_empty());
+    let SendOutcome::Prepared(run) = runtime
+        .send(
+            &session,
+            UserMessage::new("first message"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected send outcome");
+    };
+    run.start().unwrap();
+    assert!(matches!(run.completion().await, RunOutcome::Completed));
     let listed = runtime.list_sessions(&workspace()).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(&listed[0].file, session.file());
