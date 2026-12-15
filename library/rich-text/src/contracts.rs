@@ -100,6 +100,27 @@ impl ReferenceDisplay {
     }
 }
 
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SourceHighlightTone {
+    Added,
+    Removed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SourceHighlight {
+    pub range: std::ops::Range<usize>,
+    pub tone: SourceHighlightTone,
+}
+
+impl SourceHighlight {
+    pub fn new(range: std::ops::Range<usize>, tone: SourceHighlightTone) -> SourceHighlight {
+        SourceHighlight { range, tone }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ReferenceSpan {
