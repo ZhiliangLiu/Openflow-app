@@ -14,7 +14,7 @@ To delete a library-backed symbol instead, right-click its card and choose `Dele
 
 | Interaction | Behavior |
 | :--- | :--- |
-| Select / Marquee | Click a card to select it; `Reference`, `Media`, and `Previz` cards also show their details in the `Inspector` (a closed right panel opens), while `Note` and `Group` cards only select. Drag across empty canvas space to marquee-select multiple cards (`N selected`). |
+| Select / Marquee | Click a card to select it; `Reference` and `Previz` cards, and populated `Media` cards, also show their details in the `Inspector` (a closed right panel opens), while empty `Media` placeholders, `Note`, and `Group` cards only select. Drag across empty canvas space to marquee-select multiple cards (`N selected`). |
 | Stacking order | Clicking or dragging a card brings it to the front, above cards it overlaps, and it stays there when you deselect it. Moving a card saves that stacking order in the canvas file, and a card inside a group saves its place among that group's cards; selecting without moving only changes the current session. Group frames stay below their member cards. |
 | Open a card preview | Double-click a card with a previewable image, video, or audio file to open the preview dialog over the canvas. |
 | Pan | Hold `Space` and drag, or use middle-mouse / trackpad pan to move across the infinite canvas. |
@@ -57,7 +57,7 @@ Double-click a populated plain `Image node`, `Video node`, or `Audio node` card,
 
 ### Card Details in the Inspector
 
-Single-clicking a card selects it and, for `Reference`, `Media`, and `Previz` cards, opens the right-panel `Inspector` when it is closed:
+Single-clicking a card selects it and, for `Reference` and `Previz` cards and populated `Media` cards, opens the right-panel `Inspector` when it is closed:
 
 - `Reference`: the entity, document, or generation node behind the card, with its usual editing fields.
 - `Media`: a preview thumbnail (click it to open the same preview dialog as a double-click), with any generated prompt next to it, followed by file name, project-relative path with `Copy path`, media type, format (MIME type), file size, image or video dimensions, video or audio duration, the generation source, and a `Show in file manager` action for a readable file. Generated media shows `Generated` with the provider, model, parameters, and generation time; other media shows `Imported`. Missing metadata rows are omitted, and a missing or unreadable file shows a warning instead of failing.

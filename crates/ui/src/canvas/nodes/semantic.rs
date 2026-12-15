@@ -2152,6 +2152,8 @@ impl CanvasThumbnail {
         self.request.item.id() == other.request.item.id()
             && self.request.frame == other.request.frame
             && self.request.scale.to_bits() == other.request.scale.to_bits()
+            && self.request.fit == other.request.fit
+            && self.request.tier == other.request.tier
     }
 }
 
