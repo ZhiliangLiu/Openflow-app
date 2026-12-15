@@ -12,18 +12,18 @@ use gpui_kit::{
 use theme::AppTheme;
 
 thread_local! {
-    static SCROLL_HANDLES: RefCell<HashMap<SharedString, ScrollHandle>> =
+    static SCROLL_HANDLES: RefCell<HashMap<(u64, SharedString), ScrollHandle>> =
         RefCell::new(HashMap::new());
 }
 
-fn scroll_handle(key: &SharedString) -> ScrollHandle {
+fn scroll_handle(key: &SharedString, window: &Window) -> ScrollHandle {
+    let window_id = window.window_handle().window_id().as_u64();
     SCROLL_HANDLES.with(|handles| {
-        if let Some(handle) = handles.borrow().get(key) {
-            return handle.clone();
-        }
-        let handle = ScrollHandle::new();
-        handles.borrow_mut().insert(key.clone(), handle.clone());
-        handle
+        handles
+            .borrow_mut()
+            .entry((window_id, key.clone()))
+            .or_insert_with(ScrollHandle::new)
+            .clone()
     })
 }
 
@@ -55,6 +55,7 @@ pub fn contain_vertical_scroll(
 fn is_scrolled(handle: &ScrollHandle) -> bool {
     f32::from(handle.offset().y) < 0.
 }
+
 #[derive(IntoElement)]
 pub struct ScrollRegion {
     id: SharedString,
@@ -112,7 +113,7 @@ impl ParentElement for ScrollRegion {
 impl RenderOnce for ScrollRegion {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let handle = match self.restore_key.as_ref() {
-            Some(key) => scroll_handle(key),
+            Some(key) => scroll_handle(key, window),
             None => persistent_scroll_handle(
                 ElementId::from(format!("{}-scroll-handle", self.id)),
                 window,
@@ -248,34 +249,52 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         App, Context, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _, Pixels,
-        Render, ScrollDelta, ScrollEvent, SharedString, Styled as _, TestAppContext,
+        Render, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, Styled as _, TestAppContext,
         TestSupportExt as _, VisualTestContext, Window, div, point, px,
     };
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{ScrollRegion, is_scrolled, scroll_handle};
 
-    #[test]
-    fn scroll_handle_is_shared_per_restore_key() {
+    #[gpui_kit::test]
+    fn scroll_handle_is_shared_per_restore_key_within_window_and_isolated_across_windows(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(install_theme);
+        let first_window = cx.add_window(|_, _| NestedRegionsHost { short_inner: false });
+        let second_window = cx.add_window(|_, _| NestedRegionsHost { short_inner: false });
         let key = SharedString::from("scroll-region-shared-key");
-        let first = scroll_handle(&key);
-        first.set_offset(point(px(0.), px(-120.)));
-        let second = scroll_handle(&key);
-        assert_eq!(second.offset(), point(px(0.), px(-120.)));
+        first_window
+            .update(cx, |_, window, _| {
+                let first = scroll_handle(&key, window);
+                first.set_offset(point(px(0.), px(-120.)));
+                let second = scroll_handle(&key, window);
+                assert_eq!(second.offset(), point(px(0.), px(-120.)));
+            })
+            .expect("first window update");
+        second_window
+            .update(cx, |_, window, _| {
+                let other_window_handle = scroll_handle(&key, window);
+                assert_eq!(other_window_handle.offset(), point(px(0.), px(0.)));
+            })
+            .expect("second window update");
     }
 
-    #[test]
-    fn distinct_restore_keys_keep_distinct_offsets() {
-        let scrolled = SharedString::from("scroll-region-scrolled-key");
-        scroll_handle(&scrolled).set_offset(point(px(0.), px(-80.)));
-        let fresh = SharedString::from("scroll-region-fresh-key");
-        assert_eq!(scroll_handle(&fresh).offset(), point(px(0.), px(0.)));
+    #[gpui_kit::test]
+    fn distinct_restore_keys_keep_distinct_offsets(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) = cx.add_window_view(|_, _| NestedRegionsHost { short_inner: false });
+        window.update(|window, _| {
+            let scrolled = SharedString::from("scroll-region-scrolled-key");
+            scroll_handle(&scrolled, window).set_offset(point(px(0.), px(-80.)));
+            let fresh = SharedString::from("scroll-region-fresh-key");
+            assert_eq!(scroll_handle(&fresh, window).offset(), point(px(0.), px(0.)));
+        });
     }
 
     #[test]
     fn a_region_reports_a_hairline_only_after_it_scrolls() {
-        let key = SharedString::from("scroll-region-edge-key");
-        let handle = scroll_handle(&key);
+        let handle = ScrollHandle::new();
         handle.set_offset(point(px(0.), px(0.)));
         assert!(!is_scrolled(&handle));
         handle.set_offset(point(px(0.), px(-8.)));
@@ -341,7 +360,9 @@ mod tests {
         cx.update(install_theme);
         let (_, window) = cx.add_window_view(|_, _| NestedRegionsHost { short_inner: false });
         settle(window);
-        let outer = scroll_handle(&SharedString::from("nested-outer-region"));
+        let outer = window.update(|window, _| {
+            scroll_handle(&SharedString::from("nested-outer-region"), window)
+        });
         let before = window.update(|window, _| window.find("inner-content").bounds().top());
 
         scroll_region(window, "inner-region", px(-120.));
@@ -373,7 +394,9 @@ mod tests {
         cx.update(install_theme);
         let (_, window) = cx.add_window_view(|_, _| NestedRegionsHost { short_inner: true });
         settle(window);
-        let outer = scroll_handle(&SharedString::from("nested-outer-region"));
+        let outer = window.update(|window, _| {
+            scroll_handle(&SharedString::from("nested-outer-region"), window)
+        });
 
         scroll_region(window, "inner-region", px(-120.));
         assert!(

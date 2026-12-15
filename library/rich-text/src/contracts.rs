@@ -279,3 +279,55 @@ impl std::fmt::Display for EditError {
 }
 
 impl std::error::Error for EditError {}
+
+use std::cell::Cell;
+
+std::thread_local! {
+    static PERF_COUNTERS: Cell<RichTextPerfCounters> = const {
+        Cell::new(RichTextPerfCounters {
+            full_reassembles: 0,
+            full_block_scans: 0,
+            full_table_projections: 0,
+        })
+    };
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RichTextPerfCounters {
+    pub full_reassembles: u64,
+    pub full_block_scans: u64,
+    pub full_table_projections: u64,
+}
+
+pub fn perf_counters() -> RichTextPerfCounters {
+    PERF_COUNTERS.with(Cell::get)
+}
+
+pub fn reset_perf_counters() {
+    PERF_COUNTERS.with(|counters| counters.set(RichTextPerfCounters::default()));
+}
+
+pub(crate) fn record_full_reassemble() {
+    PERF_COUNTERS.with(|counters| {
+        let mut current = counters.get();
+        current.full_reassembles = current.full_reassembles.saturating_add(1);
+        counters.set(current);
+    });
+}
+
+pub(crate) fn record_full_block_scan() {
+    PERF_COUNTERS.with(|counters| {
+        let mut current = counters.get();
+        current.full_block_scans = current.full_block_scans.saturating_add(1);
+        counters.set(current);
+    });
+}
+
+pub(crate) fn record_full_table_projection() {
+    PERF_COUNTERS.with(|counters| {
+        let mut current = counters.get();
+        current.full_table_projections = current.full_table_projections.saturating_add(1);
+        counters.set(current);
+    });
+}

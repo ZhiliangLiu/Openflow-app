@@ -137,6 +137,7 @@ impl AppHandle {
                 semantic: semantic.clone(),
                 watcher: None,
                 watch_revision: 0,
+                watch_metrics: Arc::new(super::watcher::WatchBatchCounters::default()),
                 file_ops: Arc::new(Mutex::new(())),
                 _lease: lease,
             });
@@ -197,13 +198,8 @@ impl AppHandle {
                     project.watcher = Some(handle);
                 }
             }
-            for change in pending {
-                if let Err(error) = self.semantic_watch_for_project(runtime_id, &change).await {
-                    logging::warn!(
-                        error.code = %error.code(),
-                        "app.initial_semantic_snapshot_watch_refresh_failed"
-                    );
-                }
+            if !pending.is_empty() {
+                super::watcher::process_watch_changes(self, runtime_id, pending, true).await;
             }
         }
         logging::info!(

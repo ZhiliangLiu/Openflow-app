@@ -34,6 +34,13 @@ pub(crate) fn port_anchor(node_position: Point, node_size: Size, port: &GraphPor
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EdgeHitDetail {
+    Full,
+    SimplifiedBezier,
+    OrthogonalFast,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct EdgeGeometry {
     pub(crate) style: EdgeStyle,
@@ -142,6 +149,51 @@ impl EdgeGeometry {
             }
         }
         best
+    }
+
+    pub(crate) fn distance_to_with_detail(&self, point: Point, detail: EdgeHitDetail) -> f32 {
+        match detail {
+            EdgeHitDetail::Full => self.distance_to(point),
+            EdgeHitDetail::SimplifiedBezier => match self.style {
+                EdgeStyle::Bezier => {
+                    let Some(first) = self.points.first().copied() else {
+                        return f32::INFINITY;
+                    };
+                    let mut previous = first;
+                    let mut best = f32::INFINITY;
+                    let mut index = 1;
+                    let mut found_segment = false;
+                    while self.points.len() >= index + 3 {
+                        if let Some(end) = self.points.get(index + 2).copied() {
+                            let distance = segment_distance(point, previous, end);
+                            if distance < best {
+                                best = distance;
+                            }
+                            previous = end;
+                            found_segment = true;
+                        }
+                        index += 3;
+                    }
+                    if found_segment {
+                        best
+                    } else {
+                        self.distance_to(point)
+                    }
+                }
+                EdgeStyle::Dashed | EdgeStyle::Polyline => self.distance_to(point),
+            },
+            EdgeHitDetail::OrthogonalFast => {
+                let (Some(start), Some(end)) = (self.samples.first().copied(), self.samples.last().copied()) else {
+                    return f32::INFINITY;
+                };
+                let mid_x = (start.x + end.x) * 0.5;
+                let elbow_first = Point::new(mid_x, start.y);
+                let elbow_second = Point::new(mid_x, end.y);
+                segment_distance(point, start, elbow_first)
+                    .min(segment_distance(point, elbow_first, elbow_second))
+                    .min(segment_distance(point, elbow_second, end))
+            }
+        }
     }
 
     pub(crate) fn midpoint(&self) -> Option<Point> {

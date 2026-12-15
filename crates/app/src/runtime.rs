@@ -73,6 +73,7 @@ pub(crate) struct Project {
     pub(crate) semantic: Arc<crate::semantic::SemanticProject>,
     pub(crate) watcher: Option<tokio::task::AbortHandle>,
     pub(crate) watch_revision: u64,
+    pub(crate) watch_metrics: Arc<crate::watcher::WatchBatchCounters>,
     pub(crate) file_ops: Arc<Mutex<()>>,
     pub(crate) _lease: ProjectEditLease,
 }
@@ -151,6 +152,15 @@ impl State {
 }
 
 impl AppHandle {
+    pub fn watch_batch_metrics(&self) -> crate::watcher::WatchBatchMetrics {
+        let state = self.state();
+        state
+            .project
+            .as_ref()
+            .map(|project| project.watch_metrics.snapshot())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn state(&self) -> MutexGuard<'_, State> {
         self.0
             .state

@@ -24,7 +24,7 @@ pub fn install(mut theme: AppTheme, cx: &mut App) {
     let (font_family, mono_font_family) = resolve_font_families(&fonts);
     theme.style.font.family = font_family;
     theme.style.font.mono_family = mono_font_family;
-    cx.set_global(theme.clone());
+    AppTheme::install_global(theme.clone(), cx);
     let mode = match theme.mode {
         ResolvedMode::Light => ThemeMode::Light,
         ResolvedMode::Dark => ThemeMode::Dark,
@@ -414,6 +414,36 @@ mod tests {
                     }
                 }
             }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn shared_app_theme_shares_arc_and_tracks_color_and_metric_revisions(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let light_precision = app_theme(StyleTheme::Precision, "graphite", ResolvedMode::Light);
+            install(light_precision, cx);
+
+            let first_arc = crate::SharedAppTheme::get(cx);
+            let second_arc = AppTheme::shared(cx);
+            assert!(std::sync::Arc::ptr_eq(&first_arc, &second_arc));
+            assert_eq!(first_arc.as_ref(), cx.global::<AppTheme>());
+
+            let initial_revisions = crate::ThemeRevisions::current(cx);
+            assert_eq!(initial_revisions.color_revision(), 1);
+            assert_eq!(initial_revisions.metric_revision(), 1);
+
+            let dark_precision = app_theme(StyleTheme::Precision, "graphite", ResolvedMode::Dark);
+            install(dark_precision, cx);
+            let after_color_switch = crate::ThemeRevisions::current(cx);
+            assert_eq!(after_color_switch.color_revision(), 2);
+            assert_eq!(after_color_switch.metric_revision(), 1);
+
+            let dark_tactile = app_theme(StyleTheme::Tactile, "graphite", ResolvedMode::Dark);
+            install(dark_tactile, cx);
+            let after_style_switch = crate::ThemeRevisions::current(cx);
+            assert_eq!(after_style_switch.color_revision(), 2);
+            assert_eq!(after_style_switch.metric_revision(), 2);
         });
     }
 

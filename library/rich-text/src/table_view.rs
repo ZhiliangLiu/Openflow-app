@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use theme::AppTheme;
 
-use crate::document::{Align, BlockId, TableGrid, leaf_key};
+use crate::document::{Align, BlockId, TableGrid, TableRow, leaf_key};
 use crate::table::TableMap;
 
 const CELL_PADDING_X: Pixels = px(12.);
@@ -82,11 +82,19 @@ pub(crate) struct ResolvedTableColumns {
     pub(crate) total_width: Pixels,
 }
 
-impl TableColumnLayout {
+#[derive(Clone, Debug)]
+pub(crate) struct TableColumnMetrics {
+    column_units: Vec<f32>,
+    row_units: Vec<Vec<f32>>,
+    layout: Arc<TableColumnLayout>,
+}
+
+impl TableColumnMetrics {
     pub(crate) fn from_grid_projected(
         grid: &TableGrid,
         projected: impl Fn(usize, usize, usize, &str) -> String,
     ) -> Self {
+        crate::contracts::record_full_table_projection();
         let columns = grid
             .rows
             .iter()
@@ -94,21 +102,34 @@ impl TableColumnLayout {
             .max()
             .unwrap_or(0)
             .max(grid.column_aligns.len());
-        let mut units = vec![0.0_f32; columns];
+        let mut column_units = vec![0.0_f32; columns];
+        let mut row_units = Vec::with_capacity(grid.rows.len());
         for (row_index, row) in grid.rows.iter().enumerate() {
+            let mut current_row_units = vec![0.0_f32; columns];
             for (cell_index, cell) in row.cells.iter().enumerate() {
                 let cell_units = cell_line_units(cell, |paragraph_index, leaf| {
                     projected(row_index, cell_index, paragraph_index, &leaf.text)
                 });
                 contribute_column_units(
-                    &mut units,
+                    &mut current_row_units,
                     cell_index,
                     cell.col_span.max(1) as usize,
                     cell_units,
                 );
             }
+            for (column, value) in current_row_units.iter().enumerate() {
+                if let Some(target) = column_units.get_mut(column) {
+                    *target = target.max(*value);
+                }
+            }
+            row_units.push(current_row_units);
         }
-        Self::from_units(units)
+        let layout = Arc::new(TableColumnLayout::from_units(column_units.clone()));
+        Self {
+            column_units,
+            row_units,
+            layout,
+        }
     }
 
     pub(crate) fn from_grid_mapped(
@@ -117,8 +138,11 @@ impl TableColumnLayout {
         cell_columns: &[Vec<usize>],
         projected: impl Fn(usize, usize, usize, &str) -> String,
     ) -> Self {
-        let mut units = vec![0.0_f32; column_count];
+        crate::contracts::record_full_table_projection();
+        let mut column_units = vec![0.0_f32; column_count];
+        let mut row_units = Vec::with_capacity(grid.rows.len());
         for (row_index, row) in grid.rows.iter().enumerate() {
+            let mut current_row_units = vec![0.0_f32; column_count];
             for (cell_index, cell) in row.cells.iter().enumerate() {
                 let column = cell_columns
                     .get(row_index)
@@ -129,14 +153,116 @@ impl TableColumnLayout {
                     projected(row_index, cell_index, paragraph_index, &leaf.text)
                 });
                 contribute_column_units(
-                    &mut units,
+                    &mut current_row_units,
                     column,
                     cell.col_span.max(1) as usize,
                     cell_units,
                 );
             }
+            for (column, value) in current_row_units.iter().enumerate() {
+                if let Some(target) = column_units.get_mut(column) {
+                    *target = target.max(*value);
+                }
+            }
+            row_units.push(current_row_units);
         }
-        Self::from_units(units)
+        let layout = Arc::new(TableColumnLayout::from_units(column_units.clone()));
+        Self {
+            column_units,
+            row_units,
+            layout,
+        }
+    }
+
+    pub(crate) fn update_row(
+        &mut self,
+        row_index: usize,
+        row: &TableRow,
+        cell_columns: Option<&[usize]>,
+        projected: impl Fn(usize, usize, &str) -> String,
+    ) -> bool {
+        let columns = self.column_units.len();
+        let mut next_row_units = vec![0.0_f32; columns];
+        for (cell_index, cell) in row.cells.iter().enumerate() {
+            let column = cell_columns
+                .and_then(|row_cols| row_cols.get(cell_index).copied())
+                .unwrap_or(cell_index);
+            let cell_units = cell_line_units(cell, |paragraph_index, leaf| {
+                projected(cell_index, paragraph_index, &leaf.text)
+            });
+            contribute_column_units(
+                &mut next_row_units,
+                column,
+                cell.col_span.max(1) as usize,
+                cell_units,
+            );
+        }
+        let Some(existing_row) = self.row_units.get_mut(row_index) else {
+            return true;
+        };
+        let previous_row_units = std::mem::replace(existing_row, next_row_units);
+        let mut column_units_changed = false;
+        for column in 0..columns {
+            let old_value = previous_row_units.get(column).copied().unwrap_or(0.0);
+            let new_value = self
+                .row_units
+                .get(row_index)
+                .and_then(|units| units.get(column).copied())
+                .unwrap_or(0.0);
+            let current_max = self.column_units.get(column).copied().unwrap_or(0.0);
+            if new_value > current_max {
+                if let Some(slot) = self.column_units.get_mut(column) {
+                    *slot = new_value;
+                }
+                column_units_changed = true;
+            } else if old_value >= current_max && new_value < old_value {
+                let recomputed = self
+                    .row_units
+                    .iter()
+                    .map(|units| units.get(column).copied().unwrap_or(0.0))
+                    .fold(0.0_f32, f32::max);
+                if (recomputed - current_max).abs() > f32::EPSILON {
+                    if let Some(slot) = self.column_units.get_mut(column) {
+                        *slot = recomputed;
+                    }
+                    column_units_changed = true;
+                }
+            }
+        }
+        if !column_units_changed {
+            return false;
+        }
+        let next_layout = TableColumnLayout::from_units(self.column_units.clone());
+        if next_layout == *self.layout {
+            return false;
+        }
+        self.layout = Arc::new(next_layout);
+        true
+    }
+
+    pub(crate) fn layout(&self) -> Arc<TableColumnLayout> {
+        self.layout.clone()
+    }
+
+    pub(crate) fn row_count(&self) -> usize {
+        self.row_units.len()
+    }
+
+    pub(crate) fn columns(&self) -> usize {
+        self.column_units.len()
+    }
+}
+
+impl TableColumnLayout {
+    #[cfg(test)]
+    pub(crate) fn from_grid_projected(
+        grid: &TableGrid,
+        projected: impl Fn(usize, usize, usize, &str) -> String,
+    ) -> Self {
+        TableColumnMetrics::from_grid_projected(grid, projected)
+            .layout
+            .as_ref()
+            .clone()
     }
 
     fn from_units(units: Vec<f32>) -> Self {
@@ -169,6 +295,7 @@ impl TableColumnLayout {
         self.min_widths.iter().copied().fold(Pixels::ZERO, |sum, width| sum + width)
     }
 
+    #[cfg(test)]
     pub(crate) fn columns(&self) -> usize {
         self.min_widths.len()
     }
@@ -345,7 +472,8 @@ pub(crate) struct TableRowRender {
     pub(crate) row_index: usize,
     pub(crate) row_count: usize,
     pub(crate) bottom_gap: bool,
-    pub(crate) fingerprint: u64,
+    pub(crate) row_revision: u64,
+    pub(crate) has_composition: bool,
     pub(crate) layout: Arc<TableColumnLayout>,
     pub(crate) cells: Vec<TableRowCell>,
 }
@@ -365,7 +493,8 @@ pub(crate) struct TableBandRender {
     pub(crate) row_count: usize,
     pub(crate) start_row: usize,
     pub(crate) end_row: usize,
-    pub(crate) fingerprint: u64,
+    pub(crate) row_revisions: Vec<u64>,
+    pub(crate) has_composition: bool,
     pub(crate) layout: Arc<TableColumnLayout>,
     pub(crate) cells: Vec<TableBandCell>,
 }
@@ -701,13 +830,10 @@ mod tests {
     }
 
     fn grid(rows: Vec<Vec<TableCell>>) -> TableGrid {
-        TableGrid {
-            column_aligns: Vec::new(),
-            rows: rows
-                .into_iter()
-                .map(|cells| TableRow { cells })
-                .collect(),
-        }
+        TableGrid::from_rows(
+            rows.into_iter().map(TableRow::new).collect(),
+            Vec::new(),
+        )
     }
 
     #[test]

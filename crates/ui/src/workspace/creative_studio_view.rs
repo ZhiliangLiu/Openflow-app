@@ -646,6 +646,144 @@ impl CreativeStudioPanel {
         self.state.inline_prompt.open
     }
 
+    pub fn render_inline_prompt_bar_for_entity(
+        panel: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        let (
+            open,
+            count,
+            locked_guard,
+            can_submit,
+            error,
+            drawer_open,
+            inline_prompt_input,
+        ) = {
+            let view = panel.read(cx);
+            if !view.state.inline_prompt.open {
+                return None;
+            }
+            (
+                view.state.inline_prompt.open,
+                view.state.inline_prompt.selected_nodes.len(),
+                view.state.inline_prompt.respect_locked_nodes,
+                !view.state.inline_prompt.draft_instruction.trim().is_empty(),
+                view.state.inline_prompt.error.clone(),
+                view.is_drawer_open(),
+                view.inline_prompt_input.clone(),
+            )
+        };
+        if !open {
+            return None;
+        }
+        let theme = cx.global::<AppTheme>();
+        let space = theme.style.space.clone();
+        let focused = inline_prompt_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let submit_panel = panel.clone();
+        let dismiss_panel = panel.clone();
+        let escape_panel = panel.clone();
+
+        let content = Surface::new()
+            .variant(SurfaceVariant::Floating)
+            .padding(space.control_gap)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(space.control_gap)
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(space.control_gap)
+                            .child(StatusBadge::new(
+                                StatusTone::Running,
+                                t!(
+                                    "studio.inline_prompt.nodes",
+                                    count = format::integer(count as i64)
+                                )
+                                .to_string(),
+                            ))
+                            .when(locked_guard, |element| {
+                                element.child(StatusBadge::new(
+                                    StatusTone::Neutral,
+                                    t!("studio.staleness.locked_protected").to_string(),
+                                ))
+                            }),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().child(input_style(
+                            Input::new(&inline_prompt_input)
+                                .aria_label(t!("studio.inline_prompt.placeholder").to_string()),
+                            ControlSize::Small,
+                            true,
+                            focused,
+                            false,
+                            cx,
+                        )),
+                    )
+                    .child(
+                        action_button("studio-inline-submit", can_submit, cx)
+                            .label(t!("agent.composer.send").to_string())
+                            .when(drawer_open, |button| button.outline())
+                            .when(!drawer_open, |button| button.primary())
+                            .with_size(ControlSize::Small)
+                            .on_click(move |_, window, cx| {
+                                submit_panel.update(cx, |this, cx| {
+                                    this.submit_inline_prompt(window, cx);
+                                });
+                            }),
+                    )
+                    .child(
+                        action_button("studio-inline-dismiss", true, cx)
+                            .label(t!("shell.action.cancel").to_string())
+                            .ghost()
+                            .with_size(ControlSize::Small)
+                            .on_click(move |_, _, cx| {
+                                dismiss_panel.update(cx, |this, cx| {
+                                    this.state.inline_prompt.close();
+                                    this.inline_prompt_snapshot = None;
+                                    cx.emit(CreativeStudioEvent::InlinePromptClosed);
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+            )
+            .into_any_element();
+
+        let bar = v_flex()
+            .w_full()
+            .gap(space.control_gap)
+            .child(content)
+            .when_some(error, |element, error| {
+                element
+                    .child(InlineAlert::new("studio-inline-error", error).tone(StatusTone::Danger))
+            })
+            .into_any_element();
+
+        Some(
+            div()
+                .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key != "escape" {
+                        return;
+                    }
+                    escape_panel.update(cx, |this, cx| {
+                        this.state.inline_prompt.close();
+                        this.inline_prompt_snapshot = None;
+                        cx.emit(CreativeStudioEvent::InlinePromptClosed);
+                        cx.stop_propagation();
+                        cx.notify();
+                    });
+                })
+                .child(bar)
+                .into_any_element(),
+        )
+    }
+
     pub fn render_inline_prompt_bar(
         &self,
         window: &mut Window,

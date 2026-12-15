@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -61,10 +62,18 @@ pub(crate) enum EditOperation {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct BlockSplice {
+    pub(crate) at: usize,
+    pub(crate) removed: Vec<Block>,
+    pub(crate) inserted: Vec<Block>,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct Transaction {
     pub(crate) at: usize,
     pub(crate) removed: Vec<Block>,
     pub(crate) inserted: Vec<Block>,
+    pub(crate) extra_splices: Vec<BlockSplice>,
     pub(crate) selection_before: Selection,
     pub(crate) selection_after: Selection,
 }
@@ -79,6 +88,9 @@ pub(crate) fn plan(
         return Err(EditError::InvalidEdit);
     }
     let (start, end) = document.ordered(selection).ok_or(EditError::InvalidEdit)?;
+    if let Some(result) = try_plan_single_block(document, selection, start, end, stored_marks, &operation) {
+        return result;
+    }
     let mut blocks = document.blocks.clone();
     let double = document.line_ending.double().to_string();
     let mut caret = start;
@@ -319,27 +331,391 @@ pub(crate) fn plan(
     build_transaction(document, blocks, *selection, selection_after)
 }
 
+fn apply_single_splice(
+    document: &mut SourceDocument,
+    at: usize,
+    removed: &[Block],
+    inserted: &[Block],
+    forward: bool,
+) -> Result<(), EditError> {
+    let (expected, replacement) = if forward {
+        (removed, inserted)
+    } else {
+        (inserted, removed)
+    };
+    if at > document.blocks.len() || at + expected.len() > document.blocks.len() {
+        return Err(EditError::InvalidEdit);
+    }
+    for (index, expected_block) in expected.iter().enumerate() {
+        let Some(actual) = document.blocks.get(at + index) else {
+            return Err(EditError::InvalidEdit);
+        };
+        if actual.id != expected_block.id {
+            return Err(EditError::InvalidEdit);
+        }
+    }
+    document.splice_blocks(at, expected.len(), replacement.to_vec())?;
+    Ok(())
+}
+
 pub(crate) fn apply(
     document: &mut SourceDocument,
     transaction: &Transaction,
     forward: bool,
 ) -> Result<(), EditError> {
-    let (expected, replacement) = if forward {
-        (&transaction.removed, &transaction.inserted)
-    } else {
-        (&transaction.inserted, &transaction.removed)
-    };
-    let at = transaction.at;
-    if at > document.blocks.len() || at + expected.len() > document.blocks.len() {
-        return Err(EditError::InvalidEdit);
+    if transaction.extra_splices.is_empty() {
+        return apply_single_splice(
+            document,
+            transaction.at,
+            &transaction.removed,
+            &transaction.inserted,
+            forward,
+        );
     }
-    for (index, expected) in expected.iter().enumerate() {
-        if document.blocks[at + index].id != expected.id {
-            return Err(EditError::InvalidEdit);
+    if forward {
+        for splice in transaction.extra_splices.iter().rev() {
+            apply_single_splice(document, splice.at, &splice.removed, &splice.inserted, true)?;
+        }
+        apply_single_splice(
+            document,
+            transaction.at,
+            &transaction.removed,
+            &transaction.inserted,
+            true,
+        )?;
+    } else {
+        apply_single_splice(
+            document,
+            transaction.at,
+            &transaction.removed,
+            &transaction.inserted,
+            false,
+        )?;
+        for splice in &transaction.extra_splices {
+            apply_single_splice(document, splice.at, &splice.removed, &splice.inserted, false)?;
         }
     }
-    document.splice_blocks(at, expected.len(), replacement.iter().cloned().collect())?;
     Ok(())
+}
+
+fn finish_single_block_transaction(
+    document: &SourceDocument,
+    block_index: usize,
+    edited: Block,
+    selection_before: Selection,
+    selection_after: Selection,
+) -> Result<Transaction, EditError> {
+    let original = document
+        .blocks
+        .get(block_index)
+        .ok_or(EditError::InvalidEdit)?;
+    let single = [edited];
+    let selection_after = clamp_selection(&single, selection_after)
+        .or_else(|| {
+            single.first().map(|block| {
+                Selection::caret(Position {
+                    block: block.id,
+                    leaf: 0,
+                    offset: 0,
+                })
+            })
+        })
+        .unwrap_or(selection_after);
+    if same_block(original, &single[0]) {
+        return Ok(Transaction {
+            at: block_index,
+            removed: Vec::new(),
+            inserted: Vec::new(),
+            extra_splices: Vec::new(),
+            selection_before,
+            selection_after,
+        });
+    }
+    Ok(Transaction {
+        at: block_index,
+        removed: vec![original.clone()],
+        inserted: single.to_vec(),
+        extra_splices: Vec::new(),
+        selection_before,
+        selection_after,
+    })
+}
+
+fn try_plan_single_block(
+    document: &SourceDocument,
+    selection: &Selection,
+    start: Position,
+    end: Position,
+    stored_marks: Option<&[Mark]>,
+    operation: &EditOperation,
+) -> Option<Result<Transaction, EditError>> {
+    let double = document.line_ending.double();
+    match operation {
+        EditOperation::InsertText(text) => {
+            if start.block != end.block || start.leaf != end.leaf {
+                return None;
+            }
+            let block_index = document.index_of(start.block)?;
+            let original = document.blocks.get(block_index)?;
+            let in_code = matches!(original.content(), BlockContent::CodeBlock { .. });
+            if !in_code && text.contains('\n') {
+                return None;
+            }
+            Some((|| {
+                let mut single = vec![original.clone()];
+                let mut caret = start;
+                if !selection.is_collapsed() {
+                    let target = single[0]
+                        .content_mut()
+                        .leaf_mut(start.leaf)
+                        .ok_or(EditError::InvalidEdit)?;
+                    target.splice(start.offset..end.offset, Leaf::default())?;
+                }
+                caret = insert_text(&mut single, caret, stored_marks, text, double)?;
+                let edited = single.into_iter().next().ok_or(EditError::InvalidEdit)?;
+                finish_single_block_transaction(
+                    document,
+                    block_index,
+                    edited,
+                    *selection,
+                    Selection::caret(caret),
+                )
+            })())
+        }
+        EditOperation::Delete(direction, granularity) => {
+            let (del_start, del_end) = if !selection.is_collapsed() {
+                if start.block != end.block || start.leaf != end.leaf {
+                    return None;
+                }
+                (start, end)
+            } else {
+                let leaf = document.leaf(start)?;
+                let at_start = start.offset == 0;
+                let at_end = start.offset == leaf.len();
+                if (*direction == Direction::Backward && at_start)
+                    || (*direction == Direction::Forward && at_end)
+                {
+                    return None;
+                }
+                let moved = move_position(document, start, *direction, *granularity);
+                if moved.block != start.block || moved.leaf != start.leaf {
+                    return None;
+                }
+                match document.compare(start, moved) {
+                    Some(Ordering::Greater) => (moved, start),
+                    Some(Ordering::Less) => (start, moved),
+                    Some(Ordering::Equal) | None => (start, start),
+                }
+            };
+            let block_index = document.index_of(del_start.block)?;
+            let original = document.blocks.get(block_index)?;
+            Some((|| {
+                let mut edited = original.clone();
+                if del_start.offset < del_end.offset {
+                    let target = edited
+                        .content_mut()
+                        .leaf_mut(del_start.leaf)
+                        .ok_or(EditError::InvalidEdit)?;
+                    target.splice(del_start.offset..del_end.offset, Leaf::default())?;
+                }
+                finish_single_block_transaction(
+                    document,
+                    block_index,
+                    edited,
+                    *selection,
+                    Selection::caret(del_start),
+                )
+            })())
+        }
+        EditOperation::InsertHardBreak => {
+            if start.block != end.block || start.leaf != end.leaf {
+                return None;
+            }
+            let block_index = document.index_of(start.block)?;
+            let original = document.blocks.get(block_index)?;
+            Some((|| {
+                let mut edited = original.clone();
+                let target = edited
+                    .content_mut()
+                    .leaf_mut(start.leaf)
+                    .ok_or(EditError::InvalidEdit)?;
+                if !selection.is_collapsed() {
+                    target.splice(start.offset..end.offset, Leaf::default())?;
+                }
+                target.splice(
+                    start.offset..start.offset,
+                    Leaf {
+                        text: "\n".to_string(),
+                        ..Leaf::default()
+                    },
+                )?;
+                let caret = Position {
+                    offset: start.offset + 1,
+                    ..start
+                };
+                finish_single_block_transaction(
+                    document,
+                    block_index,
+                    edited,
+                    *selection,
+                    Selection::caret(caret),
+                )
+            })())
+        }
+        EditOperation::ReplaceRange {
+            block,
+            leaf,
+            range,
+            text,
+        } => {
+            let block_index = document.index_of(*block)?;
+            let original = document.blocks.get(block_index)?;
+            Some((|| {
+                let mut edited = original.clone();
+                let target = edited
+                    .content_mut()
+                    .leaf_mut(*leaf)
+                    .ok_or(EditError::InvalidEdit)?;
+                if range.start > range.end
+                    || range.end > target.len()
+                    || !target.text.is_char_boundary(range.start)
+                    || !target.text.is_char_boundary(range.end)
+                {
+                    return Err(EditError::InvalidEdit);
+                }
+                let marks = target.marks_at(range.start);
+                let filtered: String = text
+                    .chars()
+                    .filter(|character| *character != OBJECT_REPLACEMENT)
+                    .collect();
+                let inserted = leaf_with_marks(&filtered, &marks);
+                target.splice(range.clone(), inserted)?;
+                let caret = Position {
+                    block: *block,
+                    leaf: *leaf,
+                    offset: range.start + filtered.len(),
+                };
+                finish_single_block_transaction(
+                    document,
+                    block_index,
+                    edited,
+                    *selection,
+                    Selection::caret(caret),
+                )
+            })())
+        }
+        EditOperation::ToggleMark(mark) => {
+            if start.block != end.block {
+                return None;
+            }
+            let block_index = document.index_of(start.block)?;
+            let original = document.blocks.get(block_index)?;
+            Some((|| {
+                if matches!(mark, Mark::Link { .. }) || selection.is_collapsed() {
+                    return Err(EditError::InvalidEdit);
+                }
+                let ranges = selection_ranges(document, selection);
+                if ranges.is_empty() {
+                    return Err(EditError::InvalidEdit);
+                }
+                let enabled = !ranges
+                    .iter()
+                    .all(|(block, leaf, range)| mark_covers(document, *block, *leaf, range, mark));
+                let mut edited = original.clone();
+                let content = edited.content_mut();
+                for (_, leaf, range) in &ranges {
+                    let target = content.leaf_mut(*leaf).ok_or(EditError::InvalidEdit)?;
+                    target.set_mark(range.clone(), mark.clone(), enabled)?;
+                }
+                finish_single_block_transaction(
+                    document,
+                    block_index,
+                    edited,
+                    *selection,
+                    *selection,
+                )
+            })())
+        }
+        EditOperation::SetAlign(align) => {
+            if start.block != end.block {
+                return None;
+            }
+            let block_index = document.index_of(start.block)?;
+            let original = document.blocks.get(block_index)?;
+            Some((|| {
+                let effective = match align {
+                    Some(Align::Left) => None,
+                    value => *value,
+                };
+                let ranges = selection_ranges(document, selection);
+                let mut edited = original.clone();
+                if ranges.is_empty() {
+                    let target = edited
+                        .content_mut()
+                        .leaf_mut(start.leaf)
+                        .ok_or(EditError::InvalidEdit)?;
+                    target.align = effective;
+                } else {
+                    let content = edited.content_mut();
+                    for (_, leaf, _) in ranges {
+                        let target = content.leaf_mut(leaf).ok_or(EditError::InvalidEdit)?;
+                        target.align = effective;
+                    }
+                }
+                finish_single_block_transaction(
+                    document,
+                    block_index,
+                    edited,
+                    *selection,
+                    *selection,
+                )
+            })())
+        }
+        EditOperation::ToggleTask { block, leaf } => {
+            let block_index = document.index_of(*block)?;
+            let original = document.blocks.get(block_index)?;
+            Some((|| {
+                let mut edited = original.clone();
+                let BlockContent::List(list) = edited.content_mut() else {
+                    return Err(EditError::InvalidEdit);
+                };
+                let mut base = 0u32;
+                let mut found = false;
+                for item in &mut list.items {
+                    let count = item
+                        .children
+                        .iter()
+                        .map(|child| child.leaves().len() as u32)
+                        .sum::<u32>();
+                    if *leaf >= base && *leaf < base + count {
+                        let Some(checked) = item.checked else {
+                            return Err(EditError::InvalidEdit);
+                        };
+                        item.checked = Some(!checked);
+                        found = true;
+                        break;
+                    }
+                    base += count;
+                }
+                if !found {
+                    return Err(EditError::InvalidEdit);
+                }
+                let caret = Position {
+                    block: *block,
+                    leaf: *leaf,
+                    offset: 0,
+                };
+                finish_single_block_transaction(
+                    document,
+                    block_index,
+                    edited,
+                    *selection,
+                    Selection::caret(caret),
+                )
+            })())
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn move_position(
@@ -1304,7 +1680,22 @@ fn split_content(
         }
         BlockContent::Table(grid) => {
             let mut remaining = leaf;
-            for row in &mut grid.rows {
+            for row_index in 0..grid.rows.len() {
+                let row_leaves: u32 = grid
+                    .rows
+                    .get(row_index)
+                    .map(|row| {
+                        row.cells
+                            .iter()
+                            .map(|cell| cell.paragraphs.len() as u32)
+                            .sum()
+                    })
+                    .unwrap_or(0);
+                if remaining >= row_leaves {
+                    remaining -= row_leaves;
+                    continue;
+                }
+                let row = grid.row_mut(row_index).ok_or(EditError::InvalidEdit)?;
                 for cell in &mut row.cells {
                     for paragraph_index in 0..cell.paragraphs.len() {
                         if remaining == 0 {
@@ -1312,6 +1703,7 @@ fn split_content(
                             let suffix = target.slice(offset..target.len())?;
                             target.splice(offset..target.len(), Leaf::default())?;
                             cell.paragraphs.insert(paragraph_index + 1, suffix);
+                            grid.invalidate_layout_cache();
                             return Ok((None, leaf + 1, 0));
                         }
                         remaining -= 1;
@@ -1609,6 +2001,7 @@ fn build_transaction(
     selection_before: Selection,
     selection_after: Selection,
 ) -> Result<Transaction, EditError> {
+    crate::contracts::record_full_block_scan();
     let old = &document.blocks;
     let mut prefix = 0;
     while prefix < old.len() && prefix < blocks.len() && same_block(&old[prefix], &blocks[prefix]) {
@@ -1641,17 +2034,33 @@ fn build_transaction(
         at: prefix,
         removed,
         inserted,
+        extra_splices: Vec::new(),
         selection_before,
         selection_after,
     })
 }
 
 fn same_block(left: &Block, right: &Block) -> bool {
-    left.id == right.id
-        && left.gap_before == right.gap_before
-        && (std::sync::Arc::ptr_eq(&left.content, &right.content) || left.content == right.content)
-        && left.source == right.source
-        && left.baseline.as_deref() == right.baseline.as_deref()
+    if left.id != right.id {
+        return false;
+    }
+    let same_gap =
+        Arc::ptr_eq(&left.gap_before, &right.gap_before) || left.gap_before == right.gap_before;
+    if !same_gap || left.source != right.source {
+        return false;
+    }
+    let same_content =
+        Arc::ptr_eq(&left.content, &right.content) || left.content == right.content;
+    if !same_content {
+        return false;
+    }
+    match (&left.baseline, &right.baseline) {
+        (Some(left_baseline), Some(right_baseline)) => {
+            Arc::ptr_eq(left_baseline, right_baseline) || left_baseline == right_baseline
+        }
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 fn clamp_char_boundary(text: &str, offset: usize) -> usize {

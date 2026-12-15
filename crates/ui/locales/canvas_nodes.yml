@@ -477,6 +477,9 @@ canvas.semantic.media.unsupported:
 canvas.semantic.media.node_menu.preview:
   en: 'Preview'
   zh-CN: '预览'
+canvas.semantic.media.copy_reference:
+  en: 'Copy reference'
+  zh-CN: '复制引用'
 canvas.semantic.media.rename.menu:
   en: 'Rename…'
   zh-CN: '重命名…'

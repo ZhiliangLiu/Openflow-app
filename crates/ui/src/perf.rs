@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorkloadSnapshot {
@@ -10,6 +10,10 @@ pub struct WorkloadSnapshot {
     pub transcript_rows_remeasured: u64,
     pub transcript_flushes: u64,
     pub composer_notifies: u64,
+    pub file_tree_full_flattens: u64,
+    pub file_tree_global_sorts: u64,
+    pub file_tree_path_index_rebuilds: u64,
+    pub script_index_full_rebuilds: u64,
 }
 
 #[derive(Default)]
@@ -21,6 +25,10 @@ pub struct WorkloadCounters {
     transcript_rows_remeasured: AtomicU64,
     transcript_flushes: AtomicU64,
     composer_notifies: AtomicU64,
+    file_tree_full_flattens: AtomicU64,
+    file_tree_global_sorts: AtomicU64,
+    file_tree_path_index_rebuilds: AtomicU64,
+    script_index_full_rebuilds: AtomicU64,
 }
 
 impl WorkloadCounters {
@@ -37,7 +45,28 @@ impl WorkloadCounters {
             transcript_rows_remeasured: self.transcript_rows_remeasured.load(Ordering::Relaxed),
             transcript_flushes: self.transcript_flushes.load(Ordering::Relaxed),
             composer_notifies: self.composer_notifies.load(Ordering::Relaxed),
+            file_tree_full_flattens: self.file_tree_full_flattens.load(Ordering::Relaxed),
+            file_tree_global_sorts: self.file_tree_global_sorts.load(Ordering::Relaxed),
+            file_tree_path_index_rebuilds: self
+                .file_tree_path_index_rebuilds
+                .load(Ordering::Relaxed),
+            script_index_full_rebuilds: self.script_index_full_rebuilds.load(Ordering::Relaxed),
         }
+    }
+
+    pub fn reset(&self) {
+        self.node_view_models_rebuilt.store(0, Ordering::Relaxed);
+        self.graph_data_replaces.store(0, Ordering::Relaxed);
+        self.reference_index_rebuilds.store(0, Ordering::Relaxed);
+        self.projection_runs.store(0, Ordering::Relaxed);
+        self.transcript_rows_remeasured.store(0, Ordering::Relaxed);
+        self.transcript_flushes.store(0, Ordering::Relaxed);
+        self.composer_notifies.store(0, Ordering::Relaxed);
+        self.file_tree_full_flattens.store(0, Ordering::Relaxed);
+        self.file_tree_global_sorts.store(0, Ordering::Relaxed);
+        self.file_tree_path_index_rebuilds
+            .store(0, Ordering::Relaxed);
+        self.script_index_full_rebuilds.store(0, Ordering::Relaxed);
     }
 
     pub fn diff(&self, since: WorkloadSnapshot) -> WorkloadSnapshot {
@@ -64,6 +93,18 @@ impl WorkloadCounters {
             composer_notifies: current
                 .composer_notifies
                 .saturating_sub(since.composer_notifies),
+            file_tree_full_flattens: current
+                .file_tree_full_flattens
+                .saturating_sub(since.file_tree_full_flattens),
+            file_tree_global_sorts: current
+                .file_tree_global_sorts
+                .saturating_sub(since.file_tree_global_sorts),
+            file_tree_path_index_rebuilds: current
+                .file_tree_path_index_rebuilds
+                .saturating_sub(since.file_tree_path_index_rebuilds),
+            script_index_full_rebuilds: current
+                .script_index_full_rebuilds
+                .saturating_sub(since.script_index_full_rebuilds),
         }
     }
 
@@ -97,6 +138,45 @@ impl WorkloadCounters {
     pub fn composer_notified(&self) {
         self.composer_notifies.fetch_add(1, Ordering::Relaxed);
     }
+
+    pub fn file_tree_full_flattened(&self) {
+        self.file_tree_full_flattens.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn file_tree_global_sorted(&self) {
+        self.file_tree_global_sorts.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn file_tree_path_index_rebuilt(&self) {
+        self.file_tree_path_index_rebuilds
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn script_index_full_rebuilt(&self) {
+        self.script_index_full_rebuilds
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn file_tree_full_flattens(&self) -> u64 {
+        self.file_tree_full_flattens.load(Ordering::Relaxed)
+    }
+
+    pub fn file_tree_global_sorts(&self) -> u64 {
+        self.file_tree_global_sorts.load(Ordering::Relaxed)
+    }
+
+    pub fn file_tree_path_index_rebuilds(&self) -> u64 {
+        self.file_tree_path_index_rebuilds.load(Ordering::Relaxed)
+    }
+
+    pub fn script_index_full_rebuilds(&self) -> u64 {
+        self.script_index_full_rebuilds.load(Ordering::Relaxed)
+    }
+}
+
+pub fn global_counters() -> &'static WorkloadCounters {
+    static GLOBAL_WORKLOAD_COUNTERS: OnceLock<WorkloadCounters> = OnceLock::new();
+    GLOBAL_WORKLOAD_COUNTERS.get_or_init(WorkloadCounters::new)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -212,9 +292,22 @@ mod tests {
         let base = counters.snapshot();
         counters.node_view_model_rebuilt();
         counters.projection_run();
+        counters.file_tree_full_flattened();
+        counters.file_tree_global_sorted();
+        counters.file_tree_path_index_rebuilt();
+        counters.script_index_full_rebuilt();
         let diff = counters.diff(base);
         assert_eq!(diff.node_view_models_rebuilt, 1);
         assert_eq!(diff.projection_runs, 1);
         assert_eq!(diff.graph_data_replaces, 0);
+        assert_eq!(diff.file_tree_full_flattens, 1);
+        assert_eq!(diff.file_tree_global_sorts, 1);
+        assert_eq!(diff.file_tree_path_index_rebuilds, 1);
+        assert_eq!(diff.script_index_full_rebuilds, 1);
+        counters.reset();
+        assert_eq!(counters.file_tree_full_flattens(), 0);
+        assert_eq!(counters.file_tree_global_sorts(), 0);
+        assert_eq!(counters.file_tree_path_index_rebuilds(), 0);
+        assert_eq!(counters.script_index_full_rebuilds(), 0);
     }
 }

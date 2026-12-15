@@ -297,6 +297,16 @@ impl<K: Clone + Eq + Hash> SpatialIndex<K> {
         found.into_iter().map(|entry| entry.key.clone()).collect()
     }
 
+    pub(crate) fn query_unordered(&self, area: Rect) -> Vec<K> {
+        let mut found = Vec::new();
+        self.root.query_rect(area, &mut found);
+        found.into_iter().map(|entry| entry.key.clone()).collect()
+    }
+
+    pub(crate) fn root_bounds(&self) -> Option<Rect> {
+        self.root.bounds()
+    }
+
     pub(crate) fn query_point(&self, point: Point) -> Vec<K> {
         let mut found = Vec::new();
         self.root.query_point(point, &mut found);

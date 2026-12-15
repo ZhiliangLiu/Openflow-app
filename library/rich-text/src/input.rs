@@ -72,7 +72,7 @@ impl RichTextEditor {
         self.session().coordinate_text(head.block, head.leaf)
     }
 
-    fn input_projection(&self) -> Option<LeafProjection> {
+    fn input_projection(&self) -> Option<std::sync::Arc<LeafProjection>> {
         let head = self.session().selection().head;
         self.session().projection(head.block, head.leaf)
     }

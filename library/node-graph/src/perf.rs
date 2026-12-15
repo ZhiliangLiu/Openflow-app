@@ -181,8 +181,32 @@ impl MinimapSample {
     }
 }
 
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GraphPerfCounters {
+    pub full_scene_rebuilds: u64,
+    pub static_scene_hits: u64,
+    pub fallback_recoveries: u64,
+}
+
+impl GraphPerfCounters {
+    pub fn new(
+        full_scene_rebuilds: u64,
+        static_scene_hits: u64,
+        fallback_recoveries: u64,
+    ) -> Self {
+        Self {
+            full_scene_rebuilds,
+            static_scene_hits,
+            fallback_recoveries,
+        }
+    }
+}
+
 pub trait GraphPerfSink {
     fn frame(&self, _sample: FrameSample) {}
+
+    fn counters(&self, _counters: GraphPerfCounters) {}
 
     fn detailed(&self) -> bool {
         false

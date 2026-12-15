@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use app::WorkspacePath;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,15 +33,18 @@ pub fn tab_file_name(target: &WorkspaceTabTarget) -> &str {
 }
 
 pub fn tab_labels(targets: &[WorkspaceTabTarget], root_label: &str) -> Vec<String> {
+    let mut name_counts: HashMap<&str, usize> = HashMap::with_capacity(targets.len());
+    for target in targets {
+        *name_counts.entry(tab_file_name(target)).or_insert(0) += 1;
+    }
     targets
         .iter()
-        .enumerate()
-        .map(|(index, target)| {
-            let name = tab_file_name(target);
-            let duplicate = targets
-                .iter()
-                .enumerate()
-                .any(|(other, candidate)| other != index && tab_file_name(candidate) == name);
+        .map(|target| {
+            let duplicate = name_counts
+                .get(tab_file_name(target))
+                .copied()
+                .unwrap_or(0)
+                > 1;
             tab_label(target, duplicate, root_label)
         })
         .collect()
@@ -381,6 +386,18 @@ mod tests {
                 "docs/readme.md".to_owned(),
                 "notes/readme.md".to_owned(),
                 "guide.md".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn duplicate_root_name_uses_root_label() {
+        let tabs = [target("readme.md"), target("notes/readme.md")];
+        assert_eq!(
+            super::tab_labels(&tabs, "Workspace"),
+            vec![
+                "Workspace/readme.md".to_owned(),
+                "notes/readme.md".to_owned(),
             ]
         );
     }

@@ -7,7 +7,8 @@ use media::probe::{
 use project_model::{
     AdoptedDigestRecord, BudgetStatus, CanvasSelectionPrompt, CascadeImpactSummary,
     ContinuityProbeMetrics, ContinuityReport, ContinuityThresholds, Diagnostic, DialogueLine,
-    EntityContactSheet, GenerationKind, InstantiatedSubgraph, MatrixCell, MatrixShootPlan,
+    EntityContactSheet, GenerationKind, IncrementalScriptCanvasIndex, InstantiatedSubgraph,
+    MatrixCell, MatrixShootPlan,
     MatrixShootSpec, ProjectBudgetLedger, RoughCutTimeline, RunLayers, ScriptCanvasLinkIndex,
     SemanticSnapshot, ShotDurationEstimate, ShotMediaOverlay, ShotSourceKind, SpendCategory,
     SpendEntry, StalenessExplanation, SubgraphRecipe, SymbolCategory, SymbolId, TakeAnnotation,
@@ -176,6 +177,13 @@ impl CreativeWorkflowService {
         known_nodes: &BTreeSet<String>,
     ) -> ScriptCanvasLinkIndex {
         ScriptCanvasLinkIndex::build(documents, known_nodes)
+    }
+
+    pub fn build_incremental_script_canvas_index(
+        documents: &BTreeMap<String, String>,
+        known_nodes: &BTreeSet<String>,
+    ) -> IncrementalScriptCanvasIndex {
+        IncrementalScriptCanvasIndex::from_documents(documents, known_nodes)
     }
 
     pub fn plan_audio_first(

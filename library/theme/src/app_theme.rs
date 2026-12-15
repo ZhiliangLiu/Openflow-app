@@ -8,9 +8,11 @@ use crate::color::composite_over;
 use crate::color::mix_srgb;
 use crate::color::raise_contrast;
 use crate::palette::ColorPalette;
+use gpui_kit::App;
 use gpui_kit::Background;
 use gpui_kit::BoxShadow;
 use gpui_kit::Global;
+use std::sync::Arc;
 use gpui_kit::Hsla;
 use gpui_kit::Pixels;
 use gpui_kit::Rgba;
@@ -237,7 +239,89 @@ pub struct AppTheme {
 
 impl Global for AppTheme {}
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct SharedAppTheme(Arc<AppTheme>);
+
+impl Global for SharedAppTheme {}
+
+impl SharedAppTheme {
+    pub fn new(theme: AppTheme) -> Self {
+        Self(Arc::new(theme))
+    }
+
+    pub fn get(cx: &App) -> Arc<AppTheme> {
+        if let Some(shared) = cx.try_global::<Self>() {
+            Arc::clone(&shared.0)
+        } else {
+            Arc::new(cx.global::<AppTheme>().clone())
+        }
+    }
+
+    pub fn try_get(cx: &App) -> Option<Arc<AppTheme>> {
+        if let Some(shared) = cx.try_global::<Self>() {
+            Some(Arc::clone(&shared.0))
+        } else {
+            cx.try_global::<AppTheme>().cloned().map(Arc::new)
+        }
+    }
+
+    pub fn theme(&self) -> &Arc<AppTheme> {
+        &self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThemeRevisions {
+    color_revision: u64,
+    metric_revision: u64,
+}
+
+impl Global for ThemeRevisions {}
+
+impl ThemeRevisions {
+    pub fn current(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or_default()
+    }
+
+    pub fn color_revision(self) -> u64 {
+        self.color_revision
+    }
+
+    pub fn metric_revision(self) -> u64 {
+        self.metric_revision
+    }
+}
+
 impl AppTheme {
+    pub fn shared(cx: &App) -> Arc<AppTheme> {
+        SharedAppTheme::get(cx)
+    }
+
+    pub fn try_shared(cx: &App) -> Option<Arc<AppTheme>> {
+        SharedAppTheme::try_get(cx)
+    }
+
+    pub fn install_global(theme: AppTheme, cx: &mut App) {
+        let mut revisions = cx.try_global::<ThemeRevisions>().copied().unwrap_or_default();
+        if let Some(previous) = cx.try_global::<SharedAppTheme>() {
+            if previous.0.colors != theme.colors
+                || previous.0.mode != theme.mode
+                || previous.0.palette != theme.palette
+            {
+                revisions.color_revision = revisions.color_revision.saturating_add(1);
+            }
+            if previous.0.style != theme.style || previous.0.style_theme != theme.style_theme {
+                revisions.metric_revision = revisions.metric_revision.saturating_add(1);
+            }
+        } else {
+            revisions.color_revision = 1;
+            revisions.metric_revision = 1;
+        }
+        cx.set_global(revisions);
+        let shared = Arc::new(theme.clone());
+        cx.set_global(theme);
+        cx.set_global(SharedAppTheme(shared));
+    }
     pub fn resolve(
         style: StyleTheme,
         palette: &ColorPalette,

@@ -398,14 +398,24 @@ impl ThumbnailCache {
         self.metadata.retain(|key, _| !superseded(key));
     }
 
-    fn needed_rung(&self, request: &ThumbnailRequest) -> u32 {
-        let Some(metadata) = self.metadata.get(&RevisionKey::new(&request.item)) else {
-            return 0;
-        };
+    pub(crate) fn known_needed_rung(&self, request: &ThumbnailRequest) -> Option<u32> {
+        let metadata = self.metadata.get(&RevisionKey::new(&request.item))?;
         let (width, height) = metadata.dimensions();
-        decode_target(width, height, request)
-            .map(|target| rung_for(target, request.tier))
-            .unwrap_or(0)
+        Some(
+            decode_target(width, height, request)
+                .map(|target| rung_for(target, request.tier))
+                .unwrap_or(0),
+        )
+    }
+
+    pub(crate) fn has_resident_image(&self, item: &MediaItem) -> bool {
+        self.resident_rungs
+            .get(&RevisionKey::new(item))
+            .is_some_and(|rungs| !rungs.is_empty())
+    }
+
+    fn needed_rung(&self, request: &ThumbnailRequest) -> u32 {
+        self.known_needed_rung(request).unwrap_or(0)
     }
 
     fn best_resident(&self, revision: &RevisionKey, needed: u32) -> Option<&Resident> {
@@ -780,17 +790,22 @@ impl ThumbnailCache {
     }
 }
 
+pub(crate) fn request_equals(left: &ThumbnailRequest, right: &ThumbnailRequest) -> bool {
+    left.item.id() == right.item.id()
+        && left.item.revision_tag() == right.item.revision_tag()
+        && left.frame.width == right.frame.width
+        && left.frame.height == right.frame.height
+        && left.scale.to_bits() == right.scale.to_bits()
+        && left.fit == right.fit
+        && left.tier == right.tier
+}
+
 fn requests_equal(left: &[ThumbnailRequest], right: &[ThumbnailRequest]) -> bool {
     left.len() == right.len()
-        && left.iter().zip(right.iter()).all(|(left, right)| {
-            left.item.id() == right.item.id()
-                && left.item.revision_tag() == right.item.revision_tag()
-                && left.frame.width == right.frame.width
-                && left.frame.height == right.frame.height
-                && left.scale.to_bits() == right.scale.to_bits()
-                && left.fit == right.fit
-                && left.tier == right.tier
-        })
+        && left
+            .iter()
+            .zip(right.iter())
+            .all(|(left, right)| request_equals(left, right))
 }
 
 fn fallback_state(item: &MediaItem) -> MediaState {

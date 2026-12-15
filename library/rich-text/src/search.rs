@@ -1,9 +1,10 @@
+use std::collections::HashSet;
 use std::ops::Range;
 use std::time::Instant;
 
 use crate::contracts::{EditError, SearchMode};
 use crate::document::{BlockId, Leaf, MarkSpan, OBJECT_REPLACEMENT, Selection, SourceDocument};
-use crate::editing::Transaction;
+use crate::editing::{BlockSplice, Transaction};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SearchQuery {
@@ -19,60 +20,84 @@ pub(crate) struct SearchMatch {
     pub(crate) range: Range<usize>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct PreparedSearchQuery {
+    needle: Vec<char>,
+    case_sensitive: bool,
+}
+
+impl PreparedSearchQuery {
+    pub(crate) fn new(query: &SearchQuery) -> Self {
+        let raw: Vec<char> = query
+            .text
+            .chars()
+            .filter(|character| *character != OBJECT_REPLACEMENT)
+            .collect();
+        let needle = if query.case_sensitive {
+            raw
+        } else {
+            raw.into_iter().flat_map(char::to_lowercase).collect()
+        };
+        Self {
+            needle,
+            case_sensitive: query.case_sensitive,
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.needle.is_empty()
+    }
+
+    pub(crate) fn find_in_text(&self, text: &str) -> Vec<Range<usize>> {
+        if self.needle.is_empty() {
+            return Vec::new();
+        }
+        let mut matches = Vec::new();
+        let mut segment = Vec::new();
+        for (offset, character) in text.char_indices() {
+            if character == OBJECT_REPLACEMENT {
+                search_segment(&segment, &self.needle, &mut matches);
+                segment.clear();
+                continue;
+            }
+            if self.case_sensitive {
+                segment.push((offset, offset + character.len_utf8(), character));
+            } else {
+                for lower in character.to_lowercase() {
+                    segment.push((offset, offset + character.len_utf8(), lower));
+                }
+            }
+        }
+        search_segment(&segment, &self.needle, &mut matches);
+        matches
+    }
+}
+
 pub(crate) fn find(document: &SourceDocument, query: &SearchQuery) -> Vec<SearchMatch> {
     let started = Instant::now();
+    let prepared = PreparedSearchQuery::new(query);
+    if prepared.is_empty() {
+        return Vec::new();
+    }
     let mut matches = Vec::new();
     for block in &document.blocks {
-        let leaves = block.content.leaves();
-        for (leaf_index, leaf) in leaves.iter().enumerate() {
-            for range in find_in_text(&leaf.text, query) {
+        let mut leaf_index = 0u32;
+        block.content.visit_leaves(&mut |leaf| {
+            for range in prepared.find_in_text(&leaf.text) {
                 matches.push(SearchMatch {
                     block: block.id,
-                    leaf: leaf_index as u32,
+                    leaf: leaf_index,
                     range,
                 });
             }
-        }
+            leaf_index += 1;
+        });
     }
     tracing::trace!(
         matches = matches.len(),
         duration_ms = started.elapsed().as_millis() as u64,
         "rich text search"
     );
-    matches
-}
-
-pub(crate) fn find_in_text(text: &str, query: &SearchQuery) -> Vec<Range<usize>> {
-    let needle: Vec<char> = query
-        .text
-        .chars()
-        .filter(|character| *character != OBJECT_REPLACEMENT)
-        .collect();
-    if needle.is_empty() {
-        return Vec::new();
-    }
-    let needle: Vec<char> = if query.case_sensitive {
-        needle
-    } else {
-        needle.into_iter().flat_map(char::to_lowercase).collect()
-    };
-    let mut matches = Vec::new();
-    let mut segment = Vec::new();
-    for (offset, character) in text.char_indices() {
-        if character == OBJECT_REPLACEMENT {
-            search_segment(&segment, &needle, &mut matches);
-            segment.clear();
-            continue;
-        }
-        if query.case_sensitive {
-            segment.push((offset, offset + character.len_utf8(), character));
-        } else {
-            for lower in character.to_lowercase() {
-                segment.push((offset, offset + character.len_utf8(), lower));
-            }
-        }
-    }
-    search_segment(&segment, &needle, &mut matches);
     matches
 }
 
@@ -108,6 +133,15 @@ fn search_segment(
     }
 }
 
+pub(crate) fn match_key(candidate: &SearchMatch) -> (BlockId, u32, usize, usize) {
+    (
+        candidate.block,
+        candidate.leaf,
+        candidate.range.start,
+        candidate.range.end,
+    )
+}
+
 pub(crate) fn plan_replace(
     document: &SourceDocument,
     selection: &Selection,
@@ -119,9 +153,10 @@ pub(crate) fn plan_replace(
         return Err(EditError::InvalidEdit);
     }
     let fresh = find(document, query);
+    let fresh_set: HashSet<(BlockId, u32, usize, usize)> = fresh.iter().map(match_key).collect();
     if matches
         .iter()
-        .any(|candidate| !fresh.iter().any(|existing| existing == candidate))
+        .any(|candidate| !fresh_set.contains(&match_key(candidate)))
     {
         return Err(EditError::InvalidEdit);
     }
@@ -148,35 +183,30 @@ pub(crate) fn plan_replace_at(
     if ordered.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err(EditError::InvalidEdit);
     }
-    let first = document
-        .index_of(ordered[0].block)
-        .ok_or(EditError::InvalidEdit)?;
-    let last = document
-        .index_of(
-            ordered
-                .last()
-                .map(|candidate| candidate.block)
-                .ok_or(EditError::InvalidEdit)?,
-        )
-        .ok_or(EditError::InvalidEdit)?;
-    if first > last {
-        return Err(EditError::InvalidEdit);
-    }
     let replacement: String = replacement
         .chars()
         .filter(|character| *character != OBJECT_REPLACEMENT)
         .collect();
-    let mut inserted = Vec::new();
-    for block in &document.blocks[first..=last] {
-        let block_matches: Vec<&SearchMatch> = ordered
-            .iter()
-            .filter(|candidate| candidate.block == block.id)
-            .collect();
-        if block_matches.is_empty() {
-            inserted.push(block.clone());
-            continue;
+    let mut grouped_by_block: Vec<(usize, Vec<&SearchMatch>)> = Vec::new();
+    for candidate in &ordered {
+        let block_index = document
+            .index_of(candidate.block)
+            .ok_or(EditError::InvalidEdit)?;
+        match grouped_by_block.last_mut() {
+            Some((existing_index, entries)) if *existing_index == block_index => {
+                entries.push(candidate);
+            }
+            _ => grouped_by_block.push((block_index, vec![candidate])),
         }
-        let mut content = block.content().clone();
+    }
+    let mut splices: Vec<BlockSplice> = Vec::with_capacity(grouped_by_block.len());
+    for (block_index, block_matches) in grouped_by_block {
+        let block = document
+            .blocks
+            .get(block_index)
+            .ok_or(EditError::InvalidEdit)?;
+        let mut edited = block.clone();
+        let content = edited.content_mut();
         let mut by_leaf: Vec<(u32, Vec<&SearchMatch>)> = Vec::new();
         for candidate in block_matches {
             match by_leaf.last_mut() {
@@ -214,19 +244,23 @@ pub(crate) fn plan_replace_at(
                 )?;
             }
         }
-        inserted.push(block.with_content(content));
+        match splices.last_mut() {
+            Some(previous) if previous.at + previous.removed.len() == block_index => {
+                previous.removed.push(block.clone());
+                previous.inserted.push(edited);
+            }
+            _ => splices.push(BlockSplice {
+                at: block_index,
+                removed: vec![block.clone()],
+                inserted: vec![edited],
+            }),
+        }
     }
     let last_match = ordered.last().ok_or(EditError::InvalidEdit)?;
-    let last_leaf = inserted
-        .iter()
-        .find(|block| block.id == last_match.block)
-        .and_then(|block| {
-            block
-                .content
-                .leaves()
-                .get(last_match.leaf as usize)
-                .copied()
-        });
+    let last_leaf = splices
+        .last()
+        .and_then(|splice| splice.inserted.last())
+        .and_then(|block| block.content.leaf(last_match.leaf));
     let last_leaf_len = last_leaf.map(|leaf| leaf.len()).unwrap_or(0);
     let earlier_shift: isize = ordered
         .iter()
@@ -244,10 +278,14 @@ pub(crate) fn plan_replace_at(
         leaf: last_match.leaf,
         offset: offset.min(last_leaf_len),
     });
+    let mut splice_iter = splices.into_iter();
+    let primary = splice_iter.next().ok_or(EditError::InvalidEdit)?;
+    let extra_splices: Vec<BlockSplice> = splice_iter.collect();
     Ok(Transaction {
-        at: first,
-        removed: document.blocks[first..=last].to_vec(),
-        inserted,
+        at: primary.at,
+        removed: primary.removed,
+        inserted: primary.inserted,
+        extra_splices,
         selection_before: *selection,
         selection_after,
     })

@@ -559,5 +559,8 @@ pub enum GraphEvent {
 }
 
 pub use crate::{
-    controller::GraphController, data::GraphData, element::NodeGraph, minimap::MiniMap,
+    controller::GraphController,
+    data::{EdgePatch, GraphData, GraphDelta, GraphDeltaError, GraphDeltaResult, NodePatch},
+    element::NodeGraph,
+    minimap::MiniMap,
 };

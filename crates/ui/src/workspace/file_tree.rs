@@ -1,6 +1,9 @@
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
+use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
@@ -14,7 +17,7 @@ use gpui_kit::component::{Disableable, Icon, Selectable, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, TypographyRole};
+use theme::{AppTheme, SharedAppTheme, TypographyRole};
 
 use crate::builtin_names::{
     builtin_skill_description, builtin_skill_name, builtin_template_description,
@@ -24,7 +27,7 @@ use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, EmptyState,
-    EmptyStateVariant, InlineAlert, Row, ScrollRegion, SearchField, SegmentedControl,
+    EmptyStateVariant, InlineAlert, Row, SearchField, SegmentedControl,
     SegmentedItem, StatusTone, action_button, icon_button, input_style, tab_style, typography,
 };
 use crate::i18n::localize_error;
@@ -95,22 +98,55 @@ struct TreeEntry {
     extension: String,
     is_directory: bool,
     is_canvas: bool,
+    is_hidden: bool,
 }
 
 impl TreeEntry {
     fn new(path: impl Into<String>, is_directory: bool) -> Self {
         let path = path.into();
         let name = leaf_name(&path).to_owned();
+        let is_hidden = is_hidden_path(&path);
         Self {
             lowercase_name: name.to_lowercase(),
             extension: extension_of(&path),
             lowercase_path: path.to_lowercase(),
             is_canvas: !is_directory && is_canvas_path(&path),
+            is_hidden,
             name,
             path,
             is_directory,
         }
     }
+}
+
+#[derive(Clone, Debug, Default)]
+struct DirectoryNode {
+    entries: Arc<Vec<TreeEntry>>,
+    visible_descendants_all: usize,
+    visible_descendants_non_hidden: usize,
+}
+
+#[derive(Clone, Debug)]
+enum TemplateListRow {
+    Heading {
+        title: SharedString,
+        first: bool,
+    },
+    Entry {
+        id: String,
+        kind: app::TemplateKind,
+        scope: app::TemplateScope,
+        display_name: SharedString,
+        description: SharedString,
+        edit_tooltip: SharedString,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct SkillRowData {
+    name: String,
+    label: SharedString,
+    description: SharedString,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,7 +175,8 @@ enum LoadOutcome {
 
 #[derive(Default)]
 struct DirectoryTree {
-    children: HashMap<String, Vec<TreeEntry>>,
+    children: HashMap<String, DirectoryNode>,
+    path_index: HashMap<String, (String, usize)>,
     loading: HashSet<String>,
     dirty: HashSet<String>,
     tokens: HashMap<String, u64>,
@@ -152,6 +189,7 @@ struct DirectoryTree {
 impl DirectoryTree {
     fn reset(&mut self) {
         self.children.clear();
+        self.path_index.clear();
         self.loading.clear();
         self.dirty.clear();
         self.tokens.clear();
@@ -224,7 +262,24 @@ impl DirectoryTree {
                 for cached in vanished {
                     self.prune_directory(&cached);
                 }
-                self.children.insert(directory.to_owned(), entries);
+                if let Some(previous) = self.children.get(directory) {
+                    for old_entry in previous.entries.iter() {
+                        self.path_index.remove(&old_entry.path);
+                    }
+                }
+                for (index, entry) in entries.iter().enumerate() {
+                    self.path_index
+                        .insert(entry.path.clone(), (directory.to_owned(), index));
+                }
+                self.children.insert(
+                    directory.to_owned(),
+                    DirectoryNode {
+                        entries: Arc::new(entries),
+                        visible_descendants_all: 0,
+                        visible_descendants_non_hidden: 0,
+                    },
+                );
+                self.recompute_counts_from(directory);
             }
             DirectoryListing::Missing => self.prune_directory(directory),
             DirectoryListing::Failed => {}
@@ -238,6 +293,8 @@ impl DirectoryTree {
 
     fn prune_directory(&mut self, directory: &str) {
         self.children
+            .retain(|cached, _| !is_under(cached, directory));
+        self.path_index
             .retain(|cached, _| !is_under(cached, directory));
         self.tokens.retain(|cached, _| !is_under(cached, directory));
         self.loading.retain(|cached| !is_under(cached, directory));
@@ -253,6 +310,304 @@ impl DirectoryTree {
         {
             self.selected = None;
         }
+        if !directory.is_empty() {
+            let parent = directory_of(directory, false);
+            self.recompute_counts_from(&parent);
+        }
+    }
+
+    fn set_expanded(&mut self, directory: &str, expanded: bool) {
+        let changed = if expanded {
+            self.expanded.insert(directory.to_owned())
+        } else {
+            self.expanded.remove(directory)
+        };
+        if changed {
+            let parent = directory_of(directory, false);
+            self.recompute_counts_from(&parent);
+        }
+    }
+
+    fn recompute_counts_from(&mut self, start_directory: &str) {
+        let mut current = start_directory.to_owned();
+        loop {
+            let Some(node) = self.children.get(&current) else {
+                if current.is_empty() {
+                    break;
+                }
+                current = directory_of(&current, false);
+                continue;
+            };
+            let mut visible_all = 0usize;
+            let mut visible_non_hidden = 0usize;
+            for entry in node.entries.iter() {
+                visible_all += 1;
+                let expanded_child = entry.is_directory && self.expanded.contains(&entry.path);
+                let (child_all, child_non_hidden) = if expanded_child {
+                    self.children
+                        .get(&entry.path)
+                        .map(|child| {
+                            (
+                                child.visible_descendants_all,
+                                child.visible_descendants_non_hidden,
+                            )
+                        })
+                        .unwrap_or((0, 0))
+                } else {
+                    (0, 0)
+                };
+                visible_all += child_all;
+                if !entry.is_hidden {
+                    visible_non_hidden += 1 + child_non_hidden;
+                }
+            }
+            if let Some(node_mut) = self.children.get_mut(&current) {
+                node_mut.visible_descendants_all = visible_all;
+                node_mut.visible_descendants_non_hidden = visible_non_hidden;
+            }
+            if current.is_empty() {
+                break;
+            }
+            current = directory_of(&current, false);
+        }
+    }
+
+    fn subtree_count(&self, directory: &str, show_hidden: bool) -> usize {
+        self.children
+            .get(directory)
+            .map(|node| {
+                if show_hidden {
+                    node.visible_descendants_all
+                } else {
+                    node.visible_descendants_non_hidden
+                }
+            })
+            .unwrap_or(0)
+    }
+
+    fn visible_count(&self, show_hidden: bool) -> usize {
+        self.subtree_count("", show_hidden)
+    }
+
+    fn find_entry(&self, path: &str) -> Option<&TreeEntry> {
+        let (parent, entry_index) = self.path_index.get(path)?;
+        self.children.get(parent)?.entries.get(*entry_index)
+    }
+
+    fn row_for_path(&self, path: &str, show_hidden: bool) -> Option<TreeRow> {
+        let entry = self.find_entry(path)?;
+        if !show_hidden && entry.is_hidden {
+            return None;
+        }
+        let mut ancestor = directory_of(path, false);
+        let mut depth = 0usize;
+        while !ancestor.is_empty() {
+            if !self.expanded.contains(&ancestor) {
+                return None;
+            }
+            depth += 1;
+            ancestor = directory_of(&ancestor, false);
+        }
+        Some(TreeRow {
+            path: entry.path.clone(),
+            name: entry.name.clone(),
+            depth,
+            is_directory: entry.is_directory,
+            is_canvas: entry.is_canvas,
+            expanded: entry.is_directory && self.expanded.contains(&entry.path),
+        })
+    }
+
+    fn row_index_of(&self, path: &str, show_hidden: bool) -> Option<usize> {
+        let (parent, entry_index) = self.path_index.get(path)?;
+        if !show_hidden && is_hidden_path(path) {
+            return None;
+        }
+        let mut chain: Vec<(&str, usize)> = vec![(parent.as_str(), *entry_index)];
+        let mut current_parent = parent.as_str();
+        while !current_parent.is_empty() {
+            if !self.expanded.contains(current_parent) {
+                return None;
+            }
+            let (grandparent, parent_index) = self.path_index.get(current_parent)?;
+            chain.push((grandparent.as_str(), *parent_index));
+            current_parent = grandparent.as_str();
+        }
+        let mut row_index = 0usize;
+        for (step_index, (directory, target_index)) in chain.iter().rev().enumerate() {
+            let node = self.children.get(*directory)?;
+            let preceding = node.entries.get(..*target_index)?;
+            for sibling in preceding {
+                if !show_hidden && sibling.is_hidden {
+                    continue;
+                }
+                row_index += 1;
+                if sibling.is_directory && self.expanded.contains(&sibling.path) {
+                    row_index += self.subtree_count(&sibling.path, show_hidden);
+                }
+            }
+            if step_index + 1 < chain.len() {
+                row_index += 1;
+            }
+        }
+        Some(row_index)
+    }
+
+    fn row_at(&self, index: usize, show_hidden: bool) -> Option<TreeRow> {
+        if index >= self.visible_count(show_hidden) {
+            return None;
+        }
+        let mut parent = "";
+        let mut depth = 0usize;
+        let mut remaining = index;
+        loop {
+            let node = self.children.get(parent)?;
+            let mut descended = false;
+            for entry in node.entries.iter() {
+                if !show_hidden && entry.is_hidden {
+                    continue;
+                }
+                let expanded = entry.is_directory && self.expanded.contains(&entry.path);
+                if remaining == 0 {
+                    return Some(TreeRow {
+                        path: entry.path.clone(),
+                        name: entry.name.clone(),
+                        depth,
+                        is_directory: entry.is_directory,
+                        is_canvas: entry.is_canvas,
+                        expanded,
+                    });
+                }
+                remaining -= 1;
+                if expanded {
+                    let subtree = self.subtree_count(&entry.path, show_hidden);
+                    if remaining < subtree {
+                        parent = entry.path.as_str();
+                        depth += 1;
+                        descended = true;
+                        break;
+                    }
+                    remaining -= subtree;
+                }
+            }
+            if !descended {
+                return None;
+            }
+        }
+    }
+
+    fn rows_in_range(&self, range: Range<usize>, show_hidden: bool) -> Vec<TreeRow> {
+        let total = self.visible_count(show_hidden);
+        if range.is_empty() || range.start >= total {
+            return Vec::new();
+        }
+        let clamped_end = range.end.min(total);
+        let needed = clamped_end.saturating_sub(range.start);
+        struct CursorFrame<'a> {
+            entries: &'a [TreeEntry],
+            next_index: usize,
+            depth: usize,
+        }
+        let mut stack: Vec<CursorFrame<'_>> = Vec::new();
+        let mut parent = "";
+        let mut depth = 0usize;
+        let mut remaining = range.start;
+        while let Some(node) = self.children.get(parent) {
+            let entries = node.entries.as_slice();
+            let mut descended = false;
+            for (index, entry) in entries.iter().enumerate() {
+                if !show_hidden && entry.is_hidden {
+                    continue;
+                }
+                if remaining == 0 {
+                    stack.push(CursorFrame {
+                        entries,
+                        next_index: index,
+                        depth,
+                    });
+                    break;
+                }
+                remaining -= 1;
+                if entry.is_directory && self.expanded.contains(&entry.path) {
+                    let subtree = self.subtree_count(&entry.path, show_hidden);
+                    if remaining < subtree {
+                        stack.push(CursorFrame {
+                            entries,
+                            next_index: index + 1,
+                            depth,
+                        });
+                        parent = entry.path.as_str();
+                        depth += 1;
+                        descended = true;
+                        break;
+                    }
+                    remaining -= subtree;
+                }
+            }
+            if !descended {
+                break;
+            }
+        }
+        let mut rows = Vec::with_capacity(needed);
+        while rows.len() < needed {
+            let Some(frame) = stack.last_mut() else {
+                break;
+            };
+            if frame.next_index >= frame.entries.len() {
+                stack.pop();
+                continue;
+            }
+            let entry = &frame.entries[frame.next_index];
+            frame.next_index += 1;
+            if !show_hidden && entry.is_hidden {
+                continue;
+            }
+            let row_depth = frame.depth;
+            let expanded = entry.is_directory && self.expanded.contains(&entry.path);
+            rows.push(TreeRow {
+                path: entry.path.clone(),
+                name: entry.name.clone(),
+                depth: row_depth,
+                is_directory: entry.is_directory,
+                is_canvas: entry.is_canvas,
+                expanded,
+            });
+            if expanded
+                && let Some(child_node) = self.children.get(&entry.path)
+                && !child_node.entries.is_empty()
+            {
+                stack.push(CursorFrame {
+                    entries: child_node.entries.as_slice(),
+                    next_index: 0,
+                    depth: row_depth + 1,
+                });
+            }
+        }
+        rows
+    }
+
+    fn step_selection(&mut self, step: isize, show_hidden: bool) -> Option<(usize, TreeRow)> {
+        let total = self.visible_count(show_hidden);
+        let last = total.checked_sub(1)?;
+        let current = self
+            .selected
+            .as_deref()
+            .and_then(|selected| self.row_index_of(selected, show_hidden));
+        let index = match current {
+            Some(index) if step < 0 => index.saturating_sub(1),
+            Some(index) => (index + 1).min(last),
+            None => 0,
+        };
+        let row = self.row_at(index, show_hidden)?;
+        self.selected = Some(row.path.clone());
+        Some((index, row))
+    }
+
+    fn snapshot_entries(&self) -> Vec<Arc<Vec<TreeEntry>>> {
+        self.children
+            .values()
+            .map(|node| node.entries.clone())
+            .collect()
     }
 
     fn queue_external_change(&mut self, path: &str) -> bool {
@@ -291,8 +646,15 @@ impl DirectoryTree {
         self.loading.contains("")
     }
 
+    #[cfg(test)]
     fn visible_rows(&self, filter: &str, show_hidden: bool) -> Vec<TreeRow> {
-        visible_rows(&self.children, &self.expanded, filter, show_hidden)
+        if filter.is_empty() {
+            let total = self.visible_count(show_hidden);
+            self.rows_in_range(0..total, show_hidden)
+        } else {
+            let snapshot = self.snapshot_entries();
+            filter_rows_from_snapshot(&snapshot, filter, show_hidden)
+        }
     }
 }
 
@@ -300,14 +662,19 @@ pub struct LeftSidebarPanel {
     app_state: Entity<AppState>,
     library: Entity<SemanticLibrary>,
     filter: Entity<InputState>,
-    semantic_labels: HashMap<String, (String, String)>,
+    semantic_labels: Arc<HashMap<String, (String, String)>>,
     semantic_version: Option<u64>,
     semantic_project: Option<String>,
     tree: DirectoryTree,
+    cached_creation_directory: String,
     active_tab: Option<String>,
     show_hidden: bool,
     filter_query: String,
     filter_task: Option<Task<()>>,
+    filter_compute_task: Option<Task<()>>,
+    filter_generation: u64,
+    filtered_rows: Arc<Vec<TreeRow>>,
+    filtered_path_index: HashMap<String, usize>,
     refresh_hold_until: Option<Instant>,
     explicit_loads: HashSet<u64>,
     explicit_dirty: HashSet<String>,
@@ -316,7 +683,9 @@ pub struct LeftSidebarPanel {
     scroll: UniformListScrollHandle,
     tab: LeftTab,
     skills: Vec<app::SkillEntry>,
+    cached_skill_rows: Arc<Vec<SkillRowData>>,
     templates: Vec<app::TemplateEntry>,
+    cached_template_rows: Arc<Vec<TemplateListRow>>,
     templates_loading: bool,
     templates_error: Option<app::AppError>,
     project_generation: u64,
@@ -325,6 +694,7 @@ pub struct LeftSidebarPanel {
     templates_generation: u64,
     templates_task: Option<Task<()>>,
     template_filter: Entity<InputState>,
+    template_filter_task: Option<Task<()>>,
     template_query: String,
     template_kind: Option<app::TemplateKind>,
     _subscriptions: Vec<Subscription>,
@@ -352,11 +722,8 @@ impl LeftSidebarPanel {
         let template_subscription = cx.subscribe_in(
             &template_filter,
             window,
-            |this, input, event, _, cx| match event {
-                InputEvent::Change => {
-                    this.template_query = input.read(cx).value().to_string();
-                    cx.notify();
-                }
+            |this, _, event, _, cx| match event {
+                InputEvent::Change => this.schedule_template_filter(cx),
                 InputEvent::Focus | InputEvent::Blur => cx.notify(),
                 InputEvent::PressEnter { .. } => {}
             },
@@ -368,14 +735,19 @@ impl LeftSidebarPanel {
             app_state: app_state.clone(),
             library,
             filter,
-            semantic_labels: HashMap::new(),
+            semantic_labels: Arc::new(HashMap::new()),
             semantic_version: None,
             semantic_project: None,
             tree: DirectoryTree::default(),
+            cached_creation_directory: String::new(),
             active_tab: None,
             show_hidden: false,
             filter_query: String::new(),
             filter_task: None,
+            filter_compute_task: None,
+            filter_generation: 0,
+            filtered_rows: Arc::new(Vec::new()),
+            filtered_path_index: HashMap::new(),
             refresh_hold_until: None,
             explicit_loads: HashSet::new(),
             explicit_dirty: HashSet::new(),
@@ -384,7 +756,9 @@ impl LeftSidebarPanel {
             scroll: UniformListScrollHandle::new(),
             tab: LeftTab::Files,
             skills: Vec::new(),
+            cached_skill_rows: Arc::new(Vec::new()),
             templates: Vec::new(),
+            cached_template_rows: Arc::new(Vec::new()),
             templates_loading: false,
             templates_error: None,
             project_generation: 0,
@@ -393,6 +767,7 @@ impl LeftSidebarPanel {
             templates_generation: 0,
             templates_task: None,
             template_filter,
+            template_filter_task: None,
             template_query: String::new(),
             template_kind: None,
             _subscriptions: vec![subscription, template_subscription, focus_in, focus_out],
@@ -459,7 +834,7 @@ impl LeftSidebarPanel {
         }
         self.semantic_version = version;
         self.semantic_project = project;
-        self.semantic_labels.clear();
+        let mut labels = HashMap::new();
         if let Some(snapshot) = snapshot {
             for row in snapshot.core().root_symbols() {
                 if matches!(
@@ -468,7 +843,7 @@ impl LeftSidebarPanel {
                         | app::SymbolCategory::GenerationNode
                         | app::SymbolCategory::Document
                 ) {
-                    self.semantic_labels.insert(
+                    labels.insert(
                         row.file().to_owned(),
                         (
                             row.display_name().to_owned(),
@@ -478,6 +853,7 @@ impl LeftSidebarPanel {
                 }
             }
         }
+        self.semantic_labels = Arc::new(labels);
         cx.notify();
     }
 
@@ -516,11 +892,182 @@ impl LeftSidebarPanel {
                     let query = panel.filter.read(cx).value().to_lowercase();
                     if panel.filter_query != query {
                         panel.filter_query = query;
+                        panel.rebuild_filtered_rows_async(cx);
                         cx.notify();
                     }
                 });
             }
         }));
+    }
+
+    fn rebuild_filtered_rows_async(&mut self, cx: &mut Context<Self>) {
+        self.filter_generation = self.filter_generation.wrapping_add(1);
+        let generation = self.filter_generation;
+        if self.filter_query.is_empty() {
+            self.filter_compute_task = None;
+            self.filtered_rows = Arc::new(Vec::new());
+            self.filtered_path_index.clear();
+            return;
+        }
+        let project_generation = self.project_generation;
+        let query = self.filter_query.clone();
+        let show_hidden = self.show_hidden;
+        let snapshot = self.tree.snapshot_entries();
+        self.filter_compute_task = Some(cx.spawn(async move |this, cx| {
+            let (rows, path_index) = cx
+                .background_spawn(async move {
+                    let rows = filter_rows_from_snapshot(&snapshot, &query, show_hidden);
+                    let mut path_index = HashMap::with_capacity(rows.len());
+                    for (index, row) in rows.iter().enumerate() {
+                        path_index.insert(row.path.clone(), index);
+                    }
+                    (rows, path_index)
+                })
+                .await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |panel, cx| {
+                    if panel.filter_generation != generation
+                        || panel.project_generation != project_generation
+                    {
+                        return;
+                    }
+                    panel.filtered_rows = Arc::new(rows);
+                    panel.filtered_path_index = path_index;
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
+    fn schedule_template_filter(&mut self, cx: &mut Context<Self>) {
+        self.template_filter_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FILTER_DEBOUNCE).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |panel, cx| {
+                    let query = panel.template_filter.read(cx).value().to_string();
+                    if panel.template_query != query {
+                        panel.template_query = query;
+                        panel.rebuild_cached_template_rows();
+                        cx.notify();
+                    }
+                });
+            }
+        }));
+    }
+
+    fn rebuild_cached_template_rows(&mut self) {
+        let query = self.template_query.trim().to_ascii_lowercase();
+        let kind_filter = self.template_kind;
+        let matching: Vec<&app::TemplateEntry> = self
+            .templates
+            .iter()
+            .filter(|entry| kind_filter.is_none_or(|kind| entry.kind() == kind))
+            .filter(|entry| {
+                query.is_empty()
+                    || entry.id().to_ascii_lowercase().contains(&query)
+                    || entry.display_name().to_ascii_lowercase().contains(&query)
+                    || entry.description().to_ascii_lowercase().contains(&query)
+                    || (entry.scope() == app::TemplateScope::Builtin
+                        && (builtin_template_name(entry.id(), entry.display_name())
+                            .to_ascii_lowercase()
+                            .contains(&query)
+                            || builtin_template_description(entry.id(), entry.description())
+                                .to_ascii_lowercase()
+                                .contains(&query)))
+            })
+            .collect();
+        let mut rows = Vec::new();
+        let mut first_group = true;
+        let groups = [
+            (
+                app::TemplateKind::Drafting,
+                t!("file_tree.template.group.drafting").into_owned(),
+            ),
+            (
+                app::TemplateKind::Fragment,
+                t!("file_tree.template.group.fragment").into_owned(),
+            ),
+        ];
+        for (group_kind, heading) in groups {
+            let items: Vec<&app::TemplateEntry> = matching
+                .iter()
+                .copied()
+                .filter(|entry| entry.kind() == group_kind)
+                .collect();
+            if items.is_empty() {
+                continue;
+            }
+            rows.push(TemplateListRow::Heading {
+                title: SharedString::from(heading),
+                first: first_group,
+            });
+            first_group = false;
+            for entry in items {
+                let id = entry.id().to_owned();
+                let display_name = if entry.scope() == app::TemplateScope::Builtin {
+                    builtin_template_name(&id, entry.display_name())
+                } else {
+                    entry.display_name().to_owned()
+                };
+                let description = if entry.scope() == app::TemplateScope::Builtin {
+                    builtin_template_description(&id, entry.description())
+                } else {
+                    entry.description().to_owned()
+                };
+                let edit_tooltip = if entry.scope() == app::TemplateScope::Builtin {
+                    t!("file_tree.template.action.copy_and_edit").into_owned()
+                } else {
+                    t!("file_tree.template.action.edit_external").into_owned()
+                };
+                rows.push(TemplateListRow::Entry {
+                    id,
+                    kind: entry.kind(),
+                    scope: entry.scope(),
+                    display_name: SharedString::from(display_name),
+                    description: SharedString::from(description),
+                    edit_tooltip: SharedString::from(edit_tooltip),
+                });
+            }
+        }
+        self.cached_template_rows = Arc::new(rows);
+    }
+
+    fn rebuild_cached_skill_rows(&mut self) {
+        let mut rows = Vec::with_capacity(self.skills.len());
+        for skill in &self.skills {
+            if skill.name.starts_with("protocol/") {
+                continue;
+            }
+            let name = skill.name.clone();
+            let builtin = skill.location.starts_with("builtin://");
+            let label: SharedString = if builtin {
+                builtin_skill_name(&name, &skill.display_name).into()
+            } else {
+                skill.display_name.clone().into()
+            };
+            let description: SharedString = if builtin {
+                builtin_skill_description(&name, &skill.description).into()
+            } else {
+                skill.description.clone().into()
+            };
+            rows.push(SkillRowData {
+                name,
+                label,
+                description,
+            });
+        }
+        self.cached_skill_rows = Arc::new(rows);
+    }
+
+    fn update_creation_directory(&mut self) {
+        self.cached_creation_directory = self.compute_creation_directory();
+    }
+
+    fn set_selected_path(&mut self, selected: Option<String>) {
+        if self.tree.selected != selected {
+            self.tree.selected = selected;
+            self.update_creation_directory();
+        }
     }
 
     fn refresh(&mut self, reset_expansion: bool, cx: &mut Context<Self>) {
@@ -556,6 +1103,10 @@ impl LeftSidebarPanel {
 
     fn cancel_refresh(&mut self, cx: &mut Context<Self>) {
         self.tree.reset();
+        self.cached_creation_directory.clear();
+        self.filtered_rows = Arc::new(Vec::new());
+        self.filtered_path_index.clear();
+        self.filter_compute_task = None;
         self.reload_task = None;
         self.refresh_hold_until = None;
         self.explicit_loads.clear();
@@ -608,19 +1159,28 @@ impl LeftSidebarPanel {
             }
         };
         let token = self.tree.begin_load(directory, reload)?;
+        let project_generation = self.project_generation;
         let handle = self.app_state.read(cx).handle().clone();
         let directory = directory.to_owned();
         cx.spawn(async move |this, cx| {
             let result = handle.list_project_entries(&path).await;
+            let prepared = match result {
+                Ok(entries) => Ok(cx
+                    .background_spawn(async move { cache_entries(entries) })
+                    .await),
+                Err(error) => Err(error),
+            };
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {
-                    if !panel.tree.is_current(&directory, token) {
+                    if panel.project_generation != project_generation
+                        || !panel.tree.is_current(&directory, token)
+                    {
                         panel.finish_directory_load(&directory, token, LoadOutcome::Stale, cx);
                         cx.notify();
                         return;
                     }
-                    let listing = match result {
-                        Ok(entries) => DirectoryListing::Entries(cache_entries(entries)),
+                    let listing = match prepared {
+                        Ok(entries) => DirectoryListing::Entries(entries),
                         Err(error) => {
                             let missing = error.code().as_str() == "workspace.not_found";
                             ErrorCenter::report("workspace.file_tree", error, cx);
@@ -632,6 +1192,10 @@ impl LeftSidebarPanel {
                         }
                     };
                     let outcome = panel.tree.finish_load(&directory, token, listing);
+                    panel.update_creation_directory();
+                    if !panel.filter_query.is_empty() {
+                        panel.rebuild_filtered_rows_async(cx);
+                    }
                     panel.finish_directory_load(&directory, token, outcome, cx);
                     cx.notify();
                 });
@@ -707,6 +1271,7 @@ impl LeftSidebarPanel {
                             return;
                         }
                         panel.skills = skills;
+                        panel.rebuild_cached_skill_rows();
                         cx.notify();
                     });
                 }
@@ -737,6 +1302,7 @@ impl LeftSidebarPanel {
                         Ok(templates) => {
                             panel.templates = templates;
                             panel.templates_error = None;
+                            panel.rebuild_cached_template_rows();
                         }
                         Err(error) => {
                             panel.templates_error = Some(error);
@@ -749,29 +1315,11 @@ impl LeftSidebarPanel {
     }
 
     fn templates_tab(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.global::<AppTheme>();
+        let theme = SharedAppTheme::get(cx);
         let size = theme.style.default_size;
         let muted = theme.colors.text.muted;
-        let query = self.template_query.trim().to_ascii_lowercase();
         let kind_filter = self.template_kind;
-        let matching: Vec<&app::TemplateEntry> = self
-            .templates
-            .iter()
-            .filter(|entry| kind_filter.is_none_or(|kind| entry.kind() == kind))
-            .filter(|entry| {
-                query.is_empty()
-                    || entry.id().to_ascii_lowercase().contains(&query)
-                    || entry.display_name().to_ascii_lowercase().contains(&query)
-                    || entry.description().to_ascii_lowercase().contains(&query)
-                    || (entry.scope() == app::TemplateScope::Builtin
-                        && (builtin_template_name(entry.id(), entry.display_name())
-                            .to_ascii_lowercase()
-                            .contains(&query)
-                            || builtin_template_description(entry.id(), entry.description())
-                                .to_ascii_lowercase()
-                                .contains(&query)))
-            })
-            .collect();
+        let template_rows = self.cached_template_rows.clone();
         let filter_row = h_flex()
             .w_full()
             .items_center()
@@ -819,10 +1367,12 @@ impl LeftSidebarPanel {
             .on_change(
                 cx.listener(|this, selected: &Option<app::TemplateKind>, _, cx| {
                     this.template_kind = *selected;
+                    this.rebuild_cached_template_rows();
                     cx.notify();
                 }),
             );
         let row_size = Size::Small;
+        let panel = cx.entity();
         let body: AnyElement = if self.templates_loading && self.templates.is_empty() {
             typography(div().p_2(), TypographyRole::Caption, size, cx)
                 .text_color(muted)
@@ -841,7 +1391,7 @@ impl LeftSidebarPanel {
                         })),
                 )
                 .into_any_element()
-        } else if matching.is_empty() {
+        } else if template_rows.is_empty() {
             EmptyState::new(
                 "file-tree-templates-empty",
                 Icon::new(concept(Concept::Document)),
@@ -850,141 +1400,139 @@ impl LeftSidebarPanel {
             .variant(EmptyStateVariant::Compact)
             .into_any_element()
         } else {
-            let mut list = v_flex().w_full().gap_0p5();
-            let mut first_group = true;
-            let groups = [
-                (
-                    app::TemplateKind::Drafting,
-                    t!("file_tree.template.group.drafting").into_owned(),
-                ),
-                (
-                    app::TemplateKind::Fragment,
-                    t!("file_tree.template.group.fragment").into_owned(),
-                ),
-            ];
-            for (group_kind, heading) in groups {
-                let items: Vec<&app::TemplateEntry> = matching
-                    .iter()
-                    .copied()
-                    .filter(|entry| entry.kind() == group_kind)
-                    .collect();
-                if items.is_empty() {
-                    continue;
-                }
-                list = list.child(sidebar_section_heading(heading, first_group, cx));
-                first_group = false;
-                for entry in items {
-                    let id = entry.id().to_owned();
-                    let display_name = if entry.scope() == app::TemplateScope::Builtin {
-                        builtin_template_name(&id, entry.display_name())
-                    } else {
-                        entry.display_name().to_owned()
-                    };
-                    let description = if entry.scope() == app::TemplateScope::Builtin {
-                        builtin_template_description(&id, entry.description())
-                    } else {
-                        entry.description().to_owned()
-                    };
-                    let preview_id = id.clone();
-                    let insert_id = id.clone();
-                    let edit_id = id.clone();
-                    let scope_tag = template_scope_tag(entry.scope());
-                    let edit_tooltip = if entry.scope() == app::TemplateScope::Builtin {
-                        t!("file_tree.template.action.copy_and_edit").into_owned()
-                    } else {
-                        t!("file_tree.template.action.edit_external").into_owned()
-                    };
-                    list = list.child(
-                        Row::new(ElementId::Name(format!("template-row-{id}").into()))
-                            .with_size(row_size)
-                            .multiline()
-                            .leading(
-                                Icon::new(concept(template_icon(&id, entry.kind())))
-                                    .small()
-                                    .text_color(muted),
-                            )
-                            .label(display_name.clone())
-                            .hide_label()
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_0p5()
-                                    .child(
-                                        typography(
-                                            div().min_w_0().truncate(),
-                                            TypographyRole::Navigation,
-                                            row_size,
-                                            cx,
+            let row_count = template_rows.len();
+            uniform_list(
+                "file-tree-templates-scroll",
+                row_count,
+                move |range, _, cx| {
+                    let theme = SharedAppTheme::get(cx);
+                    let muted = theme.colors.text.muted;
+                    range
+                        .filter_map(|index| {
+                            template_rows.get(index).map(|row| match row {
+                                TemplateListRow::Heading { title, first } => {
+                                    sidebar_section_heading(title.clone(), *first, cx)
+                                }
+                                TemplateListRow::Entry {
+                                    id,
+                                    kind,
+                                    scope,
+                                    display_name,
+                                    description,
+                                    edit_tooltip,
+                                } => {
+                                    let preview_id = id.clone();
+                                    let insert_id = id.clone();
+                                    let edit_id = id.clone();
+                                    let preview_panel = panel.clone();
+                                    let insert_panel = panel.clone();
+                                    let edit_panel = panel.clone();
+                                    let scope_tag = template_scope_tag(*scope);
+                                    Row::new(ElementId::Name(format!("template-row-{id}").into()))
+                                        .with_size(row_size)
+                                        .multiline()
+                                        .leading(
+                                            Icon::new(concept(template_icon(id, *kind)))
+                                                .small()
+                                                .text_color(muted),
                                         )
-                                        .text_color(theme.colors.text.primary)
-                                        .child(SharedString::from(display_name)),
-                                    )
-                                    .when(!description.is_empty(), |col| {
-                                        col.child(
-                                            typography(
-                                                div().min_w_0().truncate(),
-                                                TypographyRole::Caption,
-                                                row_size,
-                                                cx,
-                                            )
-                                            .text_color(muted)
-                                            .child(SharedString::from(description)),
+                                        .label(display_name.clone())
+                                        .hide_label()
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap_0p5()
+                                                .child(
+                                                    typography(
+                                                        div().min_w_0().truncate(),
+                                                        TypographyRole::Navigation,
+                                                        row_size,
+                                                        cx,
+                                                    )
+                                                    .text_color(theme.colors.text.primary)
+                                                    .child(display_name.clone()),
+                                                )
+                                                .when(!description.is_empty(), |col| {
+                                                    col.child(
+                                                        typography(
+                                                            div().min_w_0().truncate(),
+                                                            TypographyRole::Caption,
+                                                            row_size,
+                                                            cx,
+                                                        )
+                                                        .text_color(muted)
+                                                        .child(description.clone()),
+                                                    )
+                                                }),
                                         )
-                                    }),
-                            )
-                            .when_some(scope_tag, |row, tag| row.trailing(tag))
-                            .reserve_trailing_actions()
-                            .trailing_actions(
-                                h_flex()
-                                    .items_center()
-                                    .gap_0p5()
-                                    .child(
-                                        icon_button(
-                                            ElementId::Name(format!("template-attach-{id}").into()),
-                                            Icon::new(concept(Concept::Add)).xsmall(),
-                                            t!("file_tree.template.action.attach").into_owned(),
-                                            true,
-                                            cx,
+                                        .when_some(scope_tag, |row, tag| row.trailing(tag))
+                                        .reserve_trailing_actions()
+                                        .trailing_actions(
+                                            h_flex()
+                                                .items_center()
+                                                .gap_0p5()
+                                                .child(
+                                                    icon_button(
+                                                        ElementId::Name(
+                                                            format!("template-attach-{id}").into(),
+                                                        ),
+                                                        Icon::new(concept(Concept::Add)).xsmall(),
+                                                        t!("file_tree.template.action.attach")
+                                                            .into_owned(),
+                                                        true,
+                                                        cx,
+                                                    )
+                                                    .xsmall()
+                                                    .on_click(move |_, _, cx| {
+                                                        cx.stop_propagation();
+                                                        insert_panel.update(cx, |_, cx| {
+                                                            cx.emit(FileTreeEvent::InsertTemplate(
+                                                                insert_id.clone(),
+                                                            ));
+                                                        });
+                                                    }),
+                                                )
+                                                .child(
+                                                    icon_button(
+                                                        ElementId::Name(
+                                                            format!("template-edit-{id}").into(),
+                                                        ),
+                                                        Icon::new(concept(Concept::Edit)).xsmall(),
+                                                        edit_tooltip.clone(),
+                                                        true,
+                                                        cx,
+                                                    )
+                                                    .xsmall()
+                                                    .on_click(move |_, _, cx| {
+                                                        cx.stop_propagation();
+                                                        edit_panel.update(cx, |_, cx| {
+                                                            cx.emit(
+                                                                FileTreeEvent::EditTemplateExternal(
+                                                                    edit_id.clone(),
+                                                                ),
+                                                            );
+                                                        });
+                                                    }),
+                                                ),
                                         )
-                                        .xsmall()
-                                        .on_click(
-                                            cx.listener(move |_, _, _, cx| {
-                                                cx.stop_propagation();
-                                                cx.emit(FileTreeEvent::InsertTemplate(
-                                                    insert_id.clone(),
+                                        .on_click(move |_, _, cx| {
+                                            preview_panel.update(cx, |_, cx| {
+                                                cx.emit(FileTreeEvent::PreviewTemplate(
+                                                    preview_id.clone(),
                                                 ));
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        icon_button(
-                                            ElementId::Name(format!("template-edit-{id}").into()),
-                                            Icon::new(concept(Concept::Edit)).xsmall(),
-                                            edit_tooltip,
-                                            true,
-                                            cx,
-                                        )
-                                        .xsmall()
-                                        .on_click(
-                                            cx.listener(move |_, _, _, cx| {
-                                                cx.stop_propagation();
-                                                cx.emit(FileTreeEvent::EditTemplateExternal(
-                                                    edit_id.clone(),
-                                                ));
-                                            }),
-                                        ),
-                                    ),
-                            )
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(FileTreeEvent::PreviewTemplate(preview_id.clone()));
-                            })),
-                    );
-                }
-            }
-            ScrollRegion::new("file-tree-templates-scroll")
-                .child(list)
-                .into_any_element()
+                                            });
+                                        })
+                                        .into_any_element()
+                                }
+                            })
+                        })
+                        .collect::<Vec<AnyElement>>()
+                },
+            )
+            .flex_1()
+            .min_h_0()
+            .into_any_element()
         };
         let toolbar = v_flex()
             .w_full()
@@ -1009,43 +1557,77 @@ impl LeftSidebarPanel {
         }
     }
 
+    #[cfg(test)]
     fn visible_rows(&self) -> Vec<TreeRow> {
-        self.tree.visible_rows(&self.filter_query, self.show_hidden)
+        if self.filter_query.is_empty() {
+            self.tree.visible_rows("", self.show_hidden)
+        } else {
+            (*self.filtered_rows).clone()
+        }
     }
 
-    fn find_entry(&self, path: &str) -> Option<TreeEntry> {
-        self.tree
-            .children
-            .values()
-            .flat_map(|entries| entries.iter())
-            .find(|entry| entry.path == path)
-            .cloned()
+    fn visible_row_count(&self) -> usize {
+        if self.filter_query.is_empty() {
+            self.tree.visible_count(self.show_hidden)
+        } else {
+            self.filtered_rows.len()
+        }
     }
 
-    fn creation_directory(&self) -> String {
+    fn visible_rows_in_range(&self, range: Range<usize>) -> Vec<TreeRow> {
+        if self.filter_query.is_empty() {
+            self.tree.rows_in_range(range, self.show_hidden)
+        } else {
+            let clamped_end = range.end.min(self.filtered_rows.len());
+            if range.start >= clamped_end {
+                Vec::new()
+            } else {
+                self.filtered_rows[range.start..clamped_end].to_vec()
+            }
+        }
+    }
+
+    fn find_visible_row(&self, path: &str) -> Option<TreeRow> {
+        if self.filter_query.is_empty() {
+            self.tree.row_for_path(path, self.show_hidden)
+        } else {
+            let index = *self.filtered_path_index.get(path)?;
+            self.filtered_rows.get(index).cloned()
+        }
+    }
+
+    fn visible_row_index(&self, path: &str) -> Option<usize> {
+        if self.filter_query.is_empty() {
+            self.tree.row_index_of(path, self.show_hidden)
+        } else {
+            self.filtered_path_index.get(path).copied()
+        }
+    }
+
+    fn compute_creation_directory(&self) -> String {
         let Some(selected) = self.tree.selected.as_deref() else {
             return String::new();
         };
-        match self.find_entry(selected) {
-            Some(entry) if entry.is_directory => entry.path,
+        match self.tree.find_entry(selected) {
+            Some(entry) if entry.is_directory => entry.path.clone(),
             Some(_) => directory_of(selected, false),
             None => String::new(),
         }
     }
 
     fn activate_row(&mut self, path: &str, cx: &mut Context<Self>) {
-        if let Some(row) = self.visible_rows().into_iter().find(|row| row.path == path) {
+        if let Some(row) = self.find_visible_row(path) {
             self.activate_row_data(row, cx);
         }
     }
 
     fn activate_row_data(&mut self, row: TreeRow, cx: &mut Context<Self>) {
-        self.tree.selected = Some(row.path.clone());
+        self.set_selected_path(Some(row.path.clone()));
         if row.is_directory {
             if row.expanded {
-                self.tree.expanded.remove(&row.path);
+                self.tree.set_expanded(&row.path, false);
             } else {
-                self.tree.expanded.insert(row.path.clone());
+                self.tree.set_expanded(&row.path, true);
                 self.ensure_directory_loaded(&row.path, false, cx);
             }
         } else if let Ok(path) = app::WorkspacePath::parse(&row.path) {
@@ -1066,24 +1648,32 @@ impl LeftSidebarPanel {
     }
 
     fn move_selection(&mut self, step: isize, cx: &mut Context<Self>) {
-        let rows = self.visible_rows();
-        let Some(last) = rows.len().checked_sub(1) else {
-            return;
+        let index = if self.filter_query.is_empty() {
+            let Some((index, _)) = self.tree.step_selection(step, self.show_hidden) else {
+                return;
+            };
+            self.update_creation_directory();
+            index
+        } else {
+            let Some(last) = self.filtered_rows.len().checked_sub(1) else {
+                return;
+            };
+            let current = self
+                .tree
+                .selected
+                .as_deref()
+                .and_then(|selected| self.filtered_path_index.get(selected).copied());
+            let index = match current {
+                Some(index) if step < 0 => index.saturating_sub(1),
+                Some(index) => (index + 1).min(last),
+                None => 0,
+            };
+            let Some(row) = self.filtered_rows.get(index) else {
+                return;
+            };
+            self.set_selected_path(Some(row.path.clone()));
+            index
         };
-        let current = self
-            .tree
-            .selected
-            .as_ref()
-            .and_then(|selected| rows.iter().position(|row| &row.path == selected));
-        let index = match current {
-            Some(index) if step < 0 => index.saturating_sub(1),
-            Some(index) => (index + 1).min(last),
-            None => 0,
-        };
-        let Some(row) = rows.get(index) else {
-            return;
-        };
-        self.tree.selected = Some(row.path.clone());
         self.scroll.scroll_to_item(
             index,
             if step < 0 {
@@ -1097,9 +1687,7 @@ impl LeftSidebarPanel {
 
     fn selected_row(&self) -> Option<TreeRow> {
         let selected = self.tree.selected.as_deref()?;
-        self.visible_rows()
-            .into_iter()
-            .find(|row| row.path == selected)
+        self.find_visible_row(selected)
     }
 
     fn expand_selected(&mut self, cx: &mut Context<Self>) {
@@ -1107,7 +1695,7 @@ impl LeftSidebarPanel {
             return;
         };
         if row.is_directory && !row.expanded {
-            self.tree.expanded.insert(row.path.clone());
+            self.tree.set_expanded(&row.path, true);
             self.ensure_directory_loaded(&row.path, false, cx);
             cx.notify();
         }
@@ -1118,7 +1706,7 @@ impl LeftSidebarPanel {
             return;
         };
         if row.is_directory && row.expanded {
-            self.tree.expanded.remove(&row.path);
+            self.tree.set_expanded(&row.path, false);
             cx.notify();
             return;
         }
@@ -1126,11 +1714,10 @@ impl LeftSidebarPanel {
         if parent.is_empty() {
             return;
         }
-        let rows = self.visible_rows();
-        if let Some(index) = rows.iter().position(|candidate| candidate.path == parent) {
+        if let Some(index) = self.visible_row_index(&parent) {
             self.scroll.scroll_to_item(index, ScrollStrategy::Top);
         }
-        self.tree.selected = Some(parent);
+        self.set_selected_path(Some(parent));
         cx.notify();
     }
 
@@ -1163,8 +1750,8 @@ impl LeftSidebarPanel {
                     }
                     match result {
                         Ok(path) => {
-                            panel.tree.expanded.insert(directory.clone());
-                            panel.tree.selected = Some(path);
+                            panel.tree.set_expanded(&directory, true);
+                            panel.set_selected_path(Some(path));
                             panel.refresh_directory(&directory, cx);
                         }
                         Err(error) => ErrorCenter::report("workspace.file_tree", error, cx),
@@ -1193,9 +1780,14 @@ impl LeftSidebarPanel {
         let panel = cx.entity();
         let source = source.to_owned();
         let focus_input = input.clone();
-        let subscription = cx.subscribe_in(&input, window, |_, _, event, window, _| {
+        let last_valid = Rc::new(Cell::new(valid_rename(&source, name)));
+        let subscription_source = source.clone();
+        let subscription = cx.subscribe_in(&input, window, move |_, input, event, window, cx| {
             if let InputEvent::Change = event {
-                window.refresh();
+                let is_valid = valid_rename(&subscription_source, &input.read(cx).value());
+                if last_valid.replace(is_valid) != is_valid {
+                    window.refresh();
+                }
             }
         });
         window.open_app_dialog(cx, move |window, cx| {
@@ -1308,6 +1900,7 @@ impl LeftSidebarPanel {
             self.tree.selected = Some(replace_path_prefix(selected, from, to));
         }
         self.tree.prune_directory(from);
+        self.update_creation_directory();
     }
 
     pub(crate) fn confirm_delete(
@@ -1386,6 +1979,7 @@ impl LeftSidebarPanel {
                     match result {
                         Ok(()) => {
                             panel.tree.prune_directory(&path);
+                            panel.update_creation_directory();
                             panel.refresh_directory(&directory_of(&path, false), cx);
                         }
                         Err(error) => ErrorCenter::report("workspace.file_tree", error, cx),
@@ -1415,8 +2009,7 @@ impl LeftSidebarPanel {
     }
 
     fn files_tab(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let rows = Rc::new(self.visible_rows());
-        let row_count = rows.len();
+        let row_count = self.visible_row_count();
         let selected = self
             .tree
             .selected
@@ -1425,7 +2018,7 @@ impl LeftSidebarPanel {
             .cloned();
         let scroll = self.scroll.clone();
         let panel = cx.entity();
-        let semantic_labels = Rc::new(self.semantic_labels.clone());
+        let semantic_labels = self.semantic_labels.clone();
         let region_focused = self.focus_handle.contains_focused(window, cx);
         let empty_message = match file_tree_empty_state(
             &self.filter_query,
@@ -1437,7 +2030,7 @@ impl LeftSidebarPanel {
             FileTreeEmptyState::NoMatches => t!("file_tree.filter.empty").to_string(),
         };
         let refreshing = self.refresh_feedback_visible(cx.background_executor().now());
-        let new_file_directory = self.creation_directory();
+        let new_file_directory = self.cached_creation_directory.clone();
         let new_folder_directory = new_file_directory.clone();
         let new_file_label = t!("file_tree.action.new_file");
         let new_folder_label = t!("file_tree.action.new_folder");
@@ -1446,7 +2039,7 @@ impl LeftSidebarPanel {
         } else {
             t!("file_tree.action.refresh")
         };
-        let theme = cx.global::<AppTheme>().clone();
+        let theme = SharedAppTheme::get(cx);
         v_flex()
             .flex_1()
             .min_h_0()
@@ -1511,6 +2104,9 @@ impl LeftSidebarPanel {
                         .selected(self.show_hidden)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.show_hidden = !this.show_hidden;
+                            if !this.filter_query.is_empty() {
+                                this.rebuild_filtered_rows_async(cx);
+                            }
                             cx.notify();
                         })),
                     ),
@@ -1548,19 +2144,19 @@ impl LeftSidebarPanel {
                     .when(row_count > 0, |state| {
                         state.child(
                             uniform_list("file-tree-rows", row_count, move |range, window, cx| {
-                                range
-                                    .filter_map(|index| {
-                                        rows.get(index).map(|row| {
-                                            file_row(
-                                                row,
-                                                selected.as_deref(),
-                                                region_focused,
-                                                panel.clone(),
-                                                semantic_labels.get(&row.path),
-                                                window,
-                                                cx,
-                                            )
-                                        })
+                                let visible_rows = panel.read(cx).visible_rows_in_range(range);
+                                visible_rows
+                                    .iter()
+                                    .map(|row| {
+                                        file_row(
+                                            row,
+                                            selected.as_deref(),
+                                            region_focused,
+                                            panel.clone(),
+                                            semantic_labels.get(&row.path),
+                                            window,
+                                            cx,
+                                        )
                                     })
                                     .collect::<Vec<AnyElement>>()
                             })
@@ -1627,59 +2223,10 @@ impl Render for LeftSidebarPanel {
             LeftTab::Library => self.library.clone().cached(full_size()).into_any_element(),
             LeftTab::Templates => self.templates_tab(cx),
             LeftTab::Skills => {
-                let theme = cx.global::<AppTheme>().clone();
+                let theme = SharedAppTheme::get(cx);
                 let size = control_size(cx);
-                let mut rows = Vec::new();
-                for skill in &self.skills {
-                    if skill.name.starts_with("protocol/") {
-                        continue;
-                    }
-                    let name = skill.name.clone();
-                    let builtin = skill.location.starts_with("builtin://");
-                    let label: SharedString = if builtin {
-                        builtin_skill_name(&name, &skill.display_name).into()
-                    } else {
-                        skill.display_name.clone().into()
-                    };
-                    let description: SharedString = if builtin {
-                        builtin_skill_description(&name, &skill.description).into()
-                    } else {
-                        skill.description.clone().into()
-                    };
-                    let row = Row::new(SharedString::from(format!("skill-{name}")))
-                        .with_size(size)
-                        .multiline()
-                        .label(label.clone())
-                        .hide_label()
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(2.))
-                                .child(
-                                    typography(div().truncate(), TypographyRole::Control, size, cx)
-                                        .text_color(theme.colors.text.primary)
-                                        .child(label),
-                                )
-                                .when(!description.is_empty(), |col| {
-                                    col.child(
-                                        typography(
-                                            div().truncate(),
-                                            TypographyRole::Caption,
-                                            size,
-                                            cx,
-                                        )
-                                        .text_color(theme.colors.text.muted)
-                                        .child(description),
-                                    )
-                                }),
-                        )
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(FileTreeEvent::InsertSkill(name.clone()));
-                        }));
-                    rows.push(row);
-                }
-                if rows.is_empty() {
+                let skill_rows = self.cached_skill_rows.clone();
+                if skill_rows.is_empty() {
                     v_flex()
                         .flex_1()
                         .w_full()
@@ -1695,18 +2242,65 @@ impl Render for LeftSidebarPanel {
                         )
                         .into_any_element()
                 } else {
-                    ScrollRegion::new("file-tree-skills-scroll")
-                        .child(
-                            v_flex()
-                                .w_full()
-                                .gap(theme.style.space.control_gap)
-                                .children(rows),
-                        )
-                        .into_any_element()
+                    let panel = cx.entity();
+                    let row_count = skill_rows.len();
+                    uniform_list("file-tree-skills-scroll", row_count, move |range, _, cx| {
+                        let theme = SharedAppTheme::get(cx);
+                        range
+                            .filter_map(|index| {
+                                skill_rows.get(index).map(|skill| {
+                                    let name = skill.name.clone();
+                                    let click_panel = panel.clone();
+                                    Row::new(SharedString::from(format!("skill-{name}")))
+                                        .with_size(size)
+                                        .multiline()
+                                        .label(skill.label.clone())
+                                        .hide_label()
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap(px(2.))
+                                                .child(
+                                                    typography(
+                                                        div().truncate(),
+                                                        TypographyRole::Control,
+                                                        size,
+                                                        cx,
+                                                    )
+                                                    .text_color(theme.colors.text.primary)
+                                                    .child(skill.label.clone()),
+                                                )
+                                                .when(!skill.description.is_empty(), |col| {
+                                                    col.child(
+                                                        typography(
+                                                            div().truncate(),
+                                                            TypographyRole::Caption,
+                                                            size,
+                                                            cx,
+                                                        )
+                                                        .text_color(theme.colors.text.muted)
+                                                        .child(skill.description.clone()),
+                                                    )
+                                                }),
+                                        )
+                                        .on_click(move |_, _, cx| {
+                                            click_panel.update(cx, |_, cx| {
+                                                cx.emit(FileTreeEvent::InsertSkill(name.clone()));
+                                            });
+                                        })
+                                        .into_any_element()
+                                })
+                            })
+                            .collect::<Vec<AnyElement>>()
+                    })
+                    .flex_1()
+                    .min_h_0()
+                    .into_any_element()
                 }
             }
         };
-        let theme = cx.global::<AppTheme>().clone();
+        let theme = SharedAppTheme::get(cx);
         let index = tabs
             .iter()
             .position(|(tab, _)| *tab == self.tab)
@@ -1817,7 +2411,7 @@ fn file_row(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let theme = cx.global::<AppTheme>().clone();
+    let theme = SharedAppTheme::get(cx);
     let is_selected = selected == Some(row.path.as_str());
     let click_panel = panel.clone();
     let click_path = row.path.clone();
@@ -1887,7 +2481,7 @@ fn file_row(
                 .read(cx)
                 .refresh_feedback_visible(cx.background_executor().now());
             menu_panel.update(cx, |panel, cx| {
-                panel.tree.selected = Some(menu_path.clone());
+                panel.set_selected_path(Some(menu_path.clone()));
                 cx.notify();
             });
             file_row_menu(
@@ -2000,6 +2594,7 @@ pub(crate) fn file_icon(path: &str, is_canvas: bool) -> IconName {
     }
 }
 
+#[cfg(test)]
 fn collect_rows(
     cache: &HashMap<String, Vec<TreeEntry>>,
     parent: &str,
@@ -2026,7 +2621,37 @@ fn collect_rows(
     }
 }
 
+fn filter_rows_from_snapshot(
+    snapshot: &[Arc<Vec<TreeEntry>>],
+    filter: &str,
+    show_hidden: bool,
+) -> Vec<TreeRow> {
+    crate::perf::global_counters().file_tree_global_sorted();
+    let mut rows = Vec::new();
+    for entries in snapshot {
+        for entry in entries.iter() {
+            if !show_hidden && entry.is_hidden {
+                continue;
+            }
+            if entry.lowercase_path.contains(filter) {
+                rows.push(TreeRow {
+                    path: entry.path.clone(),
+                    name: entry.name.clone(),
+                    depth: entry.path.matches('/').count(),
+                    is_directory: entry.is_directory,
+                    is_canvas: entry.is_canvas,
+                    expanded: false,
+                });
+            }
+        }
+    }
+    rows.sort_by(|left, right| left.path.cmp(&right.path));
+    rows
+}
+
+#[cfg(test)]
 fn filter_rows(cache: &HashMap<String, Vec<TreeEntry>>, filter: &str) -> Vec<TreeRow> {
+    crate::perf::global_counters().file_tree_global_sorted();
     let mut rows = Vec::new();
     for entry in cache.values().flatten() {
         if entry.lowercase_path.contains(filter) {
@@ -2044,11 +2669,13 @@ fn filter_rows(cache: &HashMap<String, Vec<TreeEntry>>, filter: &str) -> Vec<Tre
     rows
 }
 
+#[cfg(test)]
 fn flatten_visible_rows(
     cache: &HashMap<String, Vec<TreeEntry>>,
     expanded: &HashSet<String>,
     filter: &str,
 ) -> Vec<TreeRow> {
+    crate::perf::global_counters().file_tree_full_flattened();
     if filter.is_empty() {
         let mut rows = Vec::new();
         collect_rows(cache, "", 0, expanded, &mut rows);
@@ -2058,6 +2685,7 @@ fn flatten_visible_rows(
     }
 }
 
+#[cfg(test)]
 fn visible_rows(
     cache: &HashMap<String, Vec<TreeEntry>>,
     expanded: &HashSet<String>,
@@ -2576,10 +3204,15 @@ mod tests {
         cx.update(|cx| {
             panel.update(cx, |panel, _| {
                 panel.tree.reset();
-                panel
-                    .tree
-                    .children
-                    .insert(String::new(), vec![TreeEntry::new("a.md", false)]);
+                panel.tree.children.insert(
+                    String::new(),
+                    super::DirectoryNode {
+                        entries: std::sync::Arc::new(vec![TreeEntry::new("a.md", false)]),
+                        visible_descendants_all: 0,
+                        visible_descendants_non_hidden: 0,
+                    },
+                );
+                panel.tree.recompute_counts_from("");
                 panel.explicit_loads.clear();
                 panel.explicit_dirty.clear();
                 panel.refresh_hold_until = None;
@@ -3084,5 +3717,60 @@ mod tests {
         window.update(|window, cx| window.draw(cx).clear(cx));
         window.run_until_parked();
         assert!(!deleted.get());
+    }
+
+    #[test]
+    fn ten_thousand_entries_arrow_down_has_zero_flattens_sorts_or_index_rebuilds() {
+        let mut tree = DirectoryTree::default();
+        let mut root_entries = Vec::with_capacity(100);
+        for directory_index in 0..100usize {
+            let directory_path = format!("dir_{directory_index:03}");
+            root_entries.push(TreeEntry::new(directory_path, true));
+        }
+        sort_entries(&mut root_entries);
+        let root_token = tree.begin_load("", true).expect("root load token");
+        assert_eq!(
+            tree.finish_load("", root_token, DirectoryListing::Entries(root_entries)),
+            LoadOutcome::Applied
+        );
+        for directory_index in 0..100usize {
+            let directory_path = format!("dir_{directory_index:03}");
+            let mut files = Vec::with_capacity(99);
+            for file_index in 0..99usize {
+                files.push(TreeEntry::new(
+                    format!("{directory_path}/file_{file_index:03}.md"),
+                    false,
+                ));
+            }
+            sort_entries(&mut files);
+            tree.set_expanded(&directory_path, true);
+            let token = tree
+                .begin_load(&directory_path, true)
+                .expect("child load token");
+            assert_eq!(
+                tree.finish_load(&directory_path, token, DirectoryListing::Entries(files)),
+                LoadOutcome::Applied
+            );
+        }
+        assert_eq!(tree.visible_count(false), 10_000);
+
+        let baseline = crate::perf::global_counters().snapshot();
+        let mut last_index = 0usize;
+        for step in 0..100usize {
+            let (index, row) = tree.step_selection(1, false).expect("next row");
+            assert_eq!(index, step);
+            assert_eq!(tree.row_index_of(&row.path, false), Some(step));
+            last_index = index;
+        }
+        assert_eq!(last_index, 99);
+
+        let range_rows = tree.rows_in_range(95..105, false);
+        assert_eq!(range_rows.len(), 10);
+        assert_eq!(range_rows[4].path, tree.row_at(99, false).expect("row 99").path);
+
+        let diff = crate::perf::global_counters().diff(baseline);
+        assert_eq!(diff.file_tree_full_flattens, 0);
+        assert_eq!(diff.file_tree_global_sorts, 0);
+        assert_eq!(diff.file_tree_path_index_rebuilds, 0);
     }
 }

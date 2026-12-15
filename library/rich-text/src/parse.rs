@@ -8,7 +8,7 @@ use markdown::{Constructs, ParseOptions};
 
 use crate::contracts::EditError;
 use crate::document::{
-    Align, Atom, Block, BlockContent, BlockId, LEAF_INDEX_LIMIT, Leaf, LineEnding, List, ListItem,
+    Align, Atom, Block, BlockContent, LEAF_INDEX_LIMIT, Leaf, LineEnding, List, ListItem,
     Mark, MarkSpan, OBJECT_REPLACEMENT, Opaque, OpaqueReason, SourceDocument, TableCell, TableGrid,
     TableRow,
 };
@@ -69,14 +69,11 @@ pub(crate) fn parse_document(source: &str) -> Result<SourceDocument, EditError> 
             return Err(refuse("leaf_limit"));
         }
         let content = Arc::new(content);
-        let baseline = content.clone();
-        blocks.push(Block {
-            id: BlockId::next(),
-            gap_before: std::sync::Arc::from(gap),
-            source: Some(start..end),
-            baseline: Some(baseline),
+        blocks.push(Block::from_parsed(
             content,
-        });
+            Arc::from(gap),
+            Some(start..end),
+        ));
         previous_end = end;
     }
     let trailing = source[previous_end..].to_string();
@@ -298,12 +295,9 @@ fn table_grid(table: &mdast::Table, definitions: &Definitions) -> Result<TableGr
                 paragraphs: vec![inline_leaf(&cell.children, definitions)?],
             });
         }
-        rows.push(TableRow { cells });
+        rows.push(TableRow::new(cells));
     }
-    Ok(TableGrid {
-        rows,
-        column_aligns,
-    })
+    Ok(TableGrid::from_rows(rows, column_aligns))
 }
 
 fn align_of(align: AlignKind) -> Option<Align> {

@@ -118,6 +118,8 @@ pub(crate) struct FrameInputs {
     pub(crate) edge_presentation: EdgePresentation,
     pub(crate) interaction: Option<Weak<RefCell<Interaction>>>,
     pub(crate) perf: Option<Rc<dyn GraphPerfSink>>,
+    pub(crate) uses_offscreen_canvas: bool,
+    pub(crate) software_mode: bool,
 }
 
 impl FrameInputs {
@@ -1370,16 +1372,28 @@ fn hover_edge(inputs: &FrameInputs, world: Point, cx: &mut App) -> Option<EdgeId
         return None;
     }
     let tolerance = EDGE_HIT_TOLERANCE_PX / zoom;
-    if inputs.edge_presentation.visible() {
-        graph.edge_at(world, tolerance)
+    let presentation = &inputs.edge_presentation;
+    let software_fast_batch = inputs.software_mode
+        && graph.edge_count() > crate::render::FAST_EDGE_COUNT_THRESHOLD;
+    let is_active = |edge: &crate::contracts::GraphEdge| {
+        inputs.selection.contains_edge(&edge.id)
+            || inputs.selection.contains_node(&edge.from.node)
+            || inputs.selection.contains_node(&edge.to.node)
+            || presentation.highlighted_edges().contains(&edge.id)
+            || presentation.running_edges().contains(&edge.id)
+    };
+    let detail_for = |edge: &crate::contracts::GraphEdge| {
+        crate::render::edge_hit_detail(
+            zoom,
+            is_active(edge),
+            software_fast_batch,
+            inputs.uses_offscreen_canvas,
+        )
+    };
+    if presentation.visible() {
+        graph.edge_at_with_detail(world, tolerance, detail_for, |_| true)
     } else {
-        let presentation = &inputs.edge_presentation;
-        graph.edge_at_if(world, tolerance, |edge| {
-            inputs.selection.contains_edge(&edge.id)
-                || inputs.selection.contains_node(&edge.from.node)
-                || inputs.selection.contains_node(&edge.to.node)
-                || presentation.highlighted_edges().contains(&edge.id)
-        })
+        graph.edge_at_with_detail(world, tolerance, detail_for, is_active)
     }
 }
 
@@ -1523,16 +1537,28 @@ fn hit_target(
         return PressTarget::Node(id);
     }
     let tolerance = EDGE_HIT_TOLERANCE_PX / zoom;
-    let edge = if inputs.edge_presentation.visible() {
-        graph.edge_at(world, tolerance)
+    let presentation = &inputs.edge_presentation;
+    let software_fast_batch = inputs.software_mode
+        && graph.edge_count() > crate::render::FAST_EDGE_COUNT_THRESHOLD;
+    let is_active = |edge: &crate::contracts::GraphEdge| {
+        selection.contains_edge(&edge.id)
+            || selection.contains_node(&edge.from.node)
+            || selection.contains_node(&edge.to.node)
+            || presentation.highlighted_edges().contains(&edge.id)
+            || presentation.running_edges().contains(&edge.id)
+    };
+    let detail_for = |edge: &crate::contracts::GraphEdge| {
+        crate::render::edge_hit_detail(
+            zoom,
+            is_active(edge),
+            software_fast_batch,
+            inputs.uses_offscreen_canvas,
+        )
+    };
+    let edge = if presentation.visible() {
+        graph.edge_at_with_detail(world, tolerance, detail_for, |_| true)
     } else {
-        let presentation = &inputs.edge_presentation;
-        graph.edge_at_if(world, tolerance, |edge| {
-            selection.contains_edge(&edge.id)
-                || selection.contains_node(&edge.from.node)
-                || selection.contains_node(&edge.to.node)
-                || presentation.highlighted_edges().contains(&edge.id)
-        })
+        graph.edge_at_with_detail(world, tolerance, detail_for, is_active)
     };
     if let Some(id) = edge {
         return PressTarget::Edge(id);

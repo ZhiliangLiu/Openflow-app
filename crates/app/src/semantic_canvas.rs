@@ -946,7 +946,7 @@ impl AppHandle {
         label: impl Into<String>,
         cancel: CancellationToken,
     ) -> Result<SemanticCanvasReceipt, AppError> {
-        let label: String = label.into();
+        let label = label.into();
         let view = self.open_semantic_canvas(&canvas).await?;
         let node = view
             .document()
@@ -955,10 +955,15 @@ impl AppHandle {
         let CanvasNodeData::Media(existing) = node.data() else {
             return Err(CanvasError::InvalidCommand.into());
         };
-        let media = existing
-            .clone()
-            .with_label(label)
-            .map_err(AppError::from)?;
+        let trimmed = label.trim();
+        let media = if trimmed.is_empty() {
+            existing.clone().without_label()
+        } else {
+            existing
+                .clone()
+                .with_label(trimmed.to_owned())
+                .map_err(AppError::from)?
+        };
         self.apply_semantic_canvas_edit(
             SemanticCanvasEdit::new(canvas)
                 .expected_revision(view.revision().clone())
@@ -2471,6 +2476,42 @@ mod tests {
         assert_eq!(media.label(), Some("My Clip"));
         assert_eq!(media.src(), imported_path.as_str());
         assert_eq!(media.kind(), Some(MediaNodeKind::Video));
+        drop(view);
+        assert!(
+            !handle
+                .read_project_file(&imported_path)
+                .await
+                .expect("imported bytes after rename")
+                .is_empty()
+        );
+        handle
+            .rename_media_node_label(
+                canvas.clone(),
+                node_id.clone(),
+                "   ",
+                CancellationToken::new(),
+            )
+            .await
+            .expect("clear label");
+        let view = handle.open_semantic_canvas(&canvas).await.expect("view");
+        let node = view.document().node(&node_id).expect("cleared node");
+        let CanvasNodeData::Media(media) = node.data() else {
+            panic!("media node");
+        };
+        assert_eq!(media.label(), None);
+        assert_eq!(media.src(), imported_path.as_str());
+        drop(view);
+        handle
+            .undo_project()
+            .await
+            .expect("undo")
+            .expect("undo clear label");
+        let view = handle.open_semantic_canvas(&canvas).await.expect("view");
+        let node = view.document().node(&node_id).expect("restored rename node");
+        let CanvasNodeData::Media(media) = node.data() else {
+            panic!("media node");
+        };
+        assert_eq!(media.label(), Some("My Clip"));
         drop(view);
         handle
             .undo_project()
