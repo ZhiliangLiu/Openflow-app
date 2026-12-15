@@ -56,6 +56,12 @@ agent.retry.button:
 agent.retry.countdown:
   en: 'Retry in %{seconds} s'
   zh-CN: '%{seconds} 秒后可重试'
+agent.continue.button:
+  en: 'Continue'
+  zh-CN: '继续'
+agent.continue.prompt:
+  en: 'Continue completing the previous unfinished task.'
+  zh-CN: '请继续完成上一步尚未完成的任务。'
 agent.approval.unsandboxed:
   en: 'Runs outside sandbox'
   zh-CN: '沙箱外执行'

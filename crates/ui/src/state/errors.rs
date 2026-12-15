@@ -171,6 +171,8 @@ const CLASSIFIED_CODES: &[(&str, ErrorClass)] = &[
     ("agent.goal_conflict", ErrorClass::ExternalModification),
     ("agent.plan_invalid", ErrorClass::Program),
     ("agent.run_failed", ErrorClass::Program),
+    ("agent.turn_limit_reached", ErrorClass::Program),
+    ("agent.tool_loop_detected", ErrorClass::Program),
     ("agent.compaction_failed", ErrorClass::Program),
     ("agent.unsupported_reasoning_effort", ErrorClass::Program),
     ("agent.mention_invalid", ErrorClass::Program),

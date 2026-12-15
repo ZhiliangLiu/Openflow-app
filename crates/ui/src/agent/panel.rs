@@ -973,6 +973,7 @@ impl AgentPanel {
         }
         if !matches!(&target, SessionTarget::Current) {
             self.deferred_prompts.append(&mut self.pending_prompts);
+            self.last_message = None;
             let history = self.history.clone();
             cx.defer(move |cx| history.update(cx, |history, cx| history.clear_rename(cx)));
         }
@@ -1113,6 +1114,18 @@ impl AgentPanel {
                 }
                 let running = snapshot.running;
                 panel.session_running = running;
+                if !running
+                    && let Some(
+                        app::RunOutcome::Failed(error)
+                        | app::RunOutcome::Limited(error)
+                        | app::RunOutcome::ResultUnknown(error),
+                    ) = snapshot.terminal.clone()
+                {
+                    panel.report_error(error.into(), cx);
+                } else {
+                    panel.retry_task = None;
+                    panel.error = None;
+                }
                 panel.stopping = false;
                 panel.run_id = snapshot.run_id.clone();
                 panel.queue = snapshot.queue.clone();
@@ -1366,7 +1379,10 @@ impl AgentPanel {
     fn finish_run(&mut self, outcome: app::RunOutcome, cx: &mut Context<Self>) {
         self.clear_stale_run_error();
         self.finish_stopping(cx);
-        if let app::RunOutcome::Failed(error) = outcome {
+        if let app::RunOutcome::Failed(error)
+        | app::RunOutcome::Limited(error)
+        | app::RunOutcome::ResultUnknown(error) = outcome
+        {
             self.report_error(error.into(), cx);
         }
         if self.history_open {
@@ -1919,6 +1935,19 @@ impl AgentPanel {
         self.retry_task = None;
         self.error = None;
         self.send(last.text, last.mentions, last.selection, cx);
+    }
+
+    fn continue_limited_run(&mut self, cx: &mut Context<Self>) {
+        let selection = self
+            .composer
+            .read(cx)
+            .selection()
+            .or_else(|| self.last_message.as_ref().and_then(|last| last.selection.clone()))
+            .or_else(|| self.default_selection.clone());
+        let prompt = t!("agent.continue.prompt").into_owned();
+        self.retry_task = None;
+        self.error = None;
+        self.send(prompt, Vec::new(), selection, cx);
     }
 
     fn locate_mention(&mut self, mention: app::AgentMention, cx: &mut Context<Self>) {
@@ -2838,18 +2867,30 @@ impl AgentPanel {
                 SharedString::from(t!("agent.retry.countdown", seconds = seconds).into_owned())
             },
         );
-        let retry = (chat_error.error.retryable() && self.last_message.is_some()).then(|| {
-            action_button("agent-error-retry", retry_wait.is_none(), cx)
-                .outline()
-                .label(retry_label)
-                .on_click(cx.listener(|panel, _, _, cx| panel.retry(cx)))
-        });
+        let action = if chat_error.error.code().as_str() == "agent.turn_limit_reached"
+            && !self.session_running
+            && !self.session_readonly
+        {
+            Some(
+                action_button("agent-error-continue", true, cx)
+                    .outline()
+                    .label(SharedString::from(t!("agent.continue.button").into_owned()))
+                    .on_click(cx.listener(|panel, _, _, cx| panel.continue_limited_run(cx))),
+            )
+        } else {
+            (chat_error.error.retryable() && self.last_message.is_some()).then(|| {
+                action_button("agent-error-retry", retry_wait.is_none(), cx)
+                    .outline()
+                    .label(retry_label)
+                    .on_click(cx.listener(|panel, _, _, cx| panel.retry(cx)))
+            })
+        };
         let mut alert = InlineAlert::new("agent-error", localized.message)
             .tone(tone)
             .dismissible(true)
             .on_close(cx.listener(|panel, _, _, cx| panel.dismiss_error(cx)));
-        if let Some(retry) = retry {
-            alert = alert.action(retry);
+        if let Some(action) = action {
+            alert = alert.action(action);
         }
         if let Some(quote) = localized.external_quote {
             alert = alert.detail(quote);
@@ -2966,6 +3007,12 @@ fn tick_retry_remaining(remaining: &mut u64) -> bool {
 }
 
 fn error_tone(error: &app::AppError) -> StatusTone {
+    if matches!(
+        error.code().as_str(),
+        "agent.turn_limit_reached" | "agent.tool_loop_detected" | "agent.tool_result_unknown"
+    ) {
+        return StatusTone::Warning;
+    }
     match ErrorClass::classify("agent.panel", error) {
         ErrorClass::Offline | ErrorClass::RateLimit => StatusTone::Warning,
         ErrorClass::ProviderAuth
@@ -4223,7 +4270,13 @@ mod tests {
 
     #[test]
     fn offline_and_rate_limit_errors_use_the_warning_tone() {
-        for code in ["providers.network", "providers.rate_limited"] {
+        for code in [
+            "providers.network",
+            "providers.rate_limited",
+            "agent.turn_limit_reached",
+            "agent.tool_loop_detected",
+            "agent.tool_result_unknown",
+        ] {
             let error = AppError::builder(app::ErrorCode::from_static(code)).build();
             assert_eq!(error_tone(&error), StatusTone::Warning, "{code}");
         }
@@ -6240,5 +6293,58 @@ mod tests {
             let dark = AppTheme::resolve(StyleTheme::Precision, palette, ResolvedMode::Dark, None);
             assert_eq!(banner_scrim(&dark), Some(dark.colors.surface.scrim));
         }
+    }
+
+    #[gpui_kit::test]
+    fn limited_and_result_unknown_outcomes_surface_visible_panel_errors(cx: &mut TestAppContext) {
+        let _locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        wait_until(&runtime, window, "the initial session", |window| {
+            window.update(|_, cx| panel.read(cx).session.is_some())
+        });
+        let cases = [
+            (
+                app::RunOutcome::Limited(app::AgentError::TurnLimitReached),
+                "agent.turn_limit_reached",
+                StatusTone::Warning,
+            ),
+            (
+                app::RunOutcome::Limited(app::AgentError::ToolLoopDetected),
+                "agent.tool_loop_detected",
+                StatusTone::Warning,
+            ),
+            (
+                app::RunOutcome::ResultUnknown(app::AgentError::ToolResultUnknown(
+                    "interrupted".to_owned(),
+                )),
+                "agent.tool_result_unknown",
+                StatusTone::Warning,
+            ),
+            (
+                app::RunOutcome::Limited(app::AgentError::ContextOverflow),
+                "agent.context_overflow",
+                StatusTone::Danger,
+            ),
+        ];
+        for (outcome, expected_code, expected_tone) in cases {
+            window.update(|_, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.finish_run(outcome, cx);
+                    let chat_error = panel
+                        .error
+                        .as_ref()
+                        .expect("terminal non-completed outcome must surface a panel error");
+                    assert_eq!(chat_error.error.code().as_str(), expected_code);
+                    assert_eq!(error_tone(&chat_error.error), expected_tone);
+                    assert!(panel.render_error(cx).is_some());
+                });
+            });
+        }
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 }

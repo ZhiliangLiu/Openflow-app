@@ -8139,7 +8139,7 @@ mod tests {
             window.render_frame(cx);
             window.render_frame(cx);
         });
-        let margin = cx.update(|cx| {
+        let margin = window.update(|_, cx| {
             f32::from(
                 cx.global::<theme::AppTheme>()
                     .style
@@ -10269,7 +10269,7 @@ mod tests {
             window.render_frame(cx);
             window.render_frame(cx);
         });
-        let deletable = cx.update(|cx| {
+        let deletable = window.update(|_, cx| {
             let card = panel
                 .read(cx)
                 .projection()
@@ -10281,7 +10281,7 @@ mod tests {
         assert_eq!(deletable, Some(symbol.clone()));
         let plain_media = media_card("plain-media", MediaNodeKind::Video, false);
         assert_eq!(
-            cx.update(|cx| super::deletable_symbol_for_card(&plain_media, &check_state, cx)),
+            window.update(|_, cx| super::deletable_symbol_for_card(&plain_media, &check_state, cx)),
             None
         );
         let entity_path = directory.path().join("entities").join("hero.xml");
@@ -10334,7 +10334,7 @@ mod tests {
         for _ in 0..600 {
             window.run_until_parked();
             window.update(|window, cx| window.render_frame(cx));
-            let has_cards = cx.update(|cx| !panel.read(cx).projection().cards().is_empty());
+            let has_cards = window.update(|_, cx| !panel.read(cx).projection().cards().is_empty());
             if !entity_path.exists() && !has_cards {
                 deleted = true;
                 break;

@@ -3114,7 +3114,7 @@ mod tests {
     use app::test_support::TestAppHarness;
     use app::{AppHandle, CreativeDefaults, NewSemanticProject, WorkspacePath};
     use gpui_kit::component::{Root, WindowExt as _};
-    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Entity, TestAppContext};
     use theme::{ThemePreference, ThemeRegistry};
 

@@ -1918,13 +1918,11 @@ pub(crate) fn entity_save_targets(
 
 #[cfg(test)]
 mod tests {
+    use ::core::prelude::v1::test;
     use super::*;
     use app::{CandidateTakeId, CandidateTakePreview, MediaType, SymbolId, TaskId};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{
-        AppContext as _, Context, IntoElement, ParentElement as _, Render, Role, TestAppContext,
-        Window, div, px,
-    };
+    use gpui_kit::{Context, IntoElement, Render, Role, TestAppContext, Window, div, px};
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
     fn install_test_theme(cx: &mut TestAppContext) {

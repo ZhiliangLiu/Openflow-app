@@ -1384,7 +1384,7 @@ impl Composer {
         }
     }
 
-    fn selection(&self) -> Option<app::ModelSelection> {
+    pub(crate) fn selection(&self) -> Option<app::ModelSelection> {
         let index = self.selected_model?;
         self.models.get(index).map(|model| model.selection.clone())
     }

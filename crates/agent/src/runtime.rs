@@ -2712,7 +2712,7 @@ impl RuntimeInner {
         loop {
             if turn_index >= MAX_TURNS_PER_RUN {
                 logging::warn!(turns = turn_index, "agent.run_reached_maximum_turn_limit");
-                return RunOutcome::Limited(AgentError::RunFailed);
+                return RunOutcome::Limited(AgentError::TurnLimitReached);
             }
             if cancel.is_cancelled() {
                 state
@@ -2793,7 +2793,7 @@ impl RuntimeInner {
                                     repeated_failures,
                                     "agent.loop_guard_stopped_repeated_failing_tool_calls"
                                 );
-                                return RunOutcome::Limited(AgentError::RunFailed);
+                                return RunOutcome::Limited(AgentError::ToolLoopDetected);
                             }
                         } else {
                             last_failed_signature = None;

@@ -28,11 +28,37 @@ pub(crate) struct ModelCompat {
 }
 
 pub(crate) fn model_compat(provider_id: &str, model_id: &str, protocol: Protocol) -> ModelCompat {
-    let entry = CATALOG.iter().find(|entry| {
-        entry.id == model_id
-            && entry.provider.eq_ignore_ascii_case(provider_id)
-            && entry.api == protocol.as_str()
-    });
+    let api = protocol.as_str();
+    let entry = CATALOG
+        .iter()
+        .find(|entry| {
+            entry.id == model_id
+                && entry.provider.eq_ignore_ascii_case(provider_id)
+                && entry.api == api
+        })
+        .or_else(|| {
+            let (prefix, suffix) = model_id.split_once('/')?;
+            CATALOG.iter().find(|entry| {
+                entry.id == suffix
+                    && entry.provider.eq_ignore_ascii_case(prefix)
+                    && entry.api == api
+            })
+        })
+        .or_else(|| {
+            CATALOG.iter().find(|entry| {
+                entry.id == model_id
+                    && entry.api == api
+                    && entry.requires_reasoning_content_on_assistant_messages
+            })
+        })
+        .or_else(|| {
+            let suffix = model_id.rsplit_once('/').map_or(model_id, |(_, tail)| tail);
+            CATALOG.iter().find(|entry| {
+                entry.id == suffix
+                    && entry.api == api
+                    && entry.requires_reasoning_content_on_assistant_messages
+            })
+        });
     if let Some(entry) = entry {
         return ModelCompat {
             max_tokens_field: entry

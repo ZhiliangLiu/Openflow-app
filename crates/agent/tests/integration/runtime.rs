@@ -2537,3 +2537,132 @@ async fn resend_reuses_the_stored_frozen_context() {
     assert_eq!(spy.finishes().len(), 2);
     assert_eq!(admission.count(), 0);
 }
+
+#[tokio::test]
+async fn turn_limit_returns_limited_turn_limit_reached_and_publishes_error_event() {
+    struct YieldingCountingTool {
+        calls: Arc<AtomicU64>,
+    }
+
+    impl Tool for YieldingCountingTool {
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition::new(
+                "echo",
+                "Echo text",
+                json!({
+                    "type": "object",
+                    "properties": {"text": {"type": "string"}},
+                    "required": ["text"],
+                    "additionalProperties": false
+                }),
+            )
+        }
+
+        fn execute(
+            &self,
+            call: ToolInvocation,
+            _context: ToolContext,
+        ) -> futures::future::BoxFuture<'_, Result<ToolOutput, ToolError>> {
+            let calls = self.calls.clone();
+            Box::pin(async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                tokio::task::yield_now().await;
+                Ok(ToolOutput::text(
+                    call.arguments
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("ok")
+                        .to_owned(),
+                ))
+            })
+        }
+    }
+
+    let calls = Arc::new(AtomicU64::new(0));
+    let turns = (0..64)
+        .map(|index| {
+            vec![
+                providers::TextEvent::ToolCallStarted {
+                    block_id: format!("block-call-{index}"),
+                    call_id: format!("call-{index}"),
+                    name: "echo".to_owned(),
+                },
+                providers::TextEvent::ToolCallFinished {
+                    block_id: format!("block-call-{index}"),
+                    call_id: format!("call-{index}"),
+                    arguments: json!({"text": format!("step-{index}")}),
+                },
+                providers::TextEvent::Finished {
+                    reason: providers::FinishReason::ToolCalls,
+                },
+            ]
+        })
+        .collect::<Vec<_>>();
+    let model = Arc::new(ScriptedModel::new(turns));
+    let runtime = AgentRuntime::new(dependencies(
+        model,
+        vec![Arc::new(YieldingCountingTool {
+            calls: calls.clone(),
+        })],
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let (_, mut events) = runtime.subscribe(&session).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("keep working"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    let collector = tokio::spawn(async move {
+        let mut collected = Vec::new();
+        while let Some(delivery) = events.next().await {
+            if let SessionDelivery::Event { event, .. } = delivery {
+                let done = matches!(event, AgentEvent::Done { .. });
+                collected.push(event);
+                if done {
+                    break;
+                }
+            }
+        }
+        collected
+    });
+    handle.start().unwrap();
+    let outcome = handle.completion().await;
+    let received = collector.await.unwrap();
+    assert_eq!(outcome, RunOutcome::Limited(AgentError::TurnLimitReached));
+    assert_eq!(calls.load(Ordering::SeqCst), 64);
+
+    let mut saw_turn_limit_error = false;
+    let mut saw_done_limited = false;
+    for event in received {
+        match event {
+            AgentEvent::Error { error }
+                if error.code().as_str() == "agent.turn_limit_reached" =>
+            {
+                saw_turn_limit_error = true;
+            }
+            AgentEvent::Done {
+                outcome: RunOutcome::Limited(AgentError::TurnLimitReached),
+                ..
+            } => {
+                saw_done_limited = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_turn_limit_error);
+    assert!(saw_done_limited);
+
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    assert_eq!(
+        snapshot.terminal,
+        Some(RunOutcome::Limited(AgentError::TurnLimitReached))
+    );
+}

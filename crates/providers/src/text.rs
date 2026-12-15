@@ -538,22 +538,28 @@ fn chat_messages(
                         | MessageBlock::Document { .. } => {}
                     }
                 }
-                let content = if text.is_empty() {
-                    Value::Null
+                let text = text.join("");
+                let thinking = thinking.join("");
+                let has_text = !text.is_empty();
+                let has_tool_calls = !tool_calls.is_empty();
+                let has_reasoning_content =
+                    compat.requires_reasoning_content_on_assistant_messages && !thinking.is_empty();
+                if !has_text && !has_tool_calls && !has_reasoning_content {
+                    continue;
+                }
+                let content = if has_text {
+                    Value::String(text)
                 } else {
-                    Value::String(text.join(""))
+                    Value::Null
                 };
                 let mut value = Map::new();
                 value.insert("role".to_owned(), Value::String("assistant".to_owned()));
                 value.insert("content".to_owned(), content);
-                if !tool_calls.is_empty() {
+                if has_tool_calls {
                     value.insert("tool_calls".to_owned(), Value::Array(tool_calls));
                 }
-                if compat.requires_reasoning_content_on_assistant_messages && !thinking.is_empty() {
-                    value.insert(
-                        "reasoning_content".to_owned(),
-                        Value::String(thinking.join("")),
-                    );
+                if has_reasoning_content {
+                    value.insert("reasoning_content".to_owned(), Value::String(thinking));
                 }
                 messages.push(Value::Object(value));
             }
@@ -815,7 +821,9 @@ fn responses_input(
                 for block in &message.blocks {
                     match block {
                         MessageBlock::Text(text) => {
-                            content.push(json!({ "type": "output_text", "text": text }));
+                            if !text.is_empty() {
+                                content.push(json!({ "type": "output_text", "text": text }));
+                            }
                         }
                         MessageBlock::Image { input } => {
                             content.push(responses_image(input, config, files)?);
@@ -1043,10 +1051,15 @@ fn anthropic_messages(
                 "role": "user",
                 "content": anthropic_content(config, &message.blocks, false, files)?,
             })),
-            MessageRole::Assistant => messages.push(json!({
-                "role": "assistant",
-                "content": anthropic_content(config, &message.blocks, true, files)?,
-            })),
+            MessageRole::Assistant => {
+                let content = anthropic_content(config, &message.blocks, true, files)?;
+                if !content.is_empty() {
+                    messages.push(json!({
+                        "role": "assistant",
+                        "content": content,
+                    }));
+                }
+            }
             MessageRole::Tool => {
                 let mut content = Vec::new();
                 for block in &message.blocks {
@@ -3714,5 +3727,146 @@ mod tests {
             validate_request(&client, model, &low),
             Err(ProviderError::Unsupported { .. })
         ));
+    }
+
+    #[test]
+    fn chat_messages_skips_empty_assistant_message_when_reasoning_content_is_not_sent() {
+        let config = thinking_config(Protocol::OpenAiCompletions);
+        let compat = ModelCompat {
+            max_tokens_field: "max_tokens".to_owned(),
+            supports_reasoning_effort: false,
+            requires_reasoning_content_on_assistant_messages: false,
+            thinking_format: None,
+            supports_usage_in_streaming: true,
+            force_adaptive_thinking: false,
+        };
+        let request = TextRequest::new(
+            "fixture",
+            vec![
+                Message::new(
+                    MessageRole::User,
+                    vec![MessageBlock::Text("first".to_owned())],
+                ),
+                Message {
+                    role: MessageRole::Assistant,
+                    blocks: vec![MessageBlock::Thinking {
+                        text: "orphan thought".to_owned(),
+                        replay: None,
+                    }],
+                },
+                Message {
+                    role: MessageRole::Assistant,
+                    blocks: vec![MessageBlock::Text(String::new())],
+                },
+                Message::new(
+                    MessageRole::User,
+                    vec![MessageBlock::Text("continue".to_owned())],
+                ),
+            ],
+        );
+        let messages = chat_messages(&config, &request, &compat, None).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(messages[1]["role"], "user");
+    }
+
+    #[test]
+    fn chat_messages_includes_reasoning_content_for_deepseek_flash_compat() {
+        let config = ProviderConfig::new(
+            "strata",
+            Url::parse("https://example.invalid/v1").unwrap(),
+            Protocol::OpenAiCompletions,
+        );
+        let compat = crate::text_config::model_compat(
+            "strata",
+            "deepseek/deepseek-flash",
+            Protocol::OpenAiCompletions,
+        );
+        assert!(compat.requires_reasoning_content_on_assistant_messages);
+        let request = TextRequest::new(
+            "deepseek/deepseek-flash",
+            vec![
+                Message::new(
+                    MessageRole::User,
+                    vec![MessageBlock::Text("first".to_owned())],
+                ),
+                Message {
+                    role: MessageRole::Assistant,
+                    blocks: vec![MessageBlock::Thinking {
+                        text: "step by step".to_owned(),
+                        replay: None,
+                    }],
+                },
+                Message::new(
+                    MessageRole::User,
+                    vec![MessageBlock::Text("continue".to_owned())],
+                ),
+            ],
+        );
+        let messages = chat_messages(&config, &request, &compat, None).unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[1]["role"], "assistant");
+        assert_eq!(messages[1]["reasoning_content"], "step by step");
+    }
+
+    #[test]
+    fn anthropic_messages_skips_empty_assistant_message_when_unsigned_thinking_is_dropped() {
+        let config = thinking_config(Protocol::AnthropicMessages);
+        let request = TextRequest::new(
+            "fixture",
+            vec![
+                Message::new(
+                    MessageRole::User,
+                    vec![MessageBlock::Text("first".to_owned())],
+                ),
+                Message {
+                    role: MessageRole::Assistant,
+                    blocks: vec![MessageBlock::Thinking {
+                        text: "unsigned cross-provider thought".to_owned(),
+                        replay: None,
+                    }],
+                },
+                Message::new(
+                    MessageRole::User,
+                    vec![MessageBlock::Text("continue".to_owned())],
+                ),
+            ],
+        );
+        let messages = anthropic_messages(&config, &request, None).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(messages[1]["role"], "user");
+    }
+
+    #[test]
+    fn responses_input_skips_empty_assistant_text_and_unmatched_thinking() {
+        let config = thinking_config(Protocol::OpenAiResponses);
+        let request = TextRequest::new(
+            "fixture",
+            vec![
+                Message::new(
+                    MessageRole::User,
+                    vec![MessageBlock::Text("first".to_owned())],
+                ),
+                Message {
+                    role: MessageRole::Assistant,
+                    blocks: vec![
+                        MessageBlock::Text(String::new()),
+                        MessageBlock::Thinking {
+                            text: "orphan thought".to_owned(),
+                            replay: None,
+                        },
+                    ],
+                },
+                Message::new(
+                    MessageRole::User,
+                    vec![MessageBlock::Text("continue".to_owned())],
+                ),
+            ],
+        );
+        let input = responses_input(&config, &request, None).unwrap();
+        assert_eq!(input.len(), 2);
+        assert_eq!(input[0]["role"], "user");
+        assert_eq!(input[1]["role"], "user");
     }
 }

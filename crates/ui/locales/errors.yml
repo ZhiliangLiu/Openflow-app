@@ -605,6 +605,12 @@ error.agent.plan_invalid:
 error.agent.run_failed:
   en: 'The assistant reply failed.'
   zh-CN: '助手回复失败。'
+error.agent.turn_limit_reached:
+  en: 'The assistant reached the 64-step limit for one turn and paused before finishing. Click Continue to keep going.'
+  zh-CN: '助手已达到单次运行的 64 步工具调用上限，任务尚未完成并已暂停。点击“继续”可接着执行。'
+error.agent.tool_loop_detected:
+  en: 'The assistant paused after repeating the same failing tool call. Check the workspace or adjust your request before continuing.'
+  zh-CN: '助手因连续重复同一失败工具调用而已暂停。请检查工作区或调整指令后再继续。'
 error.agent.compaction_failed:
   en: 'The conversation could not be compacted. Try again.'
   zh-CN: '无法压缩对话。请重试。'

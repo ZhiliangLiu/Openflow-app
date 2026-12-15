@@ -1578,3 +1578,109 @@ async fn unsupported_reasoning_effort_is_rejected_before_model_request() {
     assert_eq!(error, AgentError::UnsupportedReasoningEffort);
     assert!(model.requests().is_empty());
 }
+
+#[tokio::test]
+async fn unmarked_error_and_aborted_thinking_only_assistant_messages_are_excluded_from_request() {
+    let model = Arc::new(ScriptedModel::new(vec![Ok(vec![
+        providers::TextEvent::TextDelta {
+            block_id: "b2".to_owned(),
+            text: "resumed ok".to_owned(),
+        },
+        providers::TextEvent::Finished {
+            reason: providers::FinishReason::Stop,
+        },
+    ])]));
+    let selection = default_selection(providers::Protocol::OpenAiCompletions);
+    let sessions = Arc::new(MemorySessions::new());
+    let attachments = Arc::new(RecordingAttachments::default());
+    let files = Arc::new(MemoryWorkspaceFiles::default());
+    let runtime = build_runtime(
+        model.clone(),
+        Arc::new(FixedResolver {
+            selection: selection.clone(),
+        }),
+        sessions.clone(),
+        attachments,
+        files,
+        Vec::new(),
+        None,
+    );
+    let seeded_file = SessionFile::parse("session-thinking-only-error.jsonl").unwrap();
+    let jsonl = [
+        serde_json::json!({
+            "format": "openflow-session",
+            "version": 1,
+            "id": "11111111-1111-4111-8111-111111111111",
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "cwd": test_workspace().as_str()
+        })
+        .to_string(),
+        serde_json::json!({
+            "id": "22222222-2222-4222-8222-222222222222",
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "item": {
+                "role": "user",
+                "content": "first"
+            }
+        })
+        .to_string(),
+        serde_json::json!({
+            "id": "33333333-3333-4333-8333-333333333333",
+            "timestamp": "2026-01-01T00:00:02.000Z",
+            "item": {
+                "role": "assistant",
+                "content": [{"type": "thinking", "thinking": "partial thought before failure"}],
+                "stopReason": "error",
+                "errorMessage": "503 Service Unavailable"
+            }
+        })
+        .to_string(),
+        serde_json::json!({
+            "id": "44444444-4444-4444-8444-444444444444",
+            "timestamp": "2026-01-01T00:00:03.000Z",
+            "item": {
+                "role": "assistant",
+                "content": [{"type": "thinking", "thinking": "aborted thought"}],
+                "stopReason": "aborted"
+            }
+        })
+        .to_string(),
+    ]
+    .join("\n")
+        + "\n";
+    sessions.files.lock().unwrap().insert(
+        (
+            test_workspace().as_str().to_owned(),
+            seeded_file.as_str().to_owned(),
+        ),
+        (jsonl.into_bytes(), "rev-seeded".to_owned()),
+    );
+    let reloaded = runtime
+        .open_session(test_workspace(), Some(seeded_file))
+        .await
+        .unwrap();
+
+    let SendOutcome::Prepared(run) = runtime
+        .send(
+            &reloaded,
+            UserMessage::new("continue"),
+            RunOptions::new(selection),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run.start().unwrap();
+    assert_eq!(run.completion().await, RunOutcome::Completed);
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0]
+            .messages
+            .iter()
+            .all(|message| message.role != providers::MessageRole::Assistant),
+        "failed and aborted thinking-only assistant messages must not be replayed into the next request"
+    );
+}

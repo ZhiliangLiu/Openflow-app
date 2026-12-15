@@ -702,6 +702,13 @@ fn build_prepared_row(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LiveRowMarker {
+    AssistantChunk(usize),
+    Thinking(SharedString),
+    Tool(SharedString),
+}
+
 pub struct TranscriptModel {
     counters: Arc<WorkloadCounters>,
     rows: Vec<TranscriptRow>,
@@ -722,8 +729,10 @@ pub struct TranscriptModel {
     pending_text: String,
     flush_gate: FlushGate,
     active_thinking_row: Option<usize>,
+    active_text_block: Option<String>,
     active_thinking_block: Option<String>,
     thinking_blocks: HashMap<String, LiveThinkingBlock>,
+    live_turn_rows: Vec<(String, LiveRowMarker)>,
     thinking_started: Option<Instant>,
     thinking_text: String,
     pending_thinking: String,
@@ -774,8 +783,10 @@ impl TranscriptModel {
             pending_text: String::new(),
             flush_gate: FlushGate::default(),
             active_thinking_row: None,
+            active_text_block: None,
             active_thinking_block: None,
             thinking_blocks: HashMap::new(),
+            live_turn_rows: Vec::new(),
             thinking_started: None,
             thinking_text: String::new(),
             pending_thinking: String::new(),
@@ -1468,8 +1479,10 @@ impl TranscriptModel {
         self.pending_text.clear();
         self.flush_gate.take();
         self.active_thinking_row = None;
+        self.active_text_block = None;
         self.active_thinking_block = None;
         self.thinking_blocks.clear();
+        self.live_turn_rows.clear();
         self.thinking_started = None;
         self.thinking_text.clear();
         self.pending_thinking.clear();
@@ -1524,7 +1537,11 @@ impl TranscriptModel {
                 done,
                 duration_ms,
             } => self.apply_thinking(block_id, delta, content, done, duration_ms, cx),
-            AgentEvent::Tool { call, .. } => self.apply_tool(call, cx),
+            AgentEvent::Tool { block_id, call } => self.apply_tool(block_id, call, cx),
+            AgentEvent::Retry { block_prefix, .. } => {
+                self.apply_retry(&block_prefix, cx);
+                return;
+            }
             AgentEvent::UserMessage(view) => self.apply_user_message(view, cx),
             AgentEvent::SessionInfoUpdated { name } => {
                 self.set_session_name(Some(SharedString::from(name)), cx);
@@ -1550,6 +1567,7 @@ impl TranscriptModel {
             self.finish_thinking(cx);
             self.text_entered = false;
         }
+        self.active_text_block = Some(block_id);
         if let Some(delta) = delta
             && !delta.is_empty()
         {
@@ -1566,6 +1584,7 @@ impl TranscriptModel {
             self.flush_frame(cx);
             self.seal_active_text(cx);
             self.text_stream.reset();
+            self.active_text_block = None;
             self.text_entered = false;
         }
     }
@@ -1670,6 +1689,90 @@ impl TranscriptModel {
         cx.notify();
     }
 
+    fn apply_retry(&mut self, block_prefix: &str, cx: &mut Context<Self>) {
+        let mut removed_chunks = HashSet::new();
+        let mut removed_thinking = HashSet::new();
+        let mut removed_tools = HashSet::new();
+        self.live_turn_rows.retain(|(block_id, marker)| {
+            if !block_id.starts_with(block_prefix) {
+                return true;
+            }
+            match marker {
+                LiveRowMarker::AssistantChunk(chunk_ix) => {
+                    removed_chunks.insert(*chunk_ix);
+                }
+                LiveRowMarker::Thinking(entry_id) => {
+                    removed_thinking.insert(entry_id.clone());
+                }
+                LiveRowMarker::Tool(tool_id) => {
+                    removed_tools.insert(tool_id.clone());
+                }
+            }
+            false
+        });
+        if self
+            .active_text_block
+            .as_deref()
+            .is_some_and(|block_id| block_id.starts_with(block_prefix))
+        {
+            self.active_text_row = None;
+            self.active_text_block = None;
+            self.text_entered = false;
+            self.active_text.clear();
+            self.active_display.clear();
+            self.active_has_references = false;
+            self.text_stream.reset();
+            self.pending_text.clear();
+        }
+        if self
+            .active_thinking_block
+            .as_deref()
+            .is_some_and(|block_id| block_id.starts_with(block_prefix))
+        {
+            self.active_thinking_row = None;
+            self.active_thinking_block = None;
+            self.thinking_started = None;
+            self.thinking_text.clear();
+            self.pending_thinking.clear();
+            self.thinking_ticker = self.thinking_ticker.wrapping_add(1);
+        }
+        self.thinking_blocks
+            .retain(|block_id, _| !block_id.starts_with(block_prefix));
+        for tool_id in &removed_tools {
+            self.expanded_tools.remove(tool_id);
+        }
+        if removed_chunks.is_empty() && removed_thinking.is_empty() && removed_tools.is_empty() {
+            return;
+        }
+        let before = self.rows.len();
+        self.rows.retain(|row| match row {
+            TranscriptRow::AssistantChunk {
+                entry_id, chunk_ix, ..
+            } => !(entry_id.as_ref() == LIVE_ENTRY_ID && removed_chunks.contains(chunk_ix)),
+            TranscriptRow::ThinkingCard { entry_id, .. } => !removed_thinking.contains(entry_id),
+            TranscriptRow::ThinkingDetailChunk {
+                parent_entry_id, ..
+            } => !removed_thinking.contains(parent_entry_id),
+            TranscriptRow::ToolCall { row, .. } => !removed_tools.contains(row.call.id.as_str()),
+            TranscriptRow::ToolDetailChunk { parent_tool_id, .. } => {
+                !removed_tools.contains(parent_tool_id)
+            }
+            _ => true,
+        });
+        if self.rows.len() != before {
+            self.active_text_row = None;
+            self.active_thinking_row = None;
+            self.rebuild_indices();
+            let count = self.rows.len();
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.reset(count, cx);
+                scroller.scroll_to_end(cx);
+            });
+            self.sync_viewport_window(cx);
+            cx.notify();
+        }
+    }
+
     pub fn rebind_fork_entry_ids(&mut self, snapshot: &SessionSnapshot, cx: &mut Context<Self>) {
         let replies = snapshot
             .messages
@@ -1708,7 +1811,12 @@ impl TranscriptModel {
         }
     }
 
-    fn apply_tool(&mut self, call: app::ToolCallView, cx: &mut Context<Self>) {
+    fn apply_tool(
+        &mut self,
+        block_id: String,
+        call: app::ToolCallView,
+        cx: &mut Context<Self>,
+    ) {
         self.flush_frame(cx);
         self.seal_active_text(cx);
         self.finish_thinking(cx);
@@ -1756,6 +1864,8 @@ impl TranscriptModel {
         }
         let presentation = Arc::new(tool_details::format_tool(&call, &self.skills));
         self.note_new_row(cx);
+        self.live_turn_rows
+            .push((block_id, LiveRowMarker::Tool(tool_key.clone())));
         self.rows.push(TranscriptRow::ToolCall {
             entry_id: SharedString::from(LIVE_ENTRY_ID),
             row: ToolRow {
@@ -1858,6 +1968,10 @@ impl TranscriptModel {
             let chunk_ix = self.stream_chunk_ix;
             self.stream_chunk_ix = self.stream_chunk_ix.saturating_add(1);
             self.note_new_row(cx);
+            if let Some(block_id) = self.active_text_block.clone() {
+                self.live_turn_rows
+                    .push((block_id, LiveRowMarker::AssistantChunk(chunk_ix)));
+            }
             self.rows.push(TranscriptRow::AssistantChunk {
                 entry_id: SharedString::from(LIVE_ENTRY_ID),
                 chunk_ix,
@@ -1964,10 +2078,12 @@ impl TranscriptModel {
             let entry_id =
                 SharedString::from(format!("{LIVE_ENTRY_ID}-thinking-{}", self.stream_chunk_ix));
             self.stream_chunk_ix = self.stream_chunk_ix.saturating_add(1);
-            if let Some(block_id) = self.active_thinking_block.as_ref()
-                && let Some(block) = self.thinking_blocks.get_mut(block_id)
-            {
-                block.entry_id = Some(entry_id.clone());
+            if let Some(block_id) = self.active_thinking_block.clone() {
+                self.live_turn_rows
+                    .push((block_id.clone(), LiveRowMarker::Thinking(entry_id.clone())));
+                if let Some(block) = self.thinking_blocks.get_mut(&block_id) {
+                    block.entry_id = Some(entry_id.clone());
+                }
             }
             self.note_new_row(cx);
             self.rows.push(TranscriptRow::ThinkingCard {
@@ -2769,7 +2885,7 @@ mod tests {
                 _ => None,
             })
         });
-        assert_eq!(elapsed, Some(Duration::from_secs(3)));
+        assert_eq!(elapsed, Some(Some(Duration::from_secs(3))));
     }
 
     #[gpui_kit::test]
@@ -3271,6 +3387,71 @@ mod tests {
                 .filter(|row| matches!(row, TranscriptRow::ThinkingDetailChunk { .. }))
                 .count();
             assert_eq!(detail_chunks, 0);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn retry_event_rolls_back_partial_live_thinking_and_text_rows(cx: &mut TestAppContext) {
+        let model = cx
+            .update(|cx| cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx)));
+        cx.update(|cx| {
+            model.update(cx, |model, cx| {
+                model.push_stream_event(
+                    AgentEvent::Thinking {
+                        block_id: "0:thinking-0".to_owned(),
+                        delta: Some("aborted draft thought".to_owned()),
+                        content: None,
+                        done: false,
+                        duration_ms: None,
+                    },
+                    cx,
+                );
+                model.push_stream_event(
+                    AgentEvent::Text {
+                        block_id: "0:text-0".to_owned(),
+                        delta: Some("stale partial reply".to_owned()),
+                        content: None,
+                        done: false,
+                    },
+                    cx,
+                );
+                model.flush_frame(cx);
+                assert!(model.rows().iter().any(|row| matches!(
+                    row,
+                    TranscriptRow::ThinkingCard { .. } | TranscriptRow::AssistantChunk { .. }
+                )));
+
+                model.push_stream_event(
+                    AgentEvent::Retry {
+                        block_prefix: "0:".to_owned(),
+                        reply_to: None,
+                    },
+                    cx,
+                );
+                assert!(!model.rows().iter().any(|row| matches!(
+                    row,
+                    TranscriptRow::ThinkingCard { .. } | TranscriptRow::AssistantChunk { .. }
+                )));
+
+                model.push_stream_event(
+                    AgentEvent::Text {
+                        block_id: "0:text-0".to_owned(),
+                        delta: Some("clean retried reply".to_owned()),
+                        content: Some("clean retried reply".to_owned()),
+                        done: true,
+                    },
+                    cx,
+                );
+                let text = model
+                    .rows()
+                    .iter()
+                    .find_map(|row| match row {
+                        TranscriptRow::AssistantChunk { source, .. } => Some(source.to_string()),
+                        _ => None,
+                    })
+                    .expect("retried reply chunk");
+                assert_eq!(text, "clean retried reply");
+            });
         });
     }
 }

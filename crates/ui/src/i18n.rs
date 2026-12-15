@@ -336,30 +336,38 @@ mod tests {
 
     #[test]
     fn agent_error_codes_are_localized_in_both_locales() {
-        for (locale, approval, sandbox) in [
+        for (locale, approval, sandbox, run_failed, turn_limit, tool_loop) in [
             (
                 LocalePreference::En,
                 "This approval request is no longer valid.",
                 "Commands cannot run in a sandbox on this system.",
+                "The assistant reply failed.",
+                "The assistant reached the 64-step limit for one turn and paused before finishing. Click Continue to keep going.",
+                "The assistant paused after repeating the same failing tool call. Check the workspace or adjust your request before continuing.",
             ),
             (
                 LocalePreference::ZhCn,
                 "此审批请求已失效。",
                 "此系统无法在沙箱中运行命令。",
+                "助手回复失败。",
+                "助手已达到单次运行的 64 步工具调用上限，任务尚未完成并已暂停。点击“继续”可接着执行。",
+                "助手因连续重复同一失败工具调用而已暂停。请检查工作区或调整指令后再继续。",
             ),
         ] {
             let _guard = scope_locale(locale, None);
-            assert_eq!(
-                localize_code("agent.approval_invalid", &serde_json::Map::new()),
-                approval
-            );
-            assert_eq!(
-                localize_code("agent.sandbox_unavailable", &serde_json::Map::new()),
-                sandbox
-            );
-            assert!(
-                !localize_code("agent.run_failed", &serde_json::Map::new()).starts_with("error.")
-            );
+            for (code, expected) in [
+                ("agent.approval_invalid", approval),
+                ("agent.sandbox_unavailable", sandbox),
+                ("agent.run_failed", run_failed),
+                ("agent.turn_limit_reached", turn_limit),
+                ("agent.tool_loop_detected", tool_loop),
+            ] {
+                assert_eq!(
+                    localize_code(code, &serde_json::Map::new()),
+                    expected,
+                    "{code}"
+                );
+            }
         }
     }
 

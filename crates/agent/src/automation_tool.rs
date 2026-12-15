@@ -929,12 +929,15 @@ mod tests {
         .with_connection_revision("connection-1")
     }
 
-    fn runtime(workspace: &WorkspaceId) -> (Arc<RuntimeInner>, Arc<MemoryAutomations>) {
+    fn runtime(
+        workspace: &WorkspaceId,
+    ) -> (Arc<RuntimeInner>, Arc<MemoryAutomations>, Arc<MemorySessions>) {
         let automations = Arc::new(MemoryAutomations::new(workspace.clone()));
+        let sessions = Arc::new(MemorySessions::new());
         let dependencies = AgentDependencies::new(
             Arc::new(WaitingModel),
             Arc::new(FixedResolver),
-            Arc::new(MemorySessions::new()),
+            sessions.clone(),
             Arc::new(EmptyAttachments),
             Arc::new(EmptyQuestions),
             Arc::new(EmptySkills),
@@ -959,16 +962,32 @@ mod tests {
             sandboxed_auto_approve: Default::default(),
             finalizing_subagents: Mutex::new(std::collections::HashSet::new()),
         });
-        (inner, automations)
+        (inner, automations, sessions)
     }
 
     async fn open(
         inner: &Arc<RuntimeInner>,
         workspace: &WorkspaceId,
+        sessions: &MemorySessions,
     ) -> (SessionHandle, ToolContext) {
+        let file = SessionFile::new();
+        let header = json!({
+            "format": "openflow-session",
+            "version": 1,
+            "id": uuid::Uuid::new_v4().to_string(),
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "cwd": workspace.as_str(),
+        });
+        sessions.files.lock().unwrap().insert(
+            (
+                workspace.as_str().to_owned(),
+                file.as_str().to_owned(),
+            ),
+            (format!("{header}\n").into_bytes(), "rev-0".to_owned()),
+        );
         let session = inner
             .clone()
-            .open_session(workspace.clone(), SessionOpenRequest::Current)
+            .open_session(workspace.clone(), SessionOpenRequest::Existing(file))
             .await
             .unwrap();
         let context = ToolContext::new(
@@ -1026,9 +1045,9 @@ mod tests {
     #[tokio::test]
     async fn manage_automation_actions_cover_schedule_destination_and_conflicts() {
         let workspace = WorkspaceId::parse("/tmp/agent-manage-automation").unwrap();
-        let (inner, automations) = runtime(&workspace);
+        let (inner, automations, sessions) = runtime(&workspace);
         crate::automation::start(inner.clone()).await.unwrap();
-        let (session, context) = open(&inner, &workspace).await;
+        let (session, context) = open(&inner, &workspace, &sessions).await;
         let tool = ManageAutomationTool {
             inner: Arc::downgrade(&inner),
             selection: selection(),
@@ -1207,9 +1226,9 @@ mod tests {
     #[tokio::test]
     async fn manage_automation_run_and_cancel_propagate_to_the_active_run() {
         let workspace = WorkspaceId::parse("/tmp/agent-manage-automation-run").unwrap();
-        let (inner, automations) = runtime(&workspace);
+        let (inner, automations, sessions) = runtime(&workspace);
         crate::automation::start(inner.clone()).await.unwrap();
-        let (_, context) = open(&inner, &workspace).await;
+        let (_, context) = open(&inner, &workspace, &sessions).await;
         let tool = ManageAutomationTool {
             inner: Arc::downgrade(&inner),
             selection: selection(),

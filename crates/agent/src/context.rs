@@ -667,17 +667,16 @@ impl RuntimeInner {
             if role != "assistant" {
                 continue;
             }
-            let is_retried_error = retried.contains(&entry.id)
-                && entry
-                    .message()
-                    .and_then(|message| message.get("stopReason"))
-                    .and_then(Value::as_str)
-                    == Some("error");
-            if is_retried_error {
+            let stop_reason = entry
+                .message()
+                .and_then(|message| message.get("stopReason"))
+                .and_then(Value::as_str);
+            if stop_reason == Some("error") && retried.contains(&entry.id) {
                 continue;
             }
             let mut blocks = Vec::new();
             let mut tool_call_ids = Vec::new();
+            let thinking_start = assistant_thinking.len();
             let message_hash = content_hash(entry);
             let skip_thinking = offloaded_thinking.contains(&message_hash);
             if let Some(content) = entry.content().and_then(Value::as_array) {
@@ -737,6 +736,13 @@ impl RuntimeInner {
                 && !text.is_empty()
             {
                 blocks.push(providers::MessageBlock::text(text.to_owned()));
+            }
+            let has_output = blocks
+                .iter()
+                .any(|block| !matches!(block, providers::MessageBlock::Thinking { .. }));
+            if matches!(stop_reason, Some("error" | "aborted")) && !has_output {
+                assistant_thinking.truncate(thinking_start);
+                continue;
             }
             if !blocks.is_empty() {
                 messages.push(providers::Message::new(
