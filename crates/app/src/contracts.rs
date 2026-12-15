@@ -49,8 +49,8 @@ pub use project_model::{
     MediaFactError, ModelDefaults, ModelSchema, ModelTask, NodeCompileState, OutputVerification,
     ProjectId, ProjectManifest, RenamePlan, RenameSubject, ResolvedTarget, RunLayers, SkipReason,
     SkippedNode, SlotSource, SymbolCategory, SymbolId, SymbolRow, Target, TextEdit, Usage,
-    code_actions, complete, definition, escape_xml_attribute, escape_xml_text, hover,
-    rename_entity_variant_media,
+    code_actions, complete, compile_prompt_for_preview, definition, escape_xml_attribute,
+    escape_xml_text, hover, rename_entity_variant_media,
 };
 pub use providers::{
     AudioReference, AudioRequest, DiscoveredModel, ExclusiveRolePair, GeneratedMedia, ImageRequest,

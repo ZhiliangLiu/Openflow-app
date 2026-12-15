@@ -32,6 +32,14 @@ pub(crate) struct RawUsage {
 }
 
 #[derive(Clone, Debug)]
+struct PromptInput {
+    text: String,
+    literal_ranges: Vec<Range<usize>>,
+    usages: Vec<RawUsage>,
+    decode_xml: bool,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct HeadingCandidate {
     pub(crate) position: usize,
     pub(crate) forms: SearchForms,
@@ -4751,6 +4759,14 @@ impl CompilePlan {
         &self.diagnostics
     }
 
+    pub fn with_diagnostics(
+        mut self,
+        diagnostics: impl IntoIterator<Item = Diagnostic>,
+    ) -> Self {
+        self.diagnostics.extend(diagnostics);
+        self
+    }
+
     pub fn consumed_references(&self) -> &[crate::staleness::ConsumedReferenceDigest] {
         &self.consumed_references
     }
@@ -5332,6 +5348,7 @@ fn push_literal_prompt_ranges(
     prompt_ranges: &[Range<usize>],
     cursor: &mut usize,
     limit: usize,
+    decode_xml: bool,
     fragments: &mut Vec<CompiledFragment>,
 ) {
     for range in prompt_ranges {
@@ -5347,15 +5364,21 @@ fn push_literal_prompt_ranges(
             fragments.push(CompiledFragment::Text(literal_prompt_text(
                 literal_text,
                 start..end,
+                decode_xml,
             )));
             *cursor = end;
         }
     }
 }
 
-fn literal_prompt_text(text: &str, range: Range<usize>) -> String {
-    let unescaped = unescape_xml_text(text.get(range).unwrap_or_default());
-    unescaped.replace("\\@{", "@{")
+fn literal_prompt_text(text: &str, range: Range<usize>, decode_xml: bool) -> String {
+    let slice = text.get(range).unwrap_or_default();
+    let decoded = if decode_xml {
+        unescape_xml_text(slice)
+    } else {
+        slice.to_owned()
+    };
+    decoded.replace("\\@{", "@{")
 }
 
 fn expand_effect_fragments(
@@ -5604,6 +5627,23 @@ pub fn compile_for_preview(
     compile_with_mode(snapshot, node, schema, facts, CompileMode::Preview)
 }
 
+pub fn compile_prompt_for_preview(
+    snapshot: &SemanticSnapshot,
+    node: &SymbolId,
+    schema: &ModelSchema,
+    facts: &MediaFacts,
+    prompt: &str,
+) -> CompileResult {
+    compile_with_prompt(
+        snapshot,
+        node,
+        schema,
+        facts,
+        CompileMode::Preview,
+        Some(prompt),
+    )
+}
+
 fn resolve_explicit_input(
     snapshot: &SemanticSnapshot,
     target: &Target,
@@ -5642,6 +5682,17 @@ pub fn compile_with_mode(
     schema: &ModelSchema,
     facts: &MediaFacts,
     compile_mode: CompileMode,
+) -> CompileResult {
+    compile_with_prompt(snapshot, node, schema, facts, compile_mode, None)
+}
+
+fn compile_with_prompt(
+    snapshot: &SemanticSnapshot,
+    node: &SymbolId,
+    schema: &ModelSchema,
+    facts: &MediaFacts,
+    compile_mode: CompileMode,
+    prompt_override: Option<&str>,
 ) -> CompileResult {
     let Some(row) = snapshot.row(node.as_str()) else {
         return CompileResult::Invalid(vec![
@@ -5846,7 +5897,46 @@ pub fn compile_with_mode(
         GenerationKind::Video => Consumer::VideoPrompt,
         GenerationKind::Audio => Consumer::AudioPrompt(mode.unwrap_or(AudioMode::Tts)),
     };
-    let prompt_text = row.details.prompt.clone().unwrap_or_default();
+    let raw_usages = snapshot.raw_usages.get(&path).cloned().unwrap_or_default();
+    let prompt_text = prompt_override
+        .map(str::to_owned)
+        .or_else(|| row.details.prompt.clone())
+        .unwrap_or_default();
+    let prompt_input = match prompt_override {
+        Some(prompt) => {
+            let mut usages = Vec::new();
+            let mut budget = MAX_REFERENCE_COUNT;
+            collect_references(
+                prompt,
+                &[0..prompt.len()],
+                UsageOrigin::Prompt,
+                &revision,
+                &mut budget,
+                &mut usages,
+                &mut diagnostics,
+            );
+            PromptInput {
+                text: prompt.to_owned(),
+                literal_ranges: if prompt.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![0..prompt.len()]
+                },
+                usages,
+                decode_xml: false,
+            }
+        }
+        None => PromptInput {
+            text: snapshot.text(&path).unwrap_or_default().to_owned(),
+            literal_ranges: row.details.prompt_ranges.clone(),
+            usages: raw_usages
+                .iter()
+                .filter(|usage| usage.origin == UsageOrigin::Prompt)
+                .cloned()
+                .collect(),
+            decode_xml: true,
+        },
+    };
     if prompt_text.chars().count() > MAX_PROMPT_CHARACTERS {
         diagnostics.push(
             Diagnostic::new(
@@ -5859,7 +5949,6 @@ pub fn compile_with_mode(
             .with_expected(format!("at most {MAX_PROMPT_CHARACTERS} characters")),
         );
     }
-    let raw_usages = snapshot.raw_usages.get(&path).cloned().unwrap_or_default();
     let mut collector = SlotCollector::default();
     let mut fragments: Vec<CompiledFragment> = Vec::new();
     let mut requests: Vec<MediaFactRequest> = Vec::new();
@@ -5938,14 +6027,11 @@ pub fn compile_with_mode(
             &mut fragments,
         );
     }
-    let mut prompt_usages = raw_usages
-        .iter()
-        .filter(|usage| usage.origin == UsageOrigin::Prompt)
-        .cloned()
-        .collect::<Vec<_>>();
+    let mut prompt_usages = prompt_input.usages.clone();
     prompt_usages.sort_by_key(|usage| usage.range.start);
-    let prompt_ranges = row.details.prompt_ranges.clone();
-    let literal_text = snapshot.text(&path).unwrap_or_default();
+    let prompt_ranges = prompt_input.literal_ranges.clone();
+    let literal_text = prompt_input.text.as_str();
+    let decode_xml = prompt_input.decode_xml;
     let mut literal_cursor = prompt_ranges.first().map(|range| range.start).unwrap_or(0);
     for (index, usage) in prompt_usages.iter().enumerate() {
         if !prompt_ranges.is_empty() {
@@ -5954,6 +6040,7 @@ pub fn compile_with_mode(
                 &prompt_ranges,
                 &mut literal_cursor,
                 usage.range.start,
+                decode_xml,
                 &mut fragments,
             );
             literal_cursor = literal_cursor.max(usage.range.end);
@@ -6031,6 +6118,7 @@ pub fn compile_with_mode(
             &prompt_ranges,
             &mut literal_cursor,
             last_end,
+            decode_xml,
             &mut fragments,
         );
     }
