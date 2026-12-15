@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::{
     Button, Checkbox, CheckboxIndicator, CheckboxState, NumberInput as BaseNumberInput, StyledExt as _,
-    Switch, SwitchThumb, SwitchTrack, Toggle,
+    Switch, SwitchThumb, SwitchTrack, TestSupportExt as _, Toggle,
 };
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::select::{Select, SelectDelegate, SelectItem, SelectState};
@@ -13,8 +13,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, Entity, Focusable as _, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, Role,
-    SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, Toggled,
-    Window, div, px,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Toggled, Window, div,
+    px,
 };
 use rust_i18n::t;
 use theme::{AppTheme, FocusRingPlacement, Interaction, StyleTokens, TypographyRole};
@@ -130,7 +130,7 @@ fn read_only_input_field(
     size: Size,
     style: StyleRefinement,
     cx: &App,
-) -> Stateful<Div> {
+) -> impl IntoElement {
     let theme = cx.global::<AppTheme>();
     let metrics = theme.style.size_metrics(size);
     let (text, color) = match value {
@@ -139,10 +139,13 @@ fn read_only_input_field(
     };
     div()
         .id(id)
+        .test_support()
         .role(Role::Label)
         .when_some(aria_label, |element, label| element.aria_label(label))
         .h(scaled(metrics.input_height, cx))
         .px(scaled(metrics.input_padding_x, cx))
+        .w_full()
+        .min_w_0()
         .flex()
         .items_center()
         .when(end_aligned, |element| element.justify_end())
@@ -428,6 +431,7 @@ impl RenderOnce for TextareaField {
                 .child(textarea)
                 .into_any_element();
         }
+        let textarea = textarea.h_full();
         field_frame(
             theme,
             FieldFrameState {
@@ -1627,7 +1631,7 @@ mod tests {
 
     use gpui_kit::component::input::InputState;
     use gpui_kit::component::Size;
-    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
         App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
         ParentElement as _, Pixels, Render, Styled as _, TestAppContext, Window, div, point, px,
@@ -1797,6 +1801,9 @@ mod tests {
         let (_, window) = cx.add_window_view(|_, _| ReadOnlyHost);
         window.update(|window, cx| {
             window.render_frame(cx);
+            let value = window.find_by_label("Static value");
+            assert!(value.visible());
+            assert_eq!(value.bounds().size.height, px(32.));
             window.focus_next(cx);
             window.render_frame(cx);
             assert!(window.focused(cx).is_none());

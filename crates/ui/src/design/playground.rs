@@ -2220,7 +2220,7 @@ impl ComponentGalleryView {
                                 .icon(Icon::new(concept(Concept::SnapToGrid)))
                                 .selected(p.selected)
                                 .disabled(p.disabled)
-                                .on_change(cx.listener(|this, next, _, cx| {
+                                .on_change(cx.processor(|this, next: bool, _, cx| {
                                     this.props.selected = next;
                                     this.props.last_event =
                                         SharedString::from(format!("pinned = {next}"));
