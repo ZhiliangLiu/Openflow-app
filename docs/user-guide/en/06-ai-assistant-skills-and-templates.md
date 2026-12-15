@@ -27,7 +27,7 @@ For models that support extended reasoning (`Long thinking`), choose a reasoning
 | Extra High | `Extra high reasoning` |
 | Maximum | `Maximum reasoning` |
 
-Reasoning blocks show a live elapsed time (`Thinking…` under one second, then `Thinking for N s`) and collapse to one compact line when complete, such as `Thought for 350 ms`, `Thought for 12 s`, `Thought for 2m 5s`, or `Thought for 1h 2m 5s`. Legacy history without a recorded duration shows `Thought` instead of a fake zero. Expanding one renders the reasoning as muted Markdown. The first part of a long block renders immediately; `Show more` reveals the rest without blocking the transcript.
+Reasoning blocks show a live elapsed time (`Thinking…` under one second, then `Thinking for N s`) and collapse to one compact line when complete, such as `Thought for 350 ms`, `Thought for 12 s`, `Thought for 2m 5s`, or `Thought for 1h 2m 5s`. Legacy history without a recorded duration shows `Thought` instead of a fake zero. Expanding one renders the reasoning as muted Markdown. The first part of a long block renders immediately; `Show more` reveals the rest without blocking the transcript, and `Show less` folds the expanded preview back.
 
 ### Execution Permission Selector
 
@@ -55,7 +55,7 @@ Thinking and tool-use rows form one compact list in the transcript and update wh
 | `Write file` | The target path and the file content |
 | Other tools | Arguments and result in separate labeled sections, with string values shown as readable text |
 
-A batched skill read shows `Read skills` with up to three names and a `+N` count for the rest; a single skill with a relative reference shows `Read skill reference` and the reference path. Skill rows never show the skill body. A failed tool shows the failure reason once, followed by its details. Long command, patch, and JSON results render the first part only and offer `Show more`.
+A batched skill read shows `Read skills` with up to three names and a `+N` count for the rest; a single skill with a relative reference shows `Read skill reference` and the reference path. Skill rows never show the skill body. A failed tool shows the failure reason once, followed by its details. Long command, patch, and JSON results render the first part only and offer `Show more`; expanded output offers `Show less` to return to the preview.
 
 In addition to thinking and tool rows, multi-step turns render inline **Plan checklists** (tracking completed, in-progress, and pending steps) and **Sub-agent** delegation cards directly inside the transcript stream:
 

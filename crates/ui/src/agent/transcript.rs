@@ -73,6 +73,7 @@ pub enum TranscriptRow {
         chunk_ix: usize,
         content: Arc<str>,
         show_more: bool,
+        show_less: bool,
     },
     ToolCall {
         entry_id: SharedString,
@@ -83,6 +84,7 @@ pub enum TranscriptRow {
         chunk_ix: usize,
         content: Arc<str>,
         show_more: bool,
+        show_less: bool,
     },
     BrowserTurn {
         turn_id: SharedString,
@@ -1055,17 +1057,20 @@ impl TranscriptModel {
     fn build_thinking_detail_rows(
         parent_entry_id: &SharedString,
         source: &str,
-        show_more_on_last: bool,
+        truncated: bool,
+        full: bool,
     ) -> Vec<TranscriptRow> {
         let chunks = split_detail_chunks(source, DETAIL_CHUNK_BYTES, DETAIL_CHUNK_MAX_LINES);
         let last_index = chunks.len().saturating_sub(1);
         let mut rows = Vec::with_capacity(chunks.len());
         for (chunk_ix, content) in chunks.into_iter().enumerate() {
+            let last = chunk_ix == last_index;
             rows.push(TranscriptRow::ThinkingDetailChunk {
                 parent_entry_id: parent_entry_id.clone(),
                 chunk_ix,
                 content,
-                show_more: show_more_on_last && chunk_ix == last_index,
+                show_more: truncated && !full && last,
+                show_less: truncated && full && last,
             });
         }
         rows
@@ -1074,17 +1079,20 @@ impl TranscriptModel {
     fn build_tool_detail_rows(
         parent_tool_id: &SharedString,
         source: &str,
-        show_more_on_last: bool,
+        truncated: bool,
+        full: bool,
     ) -> Vec<TranscriptRow> {
         let chunks = split_detail_chunks(source, DETAIL_CHUNK_BYTES, DETAIL_CHUNK_MAX_LINES);
         let last_index = chunks.len().saturating_sub(1);
         let mut rows = Vec::with_capacity(chunks.len());
         for (chunk_ix, content) in chunks.into_iter().enumerate() {
+            let last = chunk_ix == last_index;
             rows.push(TranscriptRow::ToolDetailChunk {
                 parent_tool_id: parent_tool_id.clone(),
                 chunk_ix,
                 content,
-                show_more: show_more_on_last && chunk_ix == last_index,
+                show_more: truncated && !full && last,
+                show_less: truncated && full && last,
             });
         }
         rows
@@ -1113,14 +1121,13 @@ impl TranscriptModel {
             let body_spec = match self.rows.get(index) {
                 Some(TranscriptRow::ToolCall { row, .. }) if row.presentation.skills.is_empty() => {
                     let markdown = row.presentation.body_markdown(row.full);
-                    let show_more = row.presentation.truncated() && !row.full;
-                    Some((markdown, show_more))
+                    Some((markdown, row.presentation.truncated(), row.full))
                 }
                 _ => None,
             };
             let new_rows = match body_spec {
-                Some((markdown, show_more)) if !markdown.is_empty() => {
-                    Self::build_tool_detail_rows(&tool_id, &markdown, show_more)
+                Some((markdown, truncated, full)) if !markdown.is_empty() => {
+                    Self::build_tool_detail_rows(&tool_id, &markdown, truncated, full)
                 }
                 _ => Vec::new(),
             };
@@ -1723,11 +1730,10 @@ impl TranscriptModel {
                 row.presentation = presentation;
                 if expanded && row.presentation.skills.is_empty() {
                     let markdown = row.presentation.body_markdown(row.full);
-                    let show_more = row.presentation.truncated() && !row.full;
-                    updated_body = Some((markdown, show_more));
+                    updated_body = Some((markdown, row.presentation.truncated(), row.full));
                 }
             }
-            if let Some((markdown, show_more)) = updated_body {
+            if let Some((markdown, truncated, full)) = updated_body {
                 let old_count = self
                     .index
                     .tool_detail_counts
@@ -1737,7 +1743,7 @@ impl TranscriptModel {
                 let new_rows = if markdown.is_empty() {
                     Vec::new()
                 } else {
-                    Self::build_tool_detail_rows(&tool_key, &markdown, show_more)
+                    Self::build_tool_detail_rows(&tool_key, &markdown, truncated, full)
                 };
                 self.splice_detail_rows(index, old_count, new_rows, cx);
             } else {
@@ -2191,8 +2197,7 @@ impl TranscriptModel {
             } else {
                 preview.clone()
             };
-            let show_more = *truncated && !*full;
-            Self::build_thinking_detail_rows(&entry_id, &source, show_more)
+            Self::build_thinking_detail_rows(&entry_id, &source, *truncated, *full)
         } else {
             Vec::new()
         };
@@ -2221,7 +2226,26 @@ impl TranscriptModel {
         }
     }
 
+    pub fn show_less_thinking(&mut self, entry_id: &str, cx: &mut Context<Self>) {
+        let Some(&index) = self.index.thinking_index.get(&SharedString::from(entry_id)) else {
+            return;
+        };
+        if let Some(TranscriptRow::ThinkingCard { full, .. }) = self.rows.get_mut(index) {
+            *full = false;
+            self.refresh_thinking_details(index, cx);
+            cx.notify();
+        }
+    }
+
     pub fn show_more_tool(&mut self, tool_id: &str, cx: &mut Context<Self>) {
+        self.set_tool_full(tool_id, true, cx);
+    }
+
+    pub fn show_less_tool(&mut self, tool_id: &str, cx: &mut Context<Self>) {
+        self.set_tool_full(tool_id, false, cx);
+    }
+
+    fn set_tool_full(&mut self, tool_id: &str, full: bool, cx: &mut Context<Self>) {
         let tool_key = SharedString::from(tool_id);
         let Some(&index) = self.index.tool_index.get(&tool_key) else {
             return;
@@ -2229,19 +2253,22 @@ impl TranscriptModel {
         let expanded = self.expanded_tools.contains(&tool_key);
         let mut markdown = None;
         if let Some(TranscriptRow::ToolCall { row, .. }) = self.rows.get_mut(index) {
-            row.full = true;
+            row.full = full;
             if expanded && row.presentation.skills.is_empty() {
-                markdown = Some(row.presentation.body_markdown(true));
+                markdown = Some((
+                    row.presentation.body_markdown(full),
+                    row.presentation.truncated(),
+                ));
             }
         }
-        if let Some(markdown) = markdown {
+        if let Some((markdown, truncated)) = markdown {
             let old_count = self
                 .index
                 .tool_detail_counts
                 .get(&tool_key)
                 .copied()
                 .unwrap_or(0);
-            let new_rows = Self::build_tool_detail_rows(&tool_key, &markdown, false);
+            let new_rows = Self::build_tool_detail_rows(&tool_key, &markdown, truncated, full);
             self.splice_detail_rows(index, old_count, new_rows, cx);
         }
         cx.notify();
@@ -3035,6 +3062,108 @@ mod tests {
                 .count();
             marked_full && detail_chunks >= 1
         }));
+    }
+
+    #[gpui_kit::test]
+    fn show_less_folds_thinking_and_tool_previews_back(cx: &mut TestAppContext) {
+        let model = cx
+            .update(|cx| cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx)));
+        cx.update(|cx| {
+            model.update(cx, |model, cx| {
+                model
+                    .pending_thinking
+                    .push_str(&"thinking line\n".repeat(1200));
+                model.flush_frame(cx);
+                let entry_id = model
+                    .index
+                    .thinking_index
+                    .keys()
+                    .next()
+                    .cloned()
+                    .unwrap_or_default();
+                model.toggle_thinking(&entry_id, cx);
+                assert!(matches!(
+                    model.rows.last(),
+                    Some(TranscriptRow::ThinkingDetailChunk {
+                        show_more: true,
+                        show_less: false,
+                        ..
+                    })
+                ));
+                model.show_more_thinking(&entry_id, cx);
+                assert!(matches!(
+                    model.rows.last(),
+                    Some(TranscriptRow::ThinkingDetailChunk {
+                        show_more: false,
+                        show_less: true,
+                        ..
+                    })
+                ));
+                model.show_less_thinking(&entry_id, cx);
+                assert!(matches!(
+                    model.rows.last(),
+                    Some(TranscriptRow::ThinkingDetailChunk {
+                        show_more: true,
+                        show_less: false,
+                        ..
+                    })
+                ));
+                model.finish_thinking(cx);
+            });
+        });
+        let content = "line\n".repeat(400);
+        let result = format!("exit_code: 0\nsandboxed: true\nstdout:\n{content}");
+        cx.update(|cx| {
+            model.update(cx, |model, cx| {
+                model.push_stream_event(
+                    AgentEvent::Tool {
+                        block_id: "call-less".to_owned(),
+                        call: tool_call(
+                            "call-less",
+                            "exec_command",
+                            app::ToolStatus::Success,
+                            Some(&result),
+                        ),
+                    },
+                    cx,
+                );
+                model.toggle_tool("call-less", cx);
+                assert!(matches!(
+                    model.rows.last(),
+                    Some(TranscriptRow::ToolDetailChunk {
+                        show_more: true,
+                        show_less: false,
+                        ..
+                    })
+                ));
+                model.show_more_tool("call-less", cx);
+                assert!(matches!(
+                    model.rows.last(),
+                    Some(TranscriptRow::ToolDetailChunk {
+                        show_more: false,
+                        show_less: true,
+                        ..
+                    })
+                ));
+                assert!(model.rows.iter().any(|row| matches!(
+                    row,
+                    TranscriptRow::ToolCall { row, .. } if row.full
+                )));
+                model.show_less_tool("call-less", cx);
+                assert!(matches!(
+                    model.rows.last(),
+                    Some(TranscriptRow::ToolDetailChunk {
+                        show_more: true,
+                        show_less: false,
+                        ..
+                    })
+                ));
+                assert!(model.rows.iter().any(|row| matches!(
+                    row,
+                    TranscriptRow::ToolCall { row, .. } if !row.full
+                )));
+            });
+        });
     }
 
     #[gpui_kit::test]

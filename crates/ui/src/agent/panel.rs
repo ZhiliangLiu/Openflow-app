@@ -3533,6 +3533,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             chunk_ix,
             content,
             show_more,
+            show_less,
             ..
         } => {
             let weak = transcript.downgrade();
@@ -3541,6 +3542,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                 *chunk_ix,
                 content,
                 *show_more,
+                *show_less,
                 &weak,
                 cx,
             )
@@ -3569,6 +3571,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             chunk_ix,
             content,
             show_more,
+            show_less,
             ..
         } => {
             let weak = transcript.downgrade();
@@ -3577,6 +3580,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                 *chunk_ix,
                 content,
                 *show_more,
+                *show_less,
                 &weak,
                 cx,
             )

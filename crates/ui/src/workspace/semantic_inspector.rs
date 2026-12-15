@@ -508,6 +508,8 @@ pub struct SemanticInspector {
     generation_node: Option<String>,
     generation_recipe: Option<GenerationRecipe>,
     generation_preview: Option<GenerationPreview>,
+    generation_preview_expanded: bool,
+    generation_preview_load: u64,
     generation_schema: Option<app::SemanticModelSchema>,
     generation_param_inputs: BTreeMap<String, Entity<InputState>>,
     inputs_time_input: Entity<InputState>,
@@ -811,6 +813,8 @@ impl SemanticInspector {
             generation_node: None,
             generation_recipe: None,
             generation_preview: None,
+            generation_preview_expanded: false,
+            generation_preview_load: 0,
             generation_schema: None,
             generation_param_inputs: BTreeMap::new(),
             inputs_time_input,
@@ -935,6 +939,7 @@ impl SemanticInspector {
         cx: &mut Context<Self>,
     ) {
         self.save_generation = self.save_generation.wrapping_add(1);
+        self.generation_preview_load = self.generation_preview_load.wrapping_add(1);
         self.saving = false;
         self.cancel_card_load();
         self.pending_card = None;
@@ -952,6 +957,8 @@ impl SemanticInspector {
         self.renaming = false;
         self.rename_error = None;
         self.identity_expanded = false;
+        self.generation_preview = None;
+        self.generation_preview_expanded = false;
         self.pose_studio = None;
         self.pose_studio_open = false;
         self.pose_studio_target = None;
@@ -1141,6 +1148,7 @@ impl SemanticInspector {
 
     fn select_now(&mut self, address: String, window: &mut Window, cx: &mut Context<Self>) {
         self.save_generation = self.save_generation.wrapping_add(1);
+        self.generation_preview_load = self.generation_preview_load.wrapping_add(1);
         self.saving = false;
         self.cancel_card_load();
         self.canvas_card = None;
@@ -1153,6 +1161,8 @@ impl SemanticInspector {
         self.pending_selection = None;
         self.project_id_expanded = false;
         self.identity_expanded = false;
+        self.generation_preview = None;
+        self.generation_preview_expanded = false;
         if self.pose_studio_target.as_deref() != Some(address.as_str()) {
             self.pose_studio = None;
             self.pose_studio_open = false;
@@ -1203,6 +1213,7 @@ impl SemanticInspector {
         self.pending_selection = None;
         self.project_id_expanded = false;
         self.identity_expanded = false;
+        self.generation_preview_expanded = false;
         self.last_saved_name.clear();
         self.last_saved_aliases.clear();
         self.last_saved_description.clear();
@@ -1235,9 +1246,11 @@ impl SemanticInspector {
     }
 
     fn reset_generation_form(&mut self) {
+        self.generation_preview_load = self.generation_preview_load.wrapping_add(1);
         self.generation_node = None;
         self.generation_recipe = None;
         self.generation_preview = None;
+        self.generation_preview_expanded = false;
         self.generation_schema = None;
         self.generation_param_inputs.clear();
         self.generation_schema_loading = false;
@@ -1657,6 +1670,10 @@ impl SemanticInspector {
 
     pub fn generation_preview(&self) -> Option<&GenerationPreview> {
         self.generation_preview.as_ref()
+    }
+
+    pub fn generation_preview_expanded(&self) -> bool {
+        self.generation_preview_expanded
     }
 
     pub fn generation_schema(&self) -> Option<&app::SemanticModelSchema> {
@@ -6270,15 +6287,19 @@ impl SemanticInspector {
         let can_generate = !self.saving && !self.generation_busy && !running && configured;
         let has_image_output = has_output && row.generation_kind() == Some(GenerationKind::Image);
         let preview = action_button(
-            "generation-preview",
+            "generation-header-preview",
             !self.saving && !self.generation_busy,
             cx,
         )
         .xsmall()
         .outline()
-        .label(t!("workspace.inspector.generation.preview"))
+        .label(if self.generation_preview_expanded {
+            t!("workspace.inspector.generation.hide_preview").into_owned()
+        } else {
+            t!("workspace.inspector.generation.preview").into_owned()
+        })
         .on_click(cx.listener(|inspector, _, window, cx| {
-            inspector.preview_generation(window, cx);
+            inspector.toggle_preview_generation(window, cx);
         }));
         let save_to_entity = has_image_output.then(|| {
             let inspector_weak = cx.weak_entity();
@@ -6685,7 +6706,7 @@ impl SemanticInspector {
                     Ok(()) => {
                         inspector.inputs_error = None;
                         inspector.sync_from_snapshot(window, cx);
-                        inspector.preview_generation(window, cx);
+                        inspector.refresh_preview_if_needed(window, cx);
                     }
                     Err(error) => {
                         inspector.inputs_error = Some(generation_error_text(&error));
@@ -6725,7 +6746,7 @@ impl SemanticInspector {
                     Ok(_) => {
                         inspector.inputs_error = None;
                         inspector.sync_from_snapshot(window, cx);
-                        inspector.preview_generation(window, cx);
+                        inspector.refresh_preview_if_needed(window, cx);
                     }
                     Err(error) => {
                         inspector.inputs_error = Some(generation_error_text(&error));
@@ -6768,7 +6789,7 @@ impl SemanticInspector {
                     Ok(_) => {
                         inspector.inputs_error = None;
                         inspector.sync_from_snapshot(window, cx);
-                        inspector.preview_generation(window, cx);
+                        inspector.refresh_preview_if_needed(window, cx);
                     }
                     Err(error) => {
                         inspector.inputs_error = Some(generation_error_text(&error));
@@ -6815,7 +6836,9 @@ impl SemanticInspector {
             }
             self.prompt_mention.clear();
             self.close_reference_details(cx);
+            self.generation_preview_load = self.generation_preview_load.wrapping_add(1);
             self.generation_preview = None;
+            self.generation_preview_expanded = false;
             self.incompatible_params.clear();
             self.generation_error = None;
             self.inputs_frame_editor = None;
@@ -7686,7 +7709,7 @@ impl SemanticInspector {
                 match result {
                     Ok(_) => {
                         inspector.sync_from_snapshot(window, cx);
-                        inspector.preview_generation(window, cx);
+                        inspector.refresh_preview_if_needed(window, cx);
                     }
                     Err(error) => {
                         inspector.generation_error = Some(generation_error_text(&error));
@@ -7702,13 +7725,56 @@ impl SemanticInspector {
         .detach();
     }
 
+    pub fn toggle_preview_generation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.generation_preview_expanded {
+            self.generation_preview_expanded = false;
+            cx.notify();
+        } else {
+            self.generation_preview_expanded = true;
+            self.preview_generation(window, cx);
+        }
+    }
+
+    fn refresh_preview_if_needed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_preview_generation(true, window, cx);
+    }
+
     fn preview_generation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(node) = self.generation_node_id() else {
+        self.request_preview_generation(false, window, cx);
+    }
+
+    fn request_preview_generation(
+        &mut self,
+        auto: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(node_address) = self.generation_node.clone() else {
             return;
         };
+        let Ok(node) = app::SymbolId::parse(&node_address) else {
+            return;
+        };
+        let project_id = self
+            .app_state
+            .read(cx)
+            .project()
+            .and_then(|project| project.project_id().map(str::to_owned));
         let handle = self.app_state.read(cx).handle().clone();
         let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
-        self.generation_preview = Some(GenerationPreview::Pending(0));
+        let had_preview = self.generation_preview.is_some();
+        self.generation_preview_load = self.generation_preview_load.wrapping_add(1);
+        let load = self.generation_preview_load;
+        if !auto {
+            self.generation_preview_expanded = true;
+            self.generation_preview = Some(GenerationPreview::Pending(0));
+        } else if had_preview {
+            self.generation_preview = Some(GenerationPreview::Pending(0));
+        }
         self.generation_error = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -7717,74 +7783,95 @@ impl SemanticInspector {
                 .await
                 .unwrap_or_else(|_| Err(crate::state::runtime::runtime_unavailable()));
             if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                let same_node = inspector.generation_node.as_deref() == Some(node_address.as_str());
+                let same_project = inspector
+                    .app_state
+                    .read(cx)
+                    .project()
+                    .and_then(|project| project.project_id().map(str::to_owned))
+                    == project_id;
+                if inspector.generation_preview_load != load || !same_node || !same_project {
+                    return;
+                }
+                let show = had_preview || !auto;
                 match result {
                     Ok(app::CompileResult::Pending(requests)) => {
-                        inspector.generation_preview =
-                            Some(GenerationPreview::Pending(requests.len()));
                         inspector.incompatible_params.clear();
+                        inspector.generation_preview = show
+                            .then(|| GenerationPreview::Pending(requests.len()));
                     }
                     Ok(app::CompileResult::Invalid(diagnostics)) => {
                         inspector.apply_generation_diagnostics(&diagnostics);
                         inspector.generation_preview =
                             Some(GenerationPreview::Invalid(diagnostics));
+                        inspector.generation_preview_expanded = true;
                     }
                     Ok(app::CompileResult::Ready(plan)) => {
                         inspector.incompatible_params.clear();
-                        let compiled = app::compiled_prompt(&plan);
-                        inspector.generation_preview = Some(GenerationPreview::Ready {
-                            fingerprint: plan.fingerprint().to_owned(),
-                            content_bound: plan.content_bound(),
-                            prompt_text: compiled.text().to_owned(),
-                            slots: plan
-                                .slots()
-                                .iter()
-                                .enumerate()
-                                .map(|(index, slot)| {
-                                    let role = slot.role().as_str().to_owned();
-                                    let transform = preview_slot_transform_badge(slot);
-                                    match slot.source().pending_upstream() {
-                                        Some((node, display_name)) => GenerationPreviewSlot {
-                                            role,
-                                            source: display_name.to_owned(),
-                                            pending: true,
-                                            upstream_reference: Some(format!(
-                                                "@{{{}}}",
-                                                node.as_str()
-                                            )),
-                                            transform,
-                                            thumbnail_path: None,
-                                            jump_source: Some(format!("@{{{}}}", node.as_str())),
-                                            index,
-                                        },
-                                        None => {
-                                            let (source, jump_source, thumbnail_path) =
-                                                preview_slot_source_details(
-                                                    slot.source(),
-                                                    snapshot.as_deref(),
-                                                );
-                                            GenerationPreviewSlot {
+                        if !show {
+                            inspector.generation_preview = None;
+                        } else {
+                            let compiled = app::compiled_prompt(&plan);
+                            inspector.generation_preview = Some(GenerationPreview::Ready {
+                                fingerprint: plan.fingerprint().to_owned(),
+                                content_bound: plan.content_bound(),
+                                prompt_text: compiled.text().to_owned(),
+                                slots: plan
+                                    .slots()
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(index, slot)| {
+                                        let role = slot.role().as_str().to_owned();
+                                        let transform = preview_slot_transform_badge(slot);
+                                        match slot.source().pending_upstream() {
+                                            Some((node, display_name)) => GenerationPreviewSlot {
                                                 role,
-                                                source,
-                                                pending: false,
-                                                upstream_reference: None,
+                                                source: display_name.to_owned(),
+                                                pending: true,
+                                                upstream_reference: Some(format!(
+                                                    "@{{{}}}",
+                                                    node.as_str()
+                                                )),
                                                 transform,
-                                                thumbnail_path,
-                                                jump_source,
+                                                thumbnail_path: None,
+                                                jump_source: Some(format!(
+                                                    "@{{{}}}",
+                                                    node.as_str()
+                                                )),
                                                 index,
+                                            },
+                                            None => {
+                                                let (source, jump_source, thumbnail_path) =
+                                                    preview_slot_source_details(
+                                                        slot.source(),
+                                                        snapshot.as_deref(),
+                                                    );
+                                                GenerationPreviewSlot {
+                                                    role,
+                                                    source,
+                                                    pending: false,
+                                                    upstream_reference: None,
+                                                    transform,
+                                                    thumbnail_path,
+                                                    jump_source,
+                                                    index,
+                                                }
                                             }
                                         }
-                                    }
-                                })
-                                .collect(),
-                            diagnostics: plan.diagnostics().to_vec(),
-                        });
+                                    })
+                                    .collect(),
+                                diagnostics: plan.diagnostics().to_vec(),
+                            });
+                        }
                     }
                     Err(error) => {
                         inspector.generation_preview = None;
+                        inspector.generation_preview_expanded = false;
                         inspector.generation_error = Some(generation_error_text(&error));
                     }
                     Ok(_) => {
                         inspector.generation_preview = None;
+                        inspector.generation_preview_expanded = false;
                     }
                 }
                 window.refresh();
@@ -8770,40 +8857,91 @@ impl SemanticInspector {
                     })
                 })
                 .collect::<Vec<_>>();
-            v_flex()
+            let status = match preview {
+                GenerationPreview::Pending(count) => t!(
+                    "workspace.inspector.generation.preview_pending",
+                    count = crate::format::integer(*count as i64)
+                )
+                .into_owned(),
+                GenerationPreview::Invalid(diagnostics) => t!(
+                    "workspace.inspector.generation.preview_invalid_count",
+                    count = crate::format::integer(diagnostics.len() as i64)
+                )
+                .into_owned(),
+                GenerationPreview::Ready {
+                    fingerprint,
+                    content_bound,
+                    slots,
+                    ..
+                } => t!(
+                    "workspace.inspector.generation.preview_ready",
+                    fingerprint = fingerprint.clone(),
+                    slots = crate::format::integer(slots.len() as i64),
+                    bound = if *content_bound {
+                        t!("workspace.inspector.generation.bound").into_owned()
+                    } else {
+                        t!("workspace.inspector.generation.unbound").into_owned()
+                    }
+                )
+                .into_owned(),
+            };
+            let header_actions = h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_1()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    icon_button(
+                        "generation-preview-refresh",
+                        Icon::new(concept(Concept::Retry)),
+                        t!("workspace.inspector.generation.refresh_preview"),
+                        !self.saving && !self.generation_busy,
+                        cx,
+                    )
+                    .xsmall()
+                    .on_click(cx.listener(|inspector, _, window, cx| {
+                        inspector.preview_generation(window, cx);
+                    })),
+                )
+                .child(
+                    icon_button(
+                        "generation-preview-close",
+                        Icon::new(concept(Concept::Close)),
+                        t!("workspace.inspector.generation.close_preview"),
+                        true,
+                        cx,
+                    )
+                    .xsmall()
+                    .on_click(cx.listener(|inspector, _, _, cx| {
+                        inspector.generation_preview_load =
+                            inspector.generation_preview_load.wrapping_add(1);
+                        inspector.generation_preview = None;
+                        inspector.generation_preview_expanded = false;
+                        cx.notify();
+                    })),
+                );
+            let summary = h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    typography(
+                        div().flex_1().min_w_0().truncate(),
+                        TypographyRole::Caption,
+                        ComponentSize::Small,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.secondary)
+                    .child(status),
+                )
+                .child(header_actions);
+            let body = v_flex()
                 .w_full()
                 .min_w_0()
                 .gap_1()
-                .child(
-                    typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
-                        .text_color(theme.colors.text.secondary)
-                        .child(match preview {
-                            GenerationPreview::Pending(count) => t!(
-                                "workspace.inspector.generation.preview_pending",
-                                count = crate::format::integer(*count as i64)
-                            )
-                            .into_owned(),
-                            GenerationPreview::Invalid(_) => {
-                                t!("workspace.inspector.generation.preview_invalid").into_owned()
-                            }
-                            GenerationPreview::Ready {
-                                fingerprint,
-                                content_bound,
-                                slots,
-                                ..
-                            } => t!(
-                                "workspace.inspector.generation.preview_ready",
-                                fingerprint = fingerprint.clone(),
-                                slots = crate::format::integer(slots.len() as i64),
-                                bound = if *content_bound {
-                                    t!("workspace.inspector.generation.bound").into_owned()
-                                } else {
-                                    t!("workspace.inspector.generation.unbound").into_owned()
-                                }
-                            )
-                            .into_owned(),
-                        }),
-                )
                 .when_some(
                     match preview {
                         GenerationPreview::Ready { prompt_text, .. } => Some(prompt_text.clone()),
@@ -9035,7 +9173,22 @@ impl SemanticInspector {
                                 })),
                         )
                     },
-                )
+                );
+            Disclosure::new("semantic-generation-compile-preview")
+                .with_size(ComponentSize::Small)
+                .expanded(self.generation_preview_expanded)
+                .summary(summary)
+                .on_change(cx.listener(|inspector, expanded, window, cx| {
+                    if *expanded {
+                        inspector.generation_preview_expanded = true;
+                        inspector.preview_generation(window, cx);
+                    } else {
+                        inspector.generation_preview_expanded = false;
+                        window.refresh();
+                        cx.notify();
+                    }
+                }))
+                .child(body)
                 .into_any_element()
         });
         let schema_rows = self.generation_schema.as_ref().map(|schema| {
@@ -9293,10 +9446,16 @@ impl SemanticInspector {
                                             )
                                             .xsmall()
                                             .ghost()
-                                            .label(t!("workspace.inspector.generation.preview"))
+                                            .label(if self.generation_preview_expanded {
+                                                t!("workspace.inspector.generation.hide_preview")
+                                                    .into_owned()
+                                            } else {
+                                                t!("workspace.inspector.generation.preview")
+                                                    .into_owned()
+                                            })
                                             .on_click(
                                                 cx.listener(|inspector, _, window, cx| {
-                                                    inspector.preview_generation(window, cx);
+                                                    inspector.toggle_preview_generation(window, cx);
                                                 }),
                                             ),
                                         ),
@@ -11663,21 +11822,25 @@ impl SemanticInspector {
 mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
+    use std::sync::Arc;
 
     use app::SemanticModelParameterType;
     use app::WorkspacePath;
+    use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TextEvent};
+    use app::{FinishReason, ModelConfig, ProviderConfig, Protocol, TextProviderChange};
     use project_model::SymbolId;
 
     use super::{
-        AppState, CanvasCardSelection, DiffLine, GenerationModelChoice, GenerationWarningKind,
-        MediaCardSelection, ParameterControl, PendingEdit, SemanticInspector,
-        SemanticInspectorEvent, ThumbnailRequest, alias_replacement, description_replacement,
-        empty_state_variant, entity_name_value_range, generation_model_options,
-        generation_provider_options, generation_warning_kind, image_extension, line_diff,
-        media_display_name, media_element, media_info_rows, media_insertion, media_path,
-        media_reference, media_reorder_replacement, media_rows, media_warning, parameter_control,
-        parse_parameter_lines, pending_replacement, select_options_changed, slugify, unique_id,
-        variant_element_range, variant_insertion, variant_name_attribute, variant_name_error,
+        AppState, CanvasCardSelection, DiffLine, GenerationModelChoice, GenerationPreview,
+        GenerationWarningKind, MediaCardSelection, ParameterControl, PendingEdit,
+        SemanticInspector, SemanticInspectorEvent, ThumbnailRequest, alias_replacement,
+        description_replacement, empty_state_variant, entity_name_value_range,
+        generation_model_options, generation_provider_options, generation_warning_kind,
+        image_extension, line_diff, media_display_name, media_element, media_info_rows,
+        media_insertion, media_path, media_reference, media_reorder_replacement, media_rows,
+        media_warning, parameter_control, parse_parameter_lines, pending_replacement,
+        select_options_changed, slugify, unique_id, variant_element_range, variant_insertion,
+        variant_name_attribute, variant_name_error,
     };
     use crate::canvas::nodes::semantic::SemanticInspectorTarget;
     use crate::design::EmptyStateVariant;
@@ -12100,6 +12263,58 @@ summary: First episode
             state,
             _directory: directory,
         }
+    }
+
+    fn install_preview_text_provider(project: &InspectorProject) {
+        let provider = Arc::new(ScriptedTextProvider::new());
+        provider.push_step(ScriptedTextStep::events(vec![
+            TextEvent::TextDelta {
+                block_id: "block-1".to_owned(),
+                text: "the written line".to_owned(),
+            },
+            TextEvent::Finished {
+                reason: FinishReason::Stop,
+            },
+        ]));
+        project.harness.install_text_provider(provider);
+        let handle = project.harness.handle();
+        let config = ProviderConfig::new(
+            "local-test",
+            "https://example.com/v1".parse().expect("url"),
+            Protocol::OpenAiCompletions,
+        )
+        .with_label("Local Test")
+        .with_models(vec![ModelConfig::new("test-model", "Test Model")]);
+        let settings = project.runtime.block_on(handle.settings()).expect("settings");
+        project
+            .runtime
+            .block_on(handle.apply_text_provider_settings(
+                settings.revision().clone(),
+                TextProviderChange::Upsert {
+                    config,
+                    api_key: Some("test-key".to_owned()),
+                },
+            ))
+            .expect("text provider settings");
+    }
+
+    fn add_preview_text_node(project: &InspectorProject, cx: &mut gpui_kit::TestAppContext) {
+        let path = WorkspacePath::parse("nodes/line.xml").expect("line path");
+        let source = r#"<text-gen id="line" name="Line">
+  <params provider="local-test" model="test-model" />
+  <prompt>write a line</prompt>
+</text-gen>
+"#;
+        let handle = project.harness.handle();
+        project
+            .runtime
+            .block_on(handle.write_project_file(&path, source, None))
+            .expect("line written");
+        project
+            .runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| project.state.update(cx, |state, cx| state.resync(cx)));
     }
 
     fn type_description(
@@ -13427,6 +13642,262 @@ summary: First episode
             let inspector = inspector.read(cx);
             assert!(!inspector.generation_choices_loading);
             assert!(!inspector.generation_choices_pending);
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn generation_preview_toggle_expands_and_collapses(cx: &mut gpui_kit::TestAppContext) {
+        let project = start_inspector_project(cx);
+        install_preview_text_provider(&project);
+        add_preview_text_node(&project, cx);
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("line", window, cx));
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.toggle_preview_generation(window, cx);
+            });
+        });
+        window.update(|_, cx| {
+            assert!(inspector.read(cx).generation_preview_expanded);
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            matches!(inspector.generation_preview(), Some(GenerationPreview::Ready { .. }))
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.toggle_preview_generation(window, cx);
+            });
+        });
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            assert!(!inspector.generation_preview_expanded);
+            assert!(matches!(
+                inspector.generation_preview(),
+                Some(GenerationPreview::Ready { .. })
+            ));
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.toggle_preview_generation(window, cx);
+            });
+        });
+        window.update(|_, cx| {
+            assert!(inspector.read(cx).generation_preview_expanded);
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            matches!(inspector.generation_preview(), Some(GenerationPreview::Ready { .. }))
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.select_card_now(
+                    SemanticInspectorTarget::Scene {
+                        title: "Scene".to_owned(),
+                        src: "scenes/inn/scene.json".to_owned(),
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            assert!(inspector.generation_preview().is_none());
+            assert!(!inspector.generation_preview_expanded);
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn generation_preview_disclosure_collapses_and_dismisses(cx: &mut gpui_kit::TestAppContext) {
+        let project = start_inspector_project(cx);
+        install_preview_text_provider(&project);
+        add_preview_text_node(&project, cx);
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.simulate_resize(size(px(960.), px(900.)));
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("line", window, cx));
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.toggle_preview_generation(window, cx);
+            });
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            matches!(inspector.generation_preview(), Some(GenerationPreview::Ready { .. }))
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+        });
+        let bounds = window.update(|window, _| {
+            window.find("semantic-generation-compile-preview").bounds()
+        });
+        assert_eq!(
+            window.update(|window, _| window
+                .find("semantic-generation-compile-preview")
+                .expanded()),
+            Some(true)
+        );
+        window.simulate_click(
+            point(bounds.left() + px(16.), bounds.center().y),
+            Modifiers::default(),
+        );
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!inspector.read(cx).generation_preview_expanded);
+        });
+        assert_eq!(
+            window.update(|window, _| window
+                .find("semantic-generation-compile-preview")
+                .expanded()),
+            Some(false)
+        );
+        let bounds = window.update(|window, _| {
+            window.find("semantic-generation-compile-preview").bounds()
+        });
+        window.simulate_click(
+            point(bounds.left() + px(16.), bounds.center().y),
+            Modifiers::default(),
+        );
+        window.run_until_parked();
+        window.update(|_, cx| {
+            assert!(inspector.read(cx).generation_preview_expanded);
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            matches!(inspector.generation_preview(), Some(GenerationPreview::Ready { .. }))
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.toggle_preview_generation(window, cx);
+            });
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!inspector.read(cx).generation_preview_expanded);
+        });
+        let close = window.update(|window, _| window.find("generation-preview-close").bounds());
+        window.simulate_click(close.center(), Modifiers::default());
+        window.run_until_parked();
+        window.update(|window, cx| {
+            let inspector = inspector.read(cx);
+            assert!(inspector.generation_preview.is_none());
+            assert!(!inspector.generation_preview_expanded);
+            window.render_frame(cx);
+        });
+        window.update(|window, _| {
+            assert!(
+                window
+                    .try_find("semantic-generation-compile-preview")
+                    .is_none()
+            );
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn generation_preview_auto_refresh_stays_collapsed_when_ready_and_expands_when_invalid(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        install_preview_text_provider(&project);
+        add_preview_text_node(&project, cx);
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("line", window, cx));
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.toggle_preview_generation(window, cx);
+            });
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            matches!(inspector.generation_preview(), Some(GenerationPreview::Ready { .. }))
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.toggle_preview_generation(window, cx);
+            });
+        });
+        window.update(|_, cx| {
+            assert!(!inspector.read(cx).generation_preview_expanded);
+        });
+        let editor = window.update(|_, cx| {
+            inspector
+                .read(cx)
+                .prompt_editor
+                .clone()
+                .expect("prompt editor")
+        });
+        window.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor
+                    .set_source_text("write another line", window, cx)
+                    .expect("source replaced");
+            });
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.apply_generation_edits(window, cx);
+            });
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            matches!(
+                inspector.generation_preview(),
+                Some(GenerationPreview::Ready { prompt_text, .. })
+                    if prompt_text.contains("write another line")
+            )
+        });
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            assert!(!inspector.generation_preview_expanded);
+            assert!(matches!(
+                inspector.generation_preview(),
+                Some(GenerationPreview::Ready { .. })
+            ));
+        });
+        window.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor
+                    .set_source_text("@{missing}", window, cx)
+                    .expect("source replaced");
+            });
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.apply_generation_edits(window, cx);
+            });
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            matches!(
+                inspector.generation_preview(),
+                Some(GenerationPreview::Invalid(_))
+            )
+        });
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            assert!(inspector.generation_preview_expanded);
+            assert!(matches!(
+                inspector.generation_preview(),
+                Some(GenerationPreview::Invalid(_))
+            ));
         });
         project
             .runtime
