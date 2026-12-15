@@ -11,17 +11,19 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Side, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _, *};
+use project_model::{SearchForms, SearchMatcher, SearchQuery};
 use rich_text::{EditorEvent, RichTextEditor};
 use rust_i18n::t;
 
 use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
-use crate::builtin_names::{builtin_template_description, builtin_template_name};
+use crate::builtin_names::builtin_template_name;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    ActionState, MENTION_WINDOW, MentionAcceptance, MentionCandidate, MentionCandidateKind,
+    ActionState, MENTION_LIMIT, MentionAcceptance, MentionCandidate, MentionCandidateKind,
     MentionPicker, MentionState, MultiStateButton, action_button, apply_mention, check_menu_item,
-    completion, contain_vertical_scroll, icon_button, insert_reference, mention_refinement_marker,
+    completion_with_recency, contain_vertical_scroll, icon_button, insert_reference,
+    mention_page_size, mention_refinement_marker, recent_mentions, record_recent_mention,
     reference_addresses, reference_catalog_for, reopen_closed_chip_for_refinement, text_scale,
     typography,
 };
@@ -254,27 +256,46 @@ fn parse_at_trigger(text: &str, cursor: usize) -> Option<AtTrigger> {
 }
 
 const UNIFIED_CATEGORY_SLOTS: usize = 3;
-const UNIFIED_MAX_SYMBOLS_EMPTY: usize = 3;
-const UNIFIED_MAX_SYMBOLS_FILTERED: usize = 4;
 
-fn matches_template(entry: &app::TemplateEntry, query: &str) -> bool {
-    let query = query.trim().to_ascii_lowercase();
-    if query.is_empty() {
-        return true;
+fn matching_templates(templates: &[app::TemplateEntry], query: &str) -> Vec<MentionCandidate> {
+    let search = SearchQuery::new(query);
+    if search.is_empty() {
+        return templates.iter().map(MentionCandidate::from_template).collect();
     }
-    if entry.id().to_ascii_lowercase().contains(&query)
-        || entry.display_name().to_ascii_lowercase().contains(&query)
-        || entry.description().to_ascii_lowercase().contains(&query)
-    {
-        return true;
+    let mut matcher = SearchMatcher::new();
+    let mut matched = Vec::new();
+    for (index, entry) in templates.iter().enumerate() {
+        let candidate = MentionCandidate::from_template(entry);
+        let id = entry.id().to_owned();
+        let aliases = vec![id.clone(), entry.display_name().to_owned()];
+        let detail = if candidate.preview() == entry.description() {
+            candidate.preview().to_owned()
+        } else {
+            format!("{}\n{}", candidate.preview(), entry.description())
+        };
+        let forms =
+            SearchForms::for_candidate(candidate.label(), &aliases, &id, Some(detail.as_str()));
+        if let Some(result) = matcher.match_forms(&forms, &search) {
+            matched.push((
+                result.score(),
+                index,
+                candidate.with_match(
+                    result.label_ranges().to_vec(),
+                    result.pinyin_only(),
+                ),
+            ));
+        }
     }
-    entry.scope() == app::TemplateScope::Builtin
-        && (builtin_template_name(entry.id(), entry.display_name())
-            .to_ascii_lowercase()
-            .contains(&query)
-            || builtin_template_description(entry.id(), entry.description())
-                .to_ascii_lowercase()
-                .contains(&query))
+    matched.sort_by(|left, right| {
+        right
+            .0
+            .cmp(&left.0)
+            .then_with(|| left.1.cmp(&right.1))
+    });
+    matched
+        .into_iter()
+        .map(|(_, _, candidate)| candidate)
+        .collect()
 }
 
 fn unified_candidates(
@@ -284,12 +305,10 @@ fn unified_candidates(
 ) -> Vec<MentionCandidate> {
     let mut candidates = Vec::new();
     if query_empty {
-        let non_category_budget = MENTION_WINDOW.saturating_sub(UNIFIED_CATEGORY_SLOTS);
-        let symbol_count = symbols
-            .len()
-            .min(UNIFIED_MAX_SYMBOLS_EMPTY.min(non_category_budget));
+        let budget = MENTION_LIMIT.saturating_sub(UNIFIED_CATEGORY_SLOTS);
+        let symbol_count = symbols.len().min(budget);
         candidates.extend(symbols.iter().take(symbol_count).cloned());
-        let template_budget = non_category_budget.saturating_sub(symbol_count);
+        let template_budget = budget.saturating_sub(symbol_count);
         candidates.extend(templates.iter().take(template_budget).cloned());
         candidates.push(MentionCandidate::category_entry(
             "template",
@@ -310,8 +329,9 @@ fn unified_candidates(
             t!("agent.mention.scope_hint.assets").into_owned(),
         ));
     } else {
-        candidates.extend(symbols.iter().take(UNIFIED_MAX_SYMBOLS_FILTERED).cloned());
-        let remaining = MENTION_WINDOW.saturating_sub(candidates.len());
+        let budget = MENTION_LIMIT;
+        candidates.extend(symbols.iter().take(budget).cloned());
+        let remaining = budget.saturating_sub(candidates.len());
         candidates.extend(templates.iter().take(remaining).cloned());
     }
     candidates
@@ -557,7 +577,9 @@ impl Composer {
             return Some(MentionContext::Trigger(trigger));
         }
         let snapshot = self.snapshot.as_ref()?;
-        let result = completion(snapshot.core(), caret.text(), caret.offset());
+        let recency = recent_mentions(snapshot.project_id());
+        let result =
+            completion_with_recency(snapshot.core(), caret.text(), caret.offset(), &recency);
         if result.candidates().is_empty() {
             return None;
         }
@@ -633,9 +655,33 @@ impl Composer {
         if current != Some(MentionContext::Trigger(remote.trigger.clone())) {
             return;
         }
+        let query = SearchQuery::new(&remote.trigger.query);
+        let mut matcher = SearchMatcher::new();
         let candidates: Vec<MentionCandidate> = items
             .iter()
-            .filter_map(MentionCandidate::from_app_candidate)
+            .filter_map(|item| {
+                let candidate = MentionCandidate::from_app_candidate(item)?;
+                if query.is_empty() {
+                    return Some(candidate);
+                }
+                let mut aliases = vec![candidate.address().to_owned()];
+                if let Some(detail) = item.detail() {
+                    aliases.push(detail.to_owned());
+                }
+                let forms = SearchForms::for_candidate(
+                    candidate.label(),
+                    &aliases,
+                    candidate.address(),
+                    Some(candidate.preview()),
+                );
+                Some(match matcher.match_forms(&forms, &query) {
+                    Some(result) => candidate.with_match(
+                        result.label_ranges().to_vec(),
+                        result.pinyin_only(),
+                    ),
+                    None => candidate,
+                })
+            })
             .collect();
         let breadcrumb = self.active_scope.as_ref().map(scope_breadcrumb);
         if candidates.is_empty() {
@@ -695,12 +741,7 @@ impl Composer {
                 AtTriggerKind::Templates => {
                     self.mention_request_id = self.mention_request_id.wrapping_add(1);
                     self.active_scope = Some(app::MentionScope::Templates);
-                    let candidates: Vec<MentionCandidate> = self
-                        .templates
-                        .iter()
-                        .filter(|entry| matches_template(entry, &trigger.query))
-                        .map(MentionCandidate::from_template)
-                        .collect();
+                    let candidates = matching_templates(&self.templates, &trigger.query);
                     if candidates.is_empty() {
                         self.dismiss_mention();
                     } else {
@@ -744,18 +785,19 @@ impl Composer {
                     self.mention_request_id = self.mention_request_id.wrapping_add(1);
                     self.active_scope = None;
                     let result = self.snapshot.as_ref().map(|snapshot| {
-                        completion(snapshot.core(), caret.text(), caret.offset())
+                        let recency = recent_mentions(snapshot.project_id());
+                        completion_with_recency(
+                            snapshot.core(),
+                            caret.text(),
+                            caret.offset(),
+                            &recency,
+                        )
                     });
                     let symbols = result
                         .as_ref()
                         .map(|result| result.candidates().to_vec())
                         .unwrap_or_default();
-                    let template_matches: Vec<MentionCandidate> = self
-                        .templates
-                        .iter()
-                        .filter(|entry| matches_template(entry, &trigger.query))
-                        .map(MentionCandidate::from_template)
-                        .collect();
+                    let template_matches = matching_templates(&self.templates, &trigger.query);
                     let candidates =
                         unified_candidates(&symbols, &template_matches, trigger.query.is_empty());
                     if candidates.is_empty() {
@@ -786,7 +828,8 @@ impl Composer {
             cx.notify();
             return;
         };
-        let result = completion(snapshot.core(), caret.text(), caret.offset());
+        let recency = recent_mentions(snapshot.project_id());
+        let result = completion_with_recency(snapshot.core(), caret.text(), caret.offset(), &recency);
         if result.candidates().is_empty() {
             self.mention.clear();
             self.mention_context = None;
@@ -840,6 +883,15 @@ impl Composer {
             self.dismiss_mention();
             cx.notify();
             return;
+        }
+        if !matches!(
+            candidate.kind(),
+            MentionCandidateKind::Category { .. }
+                | MentionCandidateKind::CanvasFile { .. }
+                | MentionCandidateKind::AssetDirectory { .. }
+        ) && let Some(snapshot) = self.snapshot.as_ref()
+        {
+            record_recent_mention(snapshot.project_id(), candidate.address());
         }
         let range = self.mention.range().clone();
         let Some(input) = self.input.clone() else {
@@ -990,6 +1042,28 @@ impl Composer {
             }
             if key == "down" {
                 self.mention.move_down();
+                cx.notify();
+                return true;
+            }
+            if key == "pageup" {
+                self.mention
+                    .move_page_up(mention_page_size(window, cx));
+                cx.notify();
+                return true;
+            }
+            if key == "pagedown" {
+                self.mention
+                    .move_page_down(mention_page_size(window, cx));
+                cx.notify();
+                return true;
+            }
+            if key == "home" {
+                self.mention.move_to_first();
+                cx.notify();
+                return true;
+            }
+            if key == "end" {
+                self.mention.move_to_last();
                 cx.notify();
                 return true;
             }
@@ -2312,8 +2386,7 @@ mod tests {
     use theme::{AppTheme, ThemePreference, ThemeRegistry, TypographyRole};
 
     use crate::design::{
-        MENTION_WINDOW, MentionCandidate, MentionCandidateKind, MentionState,
-        mention_refinement_marker,
+        MentionCandidate, MentionCandidateKind, MentionState, mention_refinement_marker,
     };
     use crate::state::preferences::{AGENT_DEFAULT_MODEL_KEY, agent_model_key};
 
@@ -2802,7 +2875,7 @@ mod tests {
     }
 
     #[test]
-    fn unified_empty_query_keeps_all_three_scope_entries_within_window() {
+    fn unified_empty_query_keeps_all_three_scope_entries() {
         let symbols: Vec<MentionCandidate> = (0..5)
             .map(|idx| {
                 MentionCandidate::symbol_fixture(
@@ -2822,7 +2895,7 @@ mod tests {
             .collect();
 
         let candidates = unified_candidates(&symbols, &templates, true);
-        assert_eq!(candidates.len(), MENTION_WINDOW);
+        assert_eq!(candidates.len(), 13);
         let categories: Vec<&str> = candidates
             .iter()
             .filter_map(|candidate| match candidate.kind() {
@@ -2834,7 +2907,7 @@ mod tests {
     }
 
     #[test]
-    fn unified_filtered_query_fills_remaining_window_with_templates() {
+    fn unified_filtered_query_keeps_symbols_and_all_matching_templates() {
         let symbols = vec![MentionCandidate::symbol_fixture("Hero", "entity/hero")];
         let templates: Vec<MentionCandidate> = (0..8)
             .map(|idx| {
@@ -2847,7 +2920,7 @@ mod tests {
             .collect();
 
         let candidates = unified_candidates(&symbols, &templates, false);
-        assert_eq!(candidates.len(), MENTION_WINDOW);
+        assert_eq!(candidates.len(), 9);
         assert!(matches!(
             candidates[0].kind(),
             MentionCandidateKind::Symbol(_)

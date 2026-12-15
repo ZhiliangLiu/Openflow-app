@@ -31,7 +31,7 @@ markup5ever_rcdom = "=0.40.1"
 unicode-segmentation = "1.12"
 yaml-rust2 = { version = "=0.13.2", default-features = false }
 roxmltree = "=0.21.3"
-pinyin = { version = "=0.11.0", default-features = false, features = ["plain"] }
+pinyin = { version = "=0.11.0", default-features = false, features = ["plain", "heteronym"] }
 deunicode = "=1.6.2"
 blake3 = "=1.8.9"
 nucleo-matcher = "=0.3.1"

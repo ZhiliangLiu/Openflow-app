@@ -24,8 +24,9 @@ use crate::design::{
     AppDialog, DialogActions, DialogSize, DialogVariant, InlineAlert, MentionAcceptance,
     MentionPicker, MentionState, ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent,
     SegmentedControl, SegmentedItem, StatusTone, action_button, apply_reference_edit,
-    check_menu_item, completion, icon_button, insert_reference, mention_refinement_marker,
-    reference_addresses, reference_catalog_for, reopen_closed_chip_for_refinement, typography,
+    check_menu_item, completion_with_recency, icon_button, insert_reference, mention_page_size,
+    mention_refinement_marker, recent_mentions, record_recent_mention, reference_addresses,
+    reference_catalog_for, reopen_closed_chip_for_refinement, typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 use crate::workspace::semantic_library::SemanticLibraryDrag;
@@ -647,7 +648,8 @@ impl DocumentPanel {
             self.clear_mention(cx);
             return;
         };
-        let result = completion(snapshot.core(), caret.text(), caret.offset());
+        let recency = recent_mentions(snapshot.project_id());
+        let result = completion_with_recency(snapshot.core(), caret.text(), caret.offset(), &recency);
         if result.candidates().is_empty() {
             self.clear_mention(cx);
             return;
@@ -678,6 +680,15 @@ impl DocumentPanel {
         if editor.read(cx).is_composing() {
             self.clear_mention(cx);
             return;
+        }
+        if let Some(address) = acceptance.address()
+            && let Some(project_id) = self
+                .app_state
+                .read(cx)
+                .semantic_snapshot()
+                .map(|snapshot| snapshot.project_id().to_owned())
+        {
+            record_recent_mention(&project_id, address);
         }
         let target = self.mention_target;
         let result = editor.update(cx, |editor, cx| match target {
@@ -735,6 +746,28 @@ impl DocumentPanel {
             }
             if key == "down" {
                 self.mention.move_down();
+                cx.notify();
+                return true;
+            }
+            if key == "pageup" {
+                self.mention
+                    .move_page_up(mention_page_size(window, cx));
+                cx.notify();
+                return true;
+            }
+            if key == "pagedown" {
+                self.mention
+                    .move_page_down(mention_page_size(window, cx));
+                cx.notify();
+                return true;
+            }
+            if key == "home" {
+                self.mention.move_to_first();
+                cx.notify();
+                return true;
+            }
+            if key == "end" {
+                self.mention.move_to_last();
                 cx.notify();
                 return true;
             }

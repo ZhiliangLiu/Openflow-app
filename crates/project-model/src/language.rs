@@ -4,52 +4,101 @@ use crate::contracts::{
     SymbolCategory, SymbolId, Target, TextEdit, Usage, parse_id, selector_text,
 };
 use crate::graph::Freshness;
-use crate::schema;
 use crate::schema::normalize_search_text;
 use crate::syntax::SelectorValue;
 use nucleo_matcher::{Config, Matcher, Utf32Str};
-use pinyin::ToPinyin;
+use pinyin::ToPinyinMulti;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use unicode_normalization::UnicodeNormalization;
+
+const PINYIN_FORM_LIMIT: usize = 8;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PinyinForm {
+    pub(crate) full: String,
+    pub(crate) initials: String,
+    pub(crate) full_boundaries: Vec<usize>,
+    pub(crate) initial_boundaries: Vec<usize>,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SearchForms {
     pub(crate) normalized_name: String,
     pub(crate) normalized_aliases: Vec<String>,
-    pub(crate) pinyin: String,
-    pub(crate) initials: String,
+    pub(crate) pinyin_forms: Vec<PinyinForm>,
+    pub(crate) normalized_detail: String,
     pub(crate) id: String,
+    pub(crate) name_char_len: usize,
     pub(crate) ascii_present: u128,
 }
 
 impl SearchForms {
     pub fn new(name: &str, aliases: &[String], id: &SymbolId) -> Self {
-        Self::from_parts(name, aliases, id.as_str())
+        Self::for_candidate(name, aliases, id.as_str(), None)
     }
 
-    pub(crate) fn from_parts(name: &str, aliases: &[String], id: &str) -> Self {
-        let normalized_name = schema::normalize_search_text(name);
+    pub fn for_candidate(
+        name: &str,
+        aliases: &[String],
+        id: &str,
+        detail: Option<&str>,
+    ) -> Self {
+        let normalized_name = normalize_search_text(name);
         let normalized_aliases = aliases
             .iter()
-            .map(|alias| schema::normalize_search_text(alias))
+            .map(|alias| normalize_search_text(alias))
             .collect::<Vec<_>>();
-        let pinyin = pinyin_forms(name);
+        let pinyin_forms = pinyin_forms(name);
+        let normalized_detail = detail.map(normalize_search_text).unwrap_or_default();
+        let name_char_len = name.chars().count();
         let mut ascii_present = ascii_presence(&normalized_name);
         for alias in &normalized_aliases {
             ascii_present |= ascii_presence(alias);
         }
-        ascii_present |= ascii_presence(&pinyin.0);
-        ascii_present |= ascii_presence(&pinyin.1);
+        for form in &pinyin_forms {
+            ascii_present |= ascii_presence(&form.full);
+            ascii_present |= ascii_presence(&form.initials);
+        }
+        ascii_present |= ascii_presence(&normalized_detail);
         ascii_present |= ascii_presence(id);
         Self {
             normalized_name,
             normalized_aliases,
-            pinyin: pinyin.0,
-            initials: pinyin.1,
+            pinyin_forms,
+            normalized_detail,
             id: id.to_owned(),
+            name_char_len,
             ascii_present,
         }
+    }
+
+    pub(crate) fn from_symbol(
+        name: &str,
+        aliases: &[String],
+        id: &SymbolId,
+        summary: Option<&str>,
+        description: Option<&str>,
+    ) -> Self {
+        let mut detail = String::new();
+        if let Some(summary) = summary.filter(|text| !text.is_empty()) {
+            detail.push_str(summary);
+            detail.push('\n');
+        }
+        if let Some(description) = description.filter(|text| !text.is_empty()) {
+            detail.push_str(description);
+        }
+        Self::for_candidate(
+            name,
+            aliases,
+            id.as_str(),
+            (!detail.is_empty()).then_some(detail.as_str()),
+        )
+    }
+
+    pub(crate) fn from_parts(name: &str, aliases: &[String], id: &str) -> Self {
+        Self::for_candidate(name, aliases, id, None)
     }
 
     pub(crate) fn covers_ascii(&self, mask: u128) -> bool {
@@ -65,11 +114,15 @@ impl SearchForms {
     }
 
     pub fn pinyin(&self) -> &str {
-        &self.pinyin
+        self.pinyin_forms
+            .first()
+            .map_or("", |form| form.full.as_str())
     }
 
     pub fn initials(&self) -> &str {
-        &self.initials
+        self.pinyin_forms
+            .first()
+            .map_or("", |form| form.initials.as_str())
     }
 
     pub fn id(&self) -> &str {
@@ -87,22 +140,52 @@ fn ascii_presence(text: &str) -> u128 {
     mask
 }
 
-fn pinyin_forms(name: &str) -> (String, String) {
-    let mut full = String::new();
-    let mut initials = String::new();
+fn pinyin_forms(name: &str) -> Vec<PinyinForm> {
+    let mut forms = vec![PinyinForm::default()];
     for character in name.nfc() {
-        if let Some(pinyin) = character.to_pinyin() {
-            full.push_str(pinyin.plain());
-            if let Some(first) = pinyin.plain().chars().next() {
-                initials.push(first);
+        let mut options = Vec::<(String, char)>::new();
+        if let Some(readings) = character.to_pinyin_multi() {
+            for reading in readings {
+                let plain = reading.plain();
+                if !options.iter().any(|(existing, _)| existing == plain)
+                    && let Some(initial) = plain.chars().next()
+                {
+                    options.push((plain.to_owned(), initial));
+                }
             }
         } else if character.is_ascii_alphanumeric() {
             let lower = character.to_ascii_lowercase();
-            full.push(lower);
-            initials.push(lower);
+            options.push((lower.to_string(), lower));
+        }
+        if options.is_empty() {
+            continue;
+        }
+        let mut next = Vec::new();
+        let mut full = true;
+        for form in &forms {
+            for (plain, initial) in &options {
+                if next.len() >= PINYIN_FORM_LIMIT {
+                    full = false;
+                    break;
+                }
+                let mut expanded = form.clone();
+                let full_boundary = expanded.full.len();
+                expanded.full_boundaries.push(full_boundary);
+                expanded.full.push_str(plain);
+                let initial_boundary = expanded.initials.len();
+                expanded.initial_boundaries.push(initial_boundary);
+                expanded.initials.push(*initial);
+                next.push(expanded);
+            }
+            if !full {
+                break;
+            }
+        }
+        if !next.is_empty() {
+            forms = next;
         }
     }
-    (full, initials)
+    forms
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,6 +193,7 @@ pub struct CompletionQuery<'source> {
     pub(crate) source: &'source str,
     pub(crate) cursor_byte: usize,
     pub(crate) limit: usize,
+    pub(crate) recency: Option<Vec<String>>,
 }
 
 impl<'source> CompletionQuery<'source> {
@@ -118,7 +202,13 @@ impl<'source> CompletionQuery<'source> {
             source,
             cursor_byte,
             limit,
+            recency: None,
         }
+    }
+
+    pub fn with_recency(mut self, recency: &[String]) -> Self {
+        self.recency = Some(recency.to_vec());
+        self
     }
 
     pub fn source(&self) -> &'source str {
@@ -174,6 +264,8 @@ pub struct CompletionItem {
     pub(crate) label: String,
     pub(crate) category: SymbolCategory,
     pub(crate) matched: CompletionMatch,
+    pub(crate) match_ranges: Vec<Range<usize>>,
+    pub(crate) pinyin_only: bool,
     pub(crate) preview: String,
     pub(crate) score: u32,
 }
@@ -203,6 +295,14 @@ impl CompletionItem {
         self.matched
     }
 
+    pub fn match_ranges(&self) -> &[Range<usize>] {
+        &self.match_ranges
+    }
+
+    pub fn pinyin_only(&self) -> bool {
+        self.pinyin_only
+    }
+
     pub fn preview(&self) -> &str {
         &self.preview
     }
@@ -210,6 +310,648 @@ impl CompletionItem {
     pub fn score(&self) -> u32 {
         self.score
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum MatchTier {
+    Exact = 1,
+    NamePrefix = 2,
+    PinyinPrefix = 3,
+    NameSubstring = 4,
+    PinyinBoundary = 5,
+    Fuzzy = 6,
+    Description = 7,
+}
+
+impl MatchTier {
+    fn base_score(self) -> u32 {
+        (8 - self as u32) * 100_000_000
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MatchCore {
+    tier: MatchTier,
+    converted_pinyin: bool,
+    position: usize,
+    name_len: usize,
+    matched: CompletionMatch,
+    pinyin_only: bool,
+    fuzzy_name: bool,
+}
+
+impl MatchCore {
+    fn score(&self) -> u32 {
+        let converted_penalty = if self.converted_pinyin {
+            10_000_000
+        } else {
+            0
+        };
+        let position_bonus = 1_000_000u32.saturating_sub((self.position.min(1000) as u32) * 1000);
+        let length_bonus = 500_000u32.saturating_sub((self.name_len.min(1000) as u32) * 500);
+        self.tier
+            .base_score()
+            .saturating_sub(converted_penalty)
+            .saturating_add(position_bonus)
+            .saturating_add(length_bonus)
+    }
+
+    fn score_for(&self, nested: bool) -> u32 {
+        let score = self.score();
+        if nested {
+            score.saturating_sub(30_000_000)
+        } else {
+            score
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SearchQuery {
+    pub(crate) normalized: String,
+    pub(crate) converted_pinyin: Vec<String>,
+    pub(crate) ascii_mask: u128,
+}
+
+impl SearchQuery {
+    pub fn new(query: &str) -> Self {
+        let normalized = normalize_search_text(query);
+        let needs_conversion = normalized
+            .chars()
+            .any(|character| character.to_pinyin_multi().is_some());
+        let converted_pinyin = if needs_conversion {
+            let mut converted = Vec::new();
+            for form in pinyin_forms(&normalized) {
+                if !form.full.is_empty() && !converted.contains(&form.full) {
+                    converted.push(form.full);
+                }
+            }
+            converted
+        } else {
+            Vec::new()
+        };
+        let ascii_mask = ascii_presence(&normalized);
+        Self {
+            normalized,
+            converted_pinyin,
+            ascii_mask,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.normalized.is_empty()
+    }
+
+    pub fn normalized(&self) -> &str {
+        &self.normalized
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SearchMatch {
+    pub(crate) score: u32,
+    pub(crate) label_ranges: Vec<Range<usize>>,
+    pub(crate) pinyin_only: bool,
+    pub(crate) matched: CompletionMatch,
+}
+
+impl SearchMatch {
+    pub fn score(&self) -> u32 {
+        self.score
+    }
+
+    pub fn label_ranges(&self) -> &[Range<usize>] {
+        &self.label_ranges
+    }
+
+    pub fn pinyin_only(&self) -> bool {
+        self.pinyin_only
+    }
+
+    pub fn matched(&self) -> CompletionMatch {
+        self.matched
+    }
+}
+
+#[derive(Debug)]
+pub struct SearchMatcher {
+    matcher: Matcher,
+    haystack_buffer: Vec<char>,
+    needle_buffer: Vec<char>,
+    indices_buffer: Vec<u32>,
+}
+
+impl Default for SearchMatcher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SearchMatcher {
+    pub fn new() -> Self {
+        Self {
+            matcher: Matcher::new(Config::DEFAULT),
+            haystack_buffer: Vec::new(),
+            needle_buffer: Vec::new(),
+            indices_buffer: Vec::new(),
+        }
+    }
+
+    pub fn match_forms(&mut self, forms: &SearchForms, query: &SearchQuery) -> Option<SearchMatch> {
+        let core = self.score_core(forms, query)?;
+        let label_ranges = self.label_ranges_for(forms, query, &core);
+        Some(SearchMatch {
+            score: core.score(),
+            label_ranges,
+            pinyin_only: core.pinyin_only,
+            matched: core.matched,
+        })
+    }
+
+    fn score_core(&mut self, forms: &SearchForms, query: &SearchQuery) -> Option<MatchCore> {
+        if query.is_empty() {
+            return None;
+        }
+        if query.converted_pinyin.is_empty() && !forms.covers_ascii(query.ascii_mask) {
+            return None;
+        }
+        let needle = query.normalized.as_str();
+        if let Some(core) = match_exact(forms, needle) {
+            return Some(core);
+        }
+        if let Some(core) = match_name_prefix(forms, needle) {
+            return Some(core);
+        }
+        if let Some(core) = match_pinyin_prefix(forms, query) {
+            return Some(core);
+        }
+        if let Some(core) = match_name_substring(forms, needle) {
+            return Some(core);
+        }
+        if let Some(core) = match_pinyin_boundary(forms, query) {
+            return Some(core);
+        }
+        if let Some(core) = self.match_fuzzy(forms, query) {
+            return Some(core);
+        }
+        match_detail(forms, needle)
+    }
+
+    fn match_fuzzy(&mut self, forms: &SearchForms, query: &SearchQuery) -> Option<MatchCore> {
+        let needle = query.normalized.as_str();
+        let mut matched = CompletionMatch::default();
+        let mut name_indices_position = None;
+        if let Some(position) = fuzzy_name_position(
+            &mut self.matcher,
+            &mut self.haystack_buffer,
+            &mut self.needle_buffer,
+            &mut self.indices_buffer,
+            &forms.normalized_name,
+            needle,
+        ) {
+            matched.name = true;
+            name_indices_position = Some(position);
+        }
+        for alias in &forms.normalized_aliases {
+            if fuzzy_exists(
+                &mut self.matcher,
+                &mut self.haystack_buffer,
+                &mut self.needle_buffer,
+                alias,
+                needle,
+            ) {
+                matched.alias = true;
+            }
+        }
+        for form in &forms.pinyin_forms {
+            if fuzzy_exists(
+                &mut self.matcher,
+                &mut self.haystack_buffer,
+                &mut self.needle_buffer,
+                &form.full,
+                needle,
+            ) {
+                matched.pinyin = true;
+            }
+            if fuzzy_exists(
+                &mut self.matcher,
+                &mut self.haystack_buffer,
+                &mut self.needle_buffer,
+                &form.initials,
+                needle,
+            ) {
+                matched.initials = true;
+            }
+        }
+        if fuzzy_exists(
+            &mut self.matcher,
+            &mut self.haystack_buffer,
+            &mut self.needle_buffer,
+            &forms.id,
+            needle,
+        ) {
+            matched.id = true;
+        }
+        let direct_match = matched.name || matched.alias || matched.pinyin || matched.initials || matched.id;
+        if direct_match {
+            let pinyin_only = !matched.name && !matched.alias && !matched.id;
+            return Some(MatchCore {
+                tier: MatchTier::Fuzzy,
+                converted_pinyin: false,
+                position: name_indices_position.unwrap_or(0),
+                name_len: forms.name_char_len,
+                matched,
+                pinyin_only,
+                fuzzy_name: matched.name,
+            });
+        }
+        let mut converted_match = false;
+        for converted in &query.converted_pinyin {
+            for form in &forms.pinyin_forms {
+                if fuzzy_exists(
+                    &mut self.matcher,
+                    &mut self.haystack_buffer,
+                    &mut self.needle_buffer,
+                    &form.full,
+                    converted,
+                ) {
+                    converted_match = true;
+                    break;
+                }
+            }
+            if converted_match {
+                break;
+            }
+        }
+        converted_match.then(|| {
+            let mut matched = CompletionMatch::default();
+            matched.pinyin = true;
+            MatchCore {
+                tier: MatchTier::Fuzzy,
+                converted_pinyin: true,
+                position: 0,
+                name_len: forms.name_char_len,
+                matched,
+                pinyin_only: true,
+                fuzzy_name: false,
+            }
+        })
+    }
+
+    fn label_ranges_for(
+        &mut self,
+        forms: &SearchForms,
+        query: &SearchQuery,
+        core: &MatchCore,
+    ) -> Vec<Range<usize>> {
+        if core.fuzzy_name {
+            self.indices_buffer.clear();
+            if fuzzy_indices(
+                &mut self.matcher,
+                &mut self.haystack_buffer,
+                &mut self.needle_buffer,
+                &mut self.indices_buffer,
+                &forms.normalized_name,
+                &query.normalized,
+            )
+            .is_none()
+            {
+                return Vec::new();
+            }
+            return indices_to_ranges(&mut self.indices_buffer, forms.name_char_len);
+        }
+        let needle_chars = query.normalized.chars().count();
+        if core.matched.name {
+            let range = match core.tier {
+                MatchTier::Exact => 0..forms.name_char_len,
+                MatchTier::NamePrefix => 0..needle_chars.min(forms.name_char_len),
+                MatchTier::NameSubstring => {
+                    let position = char_position_of(&forms.normalized_name, &query.normalized)
+                        .unwrap_or(core.position);
+                    position..(position + needle_chars).min(forms.name_char_len)
+                }
+                MatchTier::PinyinPrefix
+                | MatchTier::PinyinBoundary
+                | MatchTier::Fuzzy
+                | MatchTier::Description => return Vec::new(),
+            };
+            return if range.start < range.end {
+                vec![range]
+            } else {
+                Vec::new()
+            };
+        }
+        if core.matched.alias
+            && let Some(range) = char_range_of(&forms.normalized_name, &query.normalized)
+            && range.start < range.end.min(forms.name_char_len)
+        {
+            return vec![range.start..range.end.min(forms.name_char_len)];
+        }
+        Vec::new()
+    }
+}
+
+fn match_exact(forms: &SearchForms, needle: &str) -> Option<MatchCore> {
+    let mut matched = CompletionMatch::default();
+    if forms.normalized_name == needle {
+        matched.name = true;
+    }
+    if forms.normalized_aliases.iter().any(|alias| alias == needle) {
+        matched.alias = true;
+    }
+    if forms.id == needle {
+        matched.id = true;
+    }
+    if !matched.name && !matched.alias && !matched.id {
+        return None;
+    }
+    Some(MatchCore {
+        tier: MatchTier::Exact,
+        converted_pinyin: false,
+        position: 0,
+        name_len: forms.name_char_len,
+        matched,
+        pinyin_only: false,
+        fuzzy_name: false,
+    })
+}
+
+fn match_name_prefix(forms: &SearchForms, needle: &str) -> Option<MatchCore> {
+    let mut matched = CompletionMatch::default();
+    if forms.normalized_name.starts_with(needle) {
+        matched.name = true;
+    }
+    if forms
+        .normalized_aliases
+        .iter()
+        .any(|alias| alias.starts_with(needle))
+    {
+        matched.alias = true;
+    }
+    if forms.id.starts_with(needle) {
+        matched.id = true;
+    }
+    if !matched.name && !matched.alias && !matched.id {
+        return None;
+    }
+    Some(MatchCore {
+        tier: MatchTier::NamePrefix,
+        converted_pinyin: false,
+        position: 0,
+        name_len: forms.name_char_len,
+        matched,
+        pinyin_only: false,
+        fuzzy_name: false,
+    })
+}
+
+fn match_pinyin_prefix(forms: &SearchForms, query: &SearchQuery) -> Option<MatchCore> {
+    let needle = query.normalized.as_str();
+    let mut matched = CompletionMatch::default();
+    for form in &forms.pinyin_forms {
+        if form.full.starts_with(needle) {
+            matched.pinyin = true;
+        }
+        if form.initials.starts_with(needle) {
+            matched.initials = true;
+        }
+    }
+    if matched.pinyin || matched.initials {
+        return Some(MatchCore {
+            tier: MatchTier::PinyinPrefix,
+            converted_pinyin: false,
+            position: 0,
+            name_len: forms.name_char_len,
+            matched,
+            pinyin_only: true,
+            fuzzy_name: false,
+        });
+    }
+    for converted in &query.converted_pinyin {
+        for form in &forms.pinyin_forms {
+            if form.full.starts_with(converted.as_str()) {
+                let mut matched = CompletionMatch::default();
+                matched.pinyin = true;
+                return Some(MatchCore {
+                    tier: MatchTier::PinyinPrefix,
+                    converted_pinyin: true,
+                    position: 0,
+                    name_len: forms.name_char_len,
+                    matched,
+                    pinyin_only: true,
+                    fuzzy_name: false,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn match_name_substring(forms: &SearchForms, needle: &str) -> Option<MatchCore> {
+    let mut matched = CompletionMatch::default();
+    let mut best: Option<(usize, u8)> = None;
+    if let Some(position) = char_position_of(&forms.normalized_name, needle) {
+        matched.name = true;
+        best = Some((position, 0));
+    }
+    for alias in &forms.normalized_aliases {
+        if let Some(position) = char_position_of(alias, needle) {
+            matched.alias = true;
+            if best.is_none_or(|(best_position, priority)| {
+                position < best_position || (position == best_position && priority > 1)
+            }) {
+                best = Some((position, 1));
+            }
+        }
+    }
+    if let Some(position) = char_position_of(&forms.id, needle) {
+        matched.id = true;
+        if best.is_none_or(|(best_position, priority)| {
+            position < best_position || (position == best_position && priority > 2)
+        }) {
+            best = Some((position, 2));
+        }
+    }
+    let (position, _) = best?;
+    Some(MatchCore {
+        tier: MatchTier::NameSubstring,
+        converted_pinyin: false,
+        position,
+        name_len: forms.name_char_len,
+        matched,
+        pinyin_only: false,
+        fuzzy_name: false,
+    })
+}
+
+fn match_pinyin_boundary(forms: &SearchForms, query: &SearchQuery) -> Option<MatchCore> {
+    let needle = query.normalized.as_str();
+    let mut matched = CompletionMatch::default();
+    let mut best_position: Option<usize> = None;
+    for form in &forms.pinyin_forms {
+        if let Some(position) =
+            pinyin_boundary_position(&form.full, &form.full_boundaries, needle)
+        {
+            matched.pinyin = true;
+            best_position = Some(best_position.map_or(position, |best| best.min(position)));
+        }
+        if let Some(position) =
+            pinyin_boundary_position(&form.initials, &form.initial_boundaries, needle)
+        {
+            matched.initials = true;
+            best_position = Some(best_position.map_or(position, |best| best.min(position)));
+        }
+    }
+    if matched.pinyin || matched.initials {
+        return Some(MatchCore {
+            tier: MatchTier::PinyinBoundary,
+            converted_pinyin: false,
+            position: best_position.unwrap_or(0),
+            name_len: forms.name_char_len,
+            matched,
+            pinyin_only: true,
+            fuzzy_name: false,
+        });
+    }
+    for converted in &query.converted_pinyin {
+        for form in &forms.pinyin_forms {
+            if let Some(position) =
+                pinyin_boundary_position(&form.full, &form.full_boundaries, converted)
+            {
+                let mut matched = CompletionMatch::default();
+                matched.pinyin = true;
+                return Some(MatchCore {
+                    tier: MatchTier::PinyinBoundary,
+                    converted_pinyin: true,
+                    position,
+                    name_len: forms.name_char_len,
+                    matched,
+                    pinyin_only: true,
+                    fuzzy_name: false,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn match_detail(forms: &SearchForms, needle: &str) -> Option<MatchCore> {
+    let position = char_position_of(&forms.normalized_detail, needle)?;
+    Some(MatchCore {
+        tier: MatchTier::Description,
+        converted_pinyin: false,
+        position,
+        name_len: forms.name_char_len,
+        matched: CompletionMatch::default(),
+        pinyin_only: false,
+        fuzzy_name: false,
+    })
+}
+
+fn pinyin_boundary_position(text: &str, boundaries: &[usize], needle: &str) -> Option<usize> {
+    if needle.is_empty() {
+        return None;
+    }
+    boundaries
+        .iter()
+        .enumerate()
+        .find(|(_, start)| {
+            text.get(**start..)
+                .is_some_and(|rest| rest.starts_with(needle))
+        })
+        .map(|(index, _)| index)
+}
+
+fn char_position_of(text: &str, needle: &str) -> Option<usize> {
+    let byte = text.find(needle)?;
+    Some(text.get(..byte)?.chars().count())
+}
+
+fn char_range_of(text: &str, needle: &str) -> Option<Range<usize>> {
+    let start = char_position_of(text, needle)?;
+    Some(start..start + needle.chars().count())
+}
+
+fn fuzzy_name_position(
+    matcher: &mut Matcher,
+    haystack_buffer: &mut Vec<char>,
+    needle_buffer: &mut Vec<char>,
+    indices_buffer: &mut Vec<u32>,
+    haystack: &str,
+    needle: &str,
+) -> Option<usize> {
+    indices_buffer.clear();
+    if fuzzy_indices(
+        matcher,
+        haystack_buffer,
+        needle_buffer,
+        indices_buffer,
+        haystack,
+        needle,
+    )
+    .is_none()
+    {
+        return None;
+    }
+    Some(
+        indices_buffer
+            .iter()
+            .map(|index| *index as usize)
+            .min()
+            .unwrap_or(0),
+    )
+}
+
+fn fuzzy_indices(
+    matcher: &mut Matcher,
+    haystack_buffer: &mut Vec<char>,
+    needle_buffer: &mut Vec<char>,
+    indices_buffer: &mut Vec<u32>,
+    haystack: &str,
+    needle: &str,
+) -> Option<u16> {
+    if haystack.is_empty() || needle.is_empty() {
+        return None;
+    }
+    let haystack = Utf32Str::new(haystack, haystack_buffer);
+    let needle = Utf32Str::new(needle, needle_buffer);
+    matcher.fuzzy_indices(haystack, needle, indices_buffer)
+}
+
+fn fuzzy_exists(
+    matcher: &mut Matcher,
+    haystack_buffer: &mut Vec<char>,
+    needle_buffer: &mut Vec<char>,
+    haystack: &str,
+    needle: &str,
+) -> bool {
+    if haystack.is_empty() || needle.is_empty() {
+        return false;
+    }
+    let haystack = Utf32Str::new(haystack, haystack_buffer);
+    let needle = Utf32Str::new(needle, needle_buffer);
+    matcher.fuzzy_match(haystack, needle).is_some()
+}
+
+fn indices_to_ranges(indices: &mut Vec<u32>, name_len: usize) -> Vec<Range<usize>> {
+    indices.sort_unstable();
+    indices.dedup();
+    let mut ranges = Vec::new();
+    for index in indices.iter().map(|index| *index as usize) {
+        if index >= name_len {
+            continue;
+        }
+        if let Some(last) = ranges.last_mut()
+            && last.end == index
+        {
+            last.end = index + 1;
+        } else {
+            ranges.push(index..index + 1);
+        }
+    }
+    ranges
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -323,7 +1065,12 @@ pub fn complete(snapshot: &SemanticSnapshot, query: CompletionQuery<'_>) -> Vec<
     if context.body.contains('#') {
         return complete_selector(snapshot, &context, query.limit);
     }
-    complete_path(snapshot, &context, query.limit)
+    complete_path(
+        snapshot,
+        &context,
+        query.limit,
+        query.recency.as_deref().unwrap_or(&[]),
+    )
 }
 
 struct ReferenceContext {
@@ -510,6 +1257,8 @@ fn complete_selector(
                 label,
                 category: resolved.category(),
                 matched: CompletionMatch::default(),
+                match_ranges: Vec::new(),
+                pinyin_only: false,
                 preview: String::new(),
                 score: u32::MAX - index as u32,
             },
@@ -521,6 +1270,7 @@ fn complete_path(
     snapshot: &SemanticSnapshot,
     context: &ReferenceContext,
     limit: usize,
+    recent: &[String],
 ) -> Vec<CompletionItem> {
     let body = context.body.as_str();
     let (parent, prefix) = match body.rsplit_once('/') {
@@ -562,93 +1312,88 @@ fn complete_path(
     };
     if normalized_prefix.is_empty() {
         let mut candidates = candidates;
-        candidates.sort_by(|left, right| left.display_name().cmp(right.display_name()));
+        candidates.sort_by(|left, right| {
+            recency_rank(recent, left.address())
+                .cmp(&recency_rank(recent, right.address()))
+                .then_with(|| compare_display_order(left, right))
+        });
         candidates.truncate(limit);
         return candidates
             .into_iter()
-            .map(|row| completion_item(row, context, 0, CompletionMatch::default()))
+            .map(|row| {
+                completion_item(
+                    row,
+                    context,
+                    0,
+                    CompletionMatch::default(),
+                    Vec::new(),
+                    false,
+                )
+            })
             .collect();
     }
-    let prefix_bytes = u32::try_from(normalized_prefix.len()).unwrap_or(u32::MAX);
-    let mut prefix_matches: Vec<(u32, &crate::contracts::SymbolRow, CompletionMatch)> = Vec::new();
-    for row in &candidates {
-        let forms = row.search();
-        let mut matched = CompletionMatch::default();
-        let mut score = 0u32;
-        let base_score = if top_level && row.address().contains('/') {
-            350
-        } else {
-            500
-        };
-        let mut check = |text: &str, flag: &mut bool| {
-            if text.starts_with(normalized_prefix.as_str()) {
-                *flag = true;
-                score = score.max(base_score + prefix_bytes);
-            }
-        };
-        check(&forms.normalized_name, &mut matched.name);
-        for alias in &forms.normalized_aliases {
-            check(alias, &mut matched.alias);
-        }
-        check(&forms.pinyin, &mut matched.pinyin);
-        check(&forms.initials, &mut matched.initials);
-        check(&forms.id, &mut matched.id);
-        if score > 0 {
-            prefix_matches.push((score, row, matched));
-        }
-    }
-    if !prefix_matches.is_empty() {
-        prefix_matches.sort_by(|left, right| {
-            right
-                .0
-                .cmp(&left.0)
-                .then_with(|| left.1.display_name().cmp(right.1.display_name()))
-        });
-        prefix_matches.truncate(limit);
-        return prefix_matches
-            .into_iter()
-            .map(|(score, row, matched)| completion_item(row, context, score, matched))
-            .collect();
-    }
-    let needle_mask = ascii_presence(&normalized_prefix);
-    let mut matcher = Matcher::new(Config::DEFAULT);
-    let mut haystack_buffer = Vec::new();
-    let mut needle_buffer = Vec::new();
-    let needle = Utf32Str::new(&normalized_prefix, &mut needle_buffer);
-    let mut scored: Vec<(u32, &crate::contracts::SymbolRow, CompletionMatch)> = Vec::new();
-    for row in &candidates {
-        if !row.search().covers_ascii(needle_mask) {
+    let search_query = SearchQuery::new(&normalized_prefix);
+    let mut matcher = SearchMatcher::new();
+    let mut scored: Vec<(MatchCore, &crate::contracts::SymbolRow, usize)> = Vec::new();
+    for row in candidates {
+        let Some(core) = matcher.score_core(row.search(), &search_query) else {
             continue;
-        }
-        let (score, matched) = match_search(
-            row.search(),
-            needle,
-            &mut matcher,
-            &mut haystack_buffer,
-            &normalized_prefix,
-        );
-        if let Some(score) = score {
-            let score = if top_level && !row.address().contains('/') {
-                score.saturating_add(150)
-            } else {
-                score
-            };
-            scored.push((score, row, matched));
-        }
+        };
+        let recent_rank = recency_rank(recent, row.address());
+        scored.push((core, row, recent_rank));
     }
     scored.sort_by(|left, right| {
         let left_nested = top_level && left.1.address().contains('/');
         let right_nested = top_level && right.1.address().contains('/');
-        left_nested
-            .cmp(&right_nested)
-            .then_with(|| right.0.cmp(&left.0))
-            .then_with(|| left.1.display_name().cmp(right.1.display_name()))
+        left.0
+            .tier
+            .cmp(&right.0.tier)
+            .then_with(|| left_nested.cmp(&right_nested))
+            .then_with(|| left.0.converted_pinyin.cmp(&right.0.converted_pinyin))
+            .then_with(|| left.2.cmp(&right.2))
+            .then_with(|| left.0.position.cmp(&right.0.position))
+            .then_with(|| left.0.name_len.cmp(&right.0.name_len))
+            .then_with(|| compare_display_order(left.1, right.1))
     });
     scored.truncate(limit);
     scored
         .into_iter()
-        .map(|(score, row, matched)| completion_item(row, context, score, matched))
+        .map(|(core, row, _)| {
+            let nested = top_level && row.address().contains('/');
+            let ranges = matcher.label_ranges_for(row.search(), &search_query, &core);
+            completion_item(
+                row,
+                context,
+                core.score_for(nested),
+                core.matched,
+                ranges,
+                core.pinyin_only,
+            )
+        })
         .collect()
+}
+
+fn recency_rank(recent: &[String], address: &str) -> usize {
+    recent
+        .iter()
+        .position(|item| item == address)
+        .unwrap_or(usize::MAX)
+}
+
+fn compare_display_order(
+    left: &crate::contracts::SymbolRow,
+    right: &crate::contracts::SymbolRow,
+) -> Ordering {
+    left.search()
+        .pinyin()
+        .cmp(right.search().pinyin())
+        .then_with(|| {
+            left.search()
+                .normalized_name()
+                .cmp(right.search().normalized_name())
+        })
+        .then_with(|| left.display_name().cmp(right.display_name()))
+        .then_with(|| left.address().cmp(right.address()))
 }
 
 fn completion_item(
@@ -656,6 +1401,8 @@ fn completion_item(
     context: &ReferenceContext,
     score: u32,
     matched: CompletionMatch,
+    match_ranges: Vec<Range<usize>>,
+    pinyin_only: bool,
 ) -> CompletionItem {
     let preview = row
         .summary()
@@ -671,47 +1418,11 @@ fn completion_item(
         label: row.display_name().to_owned(),
         category: row.category(),
         matched,
+        match_ranges,
+        pinyin_only,
         preview,
         score,
     }
-}
-
-fn match_search(
-    forms: &SearchForms,
-    needle: Utf32Str<'_>,
-    matcher: &mut Matcher,
-    haystack_buffer: &mut Vec<char>,
-    prefix: &str,
-) -> (Option<u32>, CompletionMatch) {
-    let mut matched = CompletionMatch::default();
-    let mut best: Option<u32> = None;
-    let mut consider = |text: &str, flag: &mut bool, best: &mut Option<u32>| {
-        if text.is_empty() {
-            return;
-        }
-        if let Some(score) = matcher.fuzzy_match(Utf32Str::new(text, haystack_buffer), needle) {
-            *flag = true;
-            let bonus = if text.starts_with(prefix) {
-                500
-            } else if text
-                .split(['-', ' ', '_'])
-                .any(|word| word.starts_with(prefix))
-            {
-                250
-            } else {
-                0
-            };
-            *best = Some(best.unwrap_or(0).max(u32::from(score) + bonus));
-        }
-    };
-    consider(&forms.normalized_name, &mut matched.name, &mut best);
-    for alias in &forms.normalized_aliases {
-        consider(alias, &mut matched.alias, &mut best);
-    }
-    consider(&forms.pinyin, &mut matched.pinyin, &mut best);
-    consider(&forms.initials, &mut matched.initials, &mut best);
-    consider(&forms.id, &mut matched.id, &mut best);
-    (best, matched)
 }
 
 pub fn hover(snapshot: &SemanticSnapshot, target: &Target) -> Result<HoverData, Diagnostic> {
@@ -921,9 +1632,9 @@ fn address_section_repairs(snapshot: &SemanticSnapshot, diagnostic: &Diagnostic)
 fn heading_matches(forms: &SearchForms, typed: &str) -> bool {
     let typed = normalize_search_text(typed);
     !typed.is_empty()
-        && (forms.pinyin.starts_with(&typed)
-            || forms.initials == typed
-            || forms.normalized_name == typed
+        && (forms.pinyin_forms.iter().any(|form| {
+            form.full.starts_with(&typed) || form.initials == typed
+        }) || forms.normalized_name == typed
             || forms.id.starts_with(&typed))
 }
 
@@ -1372,7 +2083,37 @@ mod tests {
     use crate::compiler::{parse_source, update_snapshot};
     use crate::contracts::{CreativeDefaults, SemanticSnapshot, SemanticUpdate, SourceFile};
 
-    use super::{CompletionItem, CompletionQuery, complete};
+    use super::{CompletionItem, CompletionQuery, SearchForms, complete};
+
+    fn snapshot_with_entities(entries: &[(&str, &str, &str)]) -> SemanticSnapshot {
+        let mut update = SemanticUpdate::new().with_defaults(CreativeDefaults::default());
+        for (id, name, extra) in entries {
+            let xml = format!(
+                "<entity id=\"{id}\" kind=\"character\" name=\"{name}\">{extra}<variant id=\"default\" name=\"Base\"><desc>Base</desc></variant></entity>\n"
+            );
+            update = update.with_file(parse_source(
+                SourceFile::new(
+                    format!("entities/{id}.xml"),
+                    "rev-1".to_owned(),
+                    Arc::from(xml.as_bytes()),
+                ),
+                None,
+            ));
+        }
+        update_snapshot(None, update)
+    }
+
+    fn completion_addresses(snapshot: &SemanticSnapshot, query: &str, recency: &[String]) -> Vec<String> {
+        let source = format!("@{{{query}");
+        let items = complete(
+            snapshot,
+            CompletionQuery::new(&source, source.len(), 50).with_recency(recency),
+        );
+        items
+            .into_iter()
+            .map(|item| item.canonical_address().to_owned())
+            .collect()
+    }
 
     fn snapshot() -> SemanticSnapshot {
         let entity = r#"<entity id="hero" kind="character" name="Hero">
@@ -1493,6 +2234,148 @@ mod tests {
         unique.sort();
         unique.dedup();
         assert_eq!(unique.len(), addresses.len());
+    }
+
+    #[test]
+    fn search_matches_every_tier_in_order() {
+        let snapshot = snapshot_with_entities(&[
+            ("exact", "Lin", ""),
+            ("prefix", "Lin Xiao", ""),
+            ("pinyin", "临", ""),
+            ("substring", "Berlin", ""),
+            ("boundary", "阿林", ""),
+            ("fuzzy", "Lion", ""),
+            ("detail", "明月", "<summary>lin family</summary>"),
+        ]);
+        assert_eq!(
+            completion_addresses(&snapshot, "lin", &[]),
+            vec![
+                "exact",
+                "prefix",
+                "pinyin",
+                "substring",
+                "boundary",
+                "fuzzy",
+                "detail"
+            ]
+        );
+    }
+
+    #[test]
+    fn exact_alias_and_id_rank_at_the_top_tier() {
+        let snapshot = snapshot_with_entities(&[
+            ("hero", "主角", "<alias>lin</alias>"),
+            ("villain", "反派", "<alias>lin</alias>"),
+        ]);
+        let addresses = completion_addresses(&snapshot, "lin", &[]);
+        assert_eq!(addresses.len(), 2);
+        assert_eq!(completion_addresses(&snapshot, "hero", &[])[0], "hero");
+    }
+
+    #[test]
+    fn prefix_match_does_not_hide_chinese_substring_match() {
+        let snapshot = snapshot_with_entities(&[
+            ("xiao-cloud", "霄云", ""),
+            ("linxiao", "林霄", ""),
+        ]);
+        let addresses = completion_addresses(&snapshot, "霄", &[]);
+        assert_eq!(addresses, vec!["xiao-cloud", "linxiao"]);
+    }
+
+    #[test]
+    fn pinyin_matches_at_syllable_boundaries_and_initials() {
+        let snapshot = snapshot_with_entities(&[("linxiaoyu", "林霄雨", "")]);
+        for query in ["xiao", "xiaoyu", "lxy", "xy"] {
+            let source = format!("@{{{query}");
+            let items = complete(&snapshot, CompletionQuery::new(&source, source.len(), 20));
+            assert_eq!(
+                items.first().map(CompletionItem::canonical_address),
+                Some("linxiaoyu"),
+                "{query}"
+            );
+            assert!(items[0].matched().pinyin() || items[0].matched().initials());
+            assert!(items[0].pinyin_only());
+            assert!(items[0].match_ranges().is_empty());
+        }
+    }
+
+    #[test]
+    fn mixed_and_homophone_queries_match_candidate_pinyin() {
+        let snapshot = snapshot_with_entities(&[("linxiao", "林霄", "")]);
+        for query in ["lin霄", "临霄"] {
+            let source = format!("@{{{query}");
+            let items = complete(&snapshot, CompletionQuery::new(&source, source.len(), 20));
+            assert_eq!(
+                items.first().map(CompletionItem::canonical_address),
+                Some("linxiao"),
+                "{query}"
+            );
+            assert!(items[0].pinyin_only());
+            assert!(items[0].match_ranges().is_empty());
+        }
+    }
+
+    #[test]
+    fn heteronyms_are_indexed_and_alternative_forms_are_capped() {
+        let snapshot = snapshot_with_entities(&[("huan", "还", "")]);
+        for query in ["hai", "huan", "fu"] {
+            assert_eq!(
+                completion_addresses(&snapshot, query, &[]).first().map(String::as_str),
+                Some("huan"),
+                "{query}"
+            );
+        }
+        let forms = SearchForms::for_candidate("还还还还", &[], "", None);
+        assert_eq!(forms.pinyin_forms.len(), 8);
+        assert_eq!(&forms.pinyin()[..3], "hai");
+    }
+
+    #[test]
+    fn recency_breaks_ties_and_leads_the_empty_query() {
+        let snapshot = snapshot_with_entities(&[("aa", "Aa", ""), ("ab", "Ab", "")]);
+        assert_eq!(
+            completion_addresses(&snapshot, "a", &["ab".to_owned(), "aa".to_owned()]),
+            vec!["ab", "aa"]
+        );
+        assert_eq!(
+            completion_addresses(&snapshot, "", &["ab".to_owned(), "aa".to_owned()]),
+            vec!["ab", "aa"]
+        );
+    }
+
+    #[test]
+    fn empty_query_orders_by_pinyin_then_name() {
+        let snapshot = snapshot_with_entities(&[("zhang", "张", ""), ("bai", "白", "")]);
+        assert_eq!(
+            completion_addresses(&snapshot, "", &[]),
+            vec!["bai", "zhang"]
+        );
+        assert_eq!(
+            completion_addresses(&snapshot, "", &["zhang".to_owned()]),
+            vec!["zhang", "bai"]
+        );
+    }
+
+    #[test]
+    fn completion_reports_label_ranges_and_pinyin_only_matches() {
+        let snapshot = snapshot_with_entities(&[("linxiao", "林霄", ""), ("alpha", "Alpha", "")]);
+        let source = "@{霄";
+        let items = complete(&snapshot, CompletionQuery::new(source, source.len(), 20));
+        assert_eq!(items[0].canonical_address(), "linxiao");
+        assert_eq!(items[0].match_ranges(), &[1usize..2]);
+        assert!(!items[0].pinyin_only());
+
+        let source = "@{lin";
+        let items = complete(&snapshot, CompletionQuery::new(source, source.len(), 20));
+        assert_eq!(items[0].canonical_address(), "linxiao");
+        assert!(items[0].match_ranges().is_empty());
+        assert!(items[0].pinyin_only());
+        assert!(items[0].matched().pinyin());
+
+        let source = "@{apa";
+        let items = complete(&snapshot, CompletionQuery::new(source, source.len(), 20));
+        assert_eq!(items[0].canonical_address(), "alpha");
+        assert_eq!(items[0].match_ranges(), &[0usize..1, 2..3, 4..5]);
     }
 
     #[test]

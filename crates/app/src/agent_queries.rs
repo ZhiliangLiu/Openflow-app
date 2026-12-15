@@ -11,8 +11,8 @@ use agent::{
 };
 use canvas::{CanvasNode, CanvasNodeData, MediaNodeKind};
 use project_model::{
-    Consumer, Diagnostic, ModelSchema, SymbolId, Target, parse_target, reference_effect, resolve,
-    scan_references,
+    Consumer, Diagnostic, ModelSchema, SearchForms, SearchMatcher, SearchQuery, SymbolId, Target,
+    parse_target, reference_effect, resolve, scan_references,
 };
 use serde_json::{Value, json};
 use types::CancellationToken;
@@ -264,15 +264,35 @@ impl AppHandle {
             MentionScope::Templates => {
                 let offset = parse_cursor(query.cursor.as_ref(), "templates", &text, 0)?;
                 let templates = self.list_templates_in_runtime().await?;
-                let filtered: Vec<_> = templates
-                    .into_iter()
-                    .filter(|entry| {
-                        text.is_empty()
-                            || entry.id().to_lowercase().contains(&text)
-                            || entry.display_name().to_lowercase().contains(&text)
-                            || entry.description().to_lowercase().contains(&text)
-                    })
-                    .collect();
+                let search_query = SearchQuery::new(&text);
+                let mut matcher = SearchMatcher::new();
+                let filtered: Vec<_> = if search_query.is_empty() {
+                    templates
+                } else {
+                    let mut matched = Vec::new();
+                    for (index, entry) in templates.into_iter().enumerate() {
+                        let id = entry.id().to_owned();
+                        let forms = SearchForms::for_candidate(
+                            entry.display_name(),
+                            &[id.clone()],
+                            &id,
+                            Some(entry.description()),
+                        );
+                        if let Some(result) = matcher.match_forms(&forms, &search_query) {
+                            matched.push((result.score(), index, entry));
+                        }
+                    }
+                    matched.sort_by(|left, right| {
+                        right
+                            .0
+                            .cmp(&left.0)
+                            .then_with(|| left.1.cmp(&right.1))
+                    });
+                    matched
+                        .into_iter()
+                        .map(|(_, _, entry)| entry)
+                        .collect()
+                };
                 let items: Vec<_> = filtered
                     .iter()
                     .skip(offset)
@@ -309,6 +329,8 @@ impl AppHandle {
         let (workspace, semantic) = self.semantic_workspace()?;
         let revision = semantic.snapshot().version();
         let offset = parse_cursor(cursor, "canvases", text, revision)?;
+        let search_query = SearchQuery::new(text);
+        let mut matcher = SearchMatcher::new();
         let mut canvases = Vec::new();
         let root = WorkspacePath::parse("canvases")?;
         let mut directories = vec![root];
@@ -332,8 +354,18 @@ impl AppHandle {
                 if !path.as_str().to_ascii_lowercase().ends_with(".json") {
                     continue;
                 }
-                if !text.is_empty() && !path.as_str().to_lowercase().contains(text) {
-                    continue;
+                if !search_query.is_empty() {
+                    let path_text = path.as_str();
+                    let file_name = path_text.rsplit('/').next().unwrap_or(path_text);
+                    let forms = SearchForms::for_candidate(
+                        file_name,
+                        &[path_text.to_owned()],
+                        "",
+                        Some(path_text),
+                    );
+                    if matcher.match_forms(&forms, &search_query).is_none() {
+                        continue;
+                    }
                 }
                 let Ok(snapshot) = workspace
                     .read_limited(&path, 2 * 1024 * 1024, &CancellationToken::new())
@@ -405,6 +437,8 @@ impl AppHandle {
         let revision = snapshot.version();
         let scope = format!("canvas:{}", path.as_str());
         let offset = parse_cursor(cursor, &scope, text, revision)?;
+        let search_query = SearchQuery::new(text);
+        let mut matcher = SearchMatcher::new();
         let nodes = document.nodes();
         let mut items = Vec::new();
         let mut scanned = offset;
@@ -413,12 +447,12 @@ impl AppHandle {
             for node in window {
                 scanned += 1;
                 let label = semantic_node_label(&snapshot, node);
-                if !text.is_empty()
-                    && !format!("{} {}", node.id().as_str(), label)
-                        .to_lowercase()
-                        .contains(text)
-                {
-                    continue;
+                if !search_query.is_empty() {
+                    let node_id = node.id().as_str().to_owned();
+                    let forms = SearchForms::for_candidate(&label, &[node_id], "", None);
+                    if matcher.match_forms(&forms, &search_query).is_none() {
+                        continue;
+                    }
                 }
                 let (data_type, available, thumbnail) = semantic_node_candidate(&snapshot, node);
                 items.push(MentionCandidate {

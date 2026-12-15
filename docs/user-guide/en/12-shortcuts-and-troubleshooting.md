@@ -66,6 +66,8 @@ In the tables below, `Cmd/Ctrl` means `Cmd` on macOS and `Ctrl` on Windows and L
 | --- | --- |
 | `Cmd/Ctrl+Enter` | Apply generation prompt and parameter edits |
 | `↑` / `↓` | Navigate active `@` / `#` mention suggestions |
+| `PageUp` / `PageDown` | Move by one visible page of mention suggestions |
+| `Home` / `End` | Jump to the first or last mention suggestion |
 | `Enter` / `Tab` | Accept selected mention suggestion |
 | `/` or `→` | Drill into child members of the selected mention candidate |
 | `#` | Open the selector list for the selected mention candidate |
@@ -119,6 +121,8 @@ In the tables below, `Cmd/Ctrl` means `Cmd` on macOS and `Ctrl` on Windows and L
 | Shortcut | Action |
 | --- | --- |
 | `↑` / `↓` | Move through active mention suggestions |
+| `PageUp` / `PageDown` | Move by one visible page of mention suggestions |
+| `Home` / `End` | Jump to the first or last mention suggestion |
 | `Enter` / `Tab` | Accept selected mention suggestion (Composer: `Enter` or `Tab`; Document: `Enter` or `Tab`) |
 | `/` or `→` | Drill into child members of an active mention suggestion |
 | `#` | Open the selector list for an active mention suggestion |

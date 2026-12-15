@@ -59,10 +59,11 @@ pub use hold_confirm::HoldToConfirmButton;
 pub use icon_button::{IconButton, IconButtonVariant};
 pub use inline_alert::InlineAlert;
 pub use mention_picker::{
-    MENTION_WINDOW, MentionAcceptance, MentionCandidate, MentionCandidateKind, MentionCompletion,
+    MENTION_LIMIT, MentionAcceptance, MentionCandidate, MentionCandidateKind, MentionCompletion,
     MentionPicker, MentionState, ReferenceChip, ReopenedMention, apply_mention,
-    apply_reference_edit, category_name, completion, diagnostic_key, diagnostic_message,
-    format_diagnostic, format_diagnostic_error, insert_reference, mention_refinement_marker,
+    apply_reference_edit, category_name, completion, completion_with_recency, diagnostic_key,
+    diagnostic_message, format_diagnostic, format_diagnostic_error, insert_reference,
+    mention_page_size, mention_refinement_marker, recent_mentions, record_recent_mention,
     reference_addresses, reference_at_offset, reference_catalog, reference_catalog_for,
     reference_category, reference_chips, reference_preview, reference_source_address,
     reopen_closed_chip_for_refinement, with_description_only,

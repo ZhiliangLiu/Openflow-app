@@ -190,7 +190,13 @@ fn row_with_details(
     row.aliases = aliases.clone();
     row.definition = definition;
     let own_id = row.members.last().unwrap_or(&row.root);
-    row.search = SearchForms::new(&display_name, &aliases, own_id);
+    row.search = SearchForms::from_symbol(
+        &display_name,
+        &aliases,
+        own_id,
+        details.summary.as_deref(),
+        details.description.as_deref(),
+    );
     row.details = details;
 }
 

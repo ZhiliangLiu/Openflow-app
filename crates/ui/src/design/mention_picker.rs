@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -9,9 +10,10 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, RenderOnce, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
+    AnyElement, App, ClickEvent, ElementId, FontWeight, HighlightStyle, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce, Role, ScrollStrategy,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, TestSupportExt as _,
+    TextStyle, UniformListScrollHandle, Window, div, uniform_list,
 };
 use project_model::{
     CompletionItem, CompletionQuery, EntityKind, SemanticSnapshot, SelectorLabel, SelectorValue,
@@ -28,8 +30,41 @@ use super::scroll_region::contain_vertical_scroll;
 use super::{IconButton, Row, action_button, typography};
 use crate::builtin_names::{builtin_template_description, builtin_template_name};
 
-pub const MENTION_LIMIT: usize = 50;
-pub const MENTION_WINDOW: usize = 8;
+pub const MENTION_LIMIT: usize = 200;
+
+const RECENT_MENTION_LIMIT: usize = 20;
+
+thread_local! {
+    static RECENT_MENTIONS: RefCell<HashMap<String, Vec<String>>> = RefCell::new(HashMap::new());
+}
+
+pub fn recent_mentions(project_id: &str) -> Vec<String> {
+    RECENT_MENTIONS.with(|recent| {
+        recent
+            .borrow()
+            .get(project_id)
+            .cloned()
+            .unwrap_or_default()
+    })
+}
+
+pub fn record_recent_mention(project_id: &str, address: &str) {
+    RECENT_MENTIONS.with(|recent| {
+        let mut recent = recent.borrow_mut();
+        let entries = recent.entry(project_id.to_owned()).or_default();
+        entries.retain(|entry| entry != address);
+        entries.insert(0, address.to_owned());
+        entries.truncate(RECENT_MENTION_LIMIT);
+    });
+}
+
+pub fn mention_page_size(window: &Window, cx: &App) -> usize {
+    let theme = cx.global::<AppTheme>();
+    let row_height = theme.style.size_metrics(theme.style.default_size).list_row_height;
+    let viewport_height = window.viewport_size().height * 0.4;
+    let rows = (viewport_height / row_height).floor() as usize;
+    rows.max(1)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MentionCandidateKind {
@@ -71,6 +106,8 @@ pub struct MentionCandidate {
     has_selectors: bool,
     parent_label: Option<String>,
     is_selector: bool,
+    match_ranges: Vec<Range<usize>>,
+    pinyin_only: bool,
 }
 
 #[cfg(test)]
@@ -95,6 +132,8 @@ impl MentionCandidate {
             has_selectors: false,
             parent_label: None,
             is_selector: false,
+            match_ranges: Vec::new(),
+            pinyin_only: false,
         }
     }
 
@@ -110,6 +149,8 @@ impl MentionCandidate {
             has_selectors: true,
             parent_label: None,
             is_selector: false,
+            match_ranges: Vec::new(),
+            pinyin_only: false,
         }
     }
 }
@@ -199,6 +240,8 @@ impl MentionCandidate {
             has_selectors,
             parent_label: None,
             is_selector,
+            match_ranges: item.match_ranges().to_vec(),
+            pinyin_only: item.pinyin_only(),
         }
     }
 
@@ -239,6 +282,8 @@ impl MentionCandidate {
             has_selectors: false,
             parent_label: None,
             is_selector: false,
+            match_ranges: Vec::new(),
+            pinyin_only: false,
         }
     }
 
@@ -270,6 +315,8 @@ impl MentionCandidate {
             has_selectors: false,
             parent_label: None,
             is_selector: false,
+            match_ranges: Vec::new(),
+            pinyin_only: false,
         }
     }
 
@@ -287,7 +334,15 @@ impl MentionCandidate {
             has_selectors: false,
             parent_label: None,
             is_selector: false,
+            match_ranges: Vec::new(),
+            pinyin_only: false,
         }
+    }
+
+    pub fn with_match(mut self, match_ranges: Vec<Range<usize>>, pinyin_only: bool) -> Self {
+        self.match_ranges = match_ranges;
+        self.pinyin_only = pinyin_only;
+        self
     }
 
     pub fn description_only(snapshot: &SemanticSnapshot, candidate: &Self) -> Option<Self> {
@@ -325,6 +380,8 @@ impl MentionCandidate {
             has_selectors: false,
             parent_label: candidate.parent_label().map(str::to_owned),
             is_selector: false,
+            match_ranges: candidate.match_ranges().to_vec(),
+            pinyin_only: candidate.pinyin_only(),
         })
     }
 
@@ -353,6 +410,8 @@ impl MentionCandidate {
                     has_selectors: false,
                     parent_label: None,
                     is_selector: false,
+                    match_ranges: Vec::new(),
+                    pinyin_only: false,
                 })
             }
             app::MentionCandidateRef::CanvasFile { path } => Some(Self {
@@ -366,6 +425,8 @@ impl MentionCandidate {
                 has_selectors: false,
                 parent_label: None,
                 is_selector: false,
+                match_ranges: Vec::new(),
+                pinyin_only: false,
             }),
             app::MentionCandidateRef::AssetFile { path } => Some(Self {
                 label: item.label().to_owned(),
@@ -380,6 +441,8 @@ impl MentionCandidate {
                 has_selectors: false,
                 parent_label: None,
                 is_selector: false,
+                match_ranges: Vec::new(),
+                pinyin_only: false,
             }),
             app::MentionCandidateRef::AssetDirectory { path } => Some(Self {
                 label: item.label().to_owned(),
@@ -392,6 +455,8 @@ impl MentionCandidate {
                 has_selectors: false,
                 parent_label: None,
                 is_selector: false,
+                match_ranges: Vec::new(),
+                pinyin_only: false,
             }),
             app::MentionCandidateRef::Template { id, kind, scope } => {
                 let builtin = *scope == app::TemplateScope::Builtin;
@@ -418,6 +483,8 @@ impl MentionCandidate {
                     has_selectors: false,
                     parent_label: None,
                     is_selector: false,
+                    match_ranges: Vec::new(),
+                    pinyin_only: false,
                 })
             }
             _ => None,
@@ -464,6 +531,14 @@ impl MentionCandidate {
         self.is_selector
     }
 
+    pub fn match_ranges(&self) -> &[Range<usize>] {
+        &self.match_ranges
+    }
+
+    pub fn pinyin_only(&self) -> bool {
+        self.pinyin_only
+    }
+
     pub fn accessibility_label(&self) -> String {
         format!("{} {}", candidate_kind_label(&self.kind), self.label)
     }
@@ -473,6 +548,7 @@ impl MentionCandidate {
 pub struct MentionAcceptance {
     range: Range<usize>,
     text: String,
+    address: Option<String>,
 }
 
 impl MentionAcceptance {
@@ -482,6 +558,10 @@ impl MentionAcceptance {
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub fn address(&self) -> Option<&str> {
+        self.address.as_deref()
     }
 }
 
@@ -587,6 +667,7 @@ fn mention_navigation(
             Some(MentionAcceptance {
                 range: range.clone(),
                 text,
+                address: None,
             })
         });
         let can_step_back_on_left =
@@ -619,6 +700,7 @@ fn mention_navigation(
         step_back: Some(MentionAcceptance {
             range: range.clone(),
             text,
+            address: None,
         }),
         can_step_back_on_left: filter_segment_is_empty(body),
     }
@@ -664,7 +746,7 @@ impl MentionState {
         {
             self.reopen_restore = None;
         }
-        self.candidates = candidates.into_iter().take(MENTION_WINDOW).collect();
+        self.candidates = candidates.into_iter().take(MENTION_LIMIT).collect();
         self.range = range;
         self.breadcrumb = breadcrumb;
         self.step_back = step_back;
@@ -698,6 +780,7 @@ impl MentionState {
         (restore.restore_start == self.range.start).then(|| MentionAcceptance {
             range: self.range.clone(),
             text: restore.restore_text.clone(),
+            address: None,
         })
     }
 
@@ -755,12 +838,44 @@ impl MentionState {
         self.selected = (self.selected + 1) % self.candidates.len();
     }
 
+    pub fn move_page_up(&mut self, page: usize) {
+        if self.candidates.is_empty() {
+            return;
+        }
+        self.selected = self.selected.saturating_sub(page.max(1));
+    }
+
+    pub fn move_page_down(&mut self, page: usize) {
+        if self.candidates.is_empty() {
+            return;
+        }
+        self.selected = self
+            .selected
+            .saturating_add(page.max(1))
+            .min(self.candidates.len() - 1);
+    }
+
+    pub fn move_to_first(&mut self) {
+        if !self.candidates.is_empty() {
+            self.selected = 0;
+        }
+    }
+
+    pub fn move_to_last(&mut self) {
+        if !self.candidates.is_empty() {
+            self.selected = self.candidates.len() - 1;
+        }
+    }
+
     pub fn acceptance(&mut self) -> Option<MentionAcceptance> {
-        let text = self.selected()?.insert_text().to_owned();
+        let candidate = self.selected()?;
+        let text = candidate.insert_text().to_owned();
+        let address = candidate.address().to_owned();
         self.reopen_restore = None;
         Some(MentionAcceptance {
             range: self.range.clone(),
             text,
+            address: Some(address),
         })
     }
 
@@ -778,6 +893,7 @@ impl MentionState {
         Some(MentionAcceptance {
             range: self.range.clone(),
             text: format!("@{{{}{marker}", candidate.address()),
+            address: None,
         })
     }
 
@@ -837,9 +953,18 @@ pub fn completion(
     source: &str,
     cursor: usize,
 ) -> MentionCompletion {
+    completion_with_recency(snapshot, source, cursor, &[])
+}
+
+pub fn completion_with_recency(
+    snapshot: &project_model::SemanticSnapshot,
+    source: &str,
+    cursor: usize,
+    recency: &[String],
+) -> MentionCompletion {
     let items = project_model::complete(
         snapshot,
-        CompletionQuery::new(source, cursor, MENTION_LIMIT),
+        CompletionQuery::new(source, cursor, MENTION_LIMIT).with_recency(recency),
     );
     let range = items
         .first()
@@ -923,6 +1048,7 @@ pub fn reopen_closed_chip_for_refinement(
         acceptance: MentionAcceptance {
             range: open..cursor,
             text: format!("@{{{}{marker}", resolved.address()),
+            address: None,
         },
         restore_text,
         restore_start: open,
@@ -1318,6 +1444,246 @@ fn candidate_badge(kind: &MentionCandidateKind) -> Option<String> {
 type RowPick = dyn Fn(usize, &mut Window, &mut App);
 type BackAction = dyn Fn(&mut Window, &mut App);
 
+enum PickerRow {
+    Group(String),
+    Candidate(usize),
+    MoreResults,
+}
+
+fn char_ranges_to_byte_ranges(text: &str, ranges: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut boundaries = text
+        .char_indices()
+        .map(|(offset, _)| offset)
+        .collect::<Vec<_>>();
+    boundaries.push(text.len());
+    let char_count = boundaries.len().saturating_sub(1);
+    let mut converted = ranges
+        .iter()
+        .filter_map(|range| {
+            let start = *boundaries.get(range.start.min(char_count))?;
+            let end = *boundaries.get(range.end.min(char_count))?;
+            (start < end).then_some(start..end)
+        })
+        .collect::<Vec<_>>();
+    converted.sort_by_key(|range| range.start);
+    converted.dedup();
+    converted
+}
+
+fn candidate_label(
+    label: &str,
+    match_ranges: &[Range<usize>],
+    theme: &AppTheme,
+    size: Size,
+    cx: &App,
+) -> AnyElement {
+    let metrics = theme.style.typography(TypographyRole::Control, size);
+    let text_style = TextStyle {
+        color: theme.colors.text.secondary,
+        font_family: metrics.family.into(),
+        font_size: super::scaled(metrics.size, cx).into(),
+        line_height: super::scaled(metrics.line_height, cx).into(),
+        font_weight: metrics.weight,
+        ..Default::default()
+    };
+    let highlight_style = HighlightStyle {
+        color: Some(theme.colors.text.primary),
+        font_weight: Some(FontWeight::MEDIUM),
+        ..Default::default()
+    };
+    let highlights = char_ranges_to_byte_ranges(label, match_ranges)
+        .into_iter()
+        .map(|range| (range, highlight_style));
+    StyledText::new(SharedString::from(label.to_owned()))
+        .with_default_highlights(&text_style, highlights)
+        .into_any_element()
+}
+
+fn picker_group_row(label: String, row_height: Pixels, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    div()
+        .flex_none()
+        .w_full()
+        .min_w_0()
+        .h(row_height)
+        .flex()
+        .items_center()
+        .px(theme.style.space.control_padding_x)
+        .child(
+            typography(
+                div().min_w_0().truncate(),
+                TypographyRole::Caption,
+                size,
+                cx,
+            )
+            .text_color(theme.colors.text.muted)
+            .child(SharedString::from(label)),
+        )
+        .into_any_element()
+}
+
+fn picker_more_row(picker_id: &ElementId, row_height: Pixels, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    div()
+        .id(ElementId::Name(
+            format!("{picker_id}-more-results").into(),
+        ))
+        .test_support()
+        .flex_none()
+        .w_full()
+        .min_w_0()
+        .h(row_height)
+        .flex()
+        .items_center()
+        .px(theme.style.space.control_padding_x)
+        .child(
+            typography(
+                div().min_w_0().truncate(),
+                TypographyRole::Caption,
+                size,
+                cx,
+            )
+            .text_color(theme.colors.text.muted)
+            .child(SharedString::from(
+                t!("doc.mention.more_results").into_owned(),
+            )),
+        )
+        .into_any_element()
+}
+
+fn picker_candidate_row(
+    picker_id: &ElementId,
+    index: usize,
+    candidate: &MentionCandidate,
+    selected: bool,
+    on_pick: &Option<Rc<RowPick>>,
+    on_drill: &Option<Rc<RowPick>>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    let row_height = theme.style.size_metrics(size).list_row_height;
+    let muted = theme.colors.text.muted;
+    let badge = candidate_badge(candidate.kind());
+    let metadata = candidate
+        .parent_label()
+        .map(str::to_owned)
+        .unwrap_or_else(|| candidate.address().to_owned());
+    let drill = if candidate.child_count() > 0 {
+        on_drill.as_ref().map(|handler| {
+            let handler = handler.clone();
+            let drill_id = ElementId::Name(
+                format!("{picker_id}-{}-drill", candidate.address()).into(),
+            );
+            let drill_tooltip = t!("doc.mention.drill_tooltip").into_owned();
+            action_button(drill_id, true, cx)
+                .xsmall()
+                .ghost()
+                .icon(Icon::new(concept(Concept::Expand)).xsmall())
+                .label(SharedString::from(candidate.child_count().to_string()))
+                .tooltip(drill_tooltip.clone())
+                .accessibility_label(format!(
+                    "{} {}",
+                    candidate.accessibility_label(),
+                    drill_tooltip
+                ))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    (handler.as_ref())(index, window, cx);
+                })
+                .into_any_element()
+        })
+    } else {
+        None
+    };
+    let pinyin_tag = candidate.pinyin_only().then(|| {
+        Tag::new()
+            .outline()
+            .with_size(Size::XSmall)
+            .child(SharedString::from(
+                t!("doc.mention.pinyin").into_owned(),
+            ))
+            .into_any_element()
+    });
+    let badge_tag = badge.map(|text| {
+        Tag::new()
+            .outline()
+            .with_size(Size::XSmall)
+            .child(SharedString::from(text))
+            .into_any_element()
+    });
+    let trailing = if pinyin_tag.is_some() || badge_tag.is_some() || drill.is_some() {
+        Some(
+            h_flex()
+                .items_center()
+                .gap(theme.style.space.control_gap)
+                .when_some(pinyin_tag, |row, tag| row.child(tag))
+                .when_some(badge_tag, |row, tag| row.child(tag))
+                .when_some(drill, |row, drill| row.child(drill))
+                .into_any_element(),
+        )
+    } else {
+        None
+    };
+    let row = Row::new(ElementId::Name(
+        format!("{picker_id}-{index}-{}", candidate.address()).into(),
+    ))
+    .leading(
+        Icon::new(concept(candidate_concept(candidate.kind())))
+            .xsmall()
+            .text_color(if selected {
+                theme.colors.accent.text
+            } else {
+                muted
+            }),
+    )
+    .selected(selected)
+    .region_focused(true)
+    .instant_selection()
+    .label(candidate.accessibility_label())
+    .hide_label()
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .child(candidate_label(
+                candidate.label(),
+                candidate.match_ranges(),
+                theme,
+                size,
+                cx,
+            )),
+    )
+    .child(
+        typography(
+            div().min_w_0().max_w_1_2().truncate(),
+            TypographyRole::Metadata,
+            size,
+            cx,
+        )
+        .text_color(muted)
+        .child(SharedString::from(metadata)),
+    )
+    .when_some(trailing, |row, trailing| row.trailing(trailing));
+    let on_pick = on_pick.as_ref().map(Rc::clone);
+    div()
+        .flex_none()
+        .w_full()
+        .min_w_0()
+        .h(row_height)
+        .child(match on_pick {
+            Some(handler) => row
+                .on_click(move |_, window, cx| (handler.as_ref())(index, window, cx))
+                .into_any_element(),
+            None => row.into_any_element(),
+        })
+        .into_any_element()
+}
+
 #[derive(IntoElement)]
 pub struct MentionPicker {
     id: ElementId,
@@ -1358,7 +1724,10 @@ impl RenderOnce for MentionPicker {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let list_id = ElementId::Name(format!("{}-rows", self.id).into());
         let scroll_state = window.use_keyed_state(list_id.clone(), cx, |_, _| {
-            (ScrollHandle::new(), std::cell::Cell::new(None::<usize>))
+            (
+                UniformListScrollHandle::new(),
+                std::cell::Cell::new(None::<usize>),
+            )
         });
         let (scroll, previous) = scroll_state.read(cx);
         let scroll = scroll.clone();
@@ -1366,6 +1735,8 @@ impl RenderOnce for MentionPicker {
         let size = theme.style.default_size;
         let muted = theme.colors.text.muted;
         let secondary = theme.colors.text.secondary;
+        let row_height = theme.style.size_metrics(size).list_row_height;
+        let max_list_height = window.viewport_size().height * 0.4;
         let header_id = ElementId::Name(format!("{}-header", self.id).into());
         let title_id = ElementId::Name(format!("{}-title", self.id).into());
         let hint_id = ElementId::Name(format!("{}-hint", self.id).into());
@@ -1400,7 +1771,6 @@ impl RenderOnce for MentionPicker {
             .xsmall()
             .on_click(move |_, window, cx| (handler.as_ref())(window, cx))
         });
-        let on_drill = self.on_drill.clone();
         let hint = if self.state.selected().is_some_and(MentionCandidate::is_selector) {
             t!("doc.mention.hint_selector").into_owned()
         } else if self.state.selected().is_some_and(|candidate| {
@@ -1412,150 +1782,45 @@ impl RenderOnce for MentionPicker {
         } else {
             t!("doc.mention.hint_plain").into_owned()
         };
-        let visible: Vec<&MentionCandidate> = self
-            .state
-            .candidates()
-            .iter()
-            .take(MENTION_WINDOW)
-            .collect();
-        let show_groups = visible
+        let candidates = self.state.candidates();
+        let distinct_groups = candidates
             .iter()
             .map(|candidate| candidate_group_label(candidate.kind()))
-            .collect::<std::collections::HashSet<_>>()
-            .len()
-            > 1;
+            .collect::<HashSet<_>>();
+        let show_groups = distinct_groups.len() > 1;
+        let mut flat_rows = Vec::with_capacity(candidates.len() + distinct_groups.len() + 1);
         let mut last_group: Option<String> = None;
-        let mut rows = Vec::with_capacity(visible.len() + 3);
-        for (index, candidate) in visible.into_iter().enumerate() {
+        let mut selected_row = None;
+        for (index, candidate) in candidates.iter().enumerate() {
             if show_groups {
                 let group = candidate_group_label(candidate.kind());
                 if last_group.as_deref() != Some(group.as_str()) {
-                    rows.push(
-                        typography(
-                            div().flex_none().pt(theme.style.space.control_gap),
-                            TypographyRole::Caption,
-                            size,
-                            cx,
-                        )
-                        .text_color(muted)
-                        .child(SharedString::from(group.clone()))
-                        .into_any_element(),
-                    );
+                    flat_rows.push(PickerRow::Group(group.clone()));
                     last_group = Some(group);
                 }
             }
-            if index == selected && previous.replace(Some(rows.len())) != Some(rows.len()) {
-                scroll.scroll_to_item(rows.len());
+            if index == selected {
+                selected_row = Some(flat_rows.len());
             }
-            let on_pick = self.on_pick.clone();
-            let badge = candidate_badge(candidate.kind());
-            let metadata = candidate
-                .parent_label()
-                .map(str::to_owned)
-                .unwrap_or_else(|| candidate.address().to_owned());
-            let drill = if candidate.child_count() > 0 {
-                on_drill.as_ref().map(|handler| {
-                    let handler = handler.clone();
-                    let drill_id = ElementId::Name(
-                        format!("{}-{}-drill", self.id, candidate.address()).into(),
-                    );
-                    let drill_tooltip = t!("doc.mention.drill_tooltip").into_owned();
-                    action_button(drill_id, true, cx)
-                        .xsmall()
-                        .ghost()
-                        .icon(Icon::new(concept(Concept::Expand)).xsmall())
-                        .label(SharedString::from(candidate.child_count().to_string()))
-                        .tooltip(drill_tooltip.clone())
-                        .accessibility_label(format!(
-                            "{} {}",
-                            candidate.accessibility_label(),
-                            drill_tooltip
-                        ))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            (handler.as_ref())(index, window, cx);
-                        })
-                        .into_any_element()
-                })
-            } else {
-                None
-            };
-            let trailing = match (badge, drill) {
-                (Some(text), Some(drill)) => Some(
-                    h_flex()
-                        .items_center()
-                        .gap(theme.style.space.control_gap)
-                        .child(
-                            Tag::new()
-                                .outline()
-                                .with_size(Size::XSmall)
-                                .child(SharedString::from(text)),
-                        )
-                        .child(drill)
-                        .into_any_element(),
-                ),
-                (Some(text), None) => Some(
-                    Tag::new()
-                        .outline()
-                        .with_size(Size::XSmall)
-                        .child(SharedString::from(text))
-                        .into_any_element(),
-                ),
-                (None, Some(drill)) => Some(drill),
-                (None, None) => None,
-            };
-            let row = Row::new(ElementId::Name(
-                format!("{}-{index}-{}", self.id, candidate.address()).into(),
-            ))
-            .leading(
-                Icon::new(concept(candidate_concept(candidate.kind())))
-                    .xsmall()
-                    .text_color(if index == selected {
-                        theme.colors.accent.text
-                    } else {
-                        muted
-                    }),
-            )
-            .selected(index == selected)
-            .region_focused(true)
-            .instant_selection()
-            .label(candidate.accessibility_label())
-            .hide_label()
-            .child(
-                typography(
-                    div().flex_1().min_w_0().truncate(),
-                    TypographyRole::Control,
-                    size,
-                    cx,
-                )
-                .child(SharedString::from(candidate.label().to_owned())),
-            )
-            .child(
-                typography(
-                    div().min_w_0().max_w_1_2().truncate(),
-                    TypographyRole::Metadata,
-                    size,
-                    cx,
-                )
-                .text_color(muted)
-                .child(SharedString::from(metadata)),
-            )
-            .when_some(trailing, |row, trailing| row.trailing(trailing));
-            rows.push(
-                div()
-                    .flex_none()
-                    .w_full()
-                    .min_w_0()
-                    .child(match on_pick {
-                        Some(handler) => row
-                            .on_click(move |_, window, cx| (handler.as_ref())(index, window, cx))
-                            .into_any_element(),
-                        None => row.into_any_element(),
-                    })
-                    .into_any_element(),
-            );
+            flat_rows.push(PickerRow::Candidate(index));
         }
+        if candidates.len() >= MENTION_LIMIT {
+            flat_rows.push(PickerRow::MoreResults);
+        }
+        if let Some(row) = selected_row
+            && previous.replace(Some(row)) != Some(row)
+        {
+            scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+        let row_count = flat_rows.len();
+        let list_height = (row_height * row_count as f32).min(max_list_height);
+        let state_for_rows = self.state.clone();
+        let rows_for_render = Rc::new(flat_rows);
+        let picker_id = self.id.clone();
+        let on_pick = self.on_pick.clone();
+        let on_drill = self.on_drill.clone();
+        let list_rows_id = ElementId::Name(format!("{}-rows-list", self.id).into());
+        let base_scroll = scroll.0.borrow().base_handle.clone();
         v_flex()
             .id(self.id.clone())
             .test_support()
@@ -1614,20 +1879,47 @@ impl RenderOnce for MentionPicker {
             .child(
                 v_flex()
                     .id(list_id)
+                    .test_support()
                     .w_full()
                     .min_h_0()
                     .min_w_0()
-                    .max_h(window.viewport_size().height * 0.4)
-                    .gap(theme.style.space.control_gap)
-                    .track_scroll(&scroll)
-                    .overflow_y_scroll()
-                    .on_scroll({
-                        let scroll = scroll.clone();
-                        move |event, window, cx| {
-                            contain_vertical_scroll(&scroll, event, window, cx)
-                        }
-                    })
-                    .children(rows),
+                    .max_h(max_list_height)
+                    .overflow_hidden()
+                    .child(
+                        uniform_list(list_rows_id, row_count, move |range, _window, cx| {
+                            range
+                                .filter_map(|row_index| match rows_for_render.get(row_index)? {
+                                    PickerRow::Group(label) => {
+                                        Some(picker_group_row(label.clone(), row_height, cx))
+                                    }
+                                    PickerRow::Candidate(candidate_index) => {
+                                        let candidate = state_for_rows
+                                            .candidates()
+                                            .get(*candidate_index)?;
+                                        Some(picker_candidate_row(
+                                            &picker_id,
+                                            *candidate_index,
+                                            candidate,
+                                            *candidate_index == selected,
+                                            &on_pick,
+                                            &on_drill,
+                                            cx,
+                                        ))
+                                    }
+                                    PickerRow::MoreResults => {
+                                        Some(picker_more_row(&picker_id, row_height, cx))
+                                    }
+                                })
+                                .collect::<Vec<AnyElement>>()
+                        })
+                        .track_scroll(&scroll)
+                        .w_full()
+                        .min_w_0()
+                        .h(list_height)
+                        .on_scroll(move |event, window, cx| {
+                            contain_vertical_scroll(&base_scroll, event, window, cx)
+                        }),
+                    ),
             )
             .when(!preview.1.is_empty(), |popup| {
                 popup.child(
@@ -1982,7 +2274,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         Context, ElementId, IntoElement, ParentElement as _, Pixels, Render, SharedString,
-        Styled as _, TestAppContext, Window, div, px,
+        Styled as _, TestAppContext, Window, div, px, size,
     };
     use project_model::{
         CreativeDefaults, Diagnostic, DiagnosticCode, SemanticSnapshot, SemanticUpdate, Severity,
@@ -1992,9 +2284,9 @@ mod tests {
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{
-        MentionAcceptance, MentionCandidate, MentionCandidateKind, MentionPicker, MentionState,
-        ReferenceSelectorMode, candidate_badge, candidate_group_label, completion, diagnostic_key,
-        diagnostic_message, format_diagnostic, format_diagnostic_error,
+        MENTION_LIMIT, MentionAcceptance, MentionCandidate, MentionCandidateKind, MentionPicker,
+        MentionState, ReferenceSelectorMode, candidate_badge, candidate_group_label, completion,
+        diagnostic_key, diagnostic_message, format_diagnostic, format_diagnostic_error,
         reopen_closed_chip_for_refinement, reference_addresses, reference_at_offset,
         reference_catalog_for, reference_display_name, rewrite_reference_selector,
         with_description_only,
@@ -2028,6 +2320,8 @@ mod tests {
             has_selectors: true,
             parent_label: None,
             is_selector: false,
+            match_ranges: Vec::new(),
+            pinyin_only: false,
         }
     }
 
@@ -2048,6 +2342,8 @@ mod tests {
             has_selectors,
             parent_label: None,
             is_selector: false,
+            match_ranges: Vec::new(),
+            pinyin_only: false,
         }
     }
 
@@ -2091,6 +2387,8 @@ mod tests {
                 has_selectors: true,
                 parent_label: None,
                 is_selector: false,
+                match_ranges: Vec::new(),
+                pinyin_only: false,
             }],
             0..6,
             Some(SharedString::from(breadcrumb.to_owned())),
@@ -2149,6 +2447,8 @@ mod tests {
             has_selectors: false,
             parent_label: None,
             is_selector: false,
+            match_ranges: Vec::new(),
+            pinyin_only: false,
         };
         let scope = MentionCandidate::category_entry(
             "template",
@@ -2186,6 +2486,73 @@ mod tests {
     }
 
     #[test]
+    fn state_keeps_every_candidate_up_to_the_limit() {
+        let mut state = MentionState::default();
+        let candidates = (0..25)
+            .map(|index| candidate(&format!("Hero {index}"), &format!("entity/hero-{index}")))
+            .collect();
+        state.refresh(candidates, 0..3);
+        assert_eq!(state.candidates().len(), 25);
+        state.select(24);
+        assert_eq!(
+            state.selected().map(MentionCandidate::address),
+            Some("entity/hero-24")
+        );
+    }
+
+    #[test]
+    fn page_keys_move_by_a_page_and_home_and_end_jump_to_the_ends() {
+        let mut state = MentionState::default();
+        let candidates = (0..30)
+            .map(|index| candidate(&format!("Hero {index}"), &format!("entity/hero-{index}")))
+            .collect();
+        state.refresh(candidates, 0..3);
+        state.move_page_down(8);
+        assert_eq!(state.selected_index(), 8);
+        state.move_page_down(8);
+        assert_eq!(state.selected_index(), 16);
+        state.move_page_up(8);
+        assert_eq!(state.selected_index(), 8);
+        state.move_page_down(100);
+        assert_eq!(state.selected_index(), 29);
+        state.move_page_up(100);
+        assert_eq!(state.selected_index(), 0);
+        state.move_to_last();
+        assert_eq!(state.selected_index(), 29);
+        state.move_to_first();
+        assert_eq!(state.selected_index(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn more_results_row_appears_at_the_limit(cx: &mut TestAppContext) {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        install_theme(cx);
+        let mut state = MentionState::default();
+        let candidates = (0..MENTION_LIMIT)
+            .map(|index| {
+                symbol_candidate(
+                    &format!("Hero {index}"),
+                    &format!("entity/hero-{index}"),
+                    0,
+                    false,
+                )
+            })
+            .collect();
+        state.refresh(candidates, 0..1);
+        assert_eq!(state.candidates().len(), MENTION_LIMIT);
+        let (_, window) = cx.add_window_view(|window, _| {
+            window.resize(size(px(420.), px(20000.)));
+            PickerHost {
+                state,
+                width: px(420.),
+            }
+        });
+        window.update(|window, cx| window.render_frame(cx));
+        let more = window.update(|window, _| window.find(picker_id("more-results")).bounds());
+        assert!(more.size.height > Pixels::ZERO);
+    }
+
+    #[test]
     fn accepting_returns_the_source_range_and_the_insertion_text() {
         let mut state = MentionState::default();
         state.refresh(vec![candidate("A", "a")], 2..7);
@@ -2203,7 +2570,8 @@ mod tests {
             members,
             MentionAcceptance {
                 range: 2..7,
-                text: "@{a/".to_owned()
+                text: "@{a/".to_owned(),
+                address: None,
             }
         );
         let selector = state.refinement('#').expect("selector");
@@ -2442,6 +2810,7 @@ mod tests {
             Some(MentionAcceptance {
                 range: 0..9,
                 text: "@{linxiao}".to_owned(),
+                address: None,
             })
         );
         state.refresh(
@@ -2453,6 +2822,7 @@ mod tests {
             Some(MentionAcceptance {
                 range: 0..10,
                 text: "@{linxiao}".to_owned(),
+                address: None,
             })
         );
         state.refresh(
@@ -2801,6 +3171,8 @@ mod tests {
                 has_selectors: true,
                 parent_label: None,
                 is_selector: false,
+                match_ranges: Vec::new(),
+                pinyin_only: false,
             }],
             0..6,
             Some(SharedString::from("角色")),

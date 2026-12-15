@@ -18,8 +18,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use project_model::{
-    BoundSlot, GenerationKind, SelectorValue, SlotSource, SlotTransform, SymbolId,
-    completion_context, normalize_search_text,
+    BoundSlot, GenerationKind, SearchForms, SearchMatcher, SearchQuery, SelectorValue, SlotSource,
+    SlotTransform, SymbolId, completion_context,
 };
 use rich_text::{EditorEvent, RichTextEditor};
 use rust_i18n::t;
@@ -51,9 +51,11 @@ use crate::design::{
     MentionAcceptance, MentionCandidate, MentionPicker, MentionState, ReferenceAnchor,
     ReferenceDetails, ReferenceDetailsEvent, ScrollRegion, SearchField, SegmentedControl,
     SegmentedItem, StatusBadge, StatusDot, StatusTone, Surface, SurfaceVariant, action_button,
-    apply_mention, apply_reference_edit, check_menu_item, format_diagnostic, format_diagnostic_error,
-    icon_button, input_style, mention_refinement_marker, reference_addresses, reference_at_offset,
-    reference_catalog_for, reopen_closed_chip_for_refinement, select_style, selection_switch,
+    apply_mention, apply_reference_edit, check_menu_item, completion_with_recency,
+    format_diagnostic, format_diagnostic_error, icon_button, input_style, mention_page_size,
+    mention_refinement_marker, recent_mentions, record_recent_mention, reference_addresses,
+    reference_at_offset, reference_catalog_for, reopen_closed_chip_for_refinement, select_style,
+    selection_switch,
     tab_style, textarea_style, typography, with_description_only,
 };
 use crate::settings::{SettingsChoice, choice_select, is_select_confirm};
@@ -7941,7 +7943,13 @@ impl SemanticInspector {
             self.prompt_mention.clear();
             return;
         }
-        let result = crate::design::completion(snapshot.core(), caret.text(), caret.offset());
+        let recency = recent_mentions(snapshot.project_id());
+        let result = completion_with_recency(
+            snapshot.core(),
+            caret.text(),
+            caret.offset(),
+            &recency,
+        );
         let context = completion_context(caret.text(), caret.offset());
         let mut candidates =
             with_description_only(snapshot.core(), result.candidates().to_vec());
@@ -7983,6 +7991,15 @@ impl SemanticInspector {
         let Some(editor) = self.prompt_editor.clone() else {
             return;
         };
+        if let Some(address) = acceptance.address()
+            && let Some(project_id) = self
+                .app_state
+                .read(cx)
+                .semantic_snapshot()
+                .map(|snapshot| snapshot.project_id().to_owned())
+        {
+            record_recent_mention(&project_id, address);
+        }
         if let Err(error) = apply_mention(&editor, &acceptance, window, cx) {
             logging::warn!(reason = ?error, "generation reference insertion refused");
         }
@@ -8146,6 +8163,28 @@ impl SemanticInspector {
                 cx.notify();
                 return true;
             }
+            if key == "pageup" {
+                self.prompt_mention
+                    .move_page_up(mention_page_size(window, cx));
+                cx.notify();
+                return true;
+            }
+            if key == "pagedown" {
+                self.prompt_mention
+                    .move_page_down(mention_page_size(window, cx));
+                cx.notify();
+                return true;
+            }
+            if key == "home" {
+                self.prompt_mention.move_to_first();
+                cx.notify();
+                return true;
+            }
+            if key == "end" {
+                self.prompt_mention.move_to_last();
+                cx.notify();
+                return true;
+            }
             if key == "enter" || key == "tab" {
                 if let Some(acceptance) = self.prompt_mention.acceptance() {
                     self.apply_prompt_mention(acceptance, window, cx);
@@ -8226,7 +8265,8 @@ fn canvas_image_candidates(
     let Some(canvas) = canvas else {
         return Vec::new();
     };
-    let query = normalize_search_text(query);
+    let search = SearchQuery::new(query);
+    let mut matcher = SearchMatcher::new();
     let mut seen = BTreeSet::new();
     let mut candidates = Vec::new();
     for node in canvas.nodes() {
@@ -8245,26 +8285,37 @@ fn canvas_image_candidates(
             .label()
             .map(str::to_owned)
             .unwrap_or_else(|| file_name.to_owned());
-        if !query.is_empty()
-            && !canvas_image_matches(&query, &label)
-            && !canvas_image_matches(&query, file_name)
-        {
+        if search.is_empty() {
+            candidates.push((0, SearchForms::default(), MentionCandidate::canvas_image(label, source)));
             continue;
         }
-        candidates.push(MentionCandidate::canvas_image(label, source));
+        let aliases = if file_name == label.as_str() {
+            Vec::new()
+        } else {
+            vec![file_name.to_owned()]
+        };
+        let forms = SearchForms::for_candidate(&label, &aliases, "", None);
+        if let Some(result) = matcher.match_forms(&forms, &search) {
+            let candidate = MentionCandidate::canvas_image(label, source).with_match(
+                result.label_ranges().to_vec(),
+                result.pinyin_only(),
+            );
+            candidates.push((result.score(), forms, candidate));
+        }
+    }
+    if !search.is_empty() {
+        candidates.sort_by(|left, right| {
+            right
+                .0
+                .cmp(&left.0)
+                .then_with(|| left.1.pinyin().cmp(right.1.pinyin()))
+                .then_with(|| left.1.normalized_name().cmp(right.1.normalized_name()))
+        });
     }
     candidates
-}
-
-fn canvas_image_matches(query: &str, text: &str) -> bool {
-    let text = normalize_search_text(text);
-    if text.starts_with(query) || text.contains(query) {
-        return true;
-    }
-    let mut characters = text.chars();
-    query
-        .chars()
-        .all(|needle| characters.any(|character| character == needle))
+        .into_iter()
+        .map(|(_, _, candidate)| candidate)
+        .collect()
 }
 
 fn generation_output_key(row: &app::SymbolRow) -> &'static str {
@@ -14136,5 +14187,25 @@ summary: First episode
             vec!["Portrait".to_owned()]
         );
         assert!(canvas_image_candidates(Some(&document), "missing").is_empty());
+    }
+
+    #[test]
+    fn canvas_image_candidates_match_and_highlight_chinese_and_pinyin() {
+        let document = canvas_with_nodes(vec![media_canvas_node(
+            "linxiao",
+            MediaContent::new("media/imports/lin-xiao.png".to_owned())
+                .expect("media")
+                .with_kind(MediaNodeKind::Image)
+                .with_label("林霄".to_owned())
+                .expect("label"),
+        )]);
+        let pinyin = canvas_image_candidates(Some(&document), "xiao");
+        assert_eq!(pinyin.len(), 1);
+        assert!(pinyin[0].pinyin_only());
+        assert!(pinyin[0].match_ranges().is_empty());
+        let direct = canvas_image_candidates(Some(&document), "霄");
+        assert_eq!(direct.len(), 1);
+        assert_eq!(direct[0].match_ranges(), &[1usize..2]);
+        assert!(!direct[0].pinyin_only());
     }
 }

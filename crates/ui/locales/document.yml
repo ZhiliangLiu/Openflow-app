@@ -176,6 +176,12 @@ doc.mention.empty:
 doc.mention.group.this_canvas:
   en: 'This canvas'
   zh-CN: '当前画布'
+doc.mention.pinyin:
+  en: 'Pinyin'
+  zh-CN: '拼音'
+doc.mention.more_results:
+  en: 'More results, keep typing to narrow down'
+  zh-CN: '更多结果，继续输入以缩小范围'
 doc.mention.description_only.label:
   en: '%{name} · description only'
   zh-CN: '%{name} · 仅描述（不带参考图）'

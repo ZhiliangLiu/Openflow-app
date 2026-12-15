@@ -35,8 +35,9 @@ pub use creative_ops::{
 pub use graph::{DependencyGraph, Freshness, RunLayers, SkipReason, SkippedNode, plan_run};
 pub use language::{
     CompletionContext, CompletionItem, CompletionMatch, CompletionQuery, FileTextEdits,
-    HoverData, RenamePlan, RenameSubject, Repair, RepairAction, SearchForms, code_actions, complete,
-    completion_context, definition, find_references, hover, plan_reference_repair, plan_rename,
+    HoverData, RenamePlan, RenameSubject, Repair, RepairAction, SearchForms, SearchMatch,
+    SearchMatcher, SearchQuery, code_actions, complete, completion_context, definition,
+    find_references, hover, plan_reference_repair, plan_rename,
 };
 pub use manifest::{check_manifest_agent_write, parse_manifest, update_manifest};
 pub use recipe::{

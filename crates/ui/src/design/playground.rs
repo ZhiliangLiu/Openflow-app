@@ -256,7 +256,7 @@ pub const CATALOG: &[StoryEntry] = &[
         category: StoryCategory::Inputs,
         origin: ComponentOrigin::Custom,
         module_path: "design::mention_picker::{MentionPicker, MentionState}",
-        summary: "Keyboard-navigable @-mention completion list with child drill buttons, breadcrumb navigation, step-back and a selected candidate preview.",
+        summary: "Keyboard-navigable virtualized @-mention completion list with highlighted matches, pinyin tags, child drill buttons, breadcrumb navigation, step-back and a selected candidate preview.",
         icon: Concept::Assistant,
     },
     StoryEntry {
