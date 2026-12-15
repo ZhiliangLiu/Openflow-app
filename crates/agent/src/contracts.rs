@@ -1819,6 +1819,9 @@ pub enum AgentEvent {
         file: SessionFile,
         run_id: RunId,
     },
+    SessionInfoUpdated {
+        name: String,
+    },
     UserMessage(UserMessageView),
     SubAgent(SubAgentView),
     SubAgentEvent {

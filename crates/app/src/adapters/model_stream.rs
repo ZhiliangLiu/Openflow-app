@@ -70,11 +70,19 @@ impl ModelStream for AppModelStream {
             };
             #[cfg(feature = "test-support")]
             if let Some(scripted) = handle.scripted_text() {
-                scripted.record_request(request);
-                let outcome = scripted
-                    .next_step()
-                    .map(|step| step.into_outcome())
-                    .unwrap_or_else(|| Ok(Vec::new()));
+                let title_request = agent::test_support::is_session_title_request(&request);
+                let outcome = if title_request {
+                    scripted
+                        .next_title_step()
+                        .map(|step| step.into_outcome())
+                        .unwrap_or_else(|| Ok(Vec::new()))
+                } else {
+                    scripted.record_request(request);
+                    scripted
+                        .next_step()
+                        .map(|step| step.into_outcome())
+                        .unwrap_or_else(|| Ok(Vec::new()))
+                };
                 return match outcome {
                     Ok(events) => {
                         let stream: futures::stream::BoxStream<

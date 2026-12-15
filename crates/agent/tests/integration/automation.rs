@@ -466,9 +466,12 @@ impl ModelStream for BlockingModel {
     fn stream(
         &self,
         selection: ModelSelection,
-        _request: providers::TextRequest,
+        request: providers::TextRequest,
         cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        if let Some(stream) = agent::test_support::session_title_stream(&request) {
+            return Box::pin(async move { Ok(stream) });
+        }
         self.started.fetch_add(1, Ordering::SeqCst);
         self.started_notify.notify_waiters();
         self.selections.lock().unwrap().push(selection);
@@ -539,9 +542,12 @@ impl ModelStream for StubbornModel {
     fn stream(
         &self,
         _selection: ModelSelection,
-        _request: providers::TextRequest,
+        request: providers::TextRequest,
         _cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        if let Some(stream) = agent::test_support::session_title_stream(&request) {
+            return Box::pin(async move { Ok(stream) });
+        }
         self.count.fetch_add(1, Ordering::SeqCst);
         self.started.notify_waiters();
         let mut release = self.release.subscribe();

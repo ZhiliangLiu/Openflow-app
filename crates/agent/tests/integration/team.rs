@@ -470,6 +470,9 @@ impl ModelStream for ScriptedModel {
         request: providers::TextRequest,
         cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        if let Some(stream) = agent::test_support::session_title_stream(&request) {
+            return Box::pin(async move { Ok(stream) });
+        }
         self.requests.lock().unwrap().push(request);
         let events = self.turns.lock().unwrap().pop_front().unwrap_or_else(|| {
             vec![providers::TextEvent::Finished {
@@ -505,6 +508,9 @@ impl ModelStream for UsageModel {
         request: providers::TextRequest,
         _cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        if let Some(stream) = agent::test_support::session_title_stream(&request) {
+            return Box::pin(async move { Ok(stream) });
+        }
         let index = self.calls.fetch_add(1, Ordering::SeqCst);
         let child_usage = if request_contains(&request, "first task") {
             Some((10, 1))
@@ -598,6 +604,9 @@ impl ModelStream for BackgroundWaitModel {
         request: providers::TextRequest,
         _cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        if let Some(stream) = agent::test_support::session_title_stream(&request) {
+            return Box::pin(async move { Ok(stream) });
+        }
         if request_contains(&request, "background child work") {
             return Box::pin(async {
                 let text = stream::once(async {
@@ -1451,6 +1460,9 @@ impl ModelStream for WaitModel {
         request: providers::TextRequest,
         _cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        if let Some(stream) = agent::test_support::session_title_stream(&request) {
+            return Box::pin(async move { Ok(stream) });
+        }
         Box::pin(async move {
             let events = if request_contains(&request, "child work") {
                 tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1479,6 +1491,9 @@ impl ModelStream for ControlModel {
         request: providers::TextRequest,
         _cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        if let Some(stream) = agent::test_support::session_title_stream(&request) {
+            return Box::pin(async move { Ok(stream) });
+        }
         Box::pin(async move {
             let events = if request_contains(&request, "child work") {
                 tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1824,6 +1839,9 @@ impl ModelStream for ConcurrentChildrenModel {
         request: providers::TextRequest,
         _cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        if let Some(stream) = agent::test_support::session_title_stream(&request) {
+            return Box::pin(async move { Ok(stream) });
+        }
         let child_spec = if request_contains(&request, "concurrent child alpha") {
             Some(("alpha", "alpha answer", 12u64, 3u64))
         } else if request_contains(&request, "concurrent child beta") {

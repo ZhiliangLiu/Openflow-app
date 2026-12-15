@@ -7,6 +7,12 @@ use crate::contracts::{AgentError, ForkPoint};
 pub(crate) const SESSION_VERSION: u32 = 1;
 pub(crate) const SESSION_FORMAT: &str = "openflow-session";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SessionNameSource {
+    User,
+    Auto,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct SessionEntry {
     pub raw: Map<String, Value>,
@@ -492,8 +498,35 @@ impl SessionDocument {
         name: &str,
         timestamp: &str,
     ) -> Result<String, AgentError> {
+        self.append_session_info_with_source(name, SessionNameSource::User, timestamp)
+    }
+
+    pub(crate) fn append_auto_session_info(
+        &mut self,
+        name: &str,
+        timestamp: &str,
+    ) -> Result<String, AgentError> {
+        self.append_session_info_with_source(name, SessionNameSource::Auto, timestamp)
+    }
+
+    fn append_session_info_with_source(
+        &mut self,
+        name: &str,
+        source: SessionNameSource,
+        timestamp: &str,
+    ) -> Result<String, AgentError> {
         let mut data = Map::new();
         data.insert("name".to_owned(), Value::String(name.to_owned()));
+        data.insert(
+            "source".to_owned(),
+            Value::String(
+                match source {
+                    SessionNameSource::User => "user",
+                    SessionNameSource::Auto => "auto",
+                }
+                .to_owned(),
+            ),
+        );
         self.append_custom("session_info", Value::Object(data), timestamp)
     }
 
@@ -628,6 +661,18 @@ impl SessionDocument {
                 return None;
             }
             entry.data()?.get("name")?.as_str().map(str::to_owned)
+        })
+    }
+
+    pub(crate) fn has_user_defined_name(&self) -> bool {
+        self.branch().into_iter().any(|entry| {
+            if entry.custom_type() != Some("session_info") {
+                return false;
+            }
+            let Some(data) = entry.data() else {
+                return false;
+            };
+            data.get("source").and_then(Value::as_str) != Some("auto")
         })
     }
 
@@ -2098,6 +2143,45 @@ mod tests {
             parsed.thinking_level(),
             Some(Some(providers::ThinkingLevel::Off))
         );
+    }
+
+    #[test]
+    fn user_defined_name_distinguishes_manual_legacy_and_auto_titles() {
+        let mut auto = document();
+        assert!(!auto.has_user_defined_name());
+        auto.append_auto_session_info("自动标题", TS1).unwrap();
+        assert_eq!(auto.name().as_deref(), Some("自动标题"));
+        assert!(!auto.has_user_defined_name());
+        let parsed = SessionDocument::parse(&auto.encode().unwrap()).unwrap();
+        assert_eq!(parsed.name().as_deref(), Some("自动标题"));
+        assert!(!parsed.has_user_defined_name());
+
+        let mut manual = document();
+        manual.append_auto_session_info("自动标题", TS1).unwrap();
+        manual.append_session_info("手动标题", TS2).unwrap();
+        assert_eq!(manual.name().as_deref(), Some("手动标题"));
+        assert!(manual.has_user_defined_name());
+        let encoded = manual.encode().unwrap();
+        let records = lines(&encoded);
+        let latest: Value = serde_json::from_str(records.last().unwrap()).unwrap();
+        assert_eq!(latest["data"]["source"], json!("user"));
+        let parsed = SessionDocument::parse(&encoded).unwrap();
+        assert_eq!(parsed.name().as_deref(), Some("手动标题"));
+        assert!(parsed.has_user_defined_name());
+
+        let mut legacy = document();
+        legacy
+            .append_custom("session_info", json!({"name": "旧标题"}), TS1)
+            .unwrap();
+        assert_eq!(legacy.name().as_deref(), Some("旧标题"));
+        assert!(legacy.has_user_defined_name());
+
+        let mut auto_only_then_parse = document();
+        auto_only_then_parse
+            .append_auto_session_info("自动标题", TS1)
+            .unwrap();
+        let parsed = SessionDocument::parse(&auto_only_then_parse.encode().unwrap()).unwrap();
+        assert!(!parsed.has_user_defined_name());
     }
 
     #[test]

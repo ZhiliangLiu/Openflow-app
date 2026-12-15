@@ -58,6 +58,12 @@ impl FakeProviderServer {
                     break;
                 };
                 let body = read_http_request(&mut stream);
+                if agent::test_support::is_session_title_request_body(&body) {
+                    drop(stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"));
+                    drop(stream.write_all(b"data: {\"id\":\"title\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"));
+                    drop(stream.flush());
+                    continue;
+                }
                 count_clone.fetch_add(1, Ordering::SeqCst);
                 requests_clone
                     .lock()

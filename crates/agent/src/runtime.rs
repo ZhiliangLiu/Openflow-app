@@ -41,6 +41,11 @@ use crate::session::{
 const MAX_TURNS_PER_RUN: usize = 64;
 const MAX_REPEATED_TOOL_FAILURES: u8 = 3;
 const MAX_COMPACTION_TRANSCRIPT_CHARS: usize = 120_000;
+const SESSION_TITLE_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const SESSION_TITLE_MAX_OUTPUT_TOKENS: u64 = 64;
+const SESSION_TITLE_INPUT_LIMIT_CHARS: usize = 1_000;
+const SESSION_TITLE_OUTPUT_LIMIT_CHARS: usize = 60;
+pub(crate) const SESSION_TITLE_SYSTEM_PROMPT: &str = "Generate a concise title for this conversation in the user's language. Reply with plain text only: at most 20 Chinese characters or 8 English words, no quotes, no markdown, no trailing punctuation, and no prefix such as Title: or 标题：.";
 
 const MAIN_BUILTIN_TOOLS: &[&str] = &[
     "exec_command",
@@ -128,6 +133,7 @@ pub(crate) enum SessionOpenRequest {
     Current,
     Existing(crate::contracts::SessionFile),
     New,
+    NewDraft,
 }
 
 impl SessionKey {
@@ -179,7 +185,7 @@ impl SandboxedCommandAutoApprove {
 
 pub(crate) struct LoadedSession {
     pub(crate) document: SessionDocument,
-    revision: crate::contracts::SessionRevision,
+    revision: Option<crate::contracts::SessionRevision>,
 }
 
 #[derive(Clone)]
@@ -265,7 +271,7 @@ impl SessionState {
     fn new(
         handle: SessionHandle,
         document: SessionDocument,
-        revision: crate::contracts::SessionRevision,
+        revision: Option<crate::contracts::SessionRevision>,
         event_capacity: usize,
     ) -> Self {
         let (events, _) = broadcast::channel(event_capacity.max(1));
@@ -376,6 +382,20 @@ impl SessionState {
 
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    fn is_unpersisted_empty_draft(&self) -> bool {
+        let loaded = self
+            .document
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loaded.revision.is_none()
+            && !loaded
+                .document
+                .branch()
+                .iter()
+                .any(|entry| entry.role() == Some("user"))
+            && !self.is_running()
     }
 }
 
@@ -977,6 +997,50 @@ impl AgentRuntime {
         Ok(())
     }
 
+    pub async fn discard_draft_session(
+        &self,
+        workspace: &crate::contracts::WorkspaceId,
+        file: &crate::contracts::SessionFile,
+    ) -> Result<bool, AgentError> {
+        let key = SessionKey::from_parts(workspace, file);
+        let state = {
+            let sessions = self
+                .inner
+                .sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            sessions.get(&key).cloned()
+        };
+        let Some(state) = state else {
+            return Ok(false);
+        };
+        if state.is_closed() || !state.is_unpersisted_empty_draft() {
+            return Ok(false);
+        }
+        state.close();
+        self.inner.wait_for_idle(&state).await;
+        let removed = {
+            let mut sessions = self
+                .inner
+                .sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if sessions
+                .get(&key)
+                .is_some_and(|existing| Arc::ptr_eq(existing, &state))
+            {
+                sessions.remove(&key).is_some()
+            } else {
+                false
+            }
+        };
+        if removed {
+            self.inner.sandboxed_auto_approve.revoke(&key);
+        }
+        self.inner.release_runs(&state);
+        Ok(removed)
+    }
+
     pub async fn create_temporary(
         &self,
         options: TemporaryOptions,
@@ -1275,6 +1339,15 @@ impl AgentRuntime {
         match command {
             AgentCommand::Rename { name, expected } => {
                 ensure_idle(&state)?;
+                if state
+                    .document
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .revision
+                    .is_none()
+                {
+                    return Err(AgentError::SessionNotFound);
+                }
                 let name = name.trim();
                 if name.is_empty() || name.chars().count() > 120 {
                     return Err(AgentError::InvalidCommand("name".to_owned()));
@@ -1615,6 +1688,99 @@ pub(crate) fn summary_name(document: &SessionDocument) -> Option<String> {
     })
 }
 
+fn bounded_session_title_input(text: &str) -> String {
+    text.trim()
+        .chars()
+        .map(|character| {
+            if character.is_control() && !matches!(character, '\n' | '\t' | '\r') {
+                ' '
+            } else {
+                character
+            }
+        })
+        .take(SESSION_TITLE_INPUT_LIMIT_CHARS)
+        .collect()
+}
+
+fn sanitize_generated_title(raw: &str) -> Option<String> {
+    let line = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let line = line
+        .chars()
+        .map(|character| if character.is_control() { ' ' } else { character })
+        .collect::<String>();
+    let mut text = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    loop {
+        let before = text.clone();
+        text = text.trim().to_owned();
+        loop {
+            let previous = text.clone();
+            text = text
+                .trim_start_matches(|character: char| {
+                    matches!(
+                        character,
+                        '"' | '\'' | '`' | '「' | '」' | '《' | '》' | '“' | '”' | '‘' | '’'
+                    )
+                })
+                .trim_end_matches(|character: char| {
+                    matches!(
+                        character,
+                        '"' | '\'' | '`' | '「' | '」' | '《' | '》' | '“' | '”' | '‘' | '’'
+                    )
+                })
+                .trim();
+            text = text
+                .trim_end_matches(|character: char| {
+                    matches!(character, '。' | '.' | ',' | '!' | '?' | '！' | '？' | '，' | '、')
+                })
+                .trim()
+                .to_owned();
+            if text == previous {
+                break;
+            }
+        }
+        let trimmed = text.as_str();
+        if let Some(rest) = trimmed.strip_prefix('#') {
+            text = rest.trim_start().to_owned();
+        } else if let Some(rest) = trimmed.strip_prefix('-') {
+            text = rest.trim_start().to_owned();
+        } else if let Some(rest) = strip_ascii_prefix_ignore_case(trimmed, "title:") {
+            text = rest.trim_start().to_owned();
+        } else if let Some(rest) = strip_ascii_prefix_ignore_case(trimmed, "title：") {
+            text = rest.trim_start().to_owned();
+        } else if let Some(rest) = trimmed
+            .strip_prefix("标题：")
+            .or_else(|| trimmed.strip_prefix("标题:"))
+        {
+            text = rest.trim_start().to_owned();
+        }
+        text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text == before {
+            break;
+        }
+    }
+    let truncated: String = text
+        .chars()
+        .take(SESSION_TITLE_OUTPUT_LIMIT_CHARS)
+        .collect();
+    let title = truncated
+        .trim_end_matches(|character: char| {
+            matches!(character, '。' | '.' | ',' | '!' | '?' | '！' | '？' | '，' | '、' | ' ')
+        })
+        .trim();
+    if title.is_empty() {
+        None
+    } else {
+        Some(title.to_owned())
+    }
+}
+
+fn strip_ascii_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = text.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| text.get(prefix.len()..))
+        .flatten()
+}
+
 fn automatic_session_name(message: &UserMessage) -> Option<String> {
     let triggered = message.automation.is_some()
         || !message.attachments.is_empty()
@@ -1667,24 +1833,22 @@ impl RuntimeInner {
         request: SessionOpenRequest,
     ) -> Result<SessionHandle, AgentError> {
         let started = Instant::now();
-        let (file, create) = match request {
-            SessionOpenRequest::Current => (None, true),
-            SessionOpenRequest::Existing(file) => (Some(file), false),
-            SessionOpenRequest::New => (Some(crate::contracts::SessionFile::new()), true),
-        };
-        let key = match &file {
-            Some(file) => SessionKey::from_parts(&workspace, file),
-            None => SessionKey {
-                workspace: workspace.as_str().to_owned(),
-                file: String::new(),
-            },
-        };
-        let existing = {
-            let sessions = self
-                .sessions
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            sessions.get(&key).cloned()
+        let replace_draft = matches!(&request, SessionOpenRequest::New);
+        let existing = match &request {
+            SessionOpenRequest::Existing(file) => {
+                let key = SessionKey::from_parts(&workspace, file);
+                self.sessions
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .get(&key)
+                    .cloned()
+            }
+            SessionOpenRequest::Current => self
+                .workspace_unpersisted_drafts(&workspace)
+                .into_iter()
+                .next()
+                .map(|(_, state)| state),
+            SessionOpenRequest::New | SessionOpenRequest::NewDraft => None,
         };
         if let Some(existing) = existing {
             if !existing.is_closed() {
@@ -1692,41 +1856,47 @@ impl RuntimeInner {
             }
             self.wait_for_idle(&existing).await;
         }
-        let file = file.unwrap_or_else(crate::contracts::SessionFile::new);
-        let (document, revision) = if create {
-            let timestamp = now_iso(self.dependencies.clock.as_ref());
-            let session_id = uuid::Uuid::new_v4().to_string();
-            let document =
-                new_session_document(session_id, workspace.as_str().to_owned(), timestamp);
-            let bytes = document.encode()?;
-            let revision = self
-                .dependencies
-                .sessions
-                .create(workspace.clone(), file.clone(), bytes)
-                .await?;
-            (document, revision)
-        } else {
-            let stored = self
-                .dependencies
-                .sessions
-                .load(workspace.clone(), file.clone())
-                .await?;
-            let document = match SessionDocument::parse(&stored.bytes) {
-                Ok(document) => document,
-                Err(error) => {
-                    let confirmed = SessionDocument::parse_confirmed_prefix(&stored.bytes);
-                    if confirmed.is_foreign() {
+        let (file, document, revision) = match request {
+            SessionOpenRequest::Existing(file) => {
+                let stored = self
+                    .dependencies
+                    .sessions
+                    .load(workspace.clone(), file.clone())
+                    .await?;
+                let document = match SessionDocument::parse(&stored.bytes) {
+                    Ok(document) => document,
+                    Err(error) => {
+                        let confirmed = SessionDocument::parse_confirmed_prefix(&stored.bytes);
+                        if confirmed.is_foreign() {
+                            logging::warn!(
+                                error.code = AgentError::SessionInvalid.code(),
+                                "agent.foreign_agent_session_refused"
+                            );
+                            return Err(AgentError::SessionInvalid);
+                        }
                         logging::warn!(
-                            error.code = AgentError::SessionInvalid.code(),
-                            "agent.foreign_agent_session_refused"
+                            error.code = error.code(),
+                            "agent.session_opened_read_only"
                         );
-                        return Err(AgentError::SessionInvalid);
+                        confirmed.document()
                     }
-                    logging::warn!(error.code = error.code(), "agent.session_opened_read_only");
-                    confirmed.document()
+                };
+                (file, document, Some(stored.revision))
+            }
+            SessionOpenRequest::Current | SessionOpenRequest::New | SessionOpenRequest::NewDraft => {
+                if replace_draft {
+                    self.discard_unpersisted_drafts(&workspace).await;
                 }
-            };
-            (document, stored.revision)
+                let timestamp = now_iso(self.dependencies.clock.as_ref());
+                let session_id = uuid::Uuid::new_v4().to_string();
+                let file = crate::contracts::SessionFile::new();
+                let document = new_session_document(
+                    session_id,
+                    workspace.as_str().to_owned(),
+                    timestamp,
+                );
+                (file, document, None)
+            }
         };
         let session_id = match types::SessionId::parse(&document.header_id()) {
             Ok(session_id) => session_id,
@@ -1771,6 +1941,50 @@ impl RuntimeInner {
             "agent.session_opened"
         );
         Ok(handle)
+    }
+
+    fn workspace_unpersisted_drafts(
+        &self,
+        workspace: &crate::contracts::WorkspaceId,
+    ) -> Vec<(SessionKey, Arc<SessionState>)> {
+        let sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        sessions
+            .iter()
+            .filter(|(key, state)| {
+                key.workspace == workspace.as_str()
+                    && !state.is_closed()
+                    && state.is_unpersisted_empty_draft()
+            })
+            .map(|(key, state)| (key.clone(), state.clone()))
+            .collect()
+    }
+
+    async fn discard_unpersisted_drafts(&self, workspace: &crate::contracts::WorkspaceId) {
+        for (key, state) in self.workspace_unpersisted_drafts(workspace) {
+            state.close();
+            self.wait_for_idle(&state).await;
+            let removed = {
+                let mut sessions = self
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if sessions
+                    .get(&key)
+                    .is_some_and(|existing| Arc::ptr_eq(existing, &state))
+                {
+                    sessions.remove(&key).is_some()
+                } else {
+                    false
+                }
+            };
+            if removed {
+                self.sandboxed_auto_approve.revoke(&key);
+            }
+            self.release_runs(&state);
+        }
     }
 
     pub(crate) fn session_state(&self, handle: &SessionHandle) -> Option<Arc<SessionState>> {
@@ -2041,7 +2255,7 @@ impl RuntimeInner {
                 .lock()
                 .map_err(|_| AgentError::SessionInvalid)?;
             if let Some(expected_revision) = expected_revision
-                && &loaded.revision != expected_revision
+                && loaded.revision.as_ref() != Some(expected_revision)
             {
                 return Err(AgentError::SessionWriteConflict);
             }
@@ -2050,22 +2264,48 @@ impl RuntimeInner {
             let bytes = candidate.encode()?;
             (value, candidate, bytes, loaded.revision.clone())
         };
-        let revision = self
-            .dependencies
-            .sessions
-            .replace(
-                state.handle.workspace().clone(),
-                state.handle.file().clone(),
-                expected,
-                bytes,
-            )
-            .await?;
+        let materialize = expected.is_none()
+            && candidate
+                .branch()
+                .iter()
+                .any(|entry| entry.role() == Some("user"));
+        if expected.is_none() && !materialize {
+            let mut loaded = state
+                .document
+                .lock()
+                .map_err(|_| AgentError::SessionInvalid)?;
+            loaded.document = candidate;
+            return Ok(value);
+        }
+        let revision = match expected {
+            Some(expected) => {
+                self.dependencies
+                    .sessions
+                    .replace(
+                        state.handle.workspace().clone(),
+                        state.handle.file().clone(),
+                        expected,
+                        bytes,
+                    )
+                    .await?
+            }
+            None => {
+                self.dependencies
+                    .sessions
+                    .create(
+                        state.handle.workspace().clone(),
+                        state.handle.file().clone(),
+                        bytes,
+                    )
+                    .await?
+            }
+        };
         let mut loaded = state
             .document
             .lock()
             .map_err(|_| AgentError::SessionInvalid)?;
         loaded.document = candidate;
-        loaded.revision = revision;
+        loaded.revision = Some(revision);
         Ok(value)
     }
 }
@@ -2288,6 +2528,7 @@ impl RuntimeInner {
             }
         }
         let mut pending_context = None;
+        let mut auto_title_input = None;
         let view = if message.content.trim().is_empty()
             && message.attachments.is_empty()
             && message.mentions.is_empty()
@@ -2314,6 +2555,27 @@ impl RuntimeInner {
                     if !has_context {
                         pending_context = Some(id);
                     }
+                    if matches!(&internal.source, RunSource::User) {
+                        let loaded = state
+                            .document
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let user_messages = loaded
+                            .document
+                            .branch()
+                            .iter()
+                            .filter(|entry| entry.role() == Some("user"))
+                            .count();
+                        if user_messages == 1
+                            && loaded.revision.is_some()
+                            && !loaded.document.has_user_defined_name()
+                            && loaded.document.subagent_info().is_none()
+                            && loaded.document.parent_session().is_none()
+                            && let Some(text) = loaded.document.first_user_text()
+                        {
+                            auto_title_input = Some(text);
+                        }
+                    }
                     Some(view)
                 }
                 Err(error) => return run_failure(error),
@@ -2321,6 +2583,9 @@ impl RuntimeInner {
         };
         if let Some(view) = view {
             state.publish(AgentEvent::UserMessage(view));
+        }
+        if let Some(text) = auto_title_input {
+            self.spawn_auto_session_title(&state, &selection, text);
         }
         if let Some(entry_id) = pending_context {
             let frozen = match self.freeze_project_context(&state, &message, &cancel).await {
@@ -2677,7 +2942,7 @@ impl RuntimeInner {
                     && document.name().is_none()
                     && let Some(name) = automatic_session_name(&message)
                 {
-                    document.append_session_info(&name, &timestamp)?;
+                    document.append_auto_session_info(&name, &timestamp)?;
                 }
                 let entry_id =
                     document.append_message("user", message_content.clone(), &timestamp)?;
@@ -2724,6 +2989,151 @@ impl RuntimeInner {
             automation,
         };
         Ok((entry_id, view))
+    }
+
+    fn spawn_auto_session_title(
+        self: &Arc<Self>,
+        state: &Arc<SessionState>,
+        selection: &ModelSelection,
+        user_text: String,
+    ) {
+        let input = bounded_session_title_input(&user_text);
+        if input.is_empty() {
+            return;
+        }
+        let inner = self.clone();
+        let state = state.clone();
+        let selection = selection.clone();
+        tokio::spawn(async move {
+            let Some(title) = inner.generate_session_title(&selection, &input).await else {
+                return;
+            };
+            match inner.apply_auto_session_title(&state, &title).await {
+                Ok(true) => {}
+                Ok(false) => logging::debug!(
+                    reason = "session_title_discarded",
+                    "agent.session_title_unavailable"
+                ),
+                Err(error) => logging::debug!(
+                    error.code = error.code(),
+                    "agent.session_title_unavailable"
+                ),
+            }
+        });
+    }
+
+    async fn generate_session_title(
+        &self,
+        selection: &ModelSelection,
+        input: &str,
+    ) -> Option<String> {
+        let mut selection = selection.clone();
+        selection.thinking_level = None;
+        let request = providers::TextRequest::new(
+            selection.model_id.clone(),
+            vec![providers::Message::new(
+                providers::MessageRole::User,
+                vec![providers::MessageBlock::text(input.to_owned())],
+            )],
+        )
+        .with_system(SESSION_TITLE_SYSTEM_PROMPT.to_owned())
+        .with_max_output_tokens(SESSION_TITLE_MAX_OUTPUT_TOKENS);
+        let cancel = types::CancellationToken::new();
+        let generated = tokio::time::timeout(SESSION_TITLE_TIMEOUT, async {
+            let mut stream = self
+                .dependencies
+                .model
+                .stream(selection, request, cancel.clone())
+                .await
+                .map_err(AgentError::from)?;
+            let mut raw = String::new();
+            while let Some(item) = stream.next().await {
+                match item {
+                    Ok(providers::TextEvent::TextDelta { text, .. }) => raw.push_str(&text),
+                    Ok(providers::TextEvent::Usage(_)) => {}
+                    Ok(providers::TextEvent::Finished { .. }) => break,
+                    Ok(_) => {}
+                    Err(error) => return Err(AgentError::from(error)),
+                }
+            }
+            Ok::<String, AgentError>(raw)
+        })
+        .await;
+        let raw = match generated {
+            Ok(Ok(raw)) => raw,
+            Ok(Err(error)) => {
+                logging::debug!(
+                    error.code = error.code(),
+                    "agent.session_title_unavailable"
+                );
+                return None;
+            }
+            Err(_) => {
+                cancel.cancel();
+                logging::debug!(
+                    reason = "timed_out",
+                    "agent.session_title_unavailable"
+                );
+                return None;
+            }
+        };
+        let title = sanitize_generated_title(&raw);
+        if title.is_none() {
+            logging::debug!(reason = "empty_title", "agent.session_title_unavailable");
+        }
+        title
+    }
+
+    async fn apply_auto_session_title(
+        &self,
+        state: &Arc<SessionState>,
+        title: &str,
+    ) -> Result<bool, AgentError> {
+        let _commit = state.commit_lock.lock().await;
+        let timestamp = now_iso(self.dependencies.clock.as_ref());
+        let (candidate, bytes, expected) = {
+            let loaded = state
+                .document
+                .lock()
+                .map_err(|_| AgentError::SessionInvalid)?;
+            let Some(expected) = loaded.revision.clone() else {
+                return Ok(false);
+            };
+            if state.is_closed()
+                || loaded.document.readonly()
+                || loaded.document.has_user_defined_name()
+            {
+                return Ok(false);
+            }
+            let mut candidate = loaded.document.clone();
+            candidate.append_auto_session_info(title, &timestamp)?;
+            let bytes = candidate.encode()?;
+            (candidate, bytes, expected)
+        };
+        if state.is_closed() {
+            return Ok(false);
+        }
+        let revision = self
+            .dependencies
+            .sessions
+            .replace(
+                state.handle.workspace().clone(),
+                state.handle.file().clone(),
+                expected,
+                bytes,
+            )
+            .await?;
+        let mut loaded = state
+            .document
+            .lock()
+            .map_err(|_| AgentError::SessionInvalid)?;
+        loaded.document = candidate;
+        loaded.revision = Some(revision);
+        drop(loaded);
+        state.publish(AgentEvent::SessionInfoUpdated {
+            name: title.to_owned(),
+        });
+        Ok(true)
     }
 
     async fn append_user_context(
@@ -4626,7 +5036,7 @@ mod run_control_tests {
         let state = Arc::new(SessionState::new(
             handle,
             document,
-            SessionRevision::from_host("revision-1"),
+            Some(SessionRevision::from_host("revision-1")),
             crate::contracts::DEFAULT_EVENT_CAPACITY,
         ));
         let old_id = types::RunId::new();
@@ -4755,5 +5165,888 @@ mod scope_tests {
             ]
         );
         assert!(builtin_tool_names(ToolScope::Temporary).is_empty());
+    }
+}
+
+
+#[cfg(test)]
+mod session_lifecycle_tests {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use futures::future::BoxFuture;
+    use futures::stream;
+    use futures::stream::StreamExt;
+
+    use super::*;
+    use crate::contracts::{
+        AgentDependencies, AttachmentStore, AutomationLease, AutomationRevision,
+        AutomationSnapshot, AutomationStore, Clock, HostEnvironment, ImageInput, ImageReference,
+        InternalRun, MentionMedia, ModelEvents, ModelResolveRequest, ModelResolver, ModelStream,
+        PromptResources, QuestionAnswer, QuestionRequest, QuestionSink, RemoteTeamPort,
+        RemoteTeamReply, RemoteTeamRequest, RunAdmission, RunCompletion, SessionFile,
+        SessionListing, SessionRevision, SessionStore, SkillCatalog, StoredSession, TeamCatalog,
+        TeamDefinition, TeamSummary, Tool, ToolProvider, ToolRequest, WorkspaceId,
+    };
+
+    type StoredFiles = HashMap<(String, String), (Vec<u8>, String)>;
+
+    struct TestSessions {
+        files: Mutex<StoredFiles>,
+        revision: AtomicU64,
+        creates: AtomicU64,
+        replaces: AtomicU64,
+    }
+
+    impl TestSessions {
+        fn new() -> Self {
+            Self {
+                files: Mutex::new(HashMap::new()),
+                revision: AtomicU64::new(1),
+                creates: AtomicU64::new(0),
+                replaces: AtomicU64::new(0),
+            }
+        }
+
+        fn next_revision(&self) -> SessionRevision {
+            SessionRevision::from_host(format!(
+                "rev-{}",
+                self.revision.fetch_add(1, Ordering::SeqCst)
+            ))
+        }
+
+        fn create_count(&self) -> u64 {
+            self.creates.load(Ordering::SeqCst)
+        }
+
+        fn replace_count(&self) -> u64 {
+            self.replaces.load(Ordering::SeqCst)
+        }
+
+        fn file_count(&self) -> usize {
+            self.files
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .len()
+        }
+
+        fn bytes(&self, workspace: &WorkspaceId, file: &SessionFile) -> Vec<u8> {
+            self.files
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(&(workspace.as_str().to_owned(), file.as_str().to_owned()))
+                .map(|(bytes, _)| bytes.clone())
+                .unwrap_or_default()
+        }
+    }
+
+    impl SessionStore for TestSessions {
+        fn list(
+            &self,
+            workspace: WorkspaceId,
+        ) -> BoxFuture<'_, Result<Vec<SessionListing>, AgentError>> {
+            let listings = {
+                let files = self
+                    .files
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                files
+                    .iter()
+                    .filter(|((root, _), _)| root == workspace.as_str())
+                    .filter_map(|((_, file), (bytes, revision))| {
+                        let file = SessionFile::parse(file).ok()?;
+                        Some(SessionListing::new(
+                            file,
+                            SessionRevision::from_host(revision.clone()),
+                            0,
+                            bytes.len() as u64,
+                        ))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            Box::pin(async move { Ok(listings) })
+        }
+
+        fn load(
+            &self,
+            workspace: WorkspaceId,
+            file: SessionFile,
+        ) -> BoxFuture<'_, Result<StoredSession, AgentError>> {
+            let stored = self
+                .files
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(&(workspace.as_str().to_owned(), file.as_str().to_owned()))
+                .cloned();
+            Box::pin(async move {
+                let (bytes, revision) = stored.ok_or(AgentError::SessionNotFound)?;
+                Ok(StoredSession {
+                    bytes,
+                    revision: SessionRevision::from_host(revision),
+                })
+            })
+        }
+
+        fn create(
+            &self,
+            workspace: WorkspaceId,
+            file: SessionFile,
+            bytes: Vec<u8>,
+        ) -> BoxFuture<'_, Result<SessionRevision, AgentError>> {
+            self.creates.fetch_add(1, Ordering::SeqCst);
+            let revision = self.next_revision();
+            let key = (workspace.as_str().to_owned(), file.as_str().to_owned());
+            let mut files = self
+                .files
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if files.contains_key(&key) {
+                return Box::pin(async { Err(AgentError::SessionWriteConflict) });
+            }
+            files.insert(key, (bytes, revision.as_str().to_owned()));
+            Box::pin(async move { Ok(revision) })
+        }
+
+        fn replace(
+            &self,
+            workspace: WorkspaceId,
+            file: SessionFile,
+            expected: SessionRevision,
+            bytes: Vec<u8>,
+        ) -> BoxFuture<'_, Result<SessionRevision, AgentError>> {
+            self.replaces.fetch_add(1, Ordering::SeqCst);
+            let revision = self.next_revision();
+            let key = (workspace.as_str().to_owned(), file.as_str().to_owned());
+            let mut files = self
+                .files
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some((stored, current)) = files.get_mut(&key) else {
+                return Box::pin(async { Err(AgentError::SessionNotFound) });
+            };
+            if current != expected.as_str() {
+                return Box::pin(async { Err(AgentError::SessionWriteConflict) });
+            }
+            *stored = bytes;
+            *current = revision.as_str().to_owned();
+            Box::pin(async move { Ok(revision) })
+        }
+    }
+
+    struct NoAttachments;
+
+    impl AttachmentStore for NoAttachments {
+        fn snapshot_media(
+            &self,
+            _workspace: WorkspaceId,
+            source: MentionMedia,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'_, Result<MentionMedia, AgentError>> {
+            Box::pin(async move { Ok(source) })
+        }
+
+        fn read(
+            &self,
+            _workspace: WorkspaceId,
+            _reference: ImageReference,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'_, Result<Vec<u8>, AgentError>> {
+            Box::pin(async { Err(AgentError::AttachmentInvalid) })
+        }
+
+        fn publish(
+            &self,
+            _workspace: WorkspaceId,
+            _image: ImageInput,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'_, Result<ImageReference, AgentError>> {
+            Box::pin(async { Err(AgentError::AttachmentInvalid) })
+        }
+    }
+
+    struct NoQuestions;
+
+    impl QuestionSink for NoQuestions {
+        fn ask(
+            &self,
+            _request: QuestionRequest,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'_, Result<QuestionAnswer, AgentError>> {
+            Box::pin(async { Err(AgentError::QuestionInvalid) })
+        }
+    }
+
+    struct EmptySkills;
+
+    impl SkillCatalog for EmptySkills {
+        fn load(
+            &self,
+            _workspace: WorkspaceId,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'_, Result<PromptResources, AgentError>> {
+            Box::pin(async {
+                Ok(PromptResources {
+                    platform: "test".to_owned(),
+                    time_zone: "UTC".to_owned(),
+                    ..PromptResources::default()
+                })
+            })
+        }
+    }
+
+    struct EmptyTeams;
+
+    impl TeamCatalog for EmptyTeams {
+        fn list(
+            &self,
+            _workspace: WorkspaceId,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'_, Result<Vec<TeamSummary>, AgentError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn load(
+            &self,
+            _workspace: WorkspaceId,
+            _team_id: String,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'_, Result<TeamDefinition, AgentError>> {
+            Box::pin(async { Ok(TeamDefinition::default()) })
+        }
+
+        fn write_resource(
+            &self,
+            _workspace: WorkspaceId,
+            _team_id: String,
+            _path: String,
+            _content: String,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'_, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct NoRemoteTeams;
+
+    impl RemoteTeamPort for NoRemoteTeams {
+        fn send<'a>(
+            &'a self,
+            _request: RemoteTeamRequest,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<RemoteTeamReply, AgentError>> {
+            Box::pin(async { Err(AgentError::InvalidCommand("remote_team".to_owned())) })
+        }
+    }
+
+    struct NoAdmission;
+
+    impl RunAdmission for NoAdmission {
+        fn bind(
+            &self,
+            _run: InternalRun,
+            _completion: RunCompletion,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'_, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct NoAutomations;
+
+    struct NoLease;
+
+    impl AutomationStore for NoAutomations {
+        fn claim_scheduler(
+            &self,
+        ) -> BoxFuture<'_, Result<Box<dyn AutomationLease>, AgentError>> {
+            Box::pin(async { Ok(Box::new(NoLease) as Box<dyn AutomationLease>) })
+        }
+
+        fn load(&self) -> BoxFuture<'_, Result<AutomationSnapshot, AgentError>> {
+            Box::pin(async {
+                Ok(AutomationSnapshot {
+                    bytes: None,
+                    revision: AutomationRevision::from_host("0"),
+                })
+            })
+        }
+
+        fn workspace_for_directory(
+            &self,
+            _directory: &str,
+        ) -> BoxFuture<'_, Result<Option<WorkspaceId>, AgentError>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    impl AutomationLease for NoLease {
+        fn replace<'lease>(
+            &'lease self,
+            _expected: &'lease AutomationRevision,
+            _bytes: &'lease [u8],
+        ) -> BoxFuture<'lease, Result<AutomationRevision, AgentError>> {
+            Box::pin(async { Ok(AutomationRevision::from_host("1")) })
+        }
+    }
+
+    struct FixedClock;
+
+    impl Clock for FixedClock {
+        fn wall_time_ms(&self) -> i64 {
+            1_767_225_600_000
+        }
+
+        fn sleep(
+            &self,
+            _duration: Duration,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    struct NoTools;
+
+    impl ToolProvider for NoTools {
+        fn tools<'a>(
+            &'a self,
+            _request: ToolRequest,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<Vec<Arc<dyn Tool>>, AgentError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    struct NoModelResolver;
+
+    impl ModelResolver for NoModelResolver {
+        fn resolve<'a>(
+            &'a self,
+            _request: ModelResolveRequest,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<ModelSelection, AgentError>> {
+            Box::pin(async { Err(AgentError::ModelUnavailable) })
+        }
+    }
+
+    #[derive(Clone)]
+    enum TitleMode {
+        Reply(String),
+        Fail,
+        Blocked {
+            reply: String,
+            started: Arc<tokio::sync::Notify>,
+            release: Arc<tokio::sync::Notify>,
+        },
+    }
+
+    struct TestModel {
+        title_mode: TitleMode,
+        title_calls: AtomicU64,
+        title_requests: Mutex<Vec<providers::TextRequest>>,
+    }
+
+    impl TestModel {
+        fn new(title_mode: TitleMode) -> Self {
+            Self {
+                title_mode,
+                title_calls: AtomicU64::new(0),
+                title_requests: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn title_calls(&self) -> u64 {
+            self.title_calls.load(Ordering::SeqCst)
+        }
+
+        fn title_requests(&self) -> Vec<providers::TextRequest> {
+            self.title_requests
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        }
+    }
+
+    fn title_stream(text: String) -> ModelEvents {
+        let events = vec![
+            Ok(providers::TextEvent::TextDelta {
+                block_id: "title".to_owned(),
+                text,
+            }),
+            Ok(providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            }),
+        ];
+        Box::pin(stream::iter(events))
+    }
+
+    impl ModelStream for TestModel {
+        fn stream(
+            &self,
+            _selection: ModelSelection,
+            request: providers::TextRequest,
+            cancel: types::CancellationToken,
+        ) -> BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+            if request.max_output_tokens == Some(SESSION_TITLE_MAX_OUTPUT_TOKENS) {
+                self.title_calls.fetch_add(1, Ordering::SeqCst);
+                self.title_requests
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(request);
+                let mode = self.title_mode.clone();
+                return Box::pin(async move {
+                    if cancel.is_cancelled() {
+                        return Err(providers::ProviderError::Cancelled);
+                    }
+                    match mode {
+                        TitleMode::Reply(text) => Ok(title_stream(text)),
+                        TitleMode::Fail => Err(providers::ProviderError::Cancelled),
+                        TitleMode::Blocked {
+                            reply,
+                            started,
+                            release,
+                        } => {
+                            started.notify_one();
+                            release.notified().await;
+                            Ok(title_stream(reply))
+                        }
+                    }
+                });
+            }
+            Box::pin(async move {
+                if cancel.is_cancelled() {
+                    return Err(providers::ProviderError::Cancelled);
+                }
+                let events = vec![
+                    Ok(providers::TextEvent::TextDelta {
+                        block_id: "main".to_owned(),
+                        text: "reply".to_owned(),
+                    }),
+                    Ok(providers::TextEvent::Finished {
+                        reason: providers::FinishReason::Stop,
+                    }),
+                ];
+                Ok(Box::pin(stream::iter(events)) as ModelEvents)
+            })
+        }
+    }
+
+    fn dependencies(model: Arc<dyn ModelStream>, sessions: Arc<TestSessions>) -> AgentDependencies {
+        AgentDependencies::new(
+            model,
+            Arc::new(NoModelResolver),
+            sessions,
+            Arc::new(NoAttachments),
+            Arc::new(NoQuestions),
+            Arc::new(EmptySkills),
+            Arc::new(EmptyTeams),
+            Arc::new(NoRemoteTeams),
+            Arc::new(NoAdmission),
+            Arc::new(NoAutomations),
+            Arc::new(FixedClock),
+            Arc::new(NoTools),
+        )
+        .with_environment(HostEnvironment {
+            platform: "test".to_owned(),
+            time_zone: "UTC".to_owned(),
+            system_prompt: None,
+        })
+    }
+
+    fn test_workspace() -> WorkspaceId {
+        WorkspaceId::parse("/tmp/agent-session-lifecycle-test").unwrap()
+    }
+
+    fn test_selection() -> ModelSelection {
+        ModelSelection::new(
+            "provider",
+            providers::Protocol::OpenAiCompletions,
+            "model",
+            100_000,
+            4_096,
+        )
+        .with_connection_revision("revision-1")
+    }
+
+    async fn send_and_finish(
+        runtime: &AgentRuntime,
+        session: &SessionHandle,
+        text: &str,
+    ) -> RunOutcome {
+        let SendOutcome::Prepared(run) = runtime
+            .send(
+                session,
+                UserMessage::new(text),
+                RunOptions::new(test_selection()),
+            )
+            .await
+            .expect("send first message")
+        else {
+            panic!("unexpected queued message");
+        };
+        run.start().expect("start run");
+        run.completion().await
+    }
+
+    async fn wait_until(label: &str, mut condition: impl FnMut() -> bool) {
+        let reached = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if condition() {
+                    return;
+                }
+                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        assert!(reached.is_ok(), "{label}");
+    }
+
+    #[tokio::test]
+    async fn opening_a_draft_session_does_not_write_until_the_first_message() {
+        let sessions = Arc::new(TestSessions::new());
+        let model = Arc::new(TestModel::new(TitleMode::Reply("标题".to_owned())));
+        let runtime = AgentRuntime::new(dependencies(model, sessions.clone())).unwrap();
+        let workspace = test_workspace();
+        let first_draft = runtime.create_session(workspace.clone()).await.unwrap();
+        let draft = runtime.create_session(workspace.clone()).await.unwrap();
+        assert_ne!(first_draft.file(), draft.file());
+        assert_eq!(sessions.create_count(), 0);
+        assert_eq!(sessions.file_count(), 0);
+        assert!(runtime.list_sessions(&workspace).await.unwrap().is_empty());
+        let rename = runtime
+            .apply(
+                &draft,
+                AgentCommand::Rename {
+                    name: "Manual".to_owned(),
+                    expected: None,
+                },
+            )
+            .await;
+        assert_eq!(rename.err(), Some(AgentError::SessionNotFound));
+        assert_eq!(sessions.create_count(), 0);
+
+        let outcome = send_and_finish(&runtime, &draft, "first message").await;
+        assert!(matches!(outcome, RunOutcome::Completed));
+        assert_eq!(sessions.create_count(), 1);
+        assert_eq!(sessions.file_count(), 1);
+        let replaced = sessions.replace_count();
+        let outcome = send_and_finish(&runtime, &draft, "second message").await;
+        assert!(matches!(outcome, RunOutcome::Completed));
+        assert_eq!(sessions.create_count(), 1);
+        assert!(sessions.replace_count() > replaced);
+        let listed = runtime.list_sessions(&workspace).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(&listed[0].file, draft.file());
+    }
+
+    #[tokio::test]
+    async fn first_message_generates_a_sanitized_title_and_publishes_it() {
+        let sessions = Arc::new(TestSessions::new());
+        let model = Arc::new(TestModel::new(TitleMode::Reply(
+            "\"# Title:  雨夜 推门。\"\n第二行".to_owned(),
+        )));
+        let runtime = AgentRuntime::new(dependencies(model.clone(), sessions.clone())).unwrap();
+        let workspace = test_workspace();
+        let session = runtime.create_session(workspace).await.unwrap();
+        let (_, mut events) = runtime.subscribe(&session).await.unwrap();
+        let outcome = send_and_finish(&runtime, &session, "帮我写一个雨夜推门的镜头").await;
+        assert!(matches!(outcome, RunOutcome::Completed));
+        let state = runtime.inner.session_state(&session).unwrap();
+        wait_until("the generated title", || {
+            state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .document
+                .name()
+                .as_deref()
+                == Some("雨夜 推门")
+        })
+        .await;
+        let event_name = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(delivery) = events.next().await {
+                if let SessionDelivery::Event {
+                    event: AgentEvent::SessionInfoUpdated { name },
+                    ..
+                } = delivery
+                {
+                    return Some(name);
+                }
+            }
+            None
+        })
+        .await
+        .expect("title event")
+        .expect("title name");
+        assert_eq!(event_name, "雨夜 推门");
+        let requests = model.title_requests();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].tools.is_empty());
+        assert_eq!(
+            requests[0].max_output_tokens,
+            Some(SESSION_TITLE_MAX_OUTPUT_TOKENS)
+        );
+        assert!(
+            requests[0]
+                .system
+                .as_deref()
+                .is_some_and(|system| !system.is_empty())
+        );
+        let prompt = requests[0]
+            .messages
+            .iter()
+            .flat_map(|message| &message.blocks)
+            .find_map(|block| match block {
+                providers::MessageBlock::Text(text) => Some(text.as_str()),
+                _ => None,
+            });
+        assert_eq!(prompt, Some("帮我写一个雨夜推门的镜头"));
+        let loaded = state
+            .document
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(!loaded.document.has_user_defined_name());
+        assert_eq!(loaded.document.name().as_deref(), Some("雨夜 推门"));
+    }
+
+    #[tokio::test]
+    async fn title_generation_failure_does_not_fail_the_turn() {
+        let sessions = Arc::new(TestSessions::new());
+        let model = Arc::new(TestModel::new(TitleMode::Fail));
+        let runtime = AgentRuntime::new(dependencies(model.clone(), sessions.clone())).unwrap();
+        let workspace = test_workspace();
+        let session = runtime.create_session(workspace).await.unwrap();
+        let outcome = send_and_finish(&runtime, &session, "hello").await;
+        assert!(matches!(outcome, RunOutcome::Completed));
+        wait_until("the failed title call", || model.title_calls() == 1).await;
+        let state = runtime.inner.session_state(&session).unwrap();
+        let loaded = state
+            .document
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(loaded.document.name().is_none());
+        assert!(loaded.revision.is_some());
+        assert_eq!(sessions.create_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn manual_rename_wins_over_an_in_flight_auto_title() {
+        let sessions = Arc::new(TestSessions::new());
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let model = Arc::new(TestModel::new(TitleMode::Blocked {
+            reply: "自动标题".to_owned(),
+            started: started.clone(),
+            release: release.clone(),
+        }));
+        let runtime = AgentRuntime::new(dependencies(model, sessions.clone())).unwrap();
+        let workspace = test_workspace();
+        let session = runtime.create_session(workspace.clone()).await.unwrap();
+        let outcome = send_and_finish(&runtime, &session, "hello").await;
+        assert!(matches!(outcome, RunOutcome::Completed));
+        tokio::time::timeout(Duration::from_secs(2), started.notified())
+            .await
+            .expect("the title request started");
+        let CommandOutcome::SessionChanged(snapshot) = runtime
+            .apply(
+                &session,
+                AgentCommand::Rename {
+                    name: "手动标题".to_owned(),
+                    expected: None,
+                },
+            )
+            .await
+            .expect("manual rename")
+        else {
+            panic!("expected session change");
+        };
+        assert_eq!(snapshot.name.as_deref(), Some("手动标题"));
+        release.notify_one();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let state = runtime.inner.session_state(&session).unwrap();
+        let loaded = state
+            .document
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert_eq!(loaded.document.name().as_deref(), Some("手动标题"));
+        assert!(loaded.document.has_user_defined_name());
+        drop(loaded);
+        let bytes = sessions.bytes(&workspace, session.file());
+        let records = String::from_utf8_lossy(&bytes)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .collect::<Vec<_>>();
+        let latest = records
+            .iter()
+            .rev()
+            .find(|record| record["customType"] == serde_json::json!("session_info"))
+            .expect("session info");
+        assert_eq!(latest["data"]["name"], serde_json::json!("手动标题"));
+        assert_eq!(latest["data"]["source"], serde_json::json!("user"));
+    }
+
+    #[tokio::test]
+    async fn new_draft_keeps_other_unpersisted_drafts() {
+        let sessions = Arc::new(TestSessions::new());
+        let model = Arc::new(TestModel::new(TitleMode::Reply("标题".to_owned())));
+        let runtime = AgentRuntime::new(dependencies(model, sessions.clone())).unwrap();
+        let workspace = test_workspace();
+        let first = runtime.create_session(workspace.clone()).await.unwrap();
+        let second = runtime
+            .inner
+            .clone()
+            .open_session(workspace.clone(), SessionOpenRequest::NewDraft)
+            .await
+            .unwrap();
+        assert_ne!(first.file(), second.file());
+        assert!(runtime.inner.session_state(&first).is_some());
+        assert!(runtime.inner.session_state(&second).is_some());
+        assert_eq!(sessions.create_count(), 0);
+        assert_eq!(sessions.file_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn new_chat_keeps_a_draft_with_an_active_send() {
+        let sessions = Arc::new(TestSessions::new());
+        let model = Arc::new(TestModel::new(TitleMode::Reply("标题".to_owned())));
+        let runtime = AgentRuntime::new(dependencies(model, sessions.clone())).unwrap();
+        let workspace = test_workspace();
+        let first = runtime.create_session(workspace.clone()).await.unwrap();
+        let SendOutcome::Prepared(run) = runtime
+            .send(
+                &first,
+                UserMessage::new("first message"),
+                RunOptions::new(test_selection()),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("unexpected queued message");
+        };
+        let second = runtime.create_session(workspace).await.unwrap();
+        assert_ne!(first.file(), second.file());
+        assert!(runtime.inner.session_state(&first).is_some());
+        drop(run);
+        assert!(runtime.inner.session_state(&first).is_some());
+    }
+
+    #[tokio::test]
+    async fn legacy_manual_session_info_blocks_automatic_title() {
+        let sessions = Arc::new(TestSessions::new());
+        let model = Arc::new(TestModel::new(TitleMode::Reply("自动标题".to_owned())));
+        let runtime = AgentRuntime::new(dependencies(model.clone(), sessions.clone())).unwrap();
+        let workspace = test_workspace();
+        let file = SessionFile::new();
+        let header = serde_json::json!({
+            "format": "openflow-session",
+            "version": 1,
+            "id": "22222222-2222-4222-8222-222222222222",
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "cwd": workspace.as_str(),
+        });
+        let info = serde_json::json!({
+            "id": "info-1",
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "customType": "session_info",
+            "data": {"name": "旧标题"},
+        });
+        sessions.files.lock().unwrap().insert(
+            (workspace.as_str().to_owned(), file.as_str().to_owned()),
+            (
+                format!("{header}\n{info}\n").into_bytes(),
+                "rev-0".to_owned(),
+            ),
+        );
+        let session = runtime
+            .open_session(workspace.clone(), Some(file))
+            .await
+            .unwrap();
+        let outcome = send_and_finish(&runtime, &session, "hello").await;
+        assert!(matches!(outcome, RunOutcome::Completed));
+        assert_eq!(model.title_calls(), 0);
+        let state = runtime.inner.session_state(&session).unwrap();
+        let loaded = state
+            .document
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert_eq!(loaded.document.name().as_deref(), Some("旧标题"));
+        assert!(loaded.document.has_user_defined_name());
+    }
+
+    #[tokio::test]
+    async fn automatic_title_replaces_an_automatic_mention_name() {
+        let sessions = Arc::new(TestSessions::new());
+        let model = Arc::new(TestModel::new(TitleMode::Reply("自动标题".to_owned())));
+        let runtime = AgentRuntime::new(dependencies(model.clone(), sessions.clone())).unwrap();
+        let workspace = test_workspace();
+        let session = runtime.create_session(workspace.clone()).await.unwrap();
+        let mention_id = "11111111-1111-4111-8111-111111111111";
+        let message = UserMessage::new(format!("看看 {{{{mention:{mention_id}}}}}")).with_mentions(
+            vec![crate::contracts::AgentMention {
+                id: mention_id.to_owned(),
+                label: "角色".to_owned(),
+                source: crate::contracts::MentionSource::Asset {
+                    path: "assets/a.png".to_owned(),
+                },
+                data_type: "STRING".to_owned(),
+                value: serde_json::Value::String("value".to_owned()),
+            }],
+        );
+        let SendOutcome::Prepared(run) = runtime
+            .send(&session, message, RunOptions::new(test_selection()))
+            .await
+            .unwrap()
+        else {
+            panic!("unexpected queued message");
+        };
+        run.start().unwrap();
+        assert!(matches!(run.completion().await, RunOutcome::Completed));
+        wait_until("the replacement automatic title", || {
+            let loaded = runtime
+                .inner
+                .session_state(&session)
+                .unwrap()
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .document
+                .name();
+            loaded.as_deref() == Some("自动标题")
+        })
+        .await;
+        let state = runtime.inner.session_state(&session).unwrap();
+        let loaded = state
+            .document
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(!loaded.document.has_user_defined_name());
+        assert_eq!(model.title_calls(), 1);
+    }
+
+    #[test]
+    fn generated_title_sanitizer_strips_markdown_quotes_and_trailing_punctuation() {
+        assert_eq!(
+            sanitize_generated_title("  「# 标题：  分镜  草案！」 \nignored"),
+            Some("分镜 草案".to_owned())
+        );
+        assert_eq!(
+            sanitize_generated_title("`Title: Rainy Night Shot.`"),
+            Some("Rainy Night Shot".to_owned())
+        );
+        assert_eq!(
+            sanitize_generated_title("雨\u{0007}夜\u{0000}推门"),
+            Some("雨 夜 推门".to_owned())
+        );
+        assert_eq!(sanitize_generated_title("   \n  "), None);
+        let long = "a".repeat(100);
+        assert_eq!(
+            sanitize_generated_title(&long).map(|title| title.chars().count()),
+            Some(SESSION_TITLE_OUTPUT_LIMIT_CHARS)
+        );
+        let bounded = bounded_session_title_input(&"x".repeat(2_000));
+        assert_eq!(bounded.chars().count(), SESSION_TITLE_INPUT_LIMIT_CHARS);
     }
 }

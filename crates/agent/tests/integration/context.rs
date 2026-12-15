@@ -588,6 +588,9 @@ impl ModelStream for ScriptedModel {
         request: providers::TextRequest,
         _cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        if let Some(stream) = agent::test_support::session_title_stream(&request) {
+            return Box::pin(async move { Ok(stream) });
+        }
         self.requests.lock().unwrap().push(request);
         let next = self.turns.lock().unwrap().pop_front();
         Box::pin(async move {

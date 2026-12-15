@@ -474,6 +474,9 @@ impl ModelStream for RecordingModel {
         request: providers::TextRequest,
         cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        if let Some(stream) = agent::test_support::session_title_stream(&request) {
+            return Box::pin(async move { Ok(stream) });
+        }
         self.requests.lock().unwrap().push(request);
         let turns = self.turns.clone();
         Box::pin(async move {
@@ -500,9 +503,12 @@ impl ModelStream for BlockingModel {
     fn stream(
         &self,
         _selection: ModelSelection,
-        _request: providers::TextRequest,
+        request: providers::TextRequest,
         cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        if let Some(stream) = agent::test_support::session_title_stream(&request) {
+            return Box::pin(async move { Ok(stream) });
+        }
         let started = self.started.clone();
         let release = self.release.clone();
         Box::pin(async move {
@@ -1126,6 +1132,10 @@ async fn closed_sessions_reopen_and_reject_new_runs() {
     let workspace = workspace();
     let session = runtime.open_session(workspace.clone(), None).await.unwrap();
     let file = session.file().clone();
+    assert!(matches!(
+        run_message(&runtime, &session, UserMessage::new("before close")).await,
+        RunOutcome::Completed
+    ));
     runtime.close_session(&session).await.unwrap();
     assert!(matches!(
         runtime
@@ -1147,7 +1157,7 @@ async fn closed_sessions_reopen_and_reject_new_runs() {
     ));
     let reopened = runtime.open_session(workspace, Some(file)).await.unwrap();
     let (snapshot, _) = runtime.subscribe(&reopened).await.unwrap();
-    assert!(snapshot.messages.is_empty());
+    assert_eq!(snapshot.messages.len(), 1);
     assert!(!snapshot.readonly);
 }
 

@@ -496,9 +496,12 @@ impl ModelStream for ScriptedModel {
     fn stream(
         &self,
         _selection: ModelSelection,
-        _request: providers::TextRequest,
+        request: providers::TextRequest,
         cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        if let Some(stream) = agent::test_support::session_title_stream(&request) {
+            return Box::pin(async move { Ok(stream) });
+        }
         self.calls.fetch_add(1, Ordering::SeqCst);
         let step = self.steps.lock().unwrap().pop_front().unwrap_or_else(|| {
             ScriptedStep::Events(vec![providers::TextEvent::Finished {
@@ -535,9 +538,12 @@ impl ModelStream for BlockingModel {
     fn stream(
         &self,
         _selection: ModelSelection,
-        _request: providers::TextRequest,
+        request: providers::TextRequest,
         cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        if let Some(stream) = agent::test_support::session_title_stream(&request) {
+            return Box::pin(async move { Ok(stream) });
+        }
         self.started.notify_waiters();
         Box::pin(async move {
             cancel.cancelled().await;
