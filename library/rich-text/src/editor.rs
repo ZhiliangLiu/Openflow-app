@@ -1645,10 +1645,7 @@ impl RichTextEditor {
                     &theme,
                 );
                 for update in updates {
-                    match update {
-                        RowUpdate::Splice { range, count } => self.list_state.splice(range, count),
-                        RowUpdate::Remeasure(range) => self.list_state.remeasure_items(range),
-                    }
+                    self.apply_row_update(update);
                 }
                 true
             }
@@ -1678,10 +1675,7 @@ impl RichTextEditor {
                         )
                     });
                 if let Some(update) = update {
-                    match update {
-                        RowUpdate::Splice { range, count } => self.list_state.splice(range, count),
-                        RowUpdate::Remeasure(range) => self.list_state.remeasure_items(range),
-                    }
+                    self.apply_row_update(update);
                 }
                 true
             }
@@ -1704,6 +1698,53 @@ impl RichTextEditor {
         self.install_rendered(rendered);
     }
 
+    fn apply_row_update(&mut self, update: RowUpdate) {
+        match update {
+            RowUpdate::Splice { range, count } => {
+                let previous_top = self.list_state.logical_scroll_top();
+                let restored = if range.contains(&previous_top.item_ix) && count > 0 {
+                    if previous_top.item_ix < range.start + count {
+                        Some(previous_top)
+                    } else {
+                        Some(ListOffset {
+                            item_ix: range.start + count - 1,
+                            offset_in_item: Pixels::ZERO,
+                        })
+                    }
+                } else {
+                    None
+                };
+                self.list_state.splice(range, count);
+                if let Some(offset) = restored
+                    && (offset.item_ix > 0 || offset.offset_in_item > Pixels::ZERO)
+                {
+                    self.restore_scroll_offset(offset);
+                }
+            }
+            RowUpdate::Remeasure(range) => self.list_state.remeasure_items(range),
+        }
+    }
+
+    fn restore_scroll_offset(&self, offset: ListOffset) {
+        let count = self.list_state.item_count();
+        if count == 0 {
+            return;
+        }
+        let item_ix = offset.item_ix.min(count - 1);
+        let offset_in_item = if offset.item_ix < count {
+            offset.offset_in_item.max(Pixels::ZERO)
+        } else {
+            Pixels::ZERO
+        };
+        if item_ix == 0 && offset_in_item == Pixels::ZERO {
+            return;
+        }
+        self.list_state.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item,
+        });
+    }
+
     fn install_rendered(&mut self, rendered: RenderedDocument) {
         let count = rendered.rows.len();
         self.rendered = Rc::new(rendered);
@@ -1712,18 +1753,7 @@ impl RichTextEditor {
         } else {
             let previous_top = self.list_state.logical_scroll_top();
             self.list_state.reset(count);
-            if count > 0
-                && (previous_top.item_ix > 0 || previous_top.offset_in_item > Pixels::ZERO)
-            {
-                self.list_state.scroll_to(ListOffset {
-                    item_ix: previous_top.item_ix.min(count - 1),
-                    offset_in_item: if previous_top.item_ix < count {
-                        previous_top.offset_in_item
-                    } else {
-                        Pixels::ZERO
-                    },
-                });
-            }
+            self.restore_scroll_offset(previous_top);
         }
     }
 
@@ -1759,11 +1789,15 @@ impl RichTextEditor {
     }
 
     fn scroll_to_caret(&mut self) {
+        self.list_caret_scroll_pending = false;
         if !self.content_sized
             && let Some(row) = self.row_for_position(self.session.selection().head)
         {
             let top = self.list_state.logical_scroll_top();
-            if row < top.item_ix || self.list_state.item_is_below_viewport(row) == Some(true) {
+            let above = row < top.item_ix;
+            let below = row > top.item_ix
+                && self.list_state.item_is_below_viewport(row) == Some(true);
+            if above || below {
                 self.list_state.scroll_to_reveal_item(row);
             }
             self.list_caret_scroll_pending = true;
@@ -1775,30 +1809,48 @@ impl RichTextEditor {
         if !self.content_sized && self.list_caret_scroll_pending {
             let viewport = self.list_state.viewport_bounds();
             if viewport.size.height > Pixels::ZERO {
-                self.list_caret_scroll_pending = false;
                 if let Some(caret) = self.caret_rect() {
-                    if caret.top() < viewport.top() {
-                        let distance = caret.top() - viewport.top();
-                        if distance.abs() > px(0.5) {
-                            self.list_state.scroll_by(distance);
-                            return true;
-                        }
+                    self.list_caret_scroll_pending = false;
+                    let distance = if caret.top() < viewport.top() {
+                        caret.top() - viewport.top()
                     } else if caret.bottom() > viewport.bottom() {
-                        let distance = caret.bottom() - viewport.bottom();
-                        if distance.abs() > px(0.5) {
-                            self.list_state.scroll_by(distance);
+                        caret.bottom() - viewport.bottom()
+                    } else {
+                        Pixels::ZERO
+                    };
+                    if distance.abs() > px(0.5) {
+                        let current = -self.list_state.scroll_px_offset_for_scrollbar().y;
+                        let max = self
+                            .list_state
+                            .max_offset_for_scrollbar()
+                            .y
+                            .max(current)
+                            .max(Pixels::ZERO);
+                        let target = (current + distance).clamp(Pixels::ZERO, max);
+                        let delta = target - current;
+                        if delta.abs() > px(0.5) {
+                            self.list_state.scroll_by(delta);
                             return true;
                         }
                     }
                 } else if let Some(row) = self.row_for_position(self.session.selection().head) {
-                    let above = self.list_state.item_is_above_viewport(row) == Some(true);
-                    let below = self.list_state.item_is_below_viewport(row) == Some(true);
-                    let unrendered_below = row > self.list_state.logical_scroll_top().item_ix
+                    let top = self.list_state.logical_scroll_top();
+                    let above = row < top.item_ix
+                        || (row > top.item_ix
+                            && self.list_state.item_is_above_viewport(row) == Some(true));
+                    let below = row > top.item_ix
+                        && self.list_state.item_is_below_viewport(row) == Some(true);
+                    let unrendered_below = row > top.item_ix
                         && self.list_state.bounds_for_item(row).is_none();
                     if above || below || unrendered_below {
                         self.list_state.scroll_to_reveal_item(row);
-                        return true;
+                        if self.list_state.logical_scroll_top() != top {
+                            return true;
+                        }
                     }
+                    self.list_caret_scroll_pending = false;
+                } else {
+                    self.list_caret_scroll_pending = false;
                 }
             }
         }
