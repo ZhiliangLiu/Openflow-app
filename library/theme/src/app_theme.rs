@@ -3,6 +3,7 @@ use crate::PaletteId;
 use crate::ResolvedMode;
 use crate::StyleTheme;
 use crate::StyleTokens;
+use crate::TypographyRole;
 use crate::color::composite_over;
 use crate::color::mix_srgb;
 use crate::color::raise_contrast;
@@ -261,6 +262,10 @@ impl AppTheme {
 
     pub fn accent_pressed(&self) -> Hsla {
         self.state_layer(self.colors.accent.hover, Interaction::Pressed)
+    }
+
+    pub fn font_family(&self, role: TypographyRole) -> &'static str {
+        self.style.typography(role, self.style.default_size).family
     }
 
     pub fn border_strong(&self) -> Hsla {

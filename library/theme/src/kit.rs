@@ -7,9 +7,10 @@ use crate::ResolvedMode;
 use crate::SpringTokens;
 use crate::TypographyRole;
 use crate::color::contrast_ratio;
+use crate::style::DEFAULT_FONT_FAMILY;
+use crate::style::DEFAULT_MONO_FONT_FAMILY;
 use gpui_kit::App;
 use gpui_kit::Hsla;
-use gpui_kit::SharedString;
 use gpui_kit::base::Easing;
 use gpui_kit::base::Spring;
 use gpui_kit::component::MotionTokens as KitMotionTokens;
@@ -19,7 +20,11 @@ use gpui_kit::px;
 use gpui_kit::rems;
 use std::sync::Once;
 
-pub fn install(theme: AppTheme, cx: &mut App) {
+pub fn install(mut theme: AppTheme, cx: &mut App) {
+    let fonts = cx.text_system().all_font_names();
+    let (font_family, mono_font_family) = resolve_font_families(&fonts);
+    theme.style.font.family = font_family;
+    theme.style.font.mono_family = mono_font_family;
     cx.set_global(theme.clone());
     let mode = match theme.mode {
         ResolvedMode::Light => ThemeMode::Light,
@@ -28,47 +33,54 @@ pub fn install(theme: AppTheme, cx: &mut App) {
     if !cx.has_global::<Theme>() || Theme::global(cx).mode != mode {
         Theme::change(mode, None, cx);
     }
-    let fonts = cx.text_system().all_font_names();
-    Theme::update(cx, |kit| {
-        let fallback_sans = kit.font_family.clone();
-        let fallback_mono = kit.mono_font_family.clone();
-        apply_to_kit(&theme, kit);
-        kit.font_family = installed_font(
-            kit.font_family.clone(),
-            &["Noto Sans CJK SC", "Microsoft YaHei UI", "Microsoft YaHei"],
-            fallback_sans,
-            &fonts,
-        );
-        kit.mono_font_family = installed_font(
-            kit.mono_font_family.clone(),
-            &[
-                "Maple Mono NF CN",
-                "Menlo",
-                "Cascadia Mono",
-                "Consolas",
-                "DejaVu Sans Mono",
-            ],
-            fallback_mono,
-            &fonts,
-        );
-    });
+    Theme::update(cx, |kit| apply_to_kit(&theme, kit));
+}
+
+const UI_FONT_FALLBACKS: &[&str] = &["Microsoft YaHei UI", "Noto Sans CJK SC"];
+const MONO_FONT_FALLBACKS: &[&str] = &[
+    "SF Mono",
+    "Maple Mono NF CN",
+    "Menlo",
+    "Cascadia Mono",
+    "Consolas",
+    "DejaVu Sans Mono",
+];
+
+fn resolve_font_families(installed: &[String]) -> (&'static str, &'static str) {
+    let font_family = if cfg!(target_os = "macos") {
+        DEFAULT_FONT_FAMILY
+    } else {
+        installed_font(
+            "Segoe UI",
+            UI_FONT_FALLBACKS,
+            DEFAULT_FONT_FAMILY,
+            installed,
+        )
+    };
+    let mono_font_family = installed_font(
+        "JetBrains Mono",
+        MONO_FONT_FALLBACKS,
+        DEFAULT_MONO_FONT_FAMILY,
+        installed,
+    );
+    (font_family, mono_font_family)
 }
 
 fn installed_font(
-    preferred: SharedString,
+    preferred: &'static str,
     fallbacks: &[&'static str],
-    platform_default: SharedString,
+    platform_default: &'static str,
     installed: &[String],
-) -> SharedString {
+) -> &'static str {
     let available = |family: &str| installed.iter().any(|name| name == family);
-    if available(preferred.as_ref()) {
+    if available(preferred) {
         return preferred;
     }
     fallbacks
         .iter()
         .copied()
         .find(|family| available(family))
-        .map_or(platform_default, SharedString::new_static)
+        .unwrap_or(platform_default)
 }
 
 pub fn apply_to_kit(theme: &AppTheme, kit: &mut Theme) {
@@ -297,10 +309,13 @@ mod tests {
 
     use super::apply_motion;
     use super::install;
+    use super::installed_font;
+    use super::resolve_font_families;
     use crate::AppTheme;
     use crate::MotionTokens;
     use crate::ResolvedMode;
     use crate::StyleTheme;
+    use crate::TypographyRole;
     use crate::palette::builtin_palettes;
     use gpui_kit::TestAppContext;
     use gpui_kit::base::Easing;
@@ -378,6 +393,20 @@ mod tests {
                         assert_eq!(kit.radius, app_theme.style.radius.md);
                         assert_eq!(kit.radius_lg, app_theme.style.radius.lg);
                         assert_eq!(kit.font_size, app_theme.style.font.size_md);
+                        let resolved = cx.global::<AppTheme>();
+                        assert_eq!(kit.font_family.as_ref(), resolved.style.font.family);
+                        assert_eq!(
+                            kit.mono_font_family.as_ref(),
+                            resolved.style.font.mono_family
+                        );
+                        assert_eq!(
+                            resolved.font_family(TypographyRole::Control),
+                            resolved.style.font.family
+                        );
+                        assert_eq!(
+                            resolved.font_family(TypographyRole::Code),
+                            resolved.style.font.mono_family
+                        );
 
                         let base = gpui_kit::base::Theme::global(cx);
                         assert_eq!(base.appearance, base_appearance(mode));
@@ -439,6 +468,96 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn default_font_families_match_gpui_kit_defaults() {
+        let defaults = gpui_kit::component::TypographyTokens::default();
+        assert_eq!(defaults.sans.as_ref(), crate::style::DEFAULT_FONT_FAMILY);
+        assert_eq!(
+            defaults.mono.as_ref(),
+            crate::style::DEFAULT_MONO_FONT_FAMILY
+        );
+    }
+
+    #[test]
+    fn installed_font_follows_candidate_order_then_platform_default() {
+        let installed =
+            ["Noto Sans CJK SC", "Microsoft YaHei UI", "Segoe UI"].map(String::from);
+        assert_eq!(
+            installed_font(
+                "Segoe UI",
+                &["Microsoft YaHei UI", "Noto Sans CJK SC"],
+                ".SystemUIFont",
+                &installed,
+            ),
+            "Segoe UI"
+        );
+        let installed = ["Noto Sans CJK SC", "Microsoft YaHei UI"].map(String::from);
+        assert_eq!(
+            installed_font(
+                "Segoe UI",
+                &["Microsoft YaHei UI", "Noto Sans CJK SC"],
+                ".SystemUIFont",
+                &installed,
+            ),
+            "Microsoft YaHei UI"
+        );
+        assert_eq!(
+            installed_font(
+                "Segoe UI",
+                &["Microsoft YaHei UI", "Noto Sans CJK SC"],
+                ".SystemUIFont",
+                &[],
+            ),
+            ".SystemUIFont"
+        );
+    }
+
+    #[test]
+    fn monospace_font_resolution_follows_priority_order() {
+        let resolve = |installed: &[&str]| {
+            let installed = installed
+                .iter()
+                .map(|family| (*family).to_owned())
+                .collect::<Vec<_>>();
+            resolve_font_families(&installed).1
+        };
+        assert_eq!(
+            resolve(&["DejaVu Sans Mono", "JetBrains Mono"]),
+            "JetBrains Mono"
+        );
+        assert_eq!(resolve(&["SF Mono", "Maple Mono NF CN"]), "SF Mono");
+        assert_eq!(
+            resolve(&["Maple Mono NF CN", "Menlo"]),
+            "Maple Mono NF CN"
+        );
+        assert_eq!(resolve(&["Menlo", "Cascadia Mono"]), "Menlo");
+        assert_eq!(resolve(&["Cascadia Mono", "Consolas"]), "Cascadia Mono");
+        assert_eq!(resolve(&["Consolas", "DejaVu Sans Mono"]), "Consolas");
+        assert_eq!(resolve(&["DejaVu Sans Mono"]), "DejaVu Sans Mono");
+        assert_eq!(resolve(&[]), crate::style::DEFAULT_MONO_FONT_FAMILY);
+    }
+
+    #[test]
+    fn ui_font_resolution_prefers_native_system_font_on_macos() {
+        let installed = ["Segoe UI", "Noto Sans CJK SC"].map(String::from);
+        let (font_family, _) = resolve_font_families(&installed);
+        if cfg!(target_os = "macos") {
+            assert_eq!(font_family, ".SystemUIFont");
+        } else {
+            assert_eq!(font_family, "Segoe UI");
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn ui_font_resolution_uses_installed_cjk_fallback() {
+        let installed = ["Noto Sans CJK SC", "Microsoft YaHei UI"].map(String::from);
+        let (font_family, _) = resolve_font_families(&installed);
+        assert_eq!(font_family, "Microsoft YaHei UI");
+        let (fallback, _) = resolve_font_families(&[]);
+        assert_eq!(fallback, crate::style::DEFAULT_FONT_FAMILY);
     }
 
     #[test]
