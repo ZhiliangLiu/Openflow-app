@@ -657,6 +657,7 @@ pub(crate) struct ProjectedReference {
     pub(crate) disposition: ReferenceDisposition,
     pub(crate) accessibility_label: String,
     pub(crate) interactive: bool,
+    pub(crate) open_hint: Option<String>,
     pub(crate) anchor: bool,
 }
 
@@ -691,6 +692,7 @@ enum LeafEvent {
         disposition: ReferenceDisposition,
         accessibility_label: String,
         interactive: bool,
+        open_hint: Option<String>,
         anchor: bool,
     },
 }
@@ -824,6 +826,7 @@ pub(crate) fn project_leaf(
                 disposition: display.disposition,
                 accessibility_label: display.accessible_name(),
                 interactive: display.interactive,
+                open_hint: display.open_hint.clone(),
                 anchor: false,
             });
         }
@@ -837,6 +840,7 @@ pub(crate) fn project_leaf(
                 disposition: ReferenceDisposition::Valid,
                 accessibility_label: String::new(),
                 interactive: false,
+                open_hint: None,
                 anchor: true,
             });
         }
@@ -879,6 +883,7 @@ pub(crate) fn project_leaf(
                 disposition,
                 accessibility_label,
                 interactive,
+                open_hint,
                 anchor,
                 source: source_range,
             } => {
@@ -893,6 +898,7 @@ pub(crate) fn project_leaf(
                     disposition,
                     accessibility_label,
                     interactive,
+                    open_hint,
                     anchor,
                 };
                 objects.push(ProjectedObject::Reference(reference.clone()));
