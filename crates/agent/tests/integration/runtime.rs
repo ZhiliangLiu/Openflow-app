@@ -2901,7 +2901,7 @@ async fn prompt_help_turns_use_restricted_scope_and_current_turn_context_only() 
         model_requests[0]
             .tools
             .iter()
-            .any(|tool| tool.name == "read_echo")
+            .any(|tool| tool.name.as_str() == "read_echo")
     );
     let second = text_blocks(&model_requests[1]).join("\n");
     assert!(second.contains("SECOND_PACK"));
