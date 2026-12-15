@@ -341,9 +341,18 @@ pub(crate) struct MatchCore {
 }
 
 impl MatchCore {
+    fn rank(&self) -> (u8, MatchTier) {
+        let group = match self.tier {
+            MatchTier::Description => 2,
+            _ if self.converted_pinyin => 1,
+            _ => 0,
+        };
+        (group, self.tier)
+    }
+
     fn score(&self) -> u32 {
-        let converted_penalty = if self.converted_pinyin {
-            10_000_000
+        let direct_offset = if !self.converted_pinyin && self.tier != MatchTier::Description {
+            1_000_000_000
         } else {
             0
         };
@@ -351,7 +360,7 @@ impl MatchCore {
         let length_bonus = 500_000u32.saturating_sub((self.name_len.min(1000) as u32) * 500);
         self.tier
             .base_score()
-            .saturating_sub(converted_penalty)
+            .saturating_add(direct_offset)
             .saturating_add(position_bonus)
             .saturating_add(length_bonus)
     }
@@ -484,23 +493,40 @@ impl SearchMatcher {
         if let Some(core) = match_name_prefix(forms, needle) {
             return Some(core);
         }
-        if let Some(core) = match_pinyin_prefix(forms, query) {
-            return Some(core);
+        if query.converted_pinyin.is_empty() {
+            if let Some(core) = match_pinyin_prefix(forms, query) {
+                return Some(core);
+            }
+            if let Some(core) = match_name_substring(forms, needle) {
+                return Some(core);
+            }
+            if let Some(core) = match_pinyin_boundary(forms, query) {
+                return Some(core);
+            }
+            if let Some(core) = self.match_fuzzy_direct(forms, needle) {
+                return Some(core);
+            }
+            return match_detail(forms, needle);
         }
         if let Some(core) = match_name_substring(forms, needle) {
+            return Some(core);
+        }
+        if let Some(core) = self.match_fuzzy_direct(forms, needle) {
+            return Some(core);
+        }
+        if let Some(core) = match_pinyin_prefix(forms, query) {
             return Some(core);
         }
         if let Some(core) = match_pinyin_boundary(forms, query) {
             return Some(core);
         }
-        if let Some(core) = self.match_fuzzy(forms, query) {
+        if let Some(core) = self.match_fuzzy_converted(forms, query) {
             return Some(core);
         }
         match_detail(forms, needle)
     }
 
-    fn match_fuzzy(&mut self, forms: &SearchForms, query: &SearchQuery) -> Option<MatchCore> {
-        let needle = query.normalized.as_str();
+    fn match_fuzzy_direct(&mut self, forms: &SearchForms, needle: &str) -> Option<MatchCore> {
         let mut matched = CompletionMatch::default();
         let mut name_indices_position = None;
         if let Some(position) = fuzzy_name_position(
@@ -525,24 +551,26 @@ impl SearchMatcher {
                 matched.alias = true;
             }
         }
-        for form in &forms.pinyin_forms {
-            if fuzzy_exists(
-                &mut self.matcher,
-                &mut self.haystack_buffer,
-                &mut self.needle_buffer,
-                &form.full,
-                needle,
-            ) {
-                matched.pinyin = true;
-            }
-            if fuzzy_exists(
-                &mut self.matcher,
-                &mut self.haystack_buffer,
-                &mut self.needle_buffer,
-                &form.initials,
-                needle,
-            ) {
-                matched.initials = true;
+        if needle.is_ascii() {
+            for form in &forms.pinyin_forms {
+                if fuzzy_exists(
+                    &mut self.matcher,
+                    &mut self.haystack_buffer,
+                    &mut self.needle_buffer,
+                    &form.full,
+                    needle,
+                ) {
+                    matched.pinyin = true;
+                }
+                if fuzzy_exists(
+                    &mut self.matcher,
+                    &mut self.haystack_buffer,
+                    &mut self.needle_buffer,
+                    &form.initials,
+                    needle,
+                ) {
+                    matched.initials = true;
+                }
             }
         }
         if fuzzy_exists(
@@ -554,7 +582,8 @@ impl SearchMatcher {
         ) {
             matched.id = true;
         }
-        let direct_match = matched.name || matched.alias || matched.pinyin || matched.initials || matched.id;
+        let direct_match =
+            matched.name || matched.alias || matched.pinyin || matched.initials || matched.id;
         if direct_match {
             let pinyin_only = !matched.name && !matched.alias && !matched.id;
             return Some(MatchCore {
@@ -567,6 +596,14 @@ impl SearchMatcher {
                 fuzzy_name: matched.name,
             });
         }
+        None
+    }
+
+    fn match_fuzzy_converted(
+        &mut self,
+        forms: &SearchForms,
+        query: &SearchQuery,
+    ) -> Option<MatchCore> {
         let mut converted_match = false;
         for converted in &query.converted_pinyin {
             for form in &forms.pinyin_forms {
@@ -1346,10 +1383,9 @@ fn complete_path(
         let left_nested = top_level && left.1.address().contains('/');
         let right_nested = top_level && right.1.address().contains('/');
         left.0
-            .tier
-            .cmp(&right.0.tier)
+            .rank()
+            .cmp(&right.0.rank())
             .then_with(|| left_nested.cmp(&right_nested))
-            .then_with(|| left.0.converted_pinyin.cmp(&right.0.converted_pinyin))
             .then_with(|| left.2.cmp(&right.2))
             .then_with(|| left.0.position.cmp(&right.0.position))
             .then_with(|| left.0.name_len.cmp(&right.0.name_len))
@@ -2176,7 +2212,7 @@ mod tests {
     }
 
     #[test]
-    fn top_level_search_reaches_variants_and_media_with_roots_first() {
+    fn top_level_search_reaches_variants_and_media_by_tier() {
         let snapshot = snapshot();
         let variant = complete(
             &snapshot,
@@ -2208,7 +2244,7 @@ mod tests {
             .iter()
             .map(CompletionItem::canonical_address)
             .collect::<Vec<_>>();
-        assert_eq!(addresses, vec!["elder-hall", "hero/elder"]);
+        assert_eq!(addresses, vec!["hero/elder", "elder-hall"]);
         assert!(ranked[0].score() > ranked[1].score());
     }
 
@@ -2283,6 +2319,38 @@ mod tests {
     }
 
     #[test]
+    fn direct_chinese_characters_outrank_converted_pinyin_homophones() {
+        let snapshot = snapshot_with_entities(&[
+            ("linxiao", "林霄", ""),
+            ("xiaoyu", "小雨", ""),
+            ("yunxiao", "云晓", ""),
+        ]);
+        let source = "@{霄";
+        let items = complete(&snapshot, CompletionQuery::new(source, source.len(), 20));
+        let addresses = items
+            .iter()
+            .map(CompletionItem::canonical_address)
+            .collect::<Vec<_>>();
+        assert_eq!(addresses, vec!["linxiao", "xiaoyu", "yunxiao"]);
+        assert!(!items[0].pinyin_only());
+        assert!(items[1].pinyin_only());
+        assert!(items[2].pinyin_only());
+        assert!(items[0].score() > items[1].score());
+        assert!(items[1].score() > items[2].score());
+
+        let snapshot = snapshot_with_entities(&[("linlin", "林临", ""), ("lin", "林", "")]);
+        let source = "@{临";
+        let items = complete(&snapshot, CompletionQuery::new(source, source.len(), 20));
+        let addresses = items
+            .iter()
+            .map(CompletionItem::canonical_address)
+            .collect::<Vec<_>>();
+        assert_eq!(addresses, vec!["linlin", "lin"]);
+        assert!(!items[0].pinyin_only());
+        assert!(items[1].pinyin_only());
+    }
+
+    #[test]
     fn pinyin_matches_at_syllable_boundaries_and_initials() {
         let snapshot = snapshot_with_entities(&[("linxiaoyu", "林霄雨", "")]);
         for query in ["xiao", "xiaoyu", "lxy", "xy"] {
@@ -2332,14 +2400,14 @@ mod tests {
 
     #[test]
     fn recency_breaks_ties_and_leads_the_empty_query() {
-        let snapshot = snapshot_with_entities(&[("aa", "Aa", ""), ("ab", "Ab", "")]);
+        let snapshot = snapshot_with_entities(&[("xx", "Xx", ""), ("xy", "Xy", "")]);
         assert_eq!(
-            completion_addresses(&snapshot, "a", &["ab".to_owned(), "aa".to_owned()]),
-            vec!["ab", "aa"]
+            completion_addresses(&snapshot, "x", &["xy".to_owned(), "xx".to_owned()]),
+            vec!["xy", "xx"]
         );
         assert_eq!(
-            completion_addresses(&snapshot, "", &["ab".to_owned(), "aa".to_owned()]),
-            vec!["ab", "aa"]
+            completion_addresses(&snapshot, "", &["xy".to_owned(), "xx".to_owned()]),
+            vec!["xy", "xx"]
         );
     }
 

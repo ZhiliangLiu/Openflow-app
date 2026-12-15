@@ -25,7 +25,7 @@ use crate::design::{
     completion_with_recency, contain_vertical_scroll, icon_button, insert_reference,
     mention_page_size, mention_refinement_marker, recent_mentions, record_recent_mention,
     reference_addresses, reference_catalog_for, reopen_closed_chip_for_refinement, text_scale,
-    typography,
+    typography, with_description_only,
 };
 use crate::format;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
@@ -795,7 +795,15 @@ impl Composer {
                     });
                     let symbols = result
                         .as_ref()
-                        .map(|result| result.candidates().to_vec())
+                        .map(|result| {
+                            let candidates = result.candidates().to_vec();
+                            match self.snapshot.as_ref() {
+                                Some(snapshot) => {
+                                    with_description_only(snapshot.core(), candidates)
+                                }
+                                None => candidates,
+                            }
+                        })
                         .unwrap_or_default();
                     let template_matches = matching_templates(&self.templates, &trigger.query);
                     let candidates =
@@ -834,8 +842,9 @@ impl Composer {
             self.mention.clear();
             self.mention_context = None;
         } else {
+            let candidates = with_description_only(snapshot.core(), result.candidates().to_vec());
             self.mention.refresh_with_navigation(
-                result.candidates().to_vec(),
+                candidates,
                 result.range().clone(),
                 result.breadcrumb().cloned(),
                 result.step_back(),

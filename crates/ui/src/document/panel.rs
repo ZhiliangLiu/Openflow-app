@@ -26,7 +26,7 @@ use crate::design::{
     SegmentedControl, SegmentedItem, StatusTone, action_button, apply_reference_edit,
     check_menu_item, completion_with_recency, icon_button, insert_reference, mention_page_size,
     mention_refinement_marker, recent_mentions, record_recent_mention, reference_addresses,
-    reference_catalog_for, reopen_closed_chip_for_refinement, typography,
+    reference_catalog_for, reopen_closed_chip_for_refinement, typography, with_description_only,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 use crate::workspace::semantic_library::SemanticLibraryDrag;
@@ -658,8 +658,9 @@ impl DocumentPanel {
         self.mention_target = Some(editor.update(cx, |editor, _cx| {
             editor.capture_source_range_at_caret(range)
         }));
+        let candidates = with_description_only(snapshot.core(), result.candidates().to_vec());
         self.mention.refresh_with_navigation(
-            result.candidates().to_vec(),
+            candidates,
             result.range().clone(),
             result.breadcrumb().cloned(),
             result.step_back(),
