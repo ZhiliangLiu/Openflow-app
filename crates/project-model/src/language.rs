@@ -975,7 +975,7 @@ fn fuzzy_exists(
 fn indices_to_ranges(indices: &mut Vec<u32>, name_len: usize) -> Vec<Range<usize>> {
     indices.sort_unstable();
     indices.dedup();
-    let mut ranges = Vec::new();
+    let mut ranges: Vec<Range<usize>> = Vec::new();
     for index in indices.iter().map(|index| *index as usize) {
         if index >= name_len {
             continue;
