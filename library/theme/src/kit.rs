@@ -8,7 +8,6 @@ use crate::SpringTokens;
 use crate::TypographyRole;
 use crate::color::contrast_ratio;
 use crate::style::DEFAULT_FONT_FAMILY;
-use crate::style::DEFAULT_MONO_FONT_FAMILY;
 use gpui_kit::App;
 use gpui_kit::Hsla;
 use gpui_kit::base::Easing;
@@ -60,7 +59,7 @@ fn resolve_font_families(installed: &[String]) -> (&'static str, &'static str) {
     let mono_font_family = installed_font(
         "JetBrains Mono",
         MONO_FONT_FALLBACKS,
-        DEFAULT_MONO_FONT_FAMILY,
+        DEFAULT_FONT_FAMILY,
         installed,
     );
     (font_family, mono_font_family)
@@ -536,7 +535,11 @@ mod tests {
         assert_eq!(resolve(&["Cascadia Mono", "Consolas"]), "Cascadia Mono");
         assert_eq!(resolve(&["Consolas", "DejaVu Sans Mono"]), "Consolas");
         assert_eq!(resolve(&["DejaVu Sans Mono"]), "DejaVu Sans Mono");
-        assert_eq!(resolve(&[]), crate::style::DEFAULT_MONO_FONT_FAMILY);
+        assert_eq!(resolve(&[]), crate::style::DEFAULT_FONT_FAMILY);
+        assert_eq!(
+            resolve(&["Arial", "Times New Roman"]),
+            crate::style::DEFAULT_FONT_FAMILY
+        );
     }
 
     #[test]

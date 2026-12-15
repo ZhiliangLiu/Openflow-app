@@ -226,7 +226,7 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 ```
 [Back row / breadcrumbs] (detail pages)
 Title PageTitle 26/36 600  Count Metadata text.muted          [secondary ≤ 2] [primary action ≤ 1]
-Description Body 13/20 text.secondary (≤ 2 lines, max width 640)
+Description Body 13/21 text.secondary (≤ 2 lines, max width 640)
 [Filter bar]
 ```
 

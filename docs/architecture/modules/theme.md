@@ -98,11 +98,11 @@ The table below corresponds one to one with the variables in the `Style` collect
 | `space/panel_inset` | `style.space.panel_inset` | 0 | 8 |
 | `space/panel_padding` | `style.space.panel_padding` | 12 | 16 |
 | `space/section_gap` | `style.space.section_gap` | 12 | 16 |
-| `space/control_height` | `style.space.control_height` | 24 | 32 |
-| `space/control_padding_x` | `style.space.control_padding_x` | 8 | 10 |
-| `space/control_gap` | `style.space.control_gap` | 4 | 8 |
-| `space/node_padding` | `style.space.node_padding` | 10 | 14 |
-| `space/row_height` | `style.space.row_height` | 24 | 32 |
+| `space/control_height` | `style.space.control_height` | 28 | 32 |
+| `space/control_padding_x` | `style.space.control_padding_x` | 10 | 10 |
+| `space/control_gap` | `style.space.control_gap` | 6 | 8 |
+| `space/node_padding` | `style.space.node_padding` | 12 | 14 |
+| `space/row_height` | `style.space.row_height` | 28 | 32 |
 | `font/size_sm` | `style.font.size_sm` | 12 | 12 |
 | `font/size_md` | `style.font.size_md` | 14 | 14 |
 | `font/size_lg` | `style.font.size_lg` | 16 | 16 |
@@ -131,31 +131,31 @@ The table below corresponds one to one with the variables in the `Style` collect
 | Shadows | Panels and nodes have no shadow; overlays use `elevation/popover` (4px offset, 16px blur) | Panels use `elevation/panel`, nodes `elevation/node`, overlays `elevation/popover` (16px offset, 40px blur) |
 | Top inner highlight | None (`highlight/offset_y` is 0) | 1px `effect/highlight` along the inner top edge of panels, nodes, overlays and buttons |
 | Material | Opaque surfaces | Overlay surfaces at 0.92 opacity plus `material/backdrop_blur` (24px) background blur; fall back to opaque when the GPU does not support it |
-| Panel spacing and density | Panels touch (`space/panel_gap` 0), controls use size tier sm (24px high), rows 24px high, body text 14px and secondary text 12px | Panels are separated by 8px and inset 8px from the window edge, controls use size tier md (32px high), rows 32px high, body text 14px and secondary text 12px |
+| Panel spacing and density | Panels touch (`space/panel_gap` 0), controls use size tier sm (28px high), rows 28px high, `Body` text 13/21 and secondary `Caption` text 12/18 | Panels are separated by 8px and inset 8px from the window edge, controls use size tier md (32px high), rows 32px high, `Body` text 13/21 and secondary `Caption` text 12/18 |
 | Canvas pattern | 16px dot grid (`canvas/grid_size`), dots 2px (`canvas/grid_dot`), color `canvas/grid` | 24px dot grid, dots 2px, color `canvas/grid` |
 | Edges | 1.5px (`canvas/edge_width`) `canvas/edge`; 2px (`canvas/edge_active_width`) `canvas/edge_active` when selected or running | 2px `canvas/edge`; 2.5px `canvas/edge_active` when selected or running |
 
 #### Size tiers
 
-Control sizes follow GPUI Kit's `Size` (`xs`, `sm`, `md`, `lg`), with values taken from `sizing.rs`, `button.rs`, `switch.rs`, `checkbox.rs` and `tag.rs` of `gpui-component` 0.12 at rem = 16px. Size tiers are independent of style; the style only decides the default tier: `sm` for Precision and `md` for Tactile. `space/control_height` and `space/row_height` equal the height of the default tier, for self-drawn controls to align with. When `ui` creates Kit components it uses `Sizable::with_size(theme.style.default_size)` and does not hard-code the tier at the call site.
+Control sizes follow the design `Size` table in `StyleTokens::size_metrics` (`library/theme/src/style.rs`), whose tiers use GPUI Kit's `Size` (`xs`, `sm`, `md`, `lg`) names. Size tiers are independent of style; the style only decides the default tier: `sm` for Precision and `md` for Tactile. `space/control_height` and `space/row_height` equal the height of the default tier, for self-drawn controls to align with. When `ui` creates Kit components it uses `Sizable::with_size(theme.style.default_size)` and does not hard-code the tier at the call site; shared components read `StyleTokens::size_metrics` for the dimensions they draw themselves.
 
 | Figma variable (`Size`) | xs | sm | md | lg | Kit source |
 |---|---|---|---|---|---|
-| `<tier>/button_height` | 20 | 24 | 32 | 32 | `Button`: Large and Medium have the same height and only differ in padding and font size |
-| `<tier>/input_height` | 20 | 24 | 32 | 44 | `StyleSized::input_h` |
-| `<tier>/text`, `<tier>/button_text` | 12 | 14 | 14 | 16 | `input_text_size`, `button_text_size` |
-| `<tier>/button_padding_x` | 4 | 8 | 10 | 12 | `Button`'s `px_1`…`px_3` |
-| `<tier>/input_padding_x` | 4 | 8 | 10 | 12 | `Size::input_px` |
-| `<tier>/gap` | 4 | 4 | 8 | 8 | `Button` internal spacing |
+| `<tier>/button_height` | 20 | 28 | 32 | 32 | `Button`: Large and Medium have the same height and only differ in padding and font size |
+| `<tier>/input_height` | 20 | 28 | 32 | 44 | `StyleSized::input_h` |
+| `<tier>/text`, `<tier>/button_text` | 12 | 13 | 14 | 16 | `input_text_size`, `button_text_size` |
+| `<tier>/button_padding_x` | 4 | 10 | 10 | 12 | `Button`'s `px_1`…`px_3` |
+| `<tier>/input_padding_x` | 4 | 10 | 10 | 12 | `Size::input_px` |
+| `<tier>/gap` | 4 | 6 | 8 | 8 | `Button` internal spacing |
 | `<tier>/switch_width` × `switch_height` | 28 × 16 | 28 × 16 | 36 × 20 | 44 × 24 | `Switch` |
 | `<tier>/checkbox` | 12 | 14 | 16 | 18 | `Checkbox` |
 | `<tier>/tag_text` | 10 | 10 | 12 | 14 | `Tag` |
-| `<tier>/list_row_height` | 20 | 24 | 28 | 40 | `list_size` |
-| `<tier>/table_row_height` | 26 | 30 | 32 | 40 | `Size::table_row_height` |
-| `<tier>/tab_height` | 20 | 24 | 32 | 36 | `TabVariant::height` (Segmented, Pill, etc.) |
+| `<tier>/list_row_height` | 20 | 28 | 28 | 40 | `list_size` |
+| `<tier>/table_row_height` | 26 | 32 | 32 | 40 | `Size::table_row_height` |
+| `<tier>/tab_height` | 20 | 28 | 32 | 36 | `TabVariant::height` (Segmented, Pill, etc.) |
 | `<tier>/tab_underline_height` | 26 | 30 | 36 | 44 | `TabVariant::height` (Underline) |
 
-The `Size` collection carries no style or palette prefix, so rebinding scripts do not touch it. Re-verify these values against the source files above when upgrading the Kit.
+The `Size` collection carries no style or palette prefix, so rebinding scripts do not touch it. Re-verify the Kit tier notes against the source files above when upgrading the Kit.
 
 #### Control states
 
@@ -464,6 +464,7 @@ impl gpui_kit::Global for AppTheme {}
 
 impl AppTheme {
     pub fn resolve(style: StyleTheme, palette: &ColorPalette, mode: ResolvedMode, accent_override: Option<Rgba>) -> AppTheme;
+    pub fn font_family(&self, role: TypographyRole) -> &'static str;
     pub fn shadow(&self, elevation: Elevation) -> Vec<BoxShadow>;
     pub fn top_highlight(&self) -> Option<BoxShadow>;
 }
@@ -499,10 +500,11 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut gpui_kit::component::Theme);
 | `AppearanceMode::resolve` | `System` takes `system`, and `Dark` when `system` is `None` |
 | `ThemeRegistry::resolve` | When the palette id is not registered, uses `graphite` and logs `warn`; never fails |
 | `AppTheme::resolve` | `style` decides `StyleTokens::for_style` and `style_theme`; `accent_override` is derived per [Accent override](#accent-override) |
+| `AppTheme::font_family` | Returns the resolved UI or monospace family for the role from `style.font` |
 | `AppTheme::shadow` | Returns the shadow sequence of that level; shadows with zero values (such as Precision's panels) return an empty sequence |
 | `AppTheme::top_highlight` | Returns `None` when `highlight.offset_y` is 0 |
-| `install` | Calls `cx.set_global(theme.clone())`, then `Theme::change(mode, None, cx)`, then `Theme::update(cx, \|kit\| apply_to_kit(&theme, kit))` in order. `gpui_kit::init(cx)` must already have run before calling it; `ui` and examples only call this function |
-| `apply_to_kit` | Color and geometry mapping is in the table below; chart colors and base colors not listed keep the Kit's own values |
+| `install` | Resolves the UI and monospace families from `cx.text_system().all_font_names()`, writes them to `theme.style.font.family` and `theme.style.font.mono_family`, calls `cx.set_global(theme.clone())`, then `Theme::change(mode, None, cx)`, then `Theme::update(cx, \|kit\| apply_to_kit(&theme, kit))` in order. `gpui_kit::init(cx)` must already have run before calling it; `ui` and examples only call this function |
+| `apply_to_kit` | Color, geometry, and font mapping is in the table below; chart colors and base colors not listed keep the Kit's own values |
 
 The complete mapping of `apply_to_kit` (the left column is the Kit field, the right column is the `AppTheme` source):
 
@@ -548,6 +550,7 @@ The complete mapping of `apply_to_kit` (the left column is the Kit field, the ri
 | `status_bar` / `status_bar_border` | `surface.sunken` / `border.default` |
 | `overlay` | `surface.scrim` |
 | `radius` / `radius_lg` | `style.radius.md` / `style.radius.lg` |
+| `font_family` / `mono_font_family` | `style.font.family` / `style.font.mono_family` |
 | `font_size` | `style.font.size_md` |
 | `shadow` / `focus_ring` | `true` |
 
