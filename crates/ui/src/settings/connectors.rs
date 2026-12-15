@@ -628,7 +628,6 @@ impl Render for AddConnectorDialog {
                     .child(
                         h_flex().w_full().justify_end().child(
                             action_button("connector-import", true, cx)
-                                .outline()
                                 .label(t!("connectors.mcp.import"))
                                 .on_click(move |_, window, cx| {
                                     let imported = form
@@ -1180,7 +1179,6 @@ impl ConnectorsPage {
                             })
                             .child(
                                 action_button(format!("connector-test-{id}"), true, cx)
-                                    .outline()
                                     .label(t!("connectors.mcp.test"))
                                     .on_click(cx.listener({
                                         let server = server.clone();
@@ -1259,7 +1257,6 @@ impl ConnectorsPage {
                     .action(
                         h_flex().child(
                             action_button("connector-empty-add", true, cx)
-                                .outline()
                                 .label(t!("connectors.mcp.add"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_add_connector(window, cx);
@@ -1328,7 +1325,6 @@ impl ConnectorsPage {
             .description(t!("connectors.a2a.empty_hint"))
             .action(
                 action_button("connector-teams-reload", true, cx)
-                    .outline()
                     .label(t!("shell.action.reload"))
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
             )
@@ -1365,7 +1361,6 @@ impl ConnectorsPage {
                             .child(server_status(enabled))
                             .child(
                                 action_button(format!("team-toggle-{name}"), true, cx)
-                                    .outline()
                                     .label(if enabled {
                                         t!("connectors.a2a.disconnect")
                                     } else {
@@ -1494,7 +1489,6 @@ impl Render for ConnectorsPage {
                             )
                             .child(
                                 action_button("connector-browser-choose", true, cx)
-                                    .outline()
                                     .label(t!("connectors.browser.choose"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.choose_browser_path(cx);
@@ -1516,7 +1510,6 @@ impl Render for ConnectorsPage {
                                     .when(!browser_changed, |button| {
                                         button.tooltip(t!("connectors.no_changes").into_owned())
                                     })
-                                    .outline()
                                     .label(t!("doc.action.save"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let path =
@@ -1672,7 +1665,6 @@ impl Render for ConnectorsPage {
                                     .when(!search_changed, |button| {
                                         button.tooltip(t!("connectors.no_changes").into_owned())
                                     })
-                                    .outline()
                                     .label(t!("doc.action.save"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let Ok(max_results) =
@@ -1799,7 +1791,6 @@ impl Render for ConnectorsPage {
                                     .when(!fetch_changed, |button| {
                                         button.tooltip(t!("connectors.no_changes").into_owned())
                                     })
-                                    .outline()
                                     .label(t!("doc.action.save"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let Ok(max_chars) = this

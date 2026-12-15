@@ -547,7 +547,6 @@ impl PluginsSettingsPage {
             ),
             PluginAvailability::Failed(error) => {
                 let retry = action_button("settings-plugins-retry", true, cx)
-                    .outline()
                     .label(t!("shell.action.retry"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.app_state
@@ -619,7 +618,6 @@ impl PluginsSettingsPage {
             card = card.child(rows);
         }
         let open_page = action_button("settings-plugins-open", true, cx)
-            .outline()
             .label(t!("settings.plugins.open"))
             .on_click(cx.listener(|_, _, _, cx| {
                 cx.emit(Navigate(Route::Plugins));
@@ -736,7 +734,6 @@ impl PluginsSettingsPage {
                 true,
                 cx,
             )
-            .outline()
             .label(t!("plugins.card.configure"))
             .when_some(configure_focus.clone(), |button, focus| {
                 button.track_focus(&focus)
@@ -866,7 +863,6 @@ impl PluginsSettingsPage {
             PluginPageLoad::Failed => {
                 let error = self.error.clone();
                 let retry = action_button("settings-plugin-retry", true, cx)
-                    .outline()
                     .label(t!("shell.action.retry"))
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx)));
                 let alert = error
@@ -880,7 +876,6 @@ impl PluginsSettingsPage {
             PluginPageLoad::Ready => {
                 if let Some(error) = self.error.clone() {
                     let retry = action_button("settings-plugin-retry", true, cx)
-                        .outline()
                         .label(t!("shell.action.retry"))
                         .on_click(cx.listener(|this, _, _, cx| this.reload(cx)));
                     body = body

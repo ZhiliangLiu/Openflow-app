@@ -27,8 +27,8 @@ use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, EmptyState,
-    EmptyStateVariant, InlineAlert, Row, SearchField, SegmentedControl,
-    SegmentedItem, StatusTone, action_button, icon_button, input_style, tab_style, typography,
+    EmptyStateVariant, IconButton, InlineAlert, Row, SearchField, SegmentedControl,
+    SegmentedItem, StatusTone, action_button, input_style, tab_style, typography,
 };
 use crate::i18n::localize_error;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
@@ -1331,14 +1331,13 @@ impl LeftSidebarPanel {
                     .child(SearchField::new(&self.template_filter).with_size(Size::XSmall)),
             )
             .child(
-                icon_button(
+                IconButton::new(
                     "file-tree-templates-refresh",
-                    Icon::new(concept(Concept::Retry)).xsmall(),
+                    Icon::new(concept(Concept::Retry)),
                     t!("file_tree.action.refresh").into_owned(),
-                    !self.templates_loading,
-                    cx,
                 )
-                .xsmall()
+                .disabled(self.templates_loading)
+                .with_size(Size::Small)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.load_templates(cx);
                 })),
@@ -1383,7 +1382,6 @@ impl LeftSidebarPanel {
                 .tone(StatusTone::Danger)
                 .action(
                     action_button("file-tree-templates-retry", true, cx)
-                        .outline()
                         .xsmall()
                         .label(t!("agent.retry.button"))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1473,17 +1471,15 @@ impl LeftSidebarPanel {
                                                 .items_center()
                                                 .gap_0p5()
                                                 .child(
-                                                    icon_button(
+                                                    IconButton::new(
                                                         ElementId::Name(
                                                             format!("template-attach-{id}").into(),
                                                         ),
-                                                        Icon::new(concept(Concept::Add)).xsmall(),
+                                                        Icon::new(concept(Concept::Add)),
                                                         t!("file_tree.template.action.attach")
                                                             .into_owned(),
-                                                        true,
-                                                        cx,
                                                     )
-                                                    .xsmall()
+                                                    .with_size(Size::Small)
                                                     .on_click(move |_, _, cx| {
                                                         cx.stop_propagation();
                                                         insert_panel.update(cx, |_, cx| {
@@ -1494,16 +1490,14 @@ impl LeftSidebarPanel {
                                                     }),
                                                 )
                                                 .child(
-                                                    icon_button(
+                                                    IconButton::new(
                                                         ElementId::Name(
                                                             format!("template-edit-{id}").into(),
                                                         ),
-                                                        Icon::new(concept(Concept::Edit)).xsmall(),
+                                                        Icon::new(concept(Concept::Edit)),
                                                         edit_tooltip.clone(),
-                                                        true,
-                                                        cx,
                                                     )
-                                                    .xsmall()
+                                                    .with_size(Size::Small)
                                                     .on_click(move |_, _, cx| {
                                                         cx.stop_propagation();
                                                         edit_panel.update(cx, |_, cx| {
@@ -2055,52 +2049,45 @@ impl LeftSidebarPanel {
                             .child(SearchField::new(&self.filter).with_size(Size::XSmall)),
                     )
                     .child(
-                        icon_button(
+                        IconButton::new(
                             "file-tree-new-file",
                             concept(Concept::NewFile),
                             new_file_label,
-                            true,
-                            cx,
                         )
-                        .xsmall()
+                        .with_size(Size::Small)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.create_entry(&new_file_directory, false, cx);
                         })),
                     )
                     .child(
-                        icon_button(
+                        IconButton::new(
                             "file-tree-new-folder",
                             concept(Concept::NewFolder),
                             new_folder_label,
-                            true,
-                            cx,
                         )
-                        .xsmall()
+                        .with_size(Size::Small)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.create_entry(&new_folder_directory, true, cx);
                         })),
                     )
                     .child(
-                        icon_button(
+                        IconButton::new(
                             "file-tree-refresh",
                             concept(Concept::Retry),
                             refresh_label,
-                            !refreshing,
-                            cx,
                         )
-                        .xsmall()
+                        .disabled(refreshing)
                         .loading(refreshing)
+                        .with_size(Size::Small)
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(false, cx))),
                     )
                     .child(
-                        icon_button(
+                        IconButton::new(
                             "file-tree-show-hidden",
                             concept(Concept::ShowHidden),
                             t!("file_tree.action.show_hidden").into_owned(),
-                            true,
-                            cx,
                         )
-                        .xsmall()
+                        .with_size(Size::Small)
                         .selected(self.show_hidden)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.show_hidden = !this.show_hidden;

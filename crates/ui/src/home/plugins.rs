@@ -403,7 +403,6 @@ impl PluginsView {
     fn render_unavailable(&mut self, error: &app::AppError, cx: &mut Context<Self>) -> AnyElement {
         let reading_width = cx.global::<AppTheme>().style.layout.reading_width;
         let connectors = action_button("plugins-connectors", true, cx)
-            .outline()
             .icon(Icon::new(concept(Concept::Connector)))
             .label(t!("plugins.connectors"))
             .on_click(cx.listener(|_, _, _, cx| {
@@ -423,7 +422,6 @@ impl PluginsView {
 
     fn render_failure(&mut self, error: &app::AppError, cx: &mut Context<Self>) -> AnyElement {
         let retry = action_button("plugins-retry", true, cx)
-            .outline()
             .label(t!("shell.action.retry"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.app_state
@@ -500,7 +498,6 @@ impl PluginsView {
                 true,
                 cx,
             )
-            .outline()
             .label(t!("plugins.card.configure"))
             .when_some(configure_focus.clone(), |button, focus| {
                 button.track_focus(&focus)
@@ -812,7 +809,6 @@ impl Render for PluginsView {
                 }
                 if plugins.is_empty() {
                     let install = action_button("plugins-empty-install", true, cx)
-                        .outline()
                         .icon(Icon::new(concept(Concept::Add)))
                         .label(t!("plugins.install"))
                         .track_focus(&self.install_focus)

@@ -330,7 +330,6 @@ pub(crate) fn show_identity_conflict_dialog(
             let relocate_opened = relocate_opened.clone();
             actions = actions.leading(
                 action_button("project-identity-relocate", true, cx)
-                    .outline()
                     .label(t!("projects.identity.relocate"))
                     .on_click(move |_, window, cx| {
                         window.close_dialog(cx);
@@ -1552,7 +1551,6 @@ impl Render for NewProjectDialog {
                     ))
                     .child(
                         action_button("new-project-folder", enabled, cx)
-                            .outline()
                             .icon(Icon::new(crate::design::icons::concept(
                                 crate::design::icons::Concept::FolderOpen,
                             )))

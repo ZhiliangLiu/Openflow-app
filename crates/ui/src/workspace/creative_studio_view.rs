@@ -30,8 +30,8 @@ use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, 
 use crate::design::{
     ColumnAlign, ColumnWidth, EmptyState, EmptyStateVariant, InlineAlert, ScrollRegion,
     SimpleTable, StatusBadge, StatusTone, Surface, SurfaceVariant, TableColumn, TableRow,
-    ToolbarSeparator, action_button, icon_button, input_style, menu_item, reference_source_address,
-    typography,
+    IconButton, ToolbarSeparator, action_button, input_style, menu_item,
+    reference_source_address, selected_control, typography,
 };
 use crate::format;
 use crate::state::AppState;
@@ -729,7 +729,6 @@ impl CreativeStudioPanel {
                     .child(
                         action_button("studio-inline-submit", can_submit, cx)
                             .label(t!("agent.composer.send").to_string())
-                            .when(drawer_open, |button| button.outline())
                             .when(!drawer_open, |button| button.primary())
                             .with_size(ControlSize::Small)
                             .on_click(move |_, window, cx| {
@@ -846,7 +845,6 @@ impl CreativeStudioPanel {
                     .child(
                         action_button("studio-inline-submit", can_submit, cx)
                             .label(t!("agent.composer.send").to_string())
-                            .when(self.is_drawer_open(), |button| button.outline())
                             .when(!self.is_drawer_open(), |button| button.primary())
                             .with_size(ControlSize::Small)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -914,12 +912,10 @@ impl CreativeStudioPanel {
                 cx,
             )))
             .child(
-                icon_button(
+                IconButton::new(
                     "studio-drawer-close",
                     concept(Concept::Close),
                     t!("shell.action.close").to_string(),
-                    true,
-                    cx,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.state.active_drawer = CreativeStudioDrawer::Closed;
@@ -946,12 +942,10 @@ impl CreativeStudioPanel {
             for entry in group.iter().copied() {
                 let selected = self.state.active_drawer == entry.drawer;
                 row = row.child(
-                    icon_button(
+                    IconButton::new(
                         entry.id,
                         concept(entry.icon),
                         t!(entry.label).to_string(),
-                        true,
-                        cx,
                     )
                     .selected(selected)
                     .toggled(selected)
@@ -1179,21 +1173,21 @@ impl CreativeStudioPanel {
         for cut in &tl.cut_points {
             let cut_index = cut.cut_index;
             let selected = self.state.effective_cut_index() == Some(cut_index);
-            cut_picker = cut_picker.child(
+            cut_picker = cut_picker.child(selected_control(
                 action_button(
                     SharedString::from(format!("rough-cut-point-{cut_index}")),
                     true,
                     cx,
                 )
                 .label(t!("studio.rough_cut.cut", index = cut_index + 1).to_string())
-                .outline()
-                .selected(selected)
                 .with_size(ControlSize::XSmall)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.state.selected_cut_index = Some(cut_index);
                     cx.notify();
                 })),
-            );
+                selected,
+                cx,
+            ));
         }
 
         let export_menu_panel = cx.entity().downgrade();
@@ -1208,7 +1202,6 @@ impl CreativeStudioPanel {
             .child(
                 action_button("rough-cut-export-menu", true, cx)
                     .label(t!("studio.rough_cut.export.label").to_string())
-                    .outline()
                     .dropdown_caret(true)
                     .with_size(ControlSize::Small)
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, cx| {
@@ -1494,7 +1487,7 @@ impl CreativeStudioPanel {
                                                 .with_size(ControlSize::XSmall);
                                                 let button = match adopt_action {
                                                     TakeAdoptAction::Primary => button.primary(),
-                                                    TakeAdoptAction::Secondary => button.outline(),
+                                                    TakeAdoptAction::Secondary => button,
                                                     TakeAdoptAction::Hidden => button,
                                                 };
                                                 row.child(button.on_click(cx.listener(
@@ -1543,30 +1536,24 @@ impl CreativeStudioPanel {
                     col = col_idx + 1
                 )
                 .to_string();
-                row_el = row_el.child(
-                    action_button(
-                        SharedString::from(format!("pin-zone-{col_idx}-{row_idx}")),
-                        true,
-                        cx,
-                    )
-                    .label(format!("{},{}", col_idx + 1, row_idx + 1))
-                    .accessibility_label(region_label.clone())
-                    .tooltip(region_label)
-                    .outline()
-                    .when(selected, |button| {
-                        button
-                            .bg(theme.colors.state.selected)
-                            .text_color(theme.colors.accent.text)
-                            .border_color(theme.colors.accent.default)
-                    })
-                    .toggled(selected)
-                    .selected(selected)
-                    .with_size(ControlSize::XSmall)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.state.pin_to_fix_zone = (col_idx, row_idx);
-                        cx.notify();
-                    })),
-                );
+                let button = action_button(
+                    SharedString::from(format!("pin-zone-{col_idx}-{row_idx}")),
+                    true,
+                    cx,
+                )
+                .label(format!("{},{}", col_idx + 1, row_idx + 1))
+                .accessibility_label(region_label.clone())
+                .tooltip(region_label)
+                .when(selected, |button| {
+                    button.border_color(theme.colors.accent.default)
+                })
+                .toggled(selected)
+                .with_size(ControlSize::XSmall)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.pin_to_fix_zone = (col_idx, row_idx);
+                    cx.notify();
+                }));
+                row_el = row_el.child(selected_control(button, selected, cx));
             }
             grid = grid.child(row_el);
         }
@@ -1585,7 +1572,6 @@ impl CreativeStudioPanel {
             .is_some_and(|take| !take.annotations.is_empty());
         let add_button = action_button("pin-to-fix-add", note_present, cx)
             .label(t!("studio.lightbox.pin_to_fix.add").to_string())
-            .outline()
             .with_size(ControlSize::Small)
             .when(!note_present, |button| {
                 button.tooltip(t!("studio.lightbox.pin_to_fix.note_required").to_string())
@@ -1637,7 +1623,6 @@ impl CreativeStudioPanel {
                             .child(
                                 action_button("pin-to-fix-category", true, cx)
                                     .label(category_label)
-                                    .outline()
                                     .dropdown_caret(true)
                                     .with_size(ControlSize::XSmall)
                                     .dropdown_menu(move |mut menu, _, cx| {
@@ -1715,7 +1700,6 @@ impl CreativeStudioPanel {
                                 el.child(
                                     action_button("lightbox-continuity-check", true, cx)
                                         .label(t!("studio.lightbox.continuity.run").to_string())
-                                        .outline()
                                         .with_size(ControlSize::Small)
                                         .on_click(cx.listener(move |_, _, _, cx| {
                                             cx.emit(CreativeStudioEvent::RunContinuityCheck {
@@ -1766,7 +1750,6 @@ impl CreativeStudioPanel {
                     } else {
                         t!("studio.lightbox.play").to_string()
                     })
-                    .outline()
                     .with_size(ControlSize::XSmall)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let was_playing = this
@@ -1784,7 +1767,6 @@ impl CreativeStudioPanel {
             .child(
                 action_button("lightbox-step-back", true, cx)
                     .label(t!("studio.lightbox.step_back").to_string())
-                    .outline()
                     .with_size(ControlSize::XSmall)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.state.handle_lightbox_key(",", fps);
@@ -1794,7 +1776,6 @@ impl CreativeStudioPanel {
             .child(
                 action_button("lightbox-step-forward", true, cx)
                     .label(t!("studio.lightbox.step_forward").to_string())
-                    .outline()
                     .with_size(ControlSize::XSmall)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.state.handle_lightbox_key(".", fps);
@@ -1883,7 +1864,6 @@ impl CreativeStudioPanel {
                                         .child(
                                             action_button("lightbox-adopt-retry", true, cx)
                                                 .label(t!("studio.lightbox.retry").to_string())
-                                                .outline()
                                                 .with_size(ControlSize::XSmall)
                                                 .on_click(cx.listener(move |_, _, _, cx| {
                                                     cx.emit(CreativeStudioEvent::AdoptTake {
@@ -2286,7 +2266,6 @@ impl CreativeStudioPanel {
                     .child(
                         action_button("contact-bind-voice", true, cx)
                             .label(t!("studio.contact_sheet.bind_voice").to_string())
-                            .outline()
                             .with_size(ControlSize::XSmall)
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(CreativeStudioEvent::BindEntityDefaultVoice {
@@ -2417,7 +2396,6 @@ impl CreativeStudioPanel {
                                             .filter(|name| !name.trim().is_empty())
                                             .unwrap_or_else(|| humanize_identifier(speaker)),
                                     )
-                                    .outline()
                                     .with_size(ControlSize::XSmall)
                                     .tooltip(t!("studio.contact_sheet.bind_voice").to_string())
                                     .on_click(cx.listener(
@@ -2447,7 +2425,6 @@ impl CreativeStudioPanel {
                     .child(
                         action_button("audio-first-export-srt", true, cx)
                             .label(t!("studio.audio_first.export_srt").to_string())
-                            .outline()
                             .with_size(ControlSize::Small)
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(CreativeStudioEvent::ExportDialogueSrt);
@@ -2661,7 +2638,6 @@ impl CreativeStudioPanel {
                                             cx,
                                         )
                                         .label(t!("studio.recipes.configure").to_string())
-                                        .outline()
                                         .with_size(ControlSize::XSmall)
                                         .on_click(
                                             cx.listener(move |this, _, window, cx| {
@@ -2676,7 +2652,6 @@ impl CreativeStudioPanel {
                                             cx,
                                         )
                                         .label(t!("studio.recipes.instantiate").to_string())
-                                        .outline()
                                         .with_size(ControlSize::XSmall)
                                         .when(!can_instantiate, |button| {
                                             button.tooltip(
@@ -2802,20 +2777,20 @@ impl CreativeStudioPanel {
             for node_id in &anchor.linked_nodes {
                 let target = node_id.clone();
                 let highlighted = self.state.highlighted_canvas_nodes.contains(node_id);
-                chips = chips.child(
+                chips = chips.child(selected_control(
                     action_button(
                         SharedString::from(format!("sync-anchor-{idx}-{target}")),
                         true,
                         cx,
                     )
                     .label(target.clone())
-                    .outline()
-                    .selected(highlighted)
                     .with_size(ControlSize::XSmall)
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(CreativeStudioEvent::SelectCanvasNode(target.clone()));
                     })),
-                );
+                    highlighted,
+                    cx,
+                ));
             }
             list = list.child(
                 Surface::new()

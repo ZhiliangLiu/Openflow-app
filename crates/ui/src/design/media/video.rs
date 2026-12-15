@@ -10,7 +10,7 @@ use app::playback::{
 use gpui::base::ElementExt as _;
 use gpui::component::button::ButtonVariants as _;
 use gpui::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
-use gpui::component::{Icon, Selectable as _, Sizable as _, Size as ControlSize};
+use gpui::component::{Icon, Sizable as _, Size as ControlSize};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, FocusHandle,
@@ -29,7 +29,8 @@ use super::playback::{
 };
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    FloatingToolbar, InlineAlert, StatusTone, action_button, icon_button, typography,
+    FloatingToolbar, InlineAlert, StatusTone, action_button, action_button_sized,
+    selected_control, typography,
 };
 use crate::format;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
@@ -1036,20 +1037,17 @@ impl VideoPlayer {
         } else {
             t!("media.player.play").into_owned().into()
         };
-        let play = icon_button(
-            play_id,
-            if playing {
+        let play = action_button_sized(play_id, true, TRANSPORT_CONTROL_SIZE, cx)
+            .ghost()
+            .icon(if playing {
                 concept(Concept::Pause)
             } else {
                 concept(Concept::Run)
-            },
-            play_label,
-            true,
-            cx,
-        )
-        .with_size(TRANSPORT_CONTROL_SIZE)
-        .flex_shrink_0()
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx)));
+            })
+            .tooltip(play_label.clone())
+            .accessibility_label(play_label)
+            .flex_shrink_0()
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx)));
         let timeline_label: SharedString = t!("media.player.timeline").into_owned().into();
         let slider = Slider::new(&self.slider)
             .accessibility_label(timeline_label)
@@ -1061,38 +1059,36 @@ impl VideoPlayer {
             .px(px(TIMELINE_THUMB_RADIUS))
             .child(slider);
         let looping = self.snapshot.looping;
-        let loop_button = icon_button(
-            loop_id,
-            gpui::assets::IconName::Repeat,
-            t!("media.player.loop").into_owned(),
-            true,
+        let loop_label: SharedString = t!("media.player.loop").into_owned().into();
+        let loop_button = selected_control(
+            action_button_sized(loop_id, true, TRANSPORT_CONTROL_SIZE, cx)
+                .ghost()
+                .icon(gpui::assets::IconName::Repeat)
+                .tooltip(loop_label.clone())
+                .accessibility_label(loop_label)
+                .flex_shrink_0()
+                .toggled(looping)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_loop(cx))),
+            looping,
             cx,
-        )
-        .with_size(TRANSPORT_CONTROL_SIZE)
-        .flex_shrink_0()
-        .selected(looping)
-        .toggled(looping)
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_loop(cx)));
+        );
         let muted = self.snapshot.muted;
         let mute_label: SharedString = if muted {
             t!("media.player.unmute").into_owned().into()
         } else {
             t!("media.player.mute").into_owned().into()
         };
-        let mute_button = icon_button(
-            mute_id,
-            if muted {
+        let mute_button = action_button_sized(mute_id, true, TRANSPORT_CONTROL_SIZE, cx)
+            .ghost()
+            .icon(if muted {
                 gpui::assets::IconName::VolumeX
             } else {
                 gpui::assets::IconName::Volume2
-            },
-            mute_label,
-            true,
-            cx,
-        )
-        .with_size(TRANSPORT_CONTROL_SIZE)
-        .flex_shrink_0()
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx)));
+            })
+            .tooltip(mute_label.clone())
+            .accessibility_label(mute_label)
+            .flex_shrink_0()
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx)));
         let rate_text: SharedString =
             t!("media.player.rate", rate = rate_label(self.snapshot.rate))
                 .into_owned()

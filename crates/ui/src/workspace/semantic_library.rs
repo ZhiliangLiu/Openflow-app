@@ -9,7 +9,7 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu};
-use gpui_kit::component::{Icon, Sizable, Size};
+use gpui_kit::component::{Disableable as _, Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -22,8 +22,8 @@ use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource};
 use crate::design::toast::Toast;
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, DropZone,
-    EmptyState, EmptyStateVariant, SearchField, Surface, SurfaceVariant, action_button,
-    check_menu_item, icon_button, input_style, typography,
+    EmptyState, EmptyStateVariant, IconButton, SearchField, Surface, SurfaceVariant,
+    action_button, action_button_sized, check_menu_item, input_style, selected_control, typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 
@@ -2044,14 +2044,17 @@ fn library_card(
     ));
     let more_panel = panel.downgrade();
     let more_address = entry.address.clone();
-    let more_button = icon_button(
+    let more_label = t!("workspace.library.context_menu.more");
+    let more_button = action_button_sized(
         ElementId::from(format!("semantic-library-more-{}", entry.address)),
-        Icon::new(concept(Concept::More)),
-        t!("workspace.library.context_menu.more"),
         true,
+        Size::Small,
         cx,
     )
-    .xsmall()
+    .ghost()
+    .icon(Icon::new(concept(Concept::More)))
+    .tooltip(more_label.clone())
+    .accessibility_label(more_label)
     .rounded(theme.style.radius.md)
     .bg(theme.colors.surface.raised)
     .when(selected, |button| button.opacity(1.))
@@ -2196,23 +2199,25 @@ impl Render for SemanticLibrary {
             .into_iter()
             .map(|value| {
                 let active = value == filter;
-                action_button(library_filter_id(value), true, cx)
-                    .xsmall()
-                    .ghost()
-                    .selected(active)
-                    .toggled(active)
-                    .flex_shrink_0()
-                    .label(value.label())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_filter(value, cx);
-                    }))
-                    .into_any_element()
+                selected_control(
+                    action_button(library_filter_id(value), true, cx)
+                        .xsmall()
+                        .ghost()
+                        .toggled(active)
+                        .flex_shrink_0()
+                        .label(value.label())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_filter(value, cx);
+                        })),
+                    active,
+                    cx,
+                )
+                .into_any_element()
             })
             .collect::<Vec<_>>();
         let create_row = self.creating.then(|| {
         let create_category = self.create_kind;
         let category_menu = action_button("semantic-library-create-category", true, cx)
-            .outline()
             .xsmall()
             .min_w_0()
             .dropdown_caret(true)
@@ -2258,14 +2263,12 @@ impl Render for SemanticLibrary {
                 });
             if image_label.is_some() {
                 zone = zone.child(
-                    icon_button(
+                    IconButton::new(
                         "semantic-library-create-drop-clear",
                         Icon::new(concept(Concept::Close)),
                         t!("workspace.library.create_remove_image"),
-                        true,
-                        cx,
                     )
-                    .xsmall()
+                    .with_size(Size::Small)
                     .on_click(cx.listener(|this, _, _, cx| this.clear_create_image(cx))),
                 );
             }
@@ -2299,7 +2302,6 @@ impl Render for SemanticLibrary {
             _ => t!("canvas.semantic.generation.image"),
         };
         let generation_kind_menu = action_button("semantic-library-create-gen-kind", true, cx)
-            .outline()
             .xsmall()
             .min_w_0()
             .dropdown_caret(true)
@@ -2340,7 +2342,6 @@ impl Render for SemanticLibrary {
                     Some(_) | None => t!("workspace.library.select_audio_mode"),
                 };
                 action_button("semantic-library-create-audio-mode", true, cx)
-                    .outline()
                     .xsmall()
                     .min_w_0()
                     .dropdown_caret(true)
@@ -2424,14 +2425,13 @@ impl Render for SemanticLibrary {
                                 })),
                         )
                         .child(
-                            icon_button(
+                            IconButton::new(
                                 "semantic-library-create-cancel",
                                 Icon::new(concept(Concept::Close)),
                                 t!("workspace.library.create_cancel"),
-                                !self.saving,
-                                cx,
                             )
-                            .xsmall()
+                            .disabled(self.saving)
+                            .with_size(Size::Small)
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
                                     this.cancel_create(window, cx);
@@ -2566,14 +2566,13 @@ impl Render for SemanticLibrary {
                                         })),
                                 )
                                 .child(
-                                    icon_button(
+                                    IconButton::new(
                                         "semantic-library-batch-dismiss",
                                         Icon::new(concept(Concept::Close)),
                                         t!("workspace.library.batch_dismiss"),
-                                        !self.batch_importing,
-                                        cx,
                                     )
-                                    .xsmall()
+                                    .disabled(self.batch_importing)
+                                    .with_size(Size::Small)
                                     .on_click(cx.listener(|this, _, _, cx| this.clear_batch(cx))),
                                 ),
                         ),
@@ -2624,7 +2623,6 @@ impl Render for SemanticLibrary {
                             .child(
                                 action_button("semantic-library-new", true, cx)
                                     .xsmall()
-                                    .outline()
                                     .dropdown_caret(true)
                                     .label(t!("workspace.library.new_item"))
                                     .dropdown_menu({
@@ -2696,14 +2694,12 @@ impl Render for SemanticLibrary {
                                 .child(notice),
                         )
                         .child(
-                            icon_button(
+                            IconButton::new(
                                 "semantic-library-dismiss-search-notice",
                                 Icon::new(concept(Concept::Close)),
                                 t!("workspace.library.batch_dismiss"),
-                                true,
-                                cx,
                             )
-                            .xsmall()
+                            .with_size(Size::Small)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.search_cleared_notice = None;
                                 cx.notify();
@@ -2782,7 +2778,6 @@ impl Render for SemanticLibrary {
                                     .child(
                                         action_button("semantic-library-empty-import", true, cx)
                                             .small()
-                                            .outline()
                                             .label(t!("workspace.library.import_image"))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.choose_create_image(window, cx);

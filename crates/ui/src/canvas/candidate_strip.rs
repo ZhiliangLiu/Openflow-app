@@ -1271,7 +1271,6 @@ impl CandidateStrip {
                     cx,
                 )
                 .xsmall()
-                .when(recommended.is_some(), |btn| btn.outline())
                 .label(if recommended.is_some() {
                     t!("node.candidate.adopt_only")
                 } else {
@@ -1292,7 +1291,6 @@ impl CandidateStrip {
                         cx,
                     )
                     .xsmall()
-                    .outline()
                     .dropdown_caret(true)
                     .label(t!("node.candidate.save_to_entity"))
                     .dropdown_menu(move |menu, _, cx| {
@@ -1656,7 +1654,6 @@ impl Render for CandidateStrip {
                                         cx,
                                     )
                                     .xsmall()
-                                    .outline()
                                     .label(t!("node.candidate.compare"))
                                     .on_click(cx.listener(
                                         |this, _, window, cx| {
@@ -1770,7 +1767,6 @@ impl Render for CandidateStrip {
                                         cx,
                                     )
                                     .xsmall()
-                                    .outline()
                                     .label(t!("node.candidate.cancel"))
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {

@@ -104,7 +104,6 @@ impl DialogActions {
             .read(cx)
             .clone();
         let cancel = super::action_button(format!("{id}-cancel"), true, cx)
-            .outline()
             .label(self.cancel_label())
             .child(
                 div()

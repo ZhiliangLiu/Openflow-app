@@ -21,8 +21,8 @@ use crate::design::dialog::{
 };
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, InlineAlert, Row, SearchField,
-    StatusBadge, StatusBadgeVariant, StatusTone, action_button, icon_button, typography,
+    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, IconButton, InlineAlert, Row, SearchField,
+    StatusBadge, StatusBadgeVariant, StatusTone, action_button, typography,
 };
 use crate::i18n::localize_error;
 use crate::state::{AppState, ErrorCenter};
@@ -771,17 +771,15 @@ fn session_row(
     let readonly = summary.readonly;
     let cancel_view = view.clone();
 
-    let menu = icon_button(
+    let menu = IconButton::new(
         ElementId::Name(SharedString::from(format!(
             "agent-history-menu-{}",
             summary.file
         ))),
         concept(Concept::More),
         t!("agent.history.menu"),
-        true,
-        cx,
     )
-    .xsmall()
+    .with_size(ControlSize::Small)
     .dropdown_menu(move |menu, window, cx| {
         let open_view = open_view.clone();
         let open_file = open_file.clone();
@@ -1078,7 +1076,6 @@ impl Render for HistoryView {
         } else if let Some(error) = &self.error {
             let localized = localize_error(error);
             let retry = action_button("agent-history-retry", true, cx)
-                .outline()
                 .label(t!("shell.action.retry"))
                 .on_click(cx.listener(|view, _, _, cx| view.refresh(cx)));
             centered_body(
@@ -1112,7 +1109,6 @@ impl Render for HistoryView {
                 .variant(EmptyStateVariant::Inline)
                 .action(
                     action_button("agent-history-clear-search", true, cx)
-                        .outline()
                         .label(t!("agent.history.clear_search"))
                         .on_click(cx.listener(|view, _, window, cx| {
                             view.set_search("", window, cx);
@@ -1183,14 +1179,12 @@ impl Render for HistoryView {
                     .border_b(theme.style.border.width)
                     .border_color(theme.colors.border.subtle)
                     .child(
-                        icon_button(
+                        IconButton::new(
                             "agent-history-back",
                             concept(Concept::Back),
                             t!("agent.history.back"),
-                            true,
-                            cx,
                         )
-                        .xsmall()
+                        .with_size(ControlSize::Small)
                         .on_click(cx.listener(|view, _, window, cx| view.close(window, cx))),
                     )
                     .child(
@@ -1200,7 +1194,6 @@ impl Render for HistoryView {
                     .child(div().flex_1())
                     .child(
                         action_button("agent-history-new-chat", true, cx)
-                            .outline()
                             .icon(Icon::new(concept(Concept::Add)))
                             .label(t!("agent.new_chat"))
                             .on_click(cx.listener(|view, _, window, cx| view.new_chat(window, cx))),

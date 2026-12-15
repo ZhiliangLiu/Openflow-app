@@ -50,7 +50,7 @@ use crate::design::{
     ReferenceDetails, ReferenceDetailsEvent, ScrollRegion, SearchField, SegmentedControl,
     SegmentedItem, StatusBadge, StatusDot, StatusTone, Surface, SurfaceVariant, action_button,
     apply_mention, apply_reference_edit, check_menu_item, completion_with_recency,
-    format_diagnostic, format_diagnostic_error, icon_button, input_style, link_button,
+    format_diagnostic, format_diagnostic_error, input_style, link_button,
     mention_page_size, mention_refinement_marker, recent_mentions, record_recent_mention,
     canvas_image_candidates, reference_addresses, reference_at_offset, reference_catalog_for,
     reopen_closed_chip_for_refinement, select_style, selection_switch, tab_style, textarea_style,
@@ -5815,14 +5815,13 @@ impl Render for SemanticInspector {
                             .child(alias_name),
                     )
                     .child(
-                        icon_button(
+                        IconButton::new(
                             format!("semantic-alias-remove-{alias}"),
                             Icon::new(concept(Concept::Close)),
                             t!("workspace.inspector.remove_alias", name = alias),
-                            !self.saving,
-                            cx,
                         )
-                        .xsmall()
+                        .disabled(self.saving)
+                        .with_size(Size::Small)
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.remove_alias(&remove, window, cx);
@@ -5873,7 +5872,6 @@ impl Render for SemanticInspector {
                 EntityCategory::from_kind(row.entity_kind().map(|kind| kind.as_str()));
             action_button("semantic-inspector-category", !self.saving, cx)
                 .with_size(theme.style.default_size)
-                .outline()
                 .dropdown_caret(true)
                 .label(category.clone())
                 .dropdown_menu({
@@ -5996,7 +5994,6 @@ impl Render for SemanticInspector {
         };
         let media_add = action_button("semantic-inspector-add-media", !self.saving, cx)
             .xsmall()
-            .outline()
             .label(t!("workspace.inspector.add_media"))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.add_media(window, cx);
@@ -6200,7 +6197,6 @@ impl Render for SemanticInspector {
                                 .child(
                                     action_button("semantic-relink-all", !self.saving, cx)
                                         .xsmall()
-                                        .outline()
                                         .label(t!("workspace.inspector.relink_all"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.apply_relink(
@@ -6345,7 +6341,6 @@ impl Render for SemanticInspector {
                         .child(
                             action_button("semantic-inspector-rename-cancel", !self.saving, cx)
                                 .xsmall()
-                                .outline()
                                 .label(t!("workspace.inspector.rename_cancel"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.cancel_rename(cx);
@@ -6394,7 +6389,6 @@ impl Render for SemanticInspector {
                 .child(
                     action_button("semantic-inspector-rename", !self.saving, cx)
                         .xsmall()
-                        .outline()
                         .label(t!("workspace.inspector.rename_id"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.begin_rename(window, cx);
@@ -6486,7 +6480,6 @@ impl Render for SemanticInspector {
                         .child(
                             action_button("semantic-conflict-disk", true, cx)
                                 .xsmall()
-                                .outline()
                                 .label(t!("workspace.inspector.take_disk"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.take_conflict_disk(window, cx);
@@ -6516,27 +6509,23 @@ impl Render for SemanticInspector {
             .items_center()
             .gap_1()
             .child(
-                icon_button(
+                IconButton::new(
                     "semantic-inspector-locate",
                     Icon::new(concept(Concept::Focus)),
                     t!("workspace.inspector.locate"),
-                    true,
-                    cx,
                 )
-                .xsmall()
+                .with_size(Size::Small)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.locate_selected(window, cx);
                 })),
             )
             .child(
-                icon_button(
+                IconButton::new(
                     "semantic-inspector-send-assistant",
                     Icon::new(concept(Concept::Assistant)),
                     t!("workspace.inspector.send_to_assistant"),
-                    true,
-                    cx,
                 )
-                .xsmall()
+                .with_size(Size::Small)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.send_to_assistant(cx);
                 })),
@@ -6829,14 +6818,13 @@ impl Render for SemanticInspector {
                         .gap_1()
                         .child(variant_tabs)
                         .child(
-                            icon_button(
+                            IconButton::new(
                                 "semantic-inspector-add-variant",
                                 Icon::new(concept(Concept::Add)),
                                 t!("workspace.inspector.add_variant"),
-                                !self.saving,
-                                cx,
                             )
-                            .xsmall()
+                            .disabled(self.saving)
+                            .with_size(Size::Small)
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
                                     this.open_add_variant(window, cx);
@@ -6886,7 +6874,6 @@ impl Render for SemanticInspector {
                     let desc_only = inspector_weak;
                     action_button("semantic-inspector-entity-generate-image", !self.saving, cx)
                         .xsmall()
-                        .outline()
                         .dropdown_caret(true)
                         .label(label)
                         .dropdown_menu(move |menu, _, cx| {
@@ -6931,7 +6918,6 @@ impl Render for SemanticInspector {
                 } else {
                     action_button("semantic-inspector-entity-generate-image", !self.saving, cx)
                         .xsmall()
-                        .outline()
                         .label(label)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.generate_image_for_selected_entity(false, window, cx);
@@ -7008,7 +6994,6 @@ impl Render for SemanticInspector {
                             .child(
                                 action_button("semantic-inspector-pose-studio", true, cx)
                                     .xsmall()
-                                    .outline()
                                     .label(toggle_label)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_pose_studio(window, cx);
@@ -7133,7 +7118,6 @@ impl SemanticInspector {
             cx,
         )
         .xsmall()
-        .outline()
         .label(if self.generation_preview_expanded {
             t!("workspace.inspector.generation.hide_preview").into_owned()
         } else {
@@ -7151,7 +7135,6 @@ impl SemanticInspector {
                 cx,
             )
             .xsmall()
-            .outline()
             .dropdown_caret(true)
             .label(t!("workspace.inspector.save_adopted_to_entity"))
             .dropdown_menu(move |menu, _, cx| {
@@ -9359,14 +9342,13 @@ impl SemanticInspector {
                 source: jump_source.clone(),
             });
         }));
-        let remove = icon_button(
+        let remove = IconButton::new(
             SharedString::from(format!("generation-input-remove-{role}-{canonical}")),
             Icon::new(concept(Concept::Close)),
             t!("workspace.inspector.inputs.remove"),
-            !self.saving,
-            cx,
         )
-        .xsmall()
+        .disabled(self.saving)
+        .with_size(Size::Small)
         .on_click({
             let role = role.clone();
             let target = target.clone();
@@ -9622,7 +9604,6 @@ impl SemanticInspector {
         let thumbnails = self.thumbnails.clone();
         let add_button = action_button("generation-add-input", enabled, cx)
             .xsmall()
-            .outline()
             .dropdown_caret(true)
             .label(t!("workspace.inspector.inputs.add"))
             .dropdown_menu(move |menu, window, cx| {
@@ -10087,27 +10068,24 @@ impl SemanticInspector {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(
-                    icon_button(
+                    IconButton::new(
                         "generation-preview-refresh",
                         Icon::new(concept(Concept::Retry)),
                         t!("workspace.inspector.generation.refresh_preview"),
-                        !self.saving && !self.generation_busy,
-                        cx,
                     )
-                    .xsmall()
+                    .disabled(self.saving || self.generation_busy)
+                    .with_size(Size::Small)
                     .on_click(cx.listener(|inspector, _, window, cx| {
                         inspector.preview_generation(window, cx);
                     })),
                 )
                 .child(
-                    icon_button(
+                    IconButton::new(
                         "generation-preview-close",
                         Icon::new(concept(Concept::Close)),
                         t!("workspace.inspector.generation.close_preview"),
-                        true,
-                        cx,
                     )
-                    .xsmall()
+                    .with_size(Size::Small)
                     .on_click(cx.listener(|inspector, _, _, cx| {
                         inspector.generation_preview_load =
                             inspector.generation_preview_load.wrapping_add(1);
@@ -10926,7 +10904,6 @@ impl SemanticInspector {
                     .child(
                         action_button(control_id("menu-trigger"), enabled, cx)
                             .xsmall()
-                            .outline()
                             .dropdown_caret(true)
                             .label(SharedString::from(label))
                             .dropdown_menu(move |menu, _, cx| {
@@ -11044,14 +11021,13 @@ impl SemanticInspector {
         let menu_panel = panel.downgrade();
         let menu_id = media.id.clone();
         let copy_reference = self.media_reference_for_media(media, cx);
-        let menu = icon_button(
+        let menu = IconButton::new(
             SharedString::from(format!("semantic-media-menu-{identity}")),
             Icon::new(concept(Concept::More)),
             t!("workspace.inspector.media_actions"),
-            !self.saving,
-            cx,
         )
-        .xsmall()
+        .disabled(self.saving)
+        .with_size(Size::Small)
         .dropdown_menu(move |menu, _, cx| {
             let mut menu = menu;
             let panel = menu_panel.clone();
@@ -11173,7 +11149,6 @@ impl SemanticInspector {
                 cx,
             )
             .xsmall()
-            .outline()
             .label(t!("workspace.inspector.restore_media"))
             .on_click(move |_, window, cx| {
                 let media_id = media_id.clone();
@@ -11193,7 +11168,6 @@ impl SemanticInspector {
                 cx,
             )
             .xsmall()
-            .outline()
             .label(t!("workspace.inspector.replace_media"))
             .on_click(move |_, window, cx| {
                 let media_id = media_id.clone();
@@ -12918,14 +12892,12 @@ impl SemanticInspector {
                     .child(t!("canvas.semantic.card.media")),
             )
             .child(
-                icon_button(
+                IconButton::new(
                     "semantic-inspector-locate",
                     Icon::new(concept(Concept::Focus)),
                     t!("workspace.inspector.locate"),
-                    true,
-                    cx,
                 )
-                .xsmall()
+                .with_size(Size::Small)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.locate_canvas_card(cx);
                 })),
@@ -12999,7 +12971,6 @@ impl SemanticInspector {
                 panel.child(
                     action_button("semantic-inspector-reveal-media", true, cx)
                         .xsmall()
-                        .outline()
                         .label(t!("media.viewer.reveal"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.reveal_selected_media(window, cx);
@@ -13157,14 +13128,12 @@ impl SemanticInspector {
                     .child(t!("canvas.semantic.card.previz")),
             )
             .child(
-                icon_button(
+                IconButton::new(
                     "semantic-inspector-locate",
                     Icon::new(concept(Concept::Focus)),
                     t!("workspace.inspector.locate"),
-                    true,
-                    cx,
                 )
-                .xsmall()
+                .with_size(Size::Small)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.locate_canvas_card(cx);
                 })),

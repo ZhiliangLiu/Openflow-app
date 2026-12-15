@@ -14,7 +14,9 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use theme::{AppTheme, TypographyRole};
 
-use crate::design::{action_button, input_style, settings_field, textarea_style, typography};
+use crate::design::{
+    action_button, input_style, selected_control, settings_field, textarea_style, typography,
+};
 
 pub fn page_header(
     title: impl Into<SharedString>,
@@ -109,17 +111,11 @@ pub fn filter_chip(
     selected: bool,
     cx: &App,
 ) -> Button {
-    let colors = &cx.global::<AppTheme>().colors;
-    action_button(id, true, cx)
-        .ghost()
-        .compact()
-        .label(label)
-        .selected(selected)
-        .when(selected, |button| {
-            button
-                .bg(colors.state.selected)
-                .text_color(colors.accent.text)
-        })
+    selected_control(
+        action_button(id, true, cx).ghost().compact().label(label),
+        selected,
+        cx,
+    )
 }
 
 pub fn detail_rows() -> Div {

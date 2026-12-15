@@ -7,12 +7,14 @@ use gpui_kit::base::h_flex;
 use gpui_kit::base::text::{CodeBlock, TextViewState};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::highlighter::HighlightTheme;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{Disableable, FocusableExt as _, Icon, Selectable, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Action, App, ClickEvent, ClipboardItem, ElementId, Entity, FocusHandle, HighlightStyle,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, RenderOnce,
+    Action, AnyElement, App, ClickEvent, ClipboardItem, Context, ElementId, Entity, FocusHandle,
+    HighlightStyle, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    RenderOnce,
     SharedString, StyleRefinement, Styled, Subscription, Task, Transformation, WeakEntity, Window,
     div, size,
 };
@@ -32,6 +34,8 @@ pub enum IconButtonVariant {
 }
 
 type ClickHandler = dyn Fn(&ClickEvent, &mut Window, &mut App, Option<IconConfirmation>);
+type DropdownMenuBuilder = dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu;
+type OpenChangeHandler = dyn Fn(&bool, &mut Window, &mut App);
 
 #[derive(Clone)]
 pub struct IconConfirmation(WeakEntity<Option<Task<()>>>);
@@ -154,12 +158,17 @@ pub struct IconButton {
     variant: IconButtonVariant,
     selected: bool,
     disabled: bool,
+    loading: bool,
+    toggled: Option<bool>,
+    tooltip: Option<SharedString>,
     shortcut: Option<Box<dyn Action>>,
     confirming: Option<Icon>,
     reveal_group: Option<SharedString>,
     size: Option<Size>,
     focus: Option<FocusHandle>,
     on_click: Option<Rc<ClickHandler>>,
+    dropdown_menu: Option<Rc<DropdownMenuBuilder>>,
+    on_open_change: Option<Rc<OpenChangeHandler>>,
 }
 
 impl IconButton {
@@ -175,13 +184,49 @@ impl IconButton {
             variant: IconButtonVariant::default(),
             selected: false,
             disabled: false,
+            loading: false,
+            toggled: None,
+            tooltip: None,
             shortcut: None,
             confirming: None,
             reveal_group: None,
             size: None,
             focus: None,
             on_click: None,
+            dropdown_menu: None,
+            on_open_change: None,
         }
+    }
+
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
+
+    pub fn toggled(mut self, toggled: bool) -> Self {
+        self.toggled = Some(toggled);
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
+    }
+
+    pub fn dropdown_menu(
+        mut self,
+        build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+    ) -> Self {
+        self.dropdown_menu = Some(Rc::new(build));
+        self
+    }
+
+    pub fn on_open_change(
+        mut self,
+        handler: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_open_change = Some(Rc::new(handler));
+        self
     }
 
     pub fn variant(mut self, variant: IconButtonVariant) -> Self {
@@ -263,20 +308,27 @@ impl Selectable for IconButton {
 }
 
 impl RenderOnce for IconButton {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> AnyElement {
         let theme = cx.global::<AppTheme>();
         let button_size = self.size.unwrap_or(theme.style.default_size);
         let metrics = theme.style.size_metrics(button_size);
         let height = scaled(metrics.button_height, cx);
+        let focus_enabled = !self.disabled && !self.loading;
+        let focus_ring = theme.focus_ring(FocusRingPlacement::Outset, theme.colors.surface.panel);
+        let tooltip = self.tooltip.clone().unwrap_or_else(|| self.label.clone());
         let mut button = Button::new(self.id.clone())
             .with_size(projected_kit_size(metrics))
             .size(height)
             .disabled(self.disabled)
+            .loading(self.loading)
+            .when_some(self.toggled, |button, toggled| button.toggled(toggled))
             .focus_ring(false)
-            .focus_visible(|style| {
-                style.shadow(
-                    theme.focus_ring(FocusRingPlacement::Outset, theme.colors.surface.panel),
-                )
+            .focus_visible(move |style| {
+                if focus_enabled {
+                    style.shadow(focus_ring)
+                } else {
+                    style
+                }
             })
             .accessibility_label(self.label.clone())
             .selected(self.selected)
@@ -291,7 +343,7 @@ impl RenderOnce for IconButton {
         let (pressed_button, press_scale) = tactile_press(
             button,
             &self.id,
-            !self.disabled && self.on_click.is_some(),
+            !self.disabled && !self.loading && self.on_click.is_some(),
             matches!(self.variant, IconButtonVariant::Outline),
             self.confirming.is_none(),
             window,
@@ -343,8 +395,8 @@ impl RenderOnce for IconButton {
             IconButtonVariant::Outline => button,
         };
         button = match &self.shortcut {
-            Some(action) => button.tooltip_with_action(self.label, &**action, None),
-            None => button.tooltip(self.label),
+            Some(action) => button.tooltip_with_action(tooltip, &**action, None),
+            None => button.tooltip(tooltip),
         };
         button = button.when_some(self.reveal_group, |button, group| {
             button
@@ -353,11 +405,21 @@ impl RenderOnce for IconButton {
                 .focus(|style| style.opacity(1.))
         });
         let confirmation = confirmation.map(|state| IconConfirmation(state.downgrade()));
-        button.when_some(self.on_click, |button, handler| {
+        let button = button.when_some(self.on_click, |button, handler| {
             button.on_click(move |event, window, cx| {
                 handler(event, window, cx, confirmation.clone());
             })
-        })
+        });
+        match self.dropdown_menu {
+            Some(build) => {
+                let mut menu = button.dropdown_menu(move |menu, window, cx| build(menu, window, cx));
+                if let Some(handler) = self.on_open_change {
+                    menu = menu.on_open_change(move |open, window, cx| handler(open, window, cx));
+                }
+                menu.into_any_element()
+            }
+            None => button.into_any_element(),
+        }
     }
 }
 
@@ -465,22 +527,133 @@ fn confirmation_frame(phase: f32) -> (bool, f32) {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::sync::Arc;
 
     use gpui_kit::component::highlighter::HighlightTheme;
+    use gpui_kit::component::menu::PopupMenuItem;
+    use gpui_kit::component::Root;
     use gpui_kit::prelude::FluentBuilder;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        App, Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window,
-        div,
+        App, Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+        TestAppContext, Window, div,
     };
     use theme::{AppTheme, ResolvedMode, StyleTheme, ThemePreference, ThemeRegistry};
 
     use super::{IconButton, IconConfirmation, confirmation_frame, cached_markdown_text_view_style};
     use crate::agent::cards::copy_action;
     use crate::design::icons::{Concept, concept};
+
+
+    struct PropsHost {
+        clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for PropsHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.clicks.clone();
+            div()
+                .size_full()
+                .child(
+                    IconButton::new("icon-loading", concept(Concept::Copy), "Loading")
+                        .loading(true)
+                        .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+                )
+                .child(IconButton::new("icon-toggled", concept(Concept::Copy), "Toggled").toggled(true))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn loading_blocks_activation_and_toggled_sets_accessibility_state(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let clicks = Rc::new(Cell::new(0));
+        let (_, window) = cx.add_window_view(|_, _| PropsHost {
+            clicks: clicks.clone(),
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("icon-loading").label(), Some("Loading"));
+            assert_eq!(window.find("icon-toggled").checked(), Some(true));
+            window.click("icon-loading", cx);
+        });
+        assert_eq!(clicks.get(), 0);
+    }
+
+    #[test]
+    fn icon_button_stores_tooltip_menu_and_toggled_props() {
+        let button = IconButton::new("props", concept(Concept::More), "Label")
+            .loading(true)
+            .toggled(true)
+            .tooltip("Custom")
+            .dropdown_menu(|menu, _, _| menu)
+            .on_open_change(|_, _, _| {});
+        assert!(button.loading);
+        assert_eq!(button.toggled, Some(true));
+        assert_eq!(button.tooltip, Some(SharedString::from("Custom")));
+        assert!(button.dropdown_menu.is_some());
+        assert!(button.on_open_change.is_some());
+    }
+
+    struct MenuHost {
+        selected: Rc<Cell<bool>>,
+    }
+
+    impl Render for MenuHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let selected = self.selected.clone();
+            div().size_full().child(
+                IconButton::new("icon-menu", concept(Concept::More), "More actions").dropdown_menu(
+                    move |menu, _, _| {
+                        let selected = selected.clone();
+                        menu.item(
+                            PopupMenuItem::new("Choose")
+                                .on_click(move |_, _, _| selected.set(true)),
+                        )
+                    },
+                ),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn menu_trigger_is_labeled_opens_and_selects(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+            cx.set_reduce_motion(true);
+        });
+        let selected = Rc::new(Cell::new(false));
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| MenuHost {
+                selected: selected.clone(),
+            });
+            Root::new(view, window, cx)
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("icon-menu").label(), Some("More actions"));
+            window.click("icon-menu", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.press("down", cx);
+            window.press("enter", cx);
+        });
+        assert!(selected.get());
+    }
 
     #[test]
     fn confirmation_swaps_icons_at_zero_opacity() {

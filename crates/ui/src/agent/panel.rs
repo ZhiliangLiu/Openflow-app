@@ -38,7 +38,7 @@ use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, ArtTone, IconButton, InlineAlert, ReferenceAnchor, ReferenceDetails,
     ReferenceDetailsEvent, Row, StageProgress, StatusTone, Surface, SurfaceVariant, action_button,
-    apply_reference_edit, diagnostic_message, icon_button, reference_chips, typography,
+    action_button_sized, apply_reference_edit, diagnostic_message, reference_chips, typography,
 };
 use crate::i18n::localize_error;
 use crate::perf::WorkloadCounters;
@@ -2760,27 +2760,31 @@ impl AgentPanel {
             .child(steer)
             .into_any_element();
         let delete_target = target.clone();
-        let delete = icon_button(
+        let delete = action_button_sized(
             ElementId::Name(format!("agent-queue-delete-{key}").into()),
-            concept(Concept::Delete),
-            t!("agent.queue.delete"),
             can_delete,
+            Size::Small,
             cx,
         )
-        .xsmall()
+        .ghost()
+        .icon(concept(Concept::Delete))
+        .tooltip(t!("agent.queue.delete"))
+        .accessibility_label(t!("agent.queue.delete"))
         .cursor_default()
         .on_click(cx.listener(move |panel, _, window, cx| {
             panel.apply_queue_action(delete_target.clone(), QueueAction::Delete, window, cx);
         }));
         let edit_target = target;
-        let edit = icon_button(
+        let edit = action_button_sized(
             ElementId::Name(format!("agent-queue-edit-{key}").into()),
-            concept(Concept::Edit),
-            t!("agent.queue.edit"),
             can_delete,
+            Size::Small,
             cx,
         )
-        .xsmall()
+        .ghost()
+        .icon(concept(Concept::Edit))
+        .tooltip(t!("agent.queue.edit"))
+        .accessibility_label(t!("agent.queue.edit"))
         .cursor_default()
         .on_click(cx.listener(move |panel, _, window, cx| {
             panel.apply_queue_action(edit_target.clone(), QueueAction::Edit, window, cx);
@@ -2901,34 +2905,26 @@ impl AgentPanel {
                     .items_center()
                     .gap_1()
                     .child(
-                        icon_button(
-                            "agent-new-chat",
-                            concept(Concept::Add),
-                            t!("agent.new_chat"),
-                            true,
-                            cx,
-                        )
-                        .on_click(cx.listener(|panel, _, window, cx| panel.new_chat(window, cx))),
+                        IconButton::new("agent-new-chat", concept(Concept::Add), t!("agent.new_chat"))
+                            .on_click(cx.listener(|panel, _, window, cx| {
+                                panel.new_chat(window, cx);
+                            })),
                     )
                     .child(
-                        icon_button(
+                        IconButton::new(
                             "agent-history-button",
                             concept(Concept::History),
                             t!("agent.history"),
-                            true,
-                            cx,
                         )
                         .on_click(
                             cx.listener(|panel, _, window, cx| panel.open_history(window, cx)),
                         ),
                     )
                     .child(
-                        icon_button(
+                        IconButton::new(
                             "agent-session-menu",
                             concept(Concept::More),
                             t!("agent.transcript.menu"),
-                            true,
-                            cx,
                         )
                         .dropdown_menu(move |menu, window, cx| {
                             let rename_panel = panel.clone();
@@ -3020,14 +3016,12 @@ impl AgentPanel {
         {
             Some(
                 action_button("agent-error-continue", true, cx)
-                    .outline()
                     .label(SharedString::from(t!("agent.continue.button").into_owned()))
                     .on_click(cx.listener(|panel, _, _, cx| panel.continue_limited_run(cx))),
             )
         } else {
             (chat_error.error.retryable() && self.last_message.is_some()).then(|| {
                 action_button("agent-error-retry", retry_wait.is_none(), cx)
-                    .outline()
                     .label(retry_label)
                     .on_click(cx.listener(|panel, _, _, cx| panel.retry(cx)))
             })

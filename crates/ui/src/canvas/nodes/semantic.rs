@@ -7081,7 +7081,6 @@ fn plain_media_thumbnail(
                 cx,
             )
             .small()
-            .outline()
             .label(t!("canvas.semantic.media.choose_file"))
             .on_click(move |_, window, cx| {
                 if let Some(panel) = upload_panel.upgrade() {

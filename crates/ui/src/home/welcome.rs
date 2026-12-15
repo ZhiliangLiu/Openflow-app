@@ -86,13 +86,9 @@ impl WelcomeAction {
     fn variant(self) -> ButtonVariant {
         match self {
             Self::New => ButtonVariant::Primary,
-            Self::Open => ButtonVariant::Secondary,
+            Self::Open => ButtonVariant::Default,
             Self::Resume => ButtonVariant::Ghost,
         }
-    }
-
-    fn outline(self) -> bool {
-        matches!(self, Self::Open)
     }
 }
 
@@ -110,14 +106,9 @@ fn welcome_action_size(style: &StyleTokens) -> Size {
 
 fn welcome_action_button(action: WelcomeAction, cx: &App) -> Button {
     let size = welcome_action_size(&cx.global::<AppTheme>().style);
-    let button = action_button(action.id(), true, cx)
+    action_button(action.id(), true, cx)
         .with_size(size)
-        .with_variant(action.variant());
-    if action.outline() {
-        button.outline()
-    } else {
-        button
-    }
+        .with_variant(action.variant())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -361,7 +352,6 @@ impl WelcomeView {
         .into_owned()
         .into();
         action_button("welcome-language", true, cx)
-            .outline()
             .dropdown_caret(true)
             .icon(Icon::new(IconName::Languages))
             .track_focus(&self.language_focus)
@@ -632,7 +622,6 @@ impl WelcomeView {
                     )
                     .child(
                         action_button("welcome-project-open", true, cx)
-                            .outline()
                             .icon(Icon::new(concept(Concept::FolderOpen)))
                             .label(t!("projects.welcome.open_folder"))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -732,7 +721,6 @@ impl Render for WelcomeView {
                             .child(self.language_menu(cx))
                             .child(
                                 action_button("welcome-skip", true, cx)
-                                    .outline()
                                     .label(skip_label)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.next_step(window, cx);
@@ -990,7 +978,7 @@ mod tests {
     }
 
     #[test]
-    fn welcome_actions_are_primary_outline_ghost_in_order_at_default_size() {
+    fn welcome_actions_are_primary_default_ghost_in_order_at_default_size() {
         assert_eq!(
             welcome_actions(false),
             vec![WelcomeAction::New, WelcomeAction::Open]
@@ -1007,9 +995,7 @@ mod tests {
         assert_eq!(WelcomeAction::Open.id(), "welcome-open");
         assert_eq!(WelcomeAction::Resume.id(), "welcome-resume");
         assert_eq!(WelcomeAction::New.variant(), ButtonVariant::Primary);
-        assert_eq!(WelcomeAction::Open.variant(), ButtonVariant::Secondary);
-        assert!(WelcomeAction::Open.outline());
-        assert!(!WelcomeAction::New.outline());
+        assert_eq!(WelcomeAction::Open.variant(), ButtonVariant::Default);
         assert_eq!(WelcomeAction::Resume.variant(), ButtonVariant::Ghost);
         for style in [StyleTheme::Precision, StyleTheme::Tactile] {
             let tokens = StyleTokens::for_style(style);

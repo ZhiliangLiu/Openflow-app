@@ -188,19 +188,15 @@ pub fn button_state(button: Button, enabled: bool, loading: bool, cx: &App) -> B
     clickable(button, enabled && !loading)
 }
 
-pub fn icon_button(
-    id: impl Into<ElementId>,
-    icon: impl Into<Icon>,
-    label: impl Into<SharedString>,
-    enabled: bool,
-    cx: &App,
-) -> Button {
-    let label = label.into();
-    action_button(id, enabled, cx)
-        .ghost()
-        .icon(icon.into())
-        .accessibility_label(label.clone())
-        .tooltip(label)
+pub fn selected_control<T: Styled>(control: T, selected: bool, cx: &App) -> T {
+    if selected {
+        let theme = cx.global::<AppTheme>();
+        control
+            .bg(theme.colors.state.selected)
+            .text_color(theme.colors.accent.text)
+    } else {
+        control
+    }
 }
 
 pub fn link_button(id: impl Into<ElementId>, enabled: bool, cx: &App) -> Button {
@@ -514,7 +510,6 @@ pub fn confirm_footer(
     DialogFooter::new()
         .child(
             action_button("dialog-cancel", true, cx)
-                .outline()
                 .label(cancel.into())
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx)),
         )
@@ -634,6 +629,7 @@ mod tests {
 
     use super::{
         IconButton, action_button, action_button_sized, button_state, check_menu_item, menu_item,
+        selected_control,
     };
     use app::test_support::TestAppHarness;
     use gpui_kit::component::{
@@ -671,6 +667,11 @@ mod tests {
                 .items_start()
                 .gap_2()
                 .child(action_button("action-default", true, cx).label("Default"))
+                .child(selected_control(
+                    action_button("action-selected", true, cx).label("Selected"),
+                    true,
+                    cx,
+                ))
                 .child(action_button_sized("action-small", true, Size::Small, cx).label("Small"))
                 .child(IconButton::new(
                     "icon-default",
@@ -692,6 +693,7 @@ mod tests {
             window.render_frame(cx);
             for (id, height) in [
                 ("action-default", px(32.)),
+                ("action-selected", px(32.)),
                 ("action-small", px(28.)),
                 ("icon-default", px(32.)),
                 ("icon-small", px(28.)),

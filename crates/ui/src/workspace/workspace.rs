@@ -41,8 +41,7 @@ use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, AppSplit, ArtTone, EmptyState, EmptyStateVariant, GenerativeArt,
     IconButton, OverlayHeader, OverlayPanel, SegmentedControl, SegmentedItem, SplitPanel,
-    StatusDot, StatusTone, TaskCenterPopover, TextStateSwap, action_button, icon_button, tab_style,
-    typography,
+    StatusDot, StatusTone, TaskCenterPopover, TextStateSwap, action_button, tab_style, typography,
 };
 use crate::document::panel::{
     DocumentDirtyChanged, DocumentPanel, DocumentReferenceJump, DocumentViewMode,
@@ -3280,17 +3279,15 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                     "workspace-tab-{target_kind}-{}",
                     target.path().as_str()
                 ));
-                let close = icon_button(
+                let close = IconButton::new(
                     format!(
                         "workspace-tab-close-{target_kind}-{}",
                         target.path().as_str()
                     ),
                     concept(Concept::Close),
                     t!("workspace.tab.close"),
-                    true,
-                    cx,
                 )
-                .xsmall()
+                .with_size(ControlSize::Small)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.close_tab(close_target.clone(), window, cx);
@@ -5749,7 +5746,6 @@ impl Render for WorkspaceShell {
                 self.mode == CenterMode::Canvas && self.semantic_canvas.is_some(),
                 cx,
             )
-            .when(drawer_primary, |button| button.outline())
             .when(!drawer_primary, |button| button.primary())
             .when(
                 self.mode != CenterMode::Canvas || self.semantic_canvas.is_none(),
@@ -5839,23 +5835,19 @@ impl Render for WorkspaceShell {
                     .gap_1p5()
                     .items_center()
                     .child(
-                        icon_button(
+                        IconButton::new(
                             "workspace-search",
                             concept(Concept::Search),
                             t!("doc.search.title"),
-                            true,
-                            cx,
                         )
                         .selected(self.chrome_surface_selected(WorkspaceChromeSurface::Search))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_search(cx))),
                     )
                     .child(
-                        icon_button(
+                        IconButton::new(
                             "workspace-more",
                             concept(Concept::More),
                             t!("workspace.titlebar.more"),
-                            true,
-                            cx,
                         )
                         .selected(self.chrome_surface_selected(WorkspaceChromeSurface::MoreMenu))
                         .dropdown_menu(more_menu)
@@ -5963,15 +5955,14 @@ impl Render for WorkspaceShell {
                             )
                         })
                         .child(
-                            icon_button(
+                            IconButton::new(
                                 "workspace-capabilities",
                                 Icon::new(IconName::TriangleAlert)
                                     .text_color(theme.colors.status.warning),
                                 degraded_label,
-                                false,
-                                cx,
                             )
-                            .xsmall()
+                            .disabled(true)
+                            .with_size(ControlSize::Small)
                             .tooltip(degraded_tooltip),
                         )
                     }),

@@ -709,7 +709,6 @@ impl Render for DiscoveredModels {
                 )
                 .child(
                     action_button("text-discovery-add", selected_count > 0, cx)
-                        .outline()
                         .label(t!("models.text.add_selected", count = selected_count))
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.emit(DiscoveredModelsEvent::AddSelected(this.selected_models()));
@@ -996,7 +995,6 @@ impl Render for ProviderEditor {
             protocol = protocol.item(SegmentedItem::text(option, option.as_str()));
         }
         let fetch = MultiStateButton::new("text-provider-fetch", fetch_state)
-            .outline()
             .label(ActionState::Idle, t!("models.text.fetch_models"))
             .label(
                 ActionState::Running { progress: None },
@@ -1827,7 +1825,6 @@ impl TextModelsPage {
         };
         let reasoning = reasoning_summary(&model.reasoning_efforts);
         let edit = action_button("text-model-edit", true, cx)
-            .outline()
             .label(t!("models.text.edit_model"))
             .on_click(cx.listener(|this, _, window, cx| {
                 let model = this.selected_model_config().map(|(_, model)| model.clone());
@@ -2875,7 +2872,6 @@ impl Render for AddProviderDialog {
                 }
                 view = view.child(
                     action_button("media-add-provider-retry", true, cx)
-                        .outline()
                         .label(t!("models.media.add_provider_retry"))
                         .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
                 );
@@ -2890,7 +2886,6 @@ impl Render for AddProviderDialog {
                     .variant(EmptyStateVariant::Inline)
                     .action(
                         action_button("media-add-provider-open-plugins", true, cx)
-                            .outline()
                             .label(t!("models.media.open_plugin_settings"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_plugin_settings(window, cx)
@@ -4244,7 +4239,6 @@ impl MediaModelsPage {
                                         .flex_wrap()
                                         .child(
                                             action_button("media-configure", true, cx)
-                                                .outline()
                                                 .label(t!("models.media.configure"))
                                                 .on_click(cx.listener({
                                                     let provider = provider.clone();
@@ -4266,7 +4260,6 @@ impl MediaModelsPage {
                                             .when_some(refresh_tooltip, |button, tooltip| {
                                                 button.tooltip(tooltip)
                                             })
-                                            .outline()
                                             .label(t!("models.media.refresh_balance"))
                                             .on_click(
                                                 cx.listener({
@@ -4279,7 +4272,6 @@ impl MediaModelsPage {
                                         )
                                         .child(
                                             action_button("media-reminder", true, cx)
-                                                .outline()
                                                 .label(t!("models.media.cost_reminder"))
                                                 .on_click(cx.listener({
                                                     let provider = provider.clone();

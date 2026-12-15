@@ -1183,7 +1183,6 @@ impl HomeView {
                     .items_center()
                     .child(
                         action_button("home-command-palette", true, cx)
-                            .outline()
                             .icon(Icon::new(concept(Concept::Search)))
                             .label(palette_label.clone())
                             .accessibility_label(palette_label)
@@ -1226,7 +1225,6 @@ impl HomeView {
         let menu_projects = projects.clone();
         let menu_current = current.clone();
         let project_picker = action_button("home-project-picker", true, cx)
-            .outline()
             .icon(Icon::new(concept(Concept::Folder)))
             .label(project_label)
             .dropdown_caret(true)
@@ -1292,7 +1290,6 @@ impl HomeView {
                 })
                 .unwrap_or_default();
             action_button("home-model-picker", true, cx)
-                .outline()
                 .icon(Icon::new(concept(Concept::Model)))
                 .label(current_label)
                 .dropdown_caret(true)
@@ -1320,7 +1317,6 @@ impl HomeView {
                 .into_any_element()
         } else if self.text_models_loaded || self.text_models_failed {
             action_button("home-configure-model", true, cx)
-                .outline()
                 .icon(Icon::new(concept(Concept::Model)))
                 .label(t!("home.composer.no_model"))
                 .on_click(cx.listener(|_, _, _, cx| {
@@ -2052,7 +2048,6 @@ impl HomeView {
                                 )
                                 .child(
                                     action_button("home-checklist-media-models", true, cx)
-                                        .outline()
                                         .small()
                                         .label(t!("home.checklist.open_media_models"))
                                         .child(Icon::new(concept(Concept::Expand)).small())
@@ -2249,7 +2244,6 @@ impl HomeView {
                         .flex_wrap()
                         .child(
                             action_button("home-empty-new-project", true, cx)
-                                .outline()
                                 .small()
                                 .icon(Icon::new(concept(Concept::Add)))
                                 .label(t!("home.composer.new_project"))
@@ -2259,7 +2253,6 @@ impl HomeView {
                         )
                         .child(
                             action_button("home-empty-open-folder", true, cx)
-                                .outline()
                                 .small()
                                 .icon(Icon::new(concept(Concept::FolderOpen)))
                                 .label(t!("home.activity.open_folder"))

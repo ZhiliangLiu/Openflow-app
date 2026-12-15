@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::{Icon, Sizable as _, alert::Alert, button::Button};
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::{Icon, Sizable as _, Size, alert::Alert, button::Button};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
@@ -11,7 +12,7 @@ use theme::{AppTheme, TypographyRole};
 
 use super::icons::{Concept, concept, status};
 use super::status::StatusTone;
-use super::{icon_button, typography};
+use super::{action_button_sized, typography};
 
 type CloseHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -109,14 +110,16 @@ impl RenderOnce for InlineAlert {
             .then_some(self.on_close)
             .flatten()
             .map(|on_close| {
-                icon_button(
+                action_button_sized(
                     ElementId::NamedChild(parent_id, "close".into()),
-                    concept(Concept::Close),
-                    rust_i18n::t!("shell.action.close"),
                     true,
+                    Size::Small,
                     cx,
                 )
-                .xsmall()
+                .ghost()
+                .icon(concept(Concept::Close))
+                .tooltip(rust_i18n::t!("shell.action.close"))
+                .accessibility_label(rust_i18n::t!("shell.action.close"))
                 .cursor_default()
                 .flex_shrink_0()
                 .on_click(on_close)

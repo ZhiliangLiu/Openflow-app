@@ -23,7 +23,10 @@ use super::icons::{Concept, concept};
 use super::mention_picker::{category_name, diagnostic_message, selector_label_text};
 use super::overlay_panel::claim_right_details;
 use super::scroll_region::{contain_vertical_scroll, persistent_scroll_handle};
-use super::{Field, InlineAlert, StatusTone, Surface, SurfaceVariant, action_button, typography};
+use super::{
+    Field, InlineAlert, StatusTone, Surface, SurfaceVariant, action_button, selected_control,
+    typography,
+};
 
 pub type ReferenceDismissHandler = dyn Fn(&mut Window, &mut App);
 
@@ -491,18 +494,14 @@ impl ReferenceDetailsPanel {
                             cx,
                         )
                         .xsmall()
-                        .outline()
                         .tab_stop(false)
                         .max_w(relative(1.))
-                        .selected(state.committed)
                         .label(SharedString::from(choice.label().to_owned()))
                         .accessibility_label(choice.accessibility_label())
                         .when(state.committed, |button| {
                             button
                                 .icon(Icon::new(concept(Concept::Copied)))
-                                .bg(theme.colors.accent.subtle)
                                 .border_color(theme.colors.accent.default)
-                                .text_color(theme.colors.accent.text)
                         })
                         .when(state.highlighted, |button| {
                             button.shadow(theme.focus_ring(
@@ -519,7 +518,7 @@ impl ReferenceDetailsPanel {
                             }
                             None => button,
                         };
-                        button.into_any_element()
+                        selected_control(button, state.committed, cx).into_any_element()
                     })
                     .collect::<Vec<_>>();
                 Some(
@@ -574,7 +573,6 @@ impl RenderOnce for ReferenceDetailsPanel {
             .flatten()
             .map(|handler| {
                 action_button("reference-details-jump", true, cx)
-                    .outline()
                     .label(t!("doc.reference.jump"))
                     .child(Kbd::label(jump_shortcut()))
                     .on_click(move |_, window, cx| (handler.as_ref())(window, cx))

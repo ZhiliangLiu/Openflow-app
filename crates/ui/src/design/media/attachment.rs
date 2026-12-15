@@ -15,7 +15,7 @@ use theme::{AppTheme, TypographyRole};
 use super::cache::ThumbnailPresentation;
 use super::frame::{MediaFit, MediaFrame, MediaItem, type_label};
 use crate::design::icons::{Concept, asset_type, concept};
-use crate::design::{icon_button, typography};
+use crate::design::{IconButton, typography};
 
 type ClickHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
 
@@ -109,7 +109,7 @@ impl RenderOnce for AttachmentChip {
             let label = rust_i18n::t!("media.attachment.remove", name = self.attachment.label())
                 .into_owned();
             remove = Some(
-                icon_button::IconButton::new(
+                IconButton::new(
                     ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "remove".into()),
                     concept(Concept::Close),
                     label,

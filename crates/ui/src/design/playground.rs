@@ -48,7 +48,7 @@ use super::{
     TableColumn, TableRow, TaskCenterButton, TextStateSwap, TextareaField, ThemePreview,
     TabItem, Tabs, TabsVariant, ToggleChip, ToggleGroup, ToolbarSeparator, ReferenceChip,
     action_button, button_state, category_name, completion, diagnostic_message, list_row,
-    typography,
+    selected_control, typography,
 };
 
 pub fn init(cx: &mut App) {
@@ -1205,7 +1205,6 @@ impl ComponentGalleryView {
                 let button = action_button(format!("playground-palette-{}", id.0), true, cx)
                     .small()
                     .label(palette.name.clone())
-                    .selected(selected)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.preference.palette = id.clone();
                         this.apply_theme(cx);
@@ -1213,7 +1212,7 @@ impl ComponentGalleryView {
                 if selected {
                     button.primary()
                 } else {
-                    button.outline()
+                    button
                 }
             }));
 
@@ -1355,7 +1354,6 @@ impl ComponentGalleryView {
             )
             .child(
                 action_button("playground-reset-props", true, cx)
-                    .outline()
                     .small()
                     .label("Reset props")
                     .on_click(cx.listener(|this, _, window, cx| this.reset_props(window, cx))),
@@ -1427,7 +1425,6 @@ impl ComponentGalleryView {
                     cx,
                 )
                 .with_size(p.size)
-                .selected(p.selected)
                 .label("Run action")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.props.click_count += 1;
@@ -1440,12 +1437,12 @@ impl ComponentGalleryView {
                 btn = match p.button_kind {
                     ButtonKind::Primary => btn.primary(),
                     ButtonKind::Secondary => btn,
-                    ButtonKind::Outline => btn.outline(),
+                    ButtonKind::Outline => btn,
                     ButtonKind::Ghost => btn.ghost(),
                     ButtonKind::Danger => btn.danger(),
                     ButtonKind::Link => btn.link(),
                 };
-                btn.into_any_element()
+                selected_control(btn, p.selected, cx).into_any_element()
             }
             StoryId::IconButton => {
                 let record_click = cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1504,7 +1501,7 @@ impl ComponentGalleryView {
                         cx.notify();
                     }));
                 if p.multi_outline {
-                    button = button.outline();
+                    button = button.variant(ButtonVariant::Default);
                 } else {
                     button = button.variant(ButtonVariant::Primary);
                 }
@@ -1989,7 +1986,6 @@ impl ComponentGalleryView {
                                     .description("Save checkpoints automatically on idle.")
                                     .control(
                                         action_button("demo-form-setting-btn", !p.disabled, cx)
-                                            .outline()
                                             .small()
                                             .label("Configure"),
                                     ),
@@ -1999,7 +1995,6 @@ impl ComponentGalleryView {
                         FormActions::new()
                             .secondary(
                                 action_button("demo-form-cancel", !p.disabled, cx)
-                                    .outline()
                                     .label("Cancel"),
                             )
                             .primary(
@@ -2273,7 +2268,6 @@ impl ComponentGalleryView {
                                 }))
                                 .actions(
                                     action_button("demo-sel-copy", true, cx)
-                                        .outline()
                                         .small()
                                         .label("Duplicate"),
                                 )
@@ -2361,7 +2355,6 @@ impl ComponentGalleryView {
                 let checked = p.menu_checked;
                 let disabled = p.menu_disabled;
                 action_button("demo-menu-trigger", true, cx)
-                    .outline()
                     .label("Open AppMenu")
                     .dropdown_menu(move |menu, window, cx| {
                         let rename_view = gallery.clone();
@@ -2786,7 +2779,6 @@ impl ComponentGalleryView {
             StoryId::InlineAlert => {
                 if p.alert_dismissed {
                     return action_button("demo-inline-alert-reopen", true, cx)
-                        .outline()
                         .label("Show dismissed alert")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.props.alert_dismissed = false;
@@ -2834,7 +2826,6 @@ impl ComponentGalleryView {
                 if p.empty_action {
                     empty = empty.action(
                         action_button("demo-empty-cta", true, cx)
-                            .outline()
                             .label("Import media")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.props.click_count += 1;
@@ -2938,7 +2929,6 @@ impl ComponentGalleryView {
                 let entity = cx.entity().downgrade();
                 let destructive = variant == DialogVariant::Destructive;
                 action_button("demo-dialog-trigger", true, cx)
-                    .outline()
                     .label(if destructive {
                         t!("projects.action.delete").into_owned()
                     } else {
@@ -3177,7 +3167,6 @@ impl ComponentGalleryView {
                     .child(celebrated)
                     .child(
                         action_button("demo-trigger-celebration", true, cx)
-                            .outline()
                             .label("Trigger celebration")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 CelebrationGate::trigger(celebration_id.clone(), window, cx);
@@ -3374,7 +3363,7 @@ impl ComponentGalleryView {
                 ),
                 self.size_control_row("prop-ms-size", cx),
                 self.bool_control_row(
-                    "Outline style",
+                    "Default style",
                     "prop-ms-outline",
                     p.multi_outline,
                     cx,
@@ -4069,7 +4058,6 @@ impl ComponentGalleryView {
                                 .gap(theme.style.space.control_gap)
                                 .children(actions.map(|(id, label, update)| {
                                     action_button(id, true, cx)
-                                        .outline()
                                         .small()
                                         .label(label)
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -4331,7 +4319,6 @@ impl ComponentGalleryView {
                             let button = action_button(format!("prop-mf-state-{kind:?}"), true, cx)
                                 .small()
                                 .label(kind.label())
-                                .selected(selected)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.props.media_state = kind;
                                     cx.notify();
@@ -4339,7 +4326,7 @@ impl ComponentGalleryView {
                             if selected {
                                 button.primary()
                             } else {
-                                button.outline()
+                                button
                             }
                         })),
                 ),
@@ -4386,7 +4373,6 @@ impl ComponentGalleryView {
                     [(0, 0.), (50, 0.5), (100, 1.)].map(|(percent, ratio)| {
                         action_button(("prop-compare-anchor", percent), true, cx)
                             .small()
-                            .outline()
                             .label(crate::format::percentage(percent))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.compare_state
@@ -4456,7 +4442,6 @@ impl ComponentGalleryView {
                         .gap(theme.style.space.control_gap)
                         .child(
                             action_button("prop-art-seed-dec", p.art_seed > 0, cx)
-                                .outline()
                                 .small()
                                 .label("-")
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -4467,7 +4452,6 @@ impl ComponentGalleryView {
                         .child(caption(format!("{}", p.art_seed), cx))
                         .child(
                             action_button("prop-art-seed-inc", true, cx)
-                                .outline()
                                 .small()
                                 .label("+")
                                 .on_click(cx.listener(|this, _, _, cx| {

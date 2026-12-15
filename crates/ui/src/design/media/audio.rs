@@ -7,7 +7,7 @@ use std::time::Duration;
 use app::playback::{PlaybackError, PlaybackSnapshot, PlaybackStatus, SeekMode, SessionId};
 use gpui::base::motion::TransitionState;
 use gpui::component::button::ButtonVariants as _;
-use gpui::component::{Sizable as _, h_flex};
+use gpui::component::{Disableable as _, Sizable as _, h_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement,
@@ -25,7 +25,8 @@ use super::video::{TRANSPORT_CONTROL_SIZE, transport_timecode};
 use super::waveform::Waveform;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    FloatingToolbar, InlineAlert, StatusTone, action_button, icon_button, typography,
+    FloatingToolbar, IconButton, InlineAlert, StatusTone, action_button, action_button_sized,
+    selected_control, typography,
 };
 use crate::motion::{MotionChannel, MotionDuration, MotionEasing, transition_policy};
 
@@ -457,61 +458,53 @@ impl AudioPlayer {
         } else {
             t!("media.player.play").into_owned().into()
         };
-        let play = icon_button(
-            child_id(&self.id, "play"),
-            if playing {
+        let play = action_button_sized(child_id(&self.id, "play"), true, TRANSPORT_CONTROL_SIZE, cx)
+            .ghost()
+            .icon(if playing {
                 concept(Concept::Pause)
             } else {
                 concept(Concept::Run)
-            },
-            play_label,
-            true,
-            cx,
-        )
-        .with_size(TRANSPORT_CONTROL_SIZE)
-        .flex_shrink_0()
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx)));
+            })
+            .tooltip(play_label.clone())
+            .accessibility_label(play_label)
+            .flex_shrink_0()
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx)));
         let time_label = typography(div(), TypographyRole::Metadata, size, cx)
             .text_color(theme.colors.text.secondary)
             .whitespace_nowrap()
             .flex_shrink_0()
             .child(time);
         let looping = self.snapshot.looping;
-        let loop_button = icon_button(
-            child_id(&self.id, "loop"),
-            gpui::assets::IconName::Repeat,
-            t!("media.player.loop").into_owned(),
-            true,
+        let loop_label: SharedString = t!("media.player.loop").into_owned().into();
+        let loop_button = selected_control(
+            action_button_sized(child_id(&self.id, "loop"), true, TRANSPORT_CONTROL_SIZE, cx)
+                .ghost()
+                .icon(gpui::assets::IconName::Repeat)
+                .tooltip(loop_label.clone())
+                .accessibility_label(loop_label)
+                .flex_shrink_0()
+                .toggled(looping)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_loop(cx))),
+            looping,
             cx,
-        )
-        .with_size(TRANSPORT_CONTROL_SIZE)
-        .flex_shrink_0()
-        .text_color(if looping {
-            theme.colors.accent.default
-        } else {
-            theme.colors.text.secondary
-        })
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_loop(cx)));
+        );
         let muted = self.snapshot.muted;
         let mute_label: SharedString = if muted {
             t!("media.player.unmute").into_owned().into()
         } else {
             t!("media.player.mute").into_owned().into()
         };
-        let mute_button = icon_button(
-            child_id(&self.id, "mute"),
-            if muted {
+        let mute_button = action_button_sized(child_id(&self.id, "mute"), true, TRANSPORT_CONTROL_SIZE, cx)
+            .ghost()
+            .icon(if muted {
                 gpui::assets::IconName::VolumeX
             } else {
                 gpui::assets::IconName::Volume2
-            },
-            mute_label,
-            true,
-            cx,
-        )
-        .with_size(TRANSPORT_CONTROL_SIZE)
-        .flex_shrink_0()
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx)));
+            })
+            .tooltip(mute_label.clone())
+            .accessibility_label(mute_label)
+            .flex_shrink_0()
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx)));
         let rate_text: SharedString =
             t!("media.player.rate", rate = rate_label(self.snapshot.rate))
                 .into_owned()
@@ -824,7 +817,7 @@ impl Render for MiniPlayer {
             .gap(theme.style.space.control_gap)
             .px(theme.style.space.control_padding_x)
             .child(
-                icon_button(
+                IconButton::new(
                     "media-mini-player-play",
                     if playing {
                         concept(Concept::Pause)
@@ -832,10 +825,9 @@ impl Render for MiniPlayer {
                         concept(Concept::Run)
                     },
                     play_label,
-                    present,
-                    cx,
                 )
-                .xsmall()
+                .disabled(!present)
+                .with_size(TRANSPORT_CONTROL_SIZE)
                 .on_click(cx.listener(|this, _, _, cx| this.resume(cx))),
             )
             .child(
@@ -859,14 +851,13 @@ impl Render for MiniPlayer {
                 .child(time),
             )
             .child(
-                icon_button(
+                IconButton::new(
                     "media-mini-player-close",
                     concept(Concept::Close),
                     t!("media.player.close_mini").into_owned(),
-                    present,
-                    cx,
                 )
-                .xsmall()
+                .disabled(!present)
+                .with_size(TRANSPORT_CONTROL_SIZE)
                 .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
             .into_any_element()

@@ -14,7 +14,7 @@ use rust_i18n::t;
 use theme::{SharedAppTheme, TypographyRole};
 
 use crate::design::icons::{Concept, concept};
-use crate::design::{Row, SearchField, action_button, icon_button, input_style, typography};
+use crate::design::{IconButton, Row, SearchField, action_button, input_style, typography};
 use crate::i18n::localize_count;
 
 use crate::shell::root::control_size;
@@ -691,12 +691,10 @@ impl Render for ProjectSearchPanel {
                     )
                     .when(self.running, |row| {
                         row.child(
-                            icon_button(
+                            IconButton::new(
                                 "search-stop",
                                 concept(Concept::Stop),
                                 t!("doc.search.stop"),
-                                true,
-                                cx,
                             )
                             .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
                         )
@@ -738,7 +736,6 @@ impl Render for ProjectSearchPanel {
                             !self.replacing && self.results.has_selected(),
                             cx,
                         )
-                        .outline()
                         .with_size(control_size(cx))
                         .label(if self.replacing {
                             t!("doc.search.replacing")

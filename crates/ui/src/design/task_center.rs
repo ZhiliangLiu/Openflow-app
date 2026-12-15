@@ -11,7 +11,7 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, Selectable, Sizable as _};
+use gpui_kit::component::{Icon, Selectable, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Anchor, AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Hsla,
@@ -34,7 +34,7 @@ use super::icons::{Concept, concept};
 use super::rolling_number::RollingNumber;
 use super::scroll_region::{contain_vertical_scroll, persistent_scroll_handle};
 use super::toast::Toast;
-use super::{StatusDot, StatusTone, action_button, icon_button, typography};
+use super::{IconButton, StatusDot, StatusTone, action_button, selected_control, typography};
 
 const SOURCE_SEPARATOR: &str = " · ";
 
@@ -201,12 +201,12 @@ impl RenderOnce for TaskCenterButton {
         } else {
             label.clone()
         };
+        let open = self.open;
         let button = action_button(self.id, true, cx)
             .ghost()
             .icon(Icon::new(concept(Concept::Tasks)))
             .accessibility_label(description.clone())
             .tooltip(description)
-            .selected(self.open)
             .when(self.icon_only, |button| button.xsmall())
             .when(!self.icon_only, |button| button.label(label))
             .when_some(self.focus_handle.as_ref(), |button, focus| {
@@ -218,11 +218,12 @@ impl RenderOnce for TaskCenterButton {
             .when(self.attention, |button| {
                 button.child(StatusDot::new(StatusTone::Warning))
             });
-        if let Some(handler) = self.on_click {
+        let button = if let Some(handler) = self.on_click {
             button.on_click(move |event, window, cx| handler(event, window, cx))
         } else {
             button
-        }
+        };
+        selected_control(button, open, cx)
     }
 }
 
@@ -542,14 +543,12 @@ fn render_panel(
         })
         .collect::<Vec<_>>();
     let close_weak = weak.clone();
-    let close = icon_button(
+    let close = IconButton::new(
         "task-center-close",
         concept(Concept::Close),
         t!("shell.action.close"),
-        true,
-        cx,
     )
-    .xsmall()
+    .with_size(Size::Small)
     .on_click(move |_, window, cx| {
         if let Err(error) = close_weak.update(cx, |this, cx| {
             this.open = false;
@@ -789,7 +788,6 @@ fn render_row(
                 true,
                 cx,
             )
-            .outline()
             .xsmall()
             .label(t!("tasks.action.retry"))
             .on_click(move |_, _, cx| {
@@ -814,7 +812,6 @@ fn render_row(
             !resuming,
             cx,
         )
-        .outline()
         .xsmall()
         .label(label)
         .on_click(move |_, window, cx| {
@@ -834,7 +831,6 @@ fn render_row(
             true,
             cx,
         )
-        .outline()
         .xsmall()
         .label(t!("tasks.action.open_result"))
         .on_click(move |_, window, cx| {

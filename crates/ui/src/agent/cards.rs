@@ -1161,7 +1161,6 @@ pub fn render_approval(
                                             true,
                                             cx,
                                         )
-                                        .outline()
                                         .label(t!("agent.approval.allow_all").into_owned())
                                         .on_click(allow_all),
                                     )
@@ -1173,7 +1172,6 @@ pub fn render_approval(
                                         cx,
                                     )
                                     .when(primary, |button| button.primary())
-                                    .when(!primary, |button| button.outline())
                                     .label(t!("agent.approval.approve").into_owned())
                                     .on_click(approve),
                                 ),

@@ -17,9 +17,8 @@ use gpui_kit::{
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::design::icon_button::IconButton;
 use crate::design::icons::{Concept, concept};
-use crate::design::{scaled, typography};
+use crate::design::{IconButton, scaled, typography};
 
 const PARSED_MARKDOWN_CACHE_CAPACITY: usize = 512;
 const SHAPED_STYLED_CACHE_CAPACITY: usize = 512;

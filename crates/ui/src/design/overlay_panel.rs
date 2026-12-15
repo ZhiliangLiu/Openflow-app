@@ -1,7 +1,7 @@
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use gpui_kit::base::{ElementExt as _, FocusTrapElement as _, Side, StyledExt as _, v_flex};
-use gpui_kit::component::h_flex;
+use gpui_kit::component::{Disableable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Bounds, Element, ElementId, EntityId, FocusHandle, Global, GlobalElementId,
@@ -13,7 +13,7 @@ use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
 
 use super::icons::{Concept, concept};
-use super::{icon_button, typography};
+use super::{IconButton, typography};
 use crate::motion::{MotionChannel, transition_asymmetric};
 
 type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -247,13 +247,12 @@ impl RenderOnce for OverlayPanel {
         let close_dismiss = on_dismiss.clone();
         let close_restore = restore.clone();
         let close = on_dismiss.as_ref().map(|_| {
-            icon_button(
+            IconButton::new(
                 format!("{id}-close"),
                 concept(Concept::Close),
                 t!("design.overlay.close"),
-                present,
-                cx,
             )
+            .disabled(!present)
             .when(present, |button| {
                 button.on_click(move |_, window, cx| {
                     dismiss(close_dismiss.as_ref(), close_restore.as_ref(), window, cx);

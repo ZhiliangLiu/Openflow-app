@@ -322,7 +322,7 @@ fn render_node(
                 .accessibility_label(a11y);
             button = match variant {
                 app::UiButtonVariant::Primary => button.primary(),
-                app::UiButtonVariant::Secondary => button.outline(),
+                app::UiButtonVariant::Secondary => button,
                 app::UiButtonVariant::Danger => button.danger(),
             };
             if *disabled {
@@ -1269,7 +1269,6 @@ pub fn plugin_capture_confirmation_bar(
         .label(t!("plugins.capture.confirm"))
         .on_click(move |_, window, cx| on_confirm(window, cx));
     let dismiss = action_button(dismiss_id, !busy, cx)
-        .outline()
         .small()
         .label(t!("plugins.capture.dismiss"))
         .on_click(move |_, window, cx| on_dismiss(window, cx));

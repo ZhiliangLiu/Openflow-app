@@ -21,10 +21,10 @@ use crate::design::icon_button::markdown_with_code_copy;
 use crate::design::icons::{Concept, concept};
 use crate::design::reference_details::AttachedOverlay;
 use crate::design::{
-    AppDialog, DialogActions, DialogSize, DialogVariant, InlineAlert, MentionAcceptance,
+    AppDialog, DialogActions, DialogSize, DialogVariant, IconButton, InlineAlert, MentionAcceptance,
     MentionPicker, MentionState, ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent,
     SegmentedControl, SegmentedItem, StatusTone, action_button, apply_reference_edit,
-    check_menu_item, completion_with_recency, icon_button, insert_reference, mention_page_size,
+    check_menu_item, completion_with_recency, insert_reference, mention_page_size,
     mention_refinement_marker, recent_mentions, record_recent_mention, reference_addresses,
     reference_catalog_for, reopen_closed_chip_for_refinement, typography, with_description_only,
 };
@@ -1296,14 +1296,8 @@ impl DocumentPanel {
             }));
         let current_mode = self.mode;
         let panel = cx.weak_entity();
-        let more = icon_button(
-            "doc-more",
-            concept(Concept::More),
-            t!("doc.action.more"),
-            true,
-            cx,
-        )
-        .dropdown_menu(move |menu, _, cx| {
+        let more = IconButton::new("doc-more", concept(Concept::More), t!("doc.action.more"))
+            .dropdown_menu(move |menu, _, cx| {
             modes.iter().fold(menu, |menu, (mode, label)| {
                 let panel = panel.clone();
                 let mode = *mode;
@@ -1320,11 +1314,9 @@ impl DocumentPanel {
         });
         let save_shown = save_visible(self.dirty, loaded, conflict);
         let save = action_button("doc-save", save_shown, cx)
-            .when(self.dirty, |button| button.outline())
             .label(t!("doc.action.save"))
             .on_click(cx.listener(|panel, _, _, cx| panel.flush_save(cx).detach()));
         let save_copy = action_button("doc-save-copy", loaded, cx)
-            .outline()
             .label(t!("doc.conflict.save_copy"))
             .on_click(cx.listener(|panel, _, _, cx| panel.save_copy(cx)));
         let overwrite = action_button("doc-overwrite", loaded, cx)
@@ -1569,7 +1561,6 @@ impl Render for DocumentPanel {
                 .tone(StatusTone::Warning)
                 .action(
                     action_button("doc-reload", true, cx)
-                        .outline()
                         .label(t!("doc.conflict.reload"))
                         .on_click(
                             cx.listener(|panel, _, window, cx| panel.confirm_reload(window, cx)),

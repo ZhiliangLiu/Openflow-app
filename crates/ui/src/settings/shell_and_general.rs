@@ -1942,7 +1942,6 @@ impl SettingsShell {
             .when(!can_reset, |button| {
                 button.tooltip(t!("settings.appearance.defaults_active").into_owned())
             })
-            .outline()
             .label(t!("settings.appearance.reset"))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.prefs.update(cx, |prefs, cx| {
@@ -2062,7 +2061,6 @@ impl SettingsShell {
                     .leading(editor_status(instructions_count, instructions_note, cx))
                     .secondary(
                         action_button("personalization-reload", instructions_reload, cx)
-                            .outline()
                             .label(t!("shell.action.reload"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.request_reload(EditorTarget::Instructions, window, cx);
@@ -2132,7 +2130,6 @@ impl SettingsShell {
                 .description(t!("settings.personalization.memory_empty_hint"))
                 .action(
                     action_button("personalization-edit-memory", true, cx)
-                        .outline()
                         .label(t!("settings.personalization.edit_memory"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.memory_editing = true;
@@ -2155,7 +2152,6 @@ impl SettingsShell {
                 })
                 .secondary(
                     action_button("personalization-reload-memory", memory_reload, cx)
-                        .outline()
                         .label(t!("shell.action.reload"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.request_reload(EditorTarget::Memory, window, cx);
@@ -2164,7 +2160,6 @@ impl SettingsShell {
                 .when(!memory_empty, |actions| {
                     actions.primary(
                         action_button("personalization-save-memory", memory_save, cx)
-                            .outline()
                             .label(t!("settings.personalization.save_memory"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.save_document(EditorTarget::Memory, cx);
@@ -2309,7 +2304,6 @@ impl SettingsShell {
             .leading(editor_status(count, note, cx))
             .secondary(
                 action_button("developer-restore-default", reset_enabled, cx)
-                    .outline()
                     .label(t!("settings.developer.restore_default"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         set_textarea_text(&this.developer_prompt, String::new(), cx);
@@ -2339,7 +2333,6 @@ impl SettingsShell {
         let reason = summary.clone();
         let update_action = match control {
             UpdateControl::Check => action_button("about-check-update", true, cx)
-                .outline()
                 .label(t!("update.check"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.start_update(UpdateOperation::Check, cx);
@@ -2361,7 +2354,6 @@ impl SettingsShell {
                 .into_any_element(),
             UpdateControl::Disabled | UpdateControl::Inert => {
                 let button = action_button("about-check-update", false, cx)
-                    .outline()
                     .label(t!("update.check"));
                 div()
                     .id("about-check-update-wrap")
@@ -2410,7 +2402,6 @@ impl SettingsShell {
         let data_display = crate::snapshot::snapshot_storage_display(paths.data());
         let reveal_key = reveal_label_key();
         let reveal = action_button("about-reveal", true, cx)
-            .outline()
             .label(t!(reveal_key))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let handle = this.app_state.read(cx).handle().clone();
@@ -2655,7 +2646,6 @@ fn document_error_alert(
     }
     alert.action(
         action_button(format!("{id}-reload"), true, cx)
-            .outline()
             .label(t!("shell.action.reload"))
             .on_click(move |_, window, cx| {
                 if let Some(view) = view.upgrade() {

@@ -1386,7 +1386,6 @@ impl PoseStudioPanel {
             .child(
                 action_button("pose-studio-preset", true, cx)
                     .xsmall()
-                    .outline()
                     .dropdown_caret(true)
                     .label(t!("pose.studio.preset"))
                     .dropdown_menu(move |menu, _, cx| {
@@ -1417,7 +1416,6 @@ impl PoseStudioPanel {
             .child(
                 action_button("pose-studio-add", can_add, cx)
                     .xsmall()
-                    .outline()
                     .label(t!("pose.studio.add_subject"))
                     .when(!can_add, |button| {
                         button.tooltip(t!("pose.studio.subject_limit"))
@@ -1471,7 +1469,6 @@ impl PoseStudioPanel {
             .child(
                 action_button("pose-studio-pin-ground", true, cx)
                     .xsmall()
-                    .outline()
                     .label(t!("pose.studio.pin_ground"))
                     .on_click(cx.listener(|panel, _, _, cx| {
                         panel.pin_to_ground(cx);
@@ -1480,7 +1477,6 @@ impl PoseStudioPanel {
             .child(
                 action_button("pose-studio-pin-partner", can_remove, cx)
                     .xsmall()
-                    .outline()
                     .label(t!("pose.studio.pin_partner"))
                     .when(!can_remove, |button| {
                         button.tooltip(t!("pose.studio.needs_partner"))

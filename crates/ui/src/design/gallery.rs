@@ -266,7 +266,6 @@ fn action_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
     let secondary = action_button("gallery-secondary", true, cx).label("Secondary");
     let link = action_button("gallery-link", true, cx).link().label("Open");
     let outline = action_button("gallery-outline", true, cx)
-        .outline()
         .label(t!("shell.action.cancel").into_owned());
     let ghost = action_button("gallery-ghost", true, cx)
         .ghost()
@@ -278,7 +277,6 @@ fn action_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
         .primary()
         .label(t!("doc.action.save").into_owned());
     let loading = action_button("gallery-loading", true, cx)
-        .outline()
         .loading(true)
         .label(t!("shell.action.running").into_owned());
     let sizes = h_flex()
@@ -286,24 +284,20 @@ fn action_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
         .gap(theme.style.space.control_gap)
         .child(
             action_button("gallery-size-xs", true, cx)
-                .outline()
                 .xsmall()
                 .label("XS"),
         )
         .child(
             action_button("gallery-size-sm", true, cx)
-                .outline()
                 .small()
                 .label("SM"),
         )
         .child(
             action_button("gallery-size-md", true, cx)
-                .outline()
                 .label("MD"),
         )
         .child(
             action_button("gallery-size-lg", true, cx)
-                .outline()
                 .large()
                 .label("LG"),
         );
@@ -312,7 +306,6 @@ fn action_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
         .gap(theme.style.space.control_gap)
         .child(
             MultiStateButton::new("gallery-multi-idle", ActionState::Idle)
-                .outline()
                 .label(ActionState::Idle, t!("shell.action.start").into_owned()),
         )
         .child(
@@ -322,7 +315,6 @@ fn action_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
                     progress: Some(0.4),
                 },
             )
-            .outline()
             .label(
                 ActionState::Running {
                     progress: Some(0.4),
@@ -332,12 +324,10 @@ fn action_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
         )
         .child(
             MultiStateButton::new("gallery-multi-done", ActionState::Done)
-                .outline()
                 .label(ActionState::Done, t!("shell.action.completed").into_owned()),
         )
         .child(
             MultiStateButton::new("gallery-multi-failed", ActionState::Failed)
-                .outline()
                 .label(ActionState::Failed, t!("shell.action.failed").into_owned()),
         )
         .child(HoldToConfirmButton::new(
@@ -670,7 +660,6 @@ fn form_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
                             .description("Inherited from the provider when unset.")
                             .control(
                                 action_button("gallery-setting-control", true, cx)
-                                    .outline()
                                     .label("Inherit"),
                             ),
                     ),
@@ -679,7 +668,6 @@ fn form_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
                 FormActions::new()
                     .secondary(
                         action_button("gallery-form-cancel", true, cx)
-                            .outline()
                             .label(t!("shell.action.cancel").into_owned()),
                     )
                     .primary(
@@ -916,12 +904,10 @@ fn layout_section(
                             .gap(theme.style.space.control_gap)
                             .child(
                                 action_button("gallery-selection-move", true, cx)
-                                    .outline()
                                     .label("Move"),
                             )
                             .child(
                                 action_button("gallery-selection-copy", true, cx)
-                                    .outline()
                                     .label("Copy"),
                             ),
                     )
@@ -945,7 +931,6 @@ fn empty_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
     .description("Generate an image or drop a file here.")
     .action(
         action_button("gallery-empty-action", true, cx)
-            .outline()
             .label("Add media"),
     );
     let inline = EmptyState::new(

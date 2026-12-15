@@ -2012,7 +2012,6 @@ impl Render for ProjectsView {
                     .gap(theme.style.space.control_gap)
                     .child(
                         action_button("projects-open", true, cx)
-                            .outline()
                             .icon(Icon::new(concept(Concept::FolderOpen)))
                             .label(t!("projects.action.open"))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -2102,7 +2101,6 @@ impl Render for ProjectsView {
                         .tone(StatusTone::Danger)
                         .action(
                             action_button("projects-retry", true, cx)
-                                .outline()
                                 .label(t!("shell.action.retry"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.initial_registry = InitialRegistry::Pending;
@@ -2128,7 +2126,6 @@ impl Render for ProjectsView {
                     .description(t!("projects.empty.body"))
                     .action(
                         action_button("projects-empty-open", true, cx)
-                            .outline()
                             .icon(Icon::new(concept(Concept::FolderOpen)))
                             .label(t!("projects.action.open"))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -2152,7 +2149,6 @@ impl Render for ProjectsView {
                     .variant(EmptyStateVariant::Inline)
                     .action(
                         action_button("projects-clear-filters", true, cx)
-                            .outline()
                             .label(t!("projects.filter.clear"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.clear_filters(window, cx);
@@ -2276,7 +2272,6 @@ impl ProjectsView {
             ProjectSort::Name => t!("projects.sort.name"),
         };
         let sort_button = action_button(ids.sort, true, cx)
-            .outline()
             .label(sort_label)
             .dropdown_caret(true)
             .dropdown_menu(sort_menu);

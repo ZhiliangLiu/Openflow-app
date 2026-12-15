@@ -2637,7 +2637,6 @@ impl AssetLibraryView {
                     .border_color(border)
                     .bg(background)
                     .text_color(text_color)
-                    .selected(tone == TypeFilterTone::Selected)
                     .toggled(tone == TypeFilterTone::Selected)
                     .accessibility_label(label.clone())
                     .tooltip(label.clone())
@@ -2938,7 +2937,6 @@ impl AssetLibraryView {
             .when(compare, |row| {
                 row.child(
                     action_button("assets-compare", true, cx)
-                        .outline()
                         .label(t!("assets.action.compare"))
                         .on_click(cx.listener(|view, _, window, cx| {
                             view.compare_selected(window, cx);
@@ -2948,7 +2946,6 @@ impl AssetLibraryView {
             .when(bulk_add, |row| {
                 row.child(
                     action_button("assets-bulk-add", true, cx)
-                        .outline()
                         .label(t!("assets.action.add_to_canvas"))
                         .on_click(cx.listener(|view, _, window, cx| {
                             let paths = view
@@ -3271,7 +3268,6 @@ impl AssetLibraryView {
                     .tone(StatusTone::Danger)
                     .action(
                         action_button("assets-folders-retry", true, cx)
-                            .outline()
                             .label(t!("assets.action.retry"))
                             .on_click(cx.listener(|view, _, _, cx| view.reload(cx))),
                     ),
@@ -3330,7 +3326,6 @@ impl AssetLibraryView {
             .tone(StatusTone::Warning)
             .action(
                 action_button("assets-preferences-retry", true, cx)
-                    .outline()
                     .label(t!("assets.action.retry"))
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.preference_queue.record(view.preferences);
@@ -3392,7 +3387,6 @@ impl AssetLibraryView {
             .description(t!("assets.empty.drop"))
             .action(
                 action_button("assets-empty-import", true, cx)
-                    .outline()
                     .label(t!("assets.action.import"))
                     .on_click(cx.listener(|view, _, _, cx| view.import(cx))),
             )
@@ -3438,7 +3432,6 @@ impl AssetLibraryView {
                         .tone(StatusTone::Danger)
                         .action(
                             action_button("assets-list-retry", true, cx)
-                                .outline()
                                 .label(t!("assets.action.retry"))
                                 .on_click(cx.listener(|view, _, _, cx| view.reload(cx))),
                         ),
@@ -3506,7 +3499,6 @@ impl AssetLibraryView {
                     .tone(StatusTone::Danger)
                     .action(
                         action_button("assets-append-retry", true, cx)
-                            .outline()
                             .label(t!("assets.action.retry"))
                             .on_click(cx.listener(|view, _, _, cx| view.load_more(cx))),
                     ),

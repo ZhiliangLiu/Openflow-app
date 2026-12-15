@@ -21,12 +21,12 @@ use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 use crate::builtin_names::builtin_template_name;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    ActionState, MENTION_LIMIT, MentionAcceptance, MentionCandidate, MentionCandidateKind,
+    ActionState, IconButton, MENTION_LIMIT, MentionAcceptance, MentionCandidate, MentionCandidateKind,
     MentionPicker, MentionState, MultiStateButton, action_button, apply_mention, check_menu_item,
-    completion_with_recency, contain_vertical_scroll, icon_button, insert_reference,
-    mention_page_size, mention_refinement_marker, recent_mentions, record_recent_mention,
-    reference_addresses, reference_catalog_for, reopen_closed_chip_for_refinement, text_scale,
-    typography, with_description_only,
+    completion_with_recency, contain_vertical_scroll, insert_reference, mention_page_size,
+    mention_refinement_marker, recent_mentions, record_recent_mention, reference_addresses,
+    reference_catalog_for, reopen_closed_chip_for_refinement, text_scale, typography,
+    with_description_only,
 };
 use crate::format;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
@@ -719,16 +719,14 @@ pub(crate) fn render_pending_mention_tray<T: 'static>(
                         .gap_1()
                         .child(body)
                         .child(
-                            icon_button(
+                            IconButton::new(
                                 ElementId::Name(
                                     format!("{id_prefix}-mention-remove-{}", item.key).into(),
                                 ),
-                                Icon::new(concept(Concept::Close)).xsmall(),
+                                Icon::new(concept(Concept::Close)),
                                 remove_label,
-                                true,
-                                cx,
                             )
-                            .xsmall()
+                            .with_size(Size::Small)
                             .on_click(cx.listener(move |this: &mut T, _, _, cx| {
                                 on_remove_handler(this, &remove_key, cx);
                             })),
@@ -1742,7 +1740,6 @@ impl Composer {
             .map(|(index, model)| (index, model.label.clone()))
             .collect::<Vec<_>>();
         let button = action_button("agent-composer-model", true, cx)
-            .outline()
             .with_size(Size::Small)
             .justify_start()
             .dropdown_caret(true)
@@ -1821,7 +1818,6 @@ impl Composer {
             .filter(|level| *level != app::ThinkingLevel::Off && levels.contains(level))
             .collect::<Vec<_>>();
         let button = action_button("agent-composer-reasoning", true, cx)
-            .outline()
             .with_size(Size::Small)
             .dropdown_caret(true)
             .label(label)
@@ -2031,7 +2027,7 @@ impl Composer {
                 composer.submit(window, cx);
             }));
         let button = match style {
-            SendButtonStyle::Outline => button.variant(ButtonVariant::Secondary).outline(),
+            SendButtonStyle::Outline => button.variant(ButtonVariant::Default),
             SendButtonStyle::Primary => button.variant(ButtonVariant::Primary),
         };
         let stop = (running || stopping).then(|| {

@@ -1211,7 +1211,6 @@ impl LogsDiagnosticsPage {
             )
             .child(
                 action_button("logs-refresh", true, cx)
-                    .outline()
                     .label(t!("logs.action.refresh"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.refresh(cx);
@@ -1289,7 +1288,6 @@ impl LogsDiagnosticsPage {
                                         ))
                                         .child(
                                             action_button("logs-summary-errors", true, cx)
-                                                .outline()
                                                 .label(t!(
                                                     "logs.summary.errors",
                                                     count = summary.error_count()
@@ -1304,7 +1302,6 @@ impl LogsDiagnosticsPage {
                                         )
                                         .child(
                                             action_button("logs-summary-warns", true, cx)
-                                                .outline()
                                                 .label(t!(
                                                     "logs.summary.warns",
                                                     count = summary.warn_count()
@@ -1345,7 +1342,6 @@ impl LogsDiagnosticsPage {
                                                     true,
                                                     cx,
                                                 )
-                                                .outline()
                                                 .label(format!("{} ({})", issue.key(), issue.count()))
                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                     this.apply_search_filter(
@@ -1373,7 +1369,6 @@ impl LogsDiagnosticsPage {
                                                     true,
                                                     cx,
                                                 )
-                                                .outline()
                                                 .label(format!(
                                                     "{} ({}ms)",
                                                     op.message(),
@@ -1493,7 +1488,6 @@ impl Render for LogsDiagnosticsPage {
             .when(self.exporting, |row| {
                 row.child(
                     action_button("logs-export-cancel", true, cx)
-                        .outline()
                         .label(t!("shell.action.cancel"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.cancel.store(true, Ordering::Relaxed);
@@ -1584,7 +1578,6 @@ fn open_export_done_dialog(
             let handle = handle.clone();
             let directory = directory.clone();
             let reveal = action_button("logs-export-reveal", true, cx)
-                .outline()
                 .label(t!("logs.export.reveal"))
                 .on_click(move |_, window, cx| {
                     let handle = handle.clone();

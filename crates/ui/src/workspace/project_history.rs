@@ -1204,7 +1204,6 @@ impl Render for ProjectHistoryPanel {
                             )
                             .child(
                                 action_button("project-history-checkpoint", checkpoint_enabled, cx)
-                                    .outline()
                                     .icon(Icon::new(concept(Concept::Add)).xsmall())
                                     .label(t!("project_history.checkpoint.action"))
                                     .tooltip(checkpoint_hint)

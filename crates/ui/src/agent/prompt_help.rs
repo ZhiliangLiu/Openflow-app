@@ -31,9 +31,8 @@ use crate::design::mention_picker::{
 };
 use crate::design::toast::Toast;
 use crate::design::{
-    ActionState, InlineAlert, MultiStateButton, StatusTone, Surface, SurfaceVariant,
-    action_button, apply_mention, diagnostic_key, icon_button, text_scale,
-    typography,
+    ActionState, IconButton, InlineAlert, MultiStateButton, StatusTone, Surface, SurfaceVariant,
+    action_button, apply_mention, diagnostic_key, text_scale, typography,
 };
 use crate::i18n::localize_error;
 use crate::state::preferences::{AGENT_DEFAULT_MODEL_KEY, agent_model_key};
@@ -2270,7 +2269,6 @@ impl PromptHelpBar {
                         alert.action(
                             action_button("prompt-help-retry", true, cx)
                                 .xsmall()
-                                .outline()
                                 .label(t!("prompt_help.retry").into_owned())
                                 .on_click(cx.listener(|bar, _, window, cx| {
                                     bar.retry_last_turn(window, cx);
@@ -2288,7 +2286,6 @@ impl PromptHelpBar {
                         alert.action(
                             action_button("prompt-help-action-retry", true, cx)
                                 .xsmall()
-                                .outline()
                                 .label(t!("prompt_help.retry").into_owned())
                                 .on_click(cx.listener(|bar, _, window, cx| {
                                     bar.retry_action(window, cx);
@@ -2299,7 +2296,6 @@ impl PromptHelpBar {
                         alert.action(
                             action_button("prompt-help-error-refine", true, cx)
                                 .xsmall()
-                                .outline()
                                 .label(t!("prompt_help.refine").into_owned())
                                 .on_click(cx.listener(|bar, _, window, cx| {
                                     bar.action_error = None;
@@ -2450,7 +2446,6 @@ impl PromptHelpBar {
             let stopping = self.stopping;
             return action_button("prompt-help-stop", !stopping, cx)
                 .xsmall()
-                .outline()
                 .label(if stopping {
                     t!("prompt_help.stopping").into_owned()
                 } else {
@@ -2481,9 +2476,7 @@ impl PromptHelpBar {
         let button = if has_text {
             button.variant(gpui_kit::component::button::ButtonVariant::Primary)
         } else {
-            button
-                .variant(gpui_kit::component::button::ButtonVariant::Secondary)
-                .outline()
+            button.variant(gpui_kit::component::button::ButtonVariant::Default)
         };
         let reason = if let Some(reason) = node_block {
             Some(reason)
@@ -2575,14 +2568,12 @@ impl Render for PromptHelpBar {
                     .on_click(cx.listener(|bar, _, _, cx| bar.open_in_assistant(cx))),
             )
             .child(
-                icon_button(
+                IconButton::new(
                     "prompt-help-close",
                     Icon::new(concept(Concept::Close)),
                     t!("prompt_help.close").into_owned(),
-                    true,
-                    cx,
                 )
-                .xsmall()
+                .with_size(Size::Small)
                 .on_click(cx.listener(|bar, _, _, cx| bar.close(cx))),
             );
         let node_block_reason = self.node_block_reason(cx);
@@ -2599,7 +2590,6 @@ impl Render for PromptHelpBar {
             .action(
                 action_button("prompt-help-no-model-open-assistant", self.session_file.is_some(), cx)
                     .xsmall()
-                    .outline()
                     .label(t!("prompt_help.open_in_assistant").into_owned())
                     .on_click(cx.listener(|bar, _, _, cx| bar.open_in_assistant(cx))),
             )
@@ -2631,7 +2621,7 @@ impl Render for PromptHelpBar {
             let button = if selected {
                 button.secondary()
             } else {
-                button.outline()
+                button
             };
             button
                 .on_click(cx.listener(move |bar, _, window, cx| {
@@ -2770,7 +2760,6 @@ pub(crate) fn render_prompt_proposal_actions(
                     .action(
                         action_button("prompt-help-diagnostics-refine", true, cx)
                             .xsmall()
-                            .outline()
                             .label(t!("prompt_help.refine").into_owned())
                             .on_click(move |_, window, cx| {
                                 if let Some(bar) = refine_weak.upgrade() {

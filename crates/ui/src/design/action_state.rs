@@ -173,7 +173,6 @@ pub struct MultiStateButton {
     handler: Option<Rc<ActionHandler>>,
     size: Option<Size>,
     disabled: bool,
-    outline: bool,
 }
 
 impl MultiStateButton {
@@ -182,11 +181,10 @@ impl MultiStateButton {
             id: id.into(),
             state,
             labels: std::array::from_fn(|_| None),
-            variant: ButtonVariant::Secondary,
+            variant: ButtonVariant::Default,
             handler: None,
             size: None,
             disabled: false,
-            outline: false,
         }
     }
 
@@ -197,11 +195,6 @@ impl MultiStateButton {
 
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
         self.variant = variant;
-        self
-    }
-
-    pub fn outline(mut self) -> Self {
-        self.outline = true;
         self
     }
 
@@ -376,7 +369,6 @@ impl RenderOnce for MultiStateButton {
             .with_variant(self.variant)
             .with_size(size)
             .disabled(self.disabled)
-            .when(self.outline, |button| button.outline())
             .accessibility_label(current_label)
             .w(width)
             .when_some(handler, |button, handler| {
@@ -391,11 +383,10 @@ impl RenderOnce for MultiStateButton {
             button,
             &self.id,
             press_feedback,
-            self.outline
-                || !matches!(
-                    self.variant,
-                    ButtonVariant::Ghost | ButtonVariant::Link | ButtonVariant::Text
-                ),
+            !matches!(
+                self.variant,
+                ButtonVariant::Ghost | ButtonVariant::Link | ButtonVariant::Text
+            ),
             false,
             window,
             cx,

@@ -1351,7 +1351,6 @@ impl Render for RunBar {
                                         .child(
                                             action_button("run-bar-step", true, cx)
                                                 .xsmall()
-                                                .outline()
                                                 .label(t!("node.run_bar.step"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.start_step_gate(cx);
@@ -1456,7 +1455,6 @@ impl Render for RunBar {
                                             .child(
                                                 action_button("run-bar-gate-cancel", true, cx)
                                                     .xsmall()
-                                                    .outline()
                                                     .label(t!("node.run_bar.cancel"))
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.cancel_gate(cx);
@@ -1494,7 +1492,6 @@ impl Render for RunBar {
                                             .child(
                                                 action_button("run-bar-requote-cancel", true, cx)
                                                     .xsmall()
-                                                    .outline()
                                                     .label(t!("node.run_bar.cancel"))
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.cancel_requote(cx);
@@ -1543,7 +1540,6 @@ impl Render for RunBar {
                                         .child(
                                             action_button("run-bar-close", true, cx)
                                                 .xsmall()
-                                                .outline()
                                                 .label(t!("node.run_bar.dismiss"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.dismiss(cx);

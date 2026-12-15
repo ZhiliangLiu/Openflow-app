@@ -8,6 +8,7 @@ use gpui_kit::base::{
     ToastStackState, ToastTransitionStatus, active_focus_trap, h_flex, motion::TransitionState,
     v_flex,
 };
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{Icon, Sizable as _, Size, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -21,7 +22,7 @@ use theme::{AppTheme, TypographyRole};
 use super::icons::{Concept, concept, status};
 use super::status::StatusTone;
 use super::surface::{Surface, SurfaceVariant};
-use super::{action_button, icon_button, typography};
+use super::{action_button, action_button_sized, typography};
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 
 const INFO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -383,7 +384,6 @@ impl ToastLayer {
                             !closing,
                             cx,
                         )
-                        .outline()
                         .cursor_default()
                         .small()
                         .self_start()
@@ -393,14 +393,16 @@ impl ToastLayer {
                 }),
         )
         .child(
-            icon_button(
+            action_button_sized(
                 ElementId::NamedChild(parent_id.clone(), "toast-close".into()),
-                concept(Concept::Close),
-                t!("shell.action.close"),
                 !closing,
+                Size::Small,
                 cx,
             )
-            .xsmall()
+            .ghost()
+            .icon(concept(Concept::Close))
+            .tooltip(t!("shell.action.close"))
+            .accessibility_label(t!("shell.action.close"))
             .cursor_default()
             .flex_shrink_0()
             .on_click(close),

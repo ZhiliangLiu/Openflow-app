@@ -4,7 +4,7 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{Icon, Sizable as _, Size};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement as _,
@@ -17,8 +17,8 @@ use crate::builtin_names::builtin_template_name;
 use crate::design::icons::{Concept, concept};
 use crate::design::toast::Toast;
 use crate::design::{
-    EmptyState, EmptyStateVariant, InlineAlert, ScrollRegion, StatusTone, action_button,
-    icon_button, typography,
+    EmptyState, EmptyStateVariant, IconButton, InlineAlert, ScrollRegion, StatusTone,
+    action_button, typography,
 };
 use crate::i18n::localize_error;
 use crate::shell::root::control_size;
@@ -225,7 +225,6 @@ impl TemplatePreviewPanel {
                 .tone(StatusTone::Danger)
                 .action(
                     action_button("template-preview-retry", true, cx)
-                        .outline()
                         .xsmall()
                         .label(t!("agent.retry.button"))
                         .on_click(cx.listener(|panel, _, _, cx| {
@@ -363,14 +362,13 @@ impl Render for TemplatePreviewPanel {
                                 })
                                 .when(show_refresh, |row| {
                                     row.child(
-                                        icon_button(
+                                        IconButton::new(
                                             "template-preview-refresh",
-                                            Icon::new(concept(Concept::Retry)).xsmall(),
+                                            Icon::new(concept(Concept::Retry)),
                                             t!("file_tree.action.refresh").into_owned(),
-                                            !self.loading && self.template_id.is_some(),
-                                            cx,
                                         )
-                                        .xsmall()
+                                        .disabled(self.loading || self.template_id.is_none())
+                                        .with_size(Size::Small)
                                         .on_click(
                                             cx.listener(|panel, _, _, cx| {
                                                 panel.reload(cx);
@@ -412,7 +410,6 @@ impl Render for TemplatePreviewPanel {
                         )
                         .child(
                             action_button("template-preview-edit-external", !opening_editor, cx)
-                                .outline()
                                 .with_size(btn_size)
                                 .label(edit_label)
                                 .on_click(cx.listener(|panel, _, window, cx| {
@@ -432,14 +429,12 @@ impl Render for TemplatePreviewPanel {
                         })
                         .when(can_reveal, |row| {
                             row.child(
-                                icon_button(
+                                IconButton::new(
                                     "template-preview-reveal",
-                                    Icon::new(concept(Concept::Reveal)).xsmall(),
+                                    Icon::new(concept(Concept::Reveal)),
                                     t!("file_tree.action.reveal").into_owned(),
-                                    true,
-                                    cx,
                                 )
-                                .xsmall()
+                                .with_size(Size::Small)
                                 .on_click(cx.listener(
                                     |panel, _, _, cx| {
                                         panel.reveal(cx);
