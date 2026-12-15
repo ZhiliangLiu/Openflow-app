@@ -268,6 +268,28 @@ pub fn projection_edge_label(line: &ProjectionLine) -> Option<String> {
     }
 }
 
+fn projection_graph_edge(line: &ProjectionLine) -> GraphEdge {
+    let mut edge = GraphEdge::default();
+    edge.id = node_graph::EdgeId::new(projection_edge_id(line));
+    let mut from = PortRef::default();
+    from.node = node_graph::NodeId::new(line.source().as_str().to_owned());
+    from.port = PortId::new("out");
+    let mut to = PortRef::default();
+    to.node = node_graph::NodeId::new(line.target().as_str().to_owned());
+    to.port = PortId::new(match line.purpose() {
+        ProjectionPurpose::Input | ProjectionPurpose::Sequence => "in",
+        ProjectionPurpose::Prompt => "prompt",
+    });
+    edge.from = from;
+    edge.to = to;
+    edge.style = match line.purpose() {
+        ProjectionPurpose::Sequence => EdgeStyle::Dashed,
+        ProjectionPurpose::Input | ProjectionPurpose::Prompt => EdgeStyle::Bezier,
+    };
+    edge.label = projection_edge_label(line);
+    edge
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SemanticCardType {
     Reference,
@@ -3245,24 +3267,7 @@ impl SemanticCanvasPanel {
         self.node_sizes.retain(|id, _| present.contains(id));
         let mut edges = Vec::with_capacity(self.projection.lines().len());
         for line in self.projection.lines() {
-            let mut edge = GraphEdge::default();
-            edge.id = node_graph::EdgeId::new(projection_edge_id(line));
-            let mut from = PortRef::default();
-            from.node = node_graph::NodeId::new(line.source().as_str().to_owned());
-            from.port = PortId::new("out");
-            let mut to = PortRef::default();
-            to.node = node_graph::NodeId::new(line.target().as_str().to_owned());
-            to.port = PortId::new(match line.purpose() {
-                ProjectionPurpose::Input | ProjectionPurpose::Sequence => "in",
-                ProjectionPurpose::Prompt => "prompt",
-            });
-            edge.from = from;
-            edge.to = to;
-            edge.style = match line.purpose() {
-                ProjectionPurpose::Sequence => EdgeStyle::Dashed,
-                ProjectionPurpose::Input | ProjectionPurpose::Prompt => EdgeStyle::Bezier,
-            };
-            edges.push(edge);
+            edges.push(projection_graph_edge(line));
         }
         let node_count = nodes.len();
         let edge_count = edges.len();
@@ -5409,70 +5414,6 @@ impl SemanticCanvasPanel {
         }
     }
 
-    fn edge_label_overlays(&self, theme: &AppTheme, cx: &App) -> Vec<AnyElement> {
-        let graph = self.graph.read(cx);
-        let size_for = |card: &SemanticCard| {
-            let graph_id = node_graph::NodeId::new(card.id().as_str().to_owned());
-            graph
-                .node(&graph_id)
-                .and_then(|node| node.size)
-                .or_else(|| card.size())
-                .unwrap_or_else(|| node_graph::Size::new(288.0, 120.0))
-        };
-        self.projection
-            .lines()
-            .iter()
-            .filter_map(|line| {
-                let label = projection_edge_label(line)?;
-                let source = self.projection.card(line.source())?;
-                let target = self.projection.card(line.target())?;
-                let source_size = size_for(source);
-                let source_x = source.position().x() as f32 + source_size.width;
-                let source_y = source.position().y() as f32 + 32.0;
-                let target_x = target.position().x() as f32;
-                let target_y = target.position().y() as f32 + 32.0;
-                let world_x = (source_x + target_x) * 0.5;
-                let world_y = (source_y + target_y) * 0.5;
-                let screen_x = world_x * self.viewport.zoom + self.viewport.offset.x;
-                let screen_y = world_y * self.viewport.zoom + self.viewport.offset.y;
-                if !screen_x.is_finite() || !screen_y.is_finite() {
-                    return None;
-                }
-                Some(
-                    div()
-                        .absolute()
-                        .left(px(screen_x))
-                        .top(px(screen_y))
-                        .ml(px(-70.0))
-                        .w(px(140.0))
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .flex_none()
-                                .rounded(theme.style.radius.sm)
-                                .border(theme.style.border.width)
-                                .border_color(theme.colors.border.subtle)
-                                .bg(theme.colors.surface.raised)
-                                .px(theme.style.space.control_gap)
-                                .py(theme.style.space.control_gap * 0.5)
-                                .child(
-                                    typography(
-                                        div(),
-                                        TypographyRole::Caption,
-                                        Size::XSmall,
-                                        cx,
-                                    )
-                                    .text_color(theme.colors.text.muted)
-                                    .child(SharedString::from(label)),
-                                ),
-                        )
-                        .into_any_element(),
-                )
-            })
-            .collect()
-    }
-
     fn canvas(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.loading {
             return v_flex()
@@ -5485,7 +5426,11 @@ impl SemanticCanvasPanel {
         let empty = self.projection.cards().is_empty();
         let can_add = self.document.is_some();
         let theme = cx.global::<AppTheme>().clone();
-        let edge_labels = self.edge_label_overlays(&theme, cx);
+        let prompt_preview = self
+            .pending_prompt
+            .as_ref()
+            .map(|pending| self.prompt_preview(pending, cx));
+        let notice = self.notice.clone();
         let text_scale = crate::design::text_scale(cx);
         let panel = cx.weak_entity();
         let status_panel = panel.clone();
@@ -5717,6 +5662,7 @@ impl SemanticCanvasPanel {
             .flex_1()
             .min_h_0()
             .relative()
+            .overflow_hidden()
             .on_children_prepainted(move |bounds, window, cx| {
                 if let Some(bounds) = bounds.first() {
                     settle_canvas_thumbnails(
@@ -5787,7 +5733,6 @@ impl SemanticCanvasPanel {
                 }),
             )
             .child(element)
-            .children(edge_labels)
             .when(empty, |surface| {
                 let add = action_button("semantic-canvas-empty-add", can_add, cx)
                     .label(t!("canvas.semantic.add_node"))
@@ -5972,6 +5917,24 @@ impl SemanticCanvasPanel {
                         )
                     })
             })
+            .when_some(prompt_preview, |surface, preview| surface.child(preview))
+            .when_some(notice, |surface, notice| {
+                surface.child(
+                    div()
+                        .absolute()
+                        .top(margin)
+                        .right(margin)
+                        .occlude()
+                        .id("semantic-canvas-notice")
+                        .test_support()
+                        .child(
+                            Surface::new()
+                                .variant(SurfaceVariant::Floating)
+                                .padding(theme.style.space.panel_padding)
+                                .child(Label::new(notice)),
+                        ),
+                )
+            })
             .into_any_element()
     }
 
@@ -6007,26 +5970,6 @@ impl SemanticCanvasPanel {
                 .into_any_element(),
             );
         }
-        if let Some(pending) = self.pending_prompt.as_ref() {
-            overlays.push(self.prompt_preview(pending, cx));
-        }
-        if let Some(notice) = self.notice.as_ref() {
-            overlays.push(
-                deferred(
-                    anchored()
-                        .anchor(Anchor::TopRight)
-                        .position(point(px(0.0), px(0.0)))
-                        .snap_to_window_with_margin(px(8.0))
-                        .child(
-                            Surface::new()
-                                .variant(SurfaceVariant::Floating)
-                                .padding(cx.global::<AppTheme>().style.space.panel_padding)
-                                .child(Label::new(notice.clone())),
-                        ),
-                )
-                .into_any_element(),
-            );
-        }
         overlays
     }
 
@@ -6042,33 +5985,34 @@ impl SemanticCanvasPanel {
                 this.pending_prompt = None;
                 cx.notify();
             }));
-        deferred(
-            anchored()
-                .anchor(Anchor::TopRight)
-                .position(point(px(0.0), px(0.0)))
-                .snap_to_window_with_margin(px(8.0))
-                .child(
-                    Surface::new()
-                        .variant(SurfaceVariant::Floating)
-                        .padding(theme.style.space.panel_padding)
-                        .w(px(360.0))
-                        .gap_2()
-                        .child(
-                            typography(div(), TypographyRole::Body, theme.style.default_size, cx)
-                                .child(t!("canvas.semantic.prompt_drop.title")),
-                        )
-                        .child(
-                            div()
-                                .rounded(theme.style.radius.sm)
-                                .bg(theme.colors.surface.sunken)
-                                .p(theme.style.space.control_gap)
-                                .text_color(theme.colors.text.secondary)
-                                .child(preview.after().to_owned()),
-                        )
-                        .child(h_flex().justify_end().gap_2().child(cancel).child(confirm)),
-                ),
-        )
-        .into_any_element()
+        div()
+            .absolute()
+            .top(theme.style.layout.canvas_edge_margin)
+            .right(theme.style.layout.canvas_edge_margin)
+            .occlude()
+            .id("semantic-prompt-preview")
+            .test_support()
+            .child(
+                Surface::new()
+                    .variant(SurfaceVariant::Floating)
+                    .padding(theme.style.space.panel_padding)
+                    .w(px(360.0))
+                    .gap_2()
+                    .child(
+                        typography(div(), TypographyRole::Body, theme.style.default_size, cx)
+                            .child(t!("canvas.semantic.prompt_drop.title")),
+                    )
+                    .child(
+                        div()
+                            .rounded(theme.style.radius.sm)
+                            .bg(theme.colors.surface.sunken)
+                            .p(theme.style.space.control_gap)
+                            .text_color(theme.colors.text.secondary)
+                            .child(preview.after().to_owned()),
+                    )
+                    .child(h_flex().justify_end().gap_2().child(cancel).child(confirm)),
+            )
+            .into_any_element()
     }
 }
 
@@ -6081,6 +6025,7 @@ impl Render for SemanticCanvasPanel {
         let candidate = self.candidate_strip.clone();
         v_flex()
             .size_full()
+            .overflow_hidden()
             .bg(theme.colors.surface.canvas)
             .children(capture_bars)
             .child(canvas)
@@ -7820,14 +7765,15 @@ fn role_menu(panel: WeakEntity<SemanticCanvasPanel>, options: &[RoleOption]) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        EMPTY_CANVAS_VARIANT, GROUP_PADDING, GenerationPreview, LoadSequence, ProjectionLine,
-        ProjectionPurpose, Selection, SemanticCanvasEvent, SemanticCanvasPanel, SemanticCard,
-        SemanticCardStatus, SemanticCardType, SemanticGenerationCategory,
+        EMPTY_CANVAS_VARIANT, GROUP_PADDING, GenerationPreview, LoadSequence, PendingPromptDrop,
+        ProjectionLine, ProjectionPurpose, Selection, SemanticCanvasEvent, SemanticCanvasPanel,
+        SemanticCard, SemanticCardStatus, SemanticCardType, SemanticGenerationCategory,
         SemanticInspectorTarget, SemanticProjection, accepted_media_paths, canvas_after_patches,
         card_category, card_concept, card_content, card_metrics, card_preview_media, card_size,
         card_size_signature, card_title_lines, coalesce_move_patches, generation_preview,
         group_bounds, local_position, locate_card, media_asset_type, media_preview_path,
-        menu_anchor, selection_roots, stepped_zoom, world_positions,
+        menu_anchor, preview_prompt_drop, projection_edge_label, projection_graph_edge,
+        selection_roots, stepped_zoom, world_positions,
     };
     use crate::design::icons::Concept;
     use crate::state::AppState;
@@ -8078,6 +8024,139 @@ mod tests {
             )),
             Concept::Image
         );
+    }
+
+    #[test]
+    fn projection_edges_carry_projected_labels() {
+        let source = NodeId::parse("source").expect("source");
+        let target = NodeId::parse("target").expect("target");
+        let sequence = ProjectionLine::new(
+            source.clone(),
+            target.clone(),
+            ProjectionPurpose::Sequence,
+            String::new(),
+            vec!["sequence".to_owned()],
+            1,
+        );
+        let edge = projection_graph_edge(&sequence);
+        assert_eq!(edge.label, projection_edge_label(&sequence));
+        assert!(edge.label.is_some());
+        assert_eq!(edge.style, node_graph::EdgeStyle::Dashed);
+        assert_eq!(edge.to.port.as_str(), "in");
+
+        let input = ProjectionLine::new(
+            source.clone(),
+            target.clone(),
+            ProjectionPurpose::Input,
+            "inn".to_owned(),
+            vec!["first-frame".to_owned()],
+            1,
+        );
+        let edge = projection_graph_edge(&input);
+        assert_eq!(edge.label, projection_edge_label(&input));
+        assert!(edge.label.is_some());
+        assert_eq!(edge.style, node_graph::EdgeStyle::Bezier);
+        assert_eq!(edge.to.port.as_str(), "in");
+
+        let prompt = ProjectionLine::new(
+            source,
+            target,
+            ProjectionPurpose::Prompt,
+            "inn".to_owned(),
+            Vec::new(),
+            1,
+        );
+        let edge = projection_graph_edge(&prompt);
+        assert_eq!(edge.label, projection_edge_label(&prompt));
+        assert_eq!(edge.style, node_graph::EdgeStyle::Bezier);
+        assert_eq!(edge.to.port.as_str(), "prompt");
+    }
+
+    #[gpui_kit::test]
+    fn notice_and_prompt_preview_anchor_to_the_canvas_top_right(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Canvas")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let document =
+            CanvasDocumentV2::new("main".to_owned(), "Main".to_owned()).expect("canvas");
+        let panel = cx.update(|cx| {
+            cx.new(|cx| {
+                SemanticCanvasPanel::build(
+                    state,
+                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    document,
+                    None,
+                    cx,
+                )
+            })
+        });
+        panel.update(cx, |panel, cx| {
+            panel.notice = Some("Saved".into());
+            panel.pending_prompt = Some(PendingPromptDrop {
+                file: "nodes/shot.xml".to_owned(),
+                address: "hero".to_owned(),
+                preview: preview_prompt_drop("a rainy inn", "hero").expect("preview"),
+            });
+            cx.notify();
+        });
+        let (_root, window) = cx.add_window_view(|window, cx| {
+            gpui_kit::component::Root::new(panel.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+        });
+        let margin = cx.update(|cx| {
+            f32::from(
+                cx.global::<theme::AppTheme>()
+                    .style
+                    .layout
+                    .canvas_edge_margin,
+            )
+        });
+        window.update(|window, _| {
+            let surface = window.find("semantic-canvas-surface").bounds();
+            let surface_right = f32::from(surface.origin.x) + f32::from(surface.size.width);
+            let surface_top = f32::from(surface.origin.y);
+            let notice = window.find("semantic-canvas-notice").bounds();
+            let preview = window.find("semantic-prompt-preview").bounds();
+            let notice_right = f32::from(notice.origin.x) + f32::from(notice.size.width);
+            let preview_right = f32::from(preview.origin.x) + f32::from(preview.size.width);
+            assert!((notice_right - (surface_right - margin)).abs() < 1.5);
+            assert!((f32::from(notice.origin.y) - (surface_top + margin)).abs() < 1.5);
+            assert!((preview_right - (surface_right - margin)).abs() < 1.5);
+            assert!((f32::from(preview.origin.y) - (surface_top + margin)).abs() < 1.5);
+            assert!(f32::from(notice.origin.x) > f32::from(surface.origin.x));
+            assert!(f32::from(preview.origin.x) > f32::from(surface.origin.x));
+            assert!(window.try_find("semantic-prompt-confirm").is_some());
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
     #[test]
