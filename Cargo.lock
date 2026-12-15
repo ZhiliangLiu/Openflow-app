@@ -423,6 +423,7 @@ dependencies = [
  "plugins",
  "project-model",
  "providers",
+ "rust-i18n",
  "scene",
  "semver",
  "serde",
