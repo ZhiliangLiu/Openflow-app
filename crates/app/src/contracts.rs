@@ -27,7 +27,7 @@ pub use agent::{
 pub use canvas::{
     ArrangeScope, Arrangement, ArrangementInput, CanvasChange, CanvasDocumentV2, CanvasNode,
     CanvasNodeData, CanvasNodeType, CanvasPatch, CanvasSessionV2, GroupContent, GroupStyle,
-    MediaContent, NodeId, NodeLayoutHint, NoteContent, Point, PrevizContent,
+    MediaContent, MediaNodeKind, NodeId, NodeLayoutHint, NoteContent, Point, PrevizContent,
     ProjectionLine as CanvasProjectionLine, ProjectionPurpose as CanvasProjectionPurpose,
     ReferenceView, SemanticNodeRole, Size, ViewPatch, Viewport,
 };
@@ -49,6 +49,7 @@ pub use project_model::{
     ProjectId, ProjectManifest, RenamePlan, RenameSubject, ResolvedTarget, RunLayers, SkipReason,
     SkippedNode, SlotSource, SymbolCategory, SymbolId, SymbolRow, Target, TextEdit, Usage,
     code_actions, complete, definition, escape_xml_attribute, escape_xml_text, hover,
+    rename_entity_variant_media,
 };
 pub use providers::{
     AudioReference, AudioRequest, DiscoveredModel, ExclusiveRolePair, GeneratedMedia, ImageRequest,
@@ -99,7 +100,7 @@ pub use crate::semantic_canvas::{
     SemanticCanvasMount, SemanticCanvasPaste, SemanticCanvasReceipt, SemanticCanvasView,
     SemanticEntityMountReceipt, SemanticImageDrop, SemanticImageDropReceipt,
     SemanticImagePlacement, SemanticInputBindingRequest, SemanticInputRemoval, SemanticMediaImport,
-    SemanticMediaImportReceipt, SemanticMediaMount,
+    SemanticMediaImportReceipt, SemanticMediaMount, SemanticSymbolDeleteImpact,
 };
 pub use crate::semantic_recipe::{
     SemanticGenerationModel, SemanticGenerationRecipeEdit, SemanticGenerationRecipeReceipt,

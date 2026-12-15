@@ -62,7 +62,7 @@ pub use schema::{
 };
 pub use entity_media_edit::{
     EntityMediaInsertResult, EntityMediaPlacement, insert_entity_variant_media,
-    reorder_entity_variant_media, reorder_entity_variant_media_span,
+    rename_entity_variant_media, reorder_entity_variant_media, reorder_entity_variant_media_span,
 };
 pub use staleness::{
     AdoptedDigestRecord, CascadeImpactSummary, ConsumedFieldKind, ConsumedReferenceDigest,

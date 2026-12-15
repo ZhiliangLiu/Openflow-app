@@ -1,22 +1,27 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use canvas::{
-    CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasPatch, CanvasSessionV2, MediaContent,
-    NodeId, ViewPatch, Viewport,
+    CanvasDocumentV2, CanvasError, CanvasNode, CanvasNodeData, CanvasPatch, CanvasSessionV2,
+    MediaContent, MediaNodeKind, NodeId, ViewPatch, Viewport,
 };
 use project_model::{SymbolId, Target, resolve};
 use types::CancellationToken;
 use workspace::{EntryType, FileRevision, Workspace, WorkspaceError, WorkspacePath};
 
-use crate::project_transaction::{ProjectPatch, ProjectTransaction, TransactionReceipt};
+use crate::project_transaction::{
+    ProjectEpoch, ProjectPatch, ProjectTransaction, TransactionReceipt,
+};
 use crate::{AppError, AppHandle, SemanticSnapshot, app_error};
 
 const MAX_CANVAS_SCAN_ENTRIES: usize = 500;
 const MAX_CANVAS_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_COPY_MEDIA_BYTES: u64 = 100 * 1024 * 1024;
+const MAX_MEDIA_NODE_IMAGE_BYTES: usize = crate::semantic::ENTITY_IMAGE_BYTE_LIMIT;
+const MAX_MEDIA_NODE_VIDEO_BYTES: usize = 1024 * 1024 * 1024;
+const MAX_MEDIA_NODE_AUDIO_BYTES: usize = 512 * 1024 * 1024;
 
 pub const MOUNT_ROW_STEP: f64 = 288.0;
 
@@ -141,6 +146,47 @@ impl SemanticCanvasReceipt {
 
     pub fn revision(&self) -> &FileRevision {
         &self.revision
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SemanticSymbolDeleteImpact {
+    symbol: SymbolId,
+    display_name: String,
+    reference_count: usize,
+    canvas_card_count: usize,
+}
+
+impl SemanticSymbolDeleteImpact {
+    pub(crate) fn new(
+        symbol: SymbolId,
+        display_name: String,
+        reference_count: usize,
+        canvas_card_count: usize,
+    ) -> Self {
+        Self {
+            symbol,
+            display_name,
+            reference_count,
+            canvas_card_count,
+        }
+    }
+
+    pub fn symbol(&self) -> &SymbolId {
+        &self.symbol
+    }
+
+    pub fn display_name(&self) -> &str {
+        &self.display_name
+    }
+
+    pub fn reference_count(&self) -> usize {
+        self.reference_count
+    }
+
+    pub fn canvas_card_count(&self) -> usize {
+        self.canvas_card_count
     }
 }
 
@@ -683,6 +729,17 @@ impl AppHandle {
         }
     }
 
+    pub async fn import_media_as_media_nodes(
+        &self,
+        canvas: WorkspacePath,
+        position: canvas::Point,
+        sources: Vec<PathBuf>,
+        cancel: CancellationToken,
+    ) -> Result<SemanticImageDropReceipt, AppError> {
+        self.import_media_files_as_media_nodes(canvas, position, sources, false, cancel)
+            .await
+    }
+
     async fn import_images_as_media_nodes(
         &self,
         canvas: WorkspacePath,
@@ -690,6 +747,21 @@ impl AppHandle {
         sources: Vec<PathBuf>,
         cancel: CancellationToken,
     ) -> Result<SemanticImageDropReceipt, AppError> {
+        self.import_media_files_as_media_nodes(canvas, position, sources, true, cancel)
+            .await
+    }
+
+    async fn import_media_files_as_media_nodes(
+        &self,
+        canvas: WorkspacePath,
+        position: canvas::Point,
+        sources: Vec<PathBuf>,
+        images_only: bool,
+        cancel: CancellationToken,
+    ) -> Result<SemanticImageDropReceipt, AppError> {
+        if sources.is_empty() {
+            return Err(app_error("app.asset_unsupported_type"));
+        }
         let handle = self.clone();
         self.on_runtime(async move {
             handle.state().available()?;
@@ -698,9 +770,13 @@ impl AppHandle {
                 if cancel.is_cancelled() {
                     return Err(app_error("app.cancelled"));
                 }
-                crate::semantic::entity_image_extension(&source)?;
-                let bytes = crate::semantic::read_entity_image_bytes(&source, &cancel).await?;
-                prepared.push((source, bytes));
+                let (_, kind) = crate::semantic::media_node_extension(&source)?;
+                if images_only && kind != MediaNodeKind::Image {
+                    return Err(app_error("agent.attachment_invalid"));
+                }
+                let bytes = read_media_node_source_bytes(&source, kind, &cancel).await?;
+                let label = default_media_node_label(&source);
+                prepared.push((source, kind, bytes, label));
             }
             let epoch = handle.project_epoch()?;
             let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
@@ -713,12 +789,15 @@ impl AppHandle {
             let mut patches = Vec::new();
             let mut mount_patches = Vec::new();
             let mut node_ids = Vec::new();
-            for (offset, (source, bytes)) in prepared.into_iter().enumerate() {
+            for (offset, (source, kind, bytes, label)) in prepared.into_iter().enumerate() {
                 let target =
                     unique_media_path(&workspace, &SemanticMediaImport::new(source), &cancel)
                         .await?;
-                let content =
-                    MediaContent::new(target.as_str().to_owned()).map_err(AppError::from)?;
+                let content = MediaContent::new(target.as_str().to_owned())
+                    .map_err(AppError::from)?
+                    .with_kind(kind)
+                    .with_label(label)
+                    .map_err(AppError::from)?;
                 let node_position = canvas::Point::new(
                     position.x() + MOUNT_ROW_STEP * offset as f64,
                     position.y(),
@@ -757,6 +836,138 @@ impl AppHandle {
                 Vec::new(),
             ))
         })
+        .await
+    }
+
+    pub async fn create_placeholder_media_node(
+        &self,
+        canvas: WorkspacePath,
+        position: canvas::Point,
+        kind: MediaNodeKind,
+        label: Option<String>,
+        cancel: CancellationToken,
+    ) -> Result<SemanticCanvasReceipt, AppError> {
+        let mut content = MediaContent::placeholder(kind);
+        if let Some(label) = label {
+            content = content.with_label(label).map_err(AppError::from)?;
+        }
+        let view = self.open_semantic_canvas(&canvas).await?;
+        let index = view.document().nodes().len();
+        let node = CanvasNode::new(
+            NodeId::new(),
+            CanvasNodeData::Media(content),
+            position,
+        );
+        self.apply_semantic_canvas_edit(
+            SemanticCanvasEdit::new(canvas)
+                .expected_revision(view.revision().clone())
+                .with_patch(ViewPatch::AddNode { index, node }),
+            cancel,
+        )
+        .await
+    }
+
+    pub async fn replace_media_node_file(
+        &self,
+        canvas: WorkspacePath,
+        node_id: NodeId,
+        source_path: PathBuf,
+        expected_kind: Option<MediaNodeKind>,
+        cancel: CancellationToken,
+    ) -> Result<SemanticCanvasReceipt, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            if cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
+            let (_, kind) = crate::semantic::media_node_extension(&source_path)?;
+            if expected_kind.is_some_and(|expected| expected != kind) {
+                return Err(app_error("agent.attachment_invalid"));
+            }
+            let bytes = read_media_node_source_bytes(&source_path, kind, &cancel).await?;
+            let default_label = default_media_node_label(&source_path);
+            let epoch = handle.project_epoch()?;
+            let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
+            let lane = semantic.lane.lock().await;
+            handle.validate_epoch(&semantic, Some(&epoch))?;
+            let content = workspace.read(&canvas, &cancel).await?;
+            let (canvas_bytes, revision) = content.into_parts();
+            let document = CanvasDocumentV2::parse(&canvas_bytes)?;
+            let node = document
+                .node(&node_id)
+                .ok_or(CanvasError::NodeNotFound)?;
+            let CanvasNodeData::Media(existing) = node.data() else {
+                return Err(CanvasError::InvalidCommand.into());
+            };
+            let target =
+                unique_media_path(&workspace, &SemanticMediaImport::new(source_path), &cancel)
+                    .await?;
+            let label = existing
+                .label()
+                .map(str::to_owned)
+                .unwrap_or(default_label);
+            let media = MediaContent::new(target.as_str().to_owned())
+                .map_err(AppError::from)?
+                .with_kind(kind)
+                .with_label(label)
+                .map_err(AppError::from)?;
+            let patches = vec![
+                ProjectPatch::write(target, bytes, None),
+                ProjectPatch::canvas(
+                    canvas.clone(),
+                    revision.clone(),
+                    vec![ViewPatch::SetData {
+                        node: node_id.clone(),
+                        data: CanvasNodeData::Media(media),
+                    }],
+                ),
+            ];
+            let receipt = handle
+                .commit_locked(ProjectTransaction::new(epoch).with_patches(patches), cancel)
+                .await?;
+            let updated_revision = semantic.source_revision(&canvas).unwrap_or(revision);
+            drop(lane);
+            Ok(SemanticCanvasReceipt::new(
+                canvas,
+                receipt.snapshot_version(),
+                vec![node_id],
+                receipt.transaction().clone(),
+                updated_revision,
+            ))
+        })
+        .await
+    }
+
+    pub async fn rename_media_node_label(
+        &self,
+        canvas: WorkspacePath,
+        node_id: NodeId,
+        label: impl Into<String>,
+        cancel: CancellationToken,
+    ) -> Result<SemanticCanvasReceipt, AppError> {
+        let label: String = label.into();
+        let view = self.open_semantic_canvas(&canvas).await?;
+        let node = view
+            .document()
+            .node(&node_id)
+            .ok_or(CanvasError::NodeNotFound)?;
+        let CanvasNodeData::Media(existing) = node.data() else {
+            return Err(CanvasError::InvalidCommand.into());
+        };
+        let media = existing
+            .clone()
+            .with_label(label)
+            .map_err(AppError::from)?;
+        self.apply_semantic_canvas_edit(
+            SemanticCanvasEdit::new(canvas)
+                .expected_revision(view.revision().clone())
+                .with_patch(ViewPatch::SetData {
+                    node: node_id,
+                    data: CanvasNodeData::Media(media),
+                }),
+            cancel,
+        )
         .await
     }
 
@@ -1161,6 +1372,100 @@ impl AppHandle {
         })
         .await
     }
+    pub async fn semantic_symbol_delete_impact(
+        &self,
+        symbol: &SymbolId,
+    ) -> Result<SemanticSymbolDeleteImpact, AppError> {
+        let handle = self.clone();
+        let symbol = symbol.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let (workspace, semantic) = handle.semantic_workspace()?;
+            let snapshot = semantic.snapshot();
+            let row = snapshot
+                .row(symbol.as_str())
+                .ok_or_else(|| app_error("app.not_found"))?;
+            ensure_deletable_symbol(row, &symbol)?;
+            let display_name = row.display_name().to_owned();
+            let reference_count = semantic_reference_count(snapshot.core(), &symbol);
+            let canvases = scan_project_canvases(&workspace, &CancellationToken::new()).await?;
+            let mut canvas_card_count = 0usize;
+            for (_, _, document) in &canvases {
+                for node in document.nodes() {
+                    if let CanvasNodeData::Reference(view) = node.data()
+                        && canvas_reference_matches_symbol(view.target(), &symbol)
+                    {
+                        canvas_card_count += 1;
+                    }
+                }
+            }
+            Ok(SemanticSymbolDeleteImpact::new(
+                symbol,
+                display_name,
+                reference_count,
+                canvas_card_count,
+            ))
+        })
+        .await
+    }
+
+    pub async fn delete_semantic_symbol_permanently(
+        &self,
+        epoch: ProjectEpoch,
+        symbol: SymbolId,
+        cancel: CancellationToken,
+    ) -> Result<TransactionReceipt, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            if cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
+            let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
+            let lane = semantic.lane.lock().await;
+            handle.validate_epoch(&semantic, Some(&epoch))?;
+            let snapshot = semantic.snapshot();
+            let row = snapshot
+                .row(symbol.as_str())
+                .ok_or_else(|| app_error("app.not_found"))?;
+            ensure_deletable_symbol(row, &symbol)?;
+            let file_path = WorkspacePath::parse(row.file())?;
+            let content = workspace.read(&file_path, &cancel).await?;
+            let (_, revision) = content.into_parts();
+            let mut patches = vec![ProjectPatch::delete(file_path, revision)];
+            let canvases = scan_project_canvases(&workspace, &cancel).await?;
+            for (canvas_path, canvas_revision, document) in canvases {
+                let removals = document
+                    .nodes()
+                    .iter()
+                    .filter_map(|node| match node.data() {
+                        CanvasNodeData::Reference(view)
+                            if canvas_reference_matches_symbol(view.target(), &symbol) =>
+                        {
+                            Some(ViewPatch::RemoveNode {
+                                node: node.id().clone(),
+                            })
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                if !removals.is_empty() {
+                    patches.push(ProjectPatch::canvas(
+                        canvas_path,
+                        canvas_revision,
+                        removals,
+                    ));
+                }
+            }
+            let receipt = handle
+                .commit_locked(ProjectTransaction::new(epoch).with_patches(patches), cancel)
+                .await?;
+            drop(lane);
+            Ok(receipt)
+        })
+        .await
+    }
+
     pub async fn copy_semantic_canvas_nodes(
         &self,
         path: &WorkspacePath,
@@ -1267,6 +1572,15 @@ impl AppHandle {
                         return Err(app_error("app.clipboard_project_mismatch"));
                     }
                     CanvasNodeData::Note(_) | CanvasNodeData::Group(_) => node.data().clone(),
+                    CanvasNodeData::Media(media) if media.is_empty() => {
+                        let mut media_content = MediaContent::placeholder(media.inferred_kind());
+                        if let Some(label) = media.label() {
+                            media_content = media_content
+                                .with_label(label.to_owned())
+                                .map_err(AppError::from)?;
+                        }
+                        CanvasNodeData::Media(media_content)
+                    }
                     CanvasNodeData::Media(media) => {
                         if !media.src().starts_with("media/") {
                             return Err(app_error("app.clipboard_project_mismatch"));
@@ -1283,6 +1597,9 @@ impl AppHandle {
                         ));
                         let mut media_content = MediaContent::new(target.as_str().to_owned())
                             .map_err(AppError::from)?;
+                        if let Some(kind) = media.kind() {
+                            media_content = media_content.with_kind(kind);
+                        }
                         if let Some(label) = media.label() {
                             media_content = media_content
                                 .with_label(label.to_owned())
@@ -1428,6 +1745,61 @@ pub(crate) async fn resolve_canvas_path(
     Err(app_error("app.not_found"))
 }
 
+async fn scan_project_canvases(
+    workspace: &Workspace,
+    cancel: &CancellationToken,
+) -> Result<Vec<(WorkspacePath, FileRevision, CanvasDocumentV2)>, AppError> {
+    let mut canvases = Vec::new();
+    let mut queue = vec![WorkspacePath::parse("canvases")?];
+    let mut inspected = 0usize;
+    while let Some(directory) = queue.pop() {
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        let entries = match workspace.list(&directory).await {
+            Ok(entries) => entries,
+            Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        for entry in entries {
+            inspected += 1;
+            if inspected > MAX_CANVAS_SCAN_ENTRIES {
+                break;
+            }
+            if entry.entry_type() == EntryType::Directory {
+                queue.push(entry.path().clone());
+                continue;
+            }
+            if !entry
+                .path()
+                .as_str()
+                .to_ascii_lowercase()
+                .ends_with(".json")
+            {
+                continue;
+            }
+            if cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
+            let Ok(content) = workspace
+                .read_limited(entry.path(), MAX_CANVAS_BYTES, cancel)
+                .await
+            else {
+                continue;
+            };
+            let (bytes, revision) = content.into_parts();
+            if crate::project_checks::is_legacy_canvas_bytes(&bytes) {
+                continue;
+            }
+            if let Ok(document) = CanvasDocumentV2::parse(&bytes) {
+                canvases.push((entry.path().clone(), revision, document));
+            }
+        }
+    }
+    canvases.sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
+    Ok(canvases)
+}
+
 pub(crate) fn parse_semantic_canvas(bytes: &[u8]) -> Result<CanvasDocumentV2, AppError> {
     match CanvasDocumentV2::parse(bytes) {
         Ok(document) => Ok(document),
@@ -1519,6 +1891,79 @@ pub(crate) fn mount_node(
         CanvasNodeData::Reference(view),
         position,
     ))
+}
+
+fn media_node_byte_limit(kind: MediaNodeKind) -> usize {
+    match kind {
+        MediaNodeKind::Image => MAX_MEDIA_NODE_IMAGE_BYTES,
+        MediaNodeKind::Video => MAX_MEDIA_NODE_VIDEO_BYTES,
+        MediaNodeKind::Audio => MAX_MEDIA_NODE_AUDIO_BYTES,
+    }
+}
+
+async fn read_media_node_source_bytes(
+    source: &Path,
+    kind: MediaNodeKind,
+    cancel: &CancellationToken,
+) -> Result<Vec<u8>, AppError> {
+    crate::semantic::read_media_node_bytes(source, media_node_byte_limit(kind), cancel).await
+}
+
+fn default_media_node_label(path: &Path) -> String {
+    let raw = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("media");
+    let cleaned: String = raw
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "media".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn canvas_reference_matches_symbol(target: &str, symbol: &SymbolId) -> bool {
+    Target::parse(target)
+        .ok()
+        .and_then(|target| target.root().cloned())
+        .as_ref()
+        == Some(symbol)
+}
+
+fn ensure_deletable_symbol(
+    row: &project_model::SymbolRow,
+    symbol: &SymbolId,
+) -> Result<(), AppError> {
+    if row.root() != symbol || !row.members().is_empty() {
+        return Err(app_error("project_model.ref.selector_forbidden"));
+    }
+    match row.category() {
+        project_model::SymbolCategory::GenerationNode
+        | project_model::SymbolCategory::Entity => Ok(()),
+        _ => Err(app_error("project_model.ref.selector_forbidden")),
+    }
+}
+
+fn semantic_reference_count(
+    snapshot: &project_model::SemanticSnapshot,
+    symbol: &SymbolId,
+) -> usize {
+    let mut seen = BTreeSet::new();
+    for row in snapshot.symbols().filter(|row| row.root() == symbol) {
+        let target = Target::symbol(symbol.clone(), row.members().to_vec());
+        for usage in snapshot.references(&target) {
+            seen.insert((
+                usage.path().to_owned(),
+                usage.range().start,
+                usage.range().end,
+            ));
+        }
+    }
+    seen.len()
 }
 
 async fn unique_media_path(
@@ -1842,4 +2287,279 @@ fn input_matches(binding: &project_model::InputBinding, removal: &SemanticInputR
 
 fn input_key(target: &str) -> Option<String> {
     Some(Target::parse(target).ok()?.as_str().to_owned())
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    use super::*;
+    use crate::test_support::TestAppHarness;
+    use crate::NewSemanticProject;
+
+    async fn start_project() -> (TestAppHarness, AppHandle, WorkspacePath) {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let directory = harness.data_directory().join("project");
+        std::fs::create_dir_all(&directory).expect("project directory");
+        handle
+            .create_semantic_project(NewSemanticProject::new(directory, "Canvas Test"))
+            .await
+            .expect("create project");
+        let canvas = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+        (harness, handle, canvas)
+    }
+
+    async fn write_new(handle: &AppHandle, path_text: &str, text: &str) {
+        let path = WorkspacePath::parse(path_text).expect("workspace path");
+        handle
+            .write_project_file(&path, text, None)
+            .await
+            .expect("write project file");
+    }
+
+    async fn overwrite_canvas(handle: &AppHandle, path_text: &str, text: &str) {
+        let path = WorkspacePath::parse(path_text).expect("workspace path");
+        let view = handle
+            .open_semantic_canvas(&path)
+            .await
+            .expect("open canvas");
+        handle
+            .write_project_file(&path, text, Some(view.revision().clone()))
+            .await
+            .expect("overwrite canvas");
+    }
+
+    async fn read_text(handle: &AppHandle, path_text: &str) -> String {
+        let path = WorkspacePath::parse(path_text).expect("workspace path");
+        let bytes = handle
+            .read_project_file(&path)
+            .await
+            .expect("read project file");
+        String::from_utf8(bytes).expect("utf8 project file")
+    }
+
+    #[tokio::test]
+    async fn deleting_semantic_symbol_removes_file_and_canvas_cards_atomically_and_undoes() {
+        let (harness, handle, canvas) = start_project().await;
+        let shot_xml = "<video-gen id=\"shot\" name=\"街景\">\n  <params model=\"image-preview\" provider=\"studio\" />\n  <prompt>雨夜街道。</prompt>\n</video-gen>\n";
+        let talk_xml = "<text-gen id=\"talk\" name=\"旁白\">\n  <params model=\"text-preview\" provider=\"studio\" />\n  <prompt>@{shot}</prompt>\n</text-gen>\n";
+        write_new(&handle, "nodes/shot.xml", shot_xml).await;
+        write_new(&handle, "nodes/talk.xml", talk_xml).await;
+        handle
+            .refresh_semantic_snapshot()
+            .await
+            .expect("refresh snapshot");
+        let main_json = r#"{"openflowCanvas":true,"version":2,"id":"main","name":"Canvas Test","nodes":[{"id":"ref-1","type":"ref","position":{"x":10,"y":20},"data":{"target":"shot"}},{"id":"ref-2","type":"ref","position":{"x":30,"y":40},"data":{"target":"shot#first"}},{"id":"note-1","type":"note","position":{"x":0,"y":0},"data":{"text":"keep"}}]}"#;
+        let scene_json = r#"{"openflowCanvas":true,"version":2,"id":"scene","name":"Scene","nodes":[{"id":"ref-3","type":"ref","position":{"x":5,"y":6},"data":{"target":"shot"}}]}"#;
+        overwrite_canvas(&handle, "canvases/main.json", main_json).await;
+        write_new(&handle, "canvases/scene.json", scene_json).await;
+        let shot = SymbolId::parse("shot").expect("symbol");
+        let impact = handle
+            .semantic_symbol_delete_impact(&shot)
+            .await
+            .expect("delete impact");
+        assert_eq!(impact.symbol(), &shot);
+        assert_eq!(impact.display_name(), "街景");
+        assert_eq!(impact.reference_count(), 1);
+        assert_eq!(impact.canvas_card_count(), 3);
+        let epoch = handle.project_epoch().expect("epoch");
+        handle
+            .delete_semantic_symbol_permanently(epoch, shot, CancellationToken::new())
+            .await
+            .expect("delete symbol");
+        assert!(
+            handle
+                .read_project_file(&WorkspacePath::parse("nodes/shot.xml").expect("path"))
+                .await
+                .is_err()
+        );
+        let main_after = read_text(&handle, "canvases/main.json").await;
+        assert!(!main_after.contains("\"ref-1\""));
+        assert!(!main_after.contains("\"ref-2\""));
+        assert!(main_after.contains("\"note-1\""));
+        let scene_after = read_text(&handle, "canvases/scene.json").await;
+        assert!(!scene_after.contains("\"ref-3\""));
+        handle
+            .undo_project()
+            .await
+            .expect("undo")
+            .expect("undo step");
+        assert_eq!(read_text(&handle, "nodes/shot.xml").await, shot_xml);
+        assert_eq!(read_text(&handle, "canvases/main.json").await, main_json);
+        assert_eq!(read_text(&handle, "canvases/scene.json").await, scene_json);
+    }
+
+    #[tokio::test]
+    async fn placeholder_media_node_replace_rename_and_undo_work() {
+        let (harness, handle, canvas) = start_project().await;
+        let created = handle
+            .create_placeholder_media_node(
+                canvas.clone(),
+                canvas::Point::new(10.0, 20.0).expect("point"),
+                MediaNodeKind::Video,
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("placeholder");
+        assert_eq!(created.node_ids().len(), 1);
+        let node_id = created.node_ids()[0].clone();
+        let view = handle.open_semantic_canvas(&canvas).await.expect("view");
+        let node = view.document().node(&node_id).expect("placeholder node");
+        let CanvasNodeData::Media(media) = node.data() else {
+            panic!("media node");
+        };
+        assert!(media.is_empty());
+        assert_eq!(media.src(), "");
+        assert_eq!(media.kind(), Some(MediaNodeKind::Video));
+        assert_eq!(media.label(), None);
+        drop(view);
+        let source = harness.data_directory().join("clip.mp4");
+        std::fs::write(&source, b"video-bytes").expect("source video");
+        let replaced = handle
+            .replace_media_node_file(
+                canvas.clone(),
+                node_id.clone(),
+                source,
+                Some(MediaNodeKind::Video),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("replace media");
+        assert_eq!(replaced.node_ids().len(), 1);
+        assert_eq!(&replaced.node_ids()[0], &node_id);
+        let imported_path = {
+            let view = handle.open_semantic_canvas(&canvas).await.expect("view");
+            let node = view.document().node(&node_id).expect("replaced node");
+            let CanvasNodeData::Media(media) = node.data() else {
+                panic!("media node");
+            };
+            assert!(!media.is_empty());
+            assert!(media.src().starts_with("media/imports/"));
+            assert_eq!(media.kind(), Some(MediaNodeKind::Video));
+            assert_eq!(media.label(), Some("clip.mp4"));
+            WorkspacePath::parse(media.src()).expect("imported path")
+        };
+        assert!(
+            !handle
+                .read_project_file(&imported_path)
+                .await
+                .expect("imported bytes")
+                .is_empty()
+        );
+        handle
+            .rename_media_node_label(
+                canvas.clone(),
+                node_id.clone(),
+                "My Clip",
+                CancellationToken::new(),
+            )
+            .await
+            .expect("rename label");
+        let view = handle.open_semantic_canvas(&canvas).await.expect("view");
+        let node = view.document().node(&node_id).expect("renamed node");
+        let CanvasNodeData::Media(media) = node.data() else {
+            panic!("media node");
+        };
+        assert_eq!(media.label(), Some("My Clip"));
+        assert_eq!(media.src(), imported_path.as_str());
+        assert_eq!(media.kind(), Some(MediaNodeKind::Video));
+        drop(view);
+        handle
+            .undo_project()
+            .await
+            .expect("undo")
+            .expect("undo rename");
+        let view = handle.open_semantic_canvas(&canvas).await.expect("view");
+        let node = view.document().node(&node_id).expect("node after undo rename");
+        let CanvasNodeData::Media(media) = node.data() else {
+            panic!("media node");
+        };
+        assert_eq!(media.label(), Some("clip.mp4"));
+        assert_eq!(media.src(), imported_path.as_str());
+        drop(view);
+        handle
+            .undo_project()
+            .await
+            .expect("undo")
+            .expect("undo replace");
+        let view = handle.open_semantic_canvas(&canvas).await.expect("view");
+        let node = view.document().node(&node_id).expect("node after undo replace");
+        let CanvasNodeData::Media(media) = node.data() else {
+            panic!("media node");
+        };
+        assert!(media.is_empty());
+        assert_eq!(media.src(), "");
+        assert_eq!(media.kind(), Some(MediaNodeKind::Video));
+        assert_eq!(media.label(), None);
+        drop(view);
+        assert!(handle.read_project_file(&imported_path).await.is_err());
+        handle
+            .undo_project()
+            .await
+            .expect("undo")
+            .expect("undo placeholder");
+        let view = handle.open_semantic_canvas(&canvas).await.expect("view");
+        assert!(view.document().node(&node_id).is_none());
+    }
+
+    #[tokio::test]
+    async fn importing_video_and_audio_media_nodes_works_and_undoes() {
+        let (harness, handle, canvas) = start_project().await;
+        let source_directory = harness.data_directory().join("media-sources");
+        std::fs::create_dir_all(&source_directory).expect("source directory");
+        let video = source_directory.join("clip.mp4");
+        let audio = source_directory.join("voice.wav");
+        std::fs::write(&video, b"video-bytes").expect("video file");
+        std::fs::write(&audio, b"audio-bytes").expect("audio file");
+        let dropped = handle
+            .import_media_as_media_nodes(
+                canvas.clone(),
+                canvas::Point::new(64.0, 72.0).expect("point"),
+                vec![video, audio],
+                CancellationToken::new(),
+            )
+            .await
+            .expect("import media nodes");
+        assert_eq!(dropped.canvas().node_ids().len(), 2);
+        let expected = [
+            (MediaNodeKind::Video, "clip.mp4"),
+            (MediaNodeKind::Audio, "voice.wav"),
+        ];
+        let mut imported = Vec::new();
+        {
+            let view = handle.open_semantic_canvas(&canvas).await.expect("view");
+            for (node_id, (kind, label)) in dropped.canvas().node_ids().iter().zip(expected) {
+                let node = view.document().node(node_id).expect("imported node");
+                let CanvasNodeData::Media(media) = node.data() else {
+                    panic!("media node");
+                };
+                assert_eq!(media.kind(), Some(kind));
+                assert_eq!(media.inferred_kind(), kind);
+                assert_eq!(media.label(), Some(label));
+                assert!(media.src().starts_with("media/imports/"));
+                assert!(!media.is_empty());
+                imported.push(WorkspacePath::parse(media.src()).expect("imported path"));
+            }
+        }
+        for path in &imported {
+            assert!(
+                !handle
+                    .read_project_file(path)
+                    .await
+                    .expect("imported file")
+                    .is_empty()
+            );
+        }
+        handle
+            .undo_project()
+            .await
+            .expect("undo")
+            .expect("undo import");
+        let view = handle.open_semantic_canvas(&canvas).await.expect("view");
+        assert!(view.document().nodes().is_empty());
+        drop(view);
+        for path in &imported {
+            assert!(handle.read_project_file(path).await.is_err());
+        }
+    }
 }
