@@ -14,6 +14,7 @@ Shared components follow the shape of the gpui-kit component family: a `#[derive
 | Optional content | Noun methods: `.label()`, `.title()`, `.description()`, `.icon()`, `.child()` / `.children()` (implementing `ParentElement`) |
 | Variants | At most one variant enum per component, named `<Component>Variant`, with `#[default]`; set only through `.variant(…)` |
 | Size | Implements Kit `Sizable`; the field is `Option<Size>`, and `render` uses `style.default_size` when unset |
+| Button sizing | Button and `IconButton` size projection happens in the shared layer from `SizeMetrics`, never by calling `.with_size(...)` after `action_button` or `action_button_sized`. Choose a size at construction with `action_button_sized(id, enabled, size, cx)` or `IconButton::with_size(size)`. Explicit `Size::Size(_)` keeps Kit's original handling. |
 | Disabled / selected | Implements Kit `Disableable::disabled(bool)` and `Selectable::selected(bool)`. No positive `enabled` parameter |
 | Callbacks | Commands: `on_click(impl Fn(&ClickEvent, &mut Window, &mut App) + 'static)`; values: `on_change(impl Fn(&T, &mut Window, &mut App) + 'static)`; only `on_confirm` and `on_cancel` are allowed otherwise. Callbacks are stored as `Rc<dyn Fn…>` |
 | Theme | Read `cx.global::<AppTheme>()` only inside `render`. Colors, radii, spacing, fonts, shadows, and motion all come from `AppTheme` tokens; no literals, and no state colors composed outside the component |
@@ -217,7 +218,7 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | --- | --- |
 | Purpose | Search, filtering, sorting, and view switching below browse page headers; replaced by a bulk action bar in multi-select |
 | API | `FilterBar::new(id).search(SearchField).filters(…).sort(…).view(SegmentedControl).active_tags(Vec<Tag>, on_clear)`; `SelectionBar::new(id, count).on_clear(…).actions(…).danger(…)` |
-| Tokens | Height 40 / 48; `style.space.control_gap`; Tag row gap 8 |
+| Tokens | Height 48; `style.space.control_gap`; Tag row gap 8 |
 | Rules | [Page Layout · Toolbars](LAYOUT.md#toolbars), [Common Patterns · Multi-Selection and Bulk Actions](PATTERNS.md#multi-selection-and-bulk-actions) |
 | Replaces | `home/assets.rs:968` `render_toolbar`, the tool row in `home/projects.rs` |
 
@@ -260,15 +261,25 @@ Each component lists the tokens it reads, its states and motion, and the existin
 
 ### Buttons and Controls
 
-Buttons use Kit `Button` directly (`Button::new(id).primary()` / `.outline()` / `.ghost()` / `.danger()` / `.danger().outline()` / `.link()`); appearance is decided by `apply_to_kit`, with no wrapper functions. Disabling uses `Disableable::disabled`, with no additional `opacity(disabled_opacity)`.
+Buttons use Kit `Button` primitives (`Button::new(id).primary()` / `.outline()` / `.ghost()` / `.danger()` / `.danger().outline()` / `.link()`); appearance is decided by `apply_to_kit`. Shared helpers own state and size projection:
+
+| Helper | Behavior |
+| --- | --- |
+| `action_button(id, enabled, cx)` | Enabled or disabled button at `style.default_size` (Medium) with focus handling, disabled text color, and projected box metrics |
+| `action_button_sized(id, enabled, size, cx)` | Same pipeline at an explicit `Size`; use it instead of `.with_size(...)` after `action_button` |
+| `button_state(button, enabled, loading, cx)` | Adds disabled, loading, focus, clickable, and text-color states to an already projected `Button`; it does not project size |
+| `link_button(id, enabled, cx)` | Link variant projected without box height, padding, or text-size overrides |
+| `IconButton` | Projects its selected size inside `render`; `IconButtonVariant::Ghost` uses the Ghost variant, `IconButtonVariant::Outline` keeps the default Kit variant, and selected uses `state.selected` with `accent.text` |
+
+Size projection passes `Size::Size(metrics.icon / 0.75)` to Kit so the icon size equals `metrics.icon`, and sets height, horizontal padding, and text size from `SizeMetrics`. Medium is exact (32 high, 14 px label, 16 px icon); Small keeps height 28 and icon 14 while Kit's label remains 14 px. Disabling uses `Disableable::disabled`, with no additional `opacity(disabled_opacity)`.
 
 #### IconButton
 
 | Item | Content |
 | --- | --- |
 | Purpose | Icon-only buttons: toolbars, row-end actions, close |
-| API | `IconButton::new(id, icon: IconName, label: SharedString)`, `.variant(IconButtonVariant::{Ghost, Outline})`, `.selected()`, `.shortcut(&dyn Action)`, `.track_focus(&FocusHandle)`, `.confirming(icon).on_click(handler)`. For async actions, use `.on_click_with_confirmation(icon, handler)` and call `confirmation.confirm(window, cx)` on success. |
-| Tokens | `size_metrics(size).button_height` / `icon`; state overlays per the interaction guidelines |
+| API | `IconButton::new(id, icon: IconName, label: SharedString)`, `.variant(IconButtonVariant::{Ghost, Outline})`, `.with_size(Size)`, `.selected()`, `.shortcut(&dyn Action)`, `.track_focus(&FocusHandle)`, `.confirming(icon).on_click(handler)`. For async actions, use `.on_click_with_confirmation(icon, handler)` and call `confirmation.confirm(window, cx)` on success. |
+| Tokens | `style.default_size` when unset; `size_metrics(size).button_height` / `icon`; `state.selected` / `accent.text` for selected; state overlays per the interaction guidelines |
 | Motion | Tactile press removes the Control shadow and scales the icon to 0.94, returning with `motion.fast`; Reduced Motion keeps only the shadow change. The confirmation icon swaps with scale and opacity over `motion.fast`, each confirmation restarts `motion.confirm_hold`, and unmounting the button cancels its timer. |
 | Replaces | `design.rs:59` `icon_button`, `design.rs:296` `clickable` (deleted; cursor becomes the default arrow), `canvas/panel.rs:1695` `tool_button` |
 
@@ -645,22 +656,24 @@ All new tokens live in `library/theme/src/` and do not change the palette file f
 | `style.rs` `StyleTokens` | `motion: MotionTokens` | [Design Language · Motion Tokens](DESIGN_LANGUAGE.md#motion-tokens) |
 | `style.rs` | `MotionTokens { instant, fast, normal, emphasis, slow, hold, confirm_hold: Duration; stagger_step: Duration; stagger_max_items: usize; distance_short, distance_medium: Pixels; easing_enter, easing_exit, easing_move: CubicBezier; spring_control, spring_move: SpringTokens }` | `CubicBezier { x1, y1, x2, y2: f32 }` and `SpringTokens { response: Duration, damping: f32 }` are ordinary structs constructible in `static` |
 | `style.rs` `StyleTokens` | `layout: LayoutTokens` | [Design Language · Spacing Rhythm](DESIGN_LANGUAGE.md#spacing-rhythm) |
+| `style.rs` `StyleTokens` | `dialog: DialogTokens` | [Design Spec · Layout Tokens](DESIGN_SPEC.md#layout-tokens) |
+| `style.rs` `SpaceTokens` | `field_label_gap`, `field_detail_gap`, `field_gap`, `row_padding_y` | 6, 4, 12, 10 in both styles ([Design Spec · Geometry](DESIGN_SPEC.md#geometry-spacing-and-shadow-mapping)) |
 | `style.rs` `RadiusTokens` | `overlay`, `card` | Precision 10 / 8, Tactile 16 / 14 |
 | `style.rs` `ElevationTokens` | `overlay_blur`, `overlay_y`, `overlay_spread` | Precision 32 / 12 / −8, Tactile 56 / 24 / −12 |
 | `style.rs` `TypographyRole` | `Display`, `Body`, `Hero` | 32/40 600; 13/21 400; 40/48 600 |
-| `style.rs` `LayoutTokens` additions | `page_padding_x_compact`, `page_padding_top_compact`, `browse_max_width`, `grid_columns`, `grid_gutter`, `grid_gutter_compact`, `canvas_edge_margin` | 32, 24, 1440, 12, 24, 16, 12 / 16 ([Page Layout](LAYOUT.md)) |
+| `style.rs` `LayoutTokens` additions | `page_padding_x_compact`, `page_padding_top_compact`, `browse_max_width`, `grid_columns`, `grid_gutter`, `grid_gutter_compact`, `canvas_edge_margin`; workspace shell, panel header, floating toolbar, form actions, settings, candidate strip, and projects table tokens | 32, 24, 1440, 12, 24, 16, 12 / 16 ([Page Layout](LAYOUT.md)); shell, form, settings, and canvas values in [Design Spec · Layout Tokens](DESIGN_SPEC.md#layout-tokens) |
 | `app_theme.rs` | `accent_gradient() -> Background` | [Design Language · Expressiveness Tools](DESIGN_LANGUAGE.md#expressiveness-tools) |
 | `app_theme.rs` | `media_backdrop(MediaBackdrop) -> Background`, `enum MediaBackdrop { Dark, Light, Gray, Checker }`; `media_checker(size: f32) -> Background` | Fixed neutral values, independent of palette ([Media Presentation · Background](MEDIA.md#background-transparency-and-color)); the checkerboard uses `checkerboard` (`gpui-pre-0.3.15/src/color.rs:841`) |
 
 | `app_theme.rs` `Elevation` | `Overlay` | Reads `overlay_*` |
-| `app_theme.rs` `AppTheme` | `border_strong()`, `border_hairline()`, `accent_glow()`, `scrim_soft()`, `danger_surface()`, `home_background() -> Hsla` | [Design Language · Derived Colors](DESIGN_LANGUAGE.md#derived-colors) |
+| `app_theme.rs` `AppTheme` | `border_control()`, `border_strong()`, `border_hairline()`, `accent_glow()`, `scrim_soft()`, `danger_surface()`, `home_background() -> Hsla` | [Design Language · Derived Colors](DESIGN_LANGUAGE.md#derived-colors) |
 | `app_theme.rs` | `category(Category) -> Hsla`, `enum Category { Text, Language, Image, Video, Audio, Tool }` | Same as above |
 | `app_theme.rs` | `state_layer(base: Hsla, state: Interaction) -> Hsla`, `enum Interaction { Rest, Hover, Pressed, Selected, SelectedHover }` | Composites `state.*` onto the base with `composite_over` (`color.rs:4`) |
 | `app_theme.rs` | `focus_ring(placement: FocusRingPlacement, gap: Hsla) -> Vec<BoxShadow>`, `enum FocusRingPlacement { Outset, Inset }` | Outset: first a 2 px `gap` color ring, then a 2 px `border.focus` ring; Inset: a single 2 px inner shadow |
 | `app_theme.rs` | `floating_shadow(Elevation) -> Vec<BoxShadow>` | `shadow(elevation)`, with a 1 px `effect.highlight` inner highlight appended in Dark mode regardless of style |
 | `app_theme.rs` | `cover_gradient(seed: u64) -> Background`, `hero_wash() -> [Background; 2]`, `curated_cover_gradient(seed: u64) -> Background`, `curated_cover_accent(seed: u64) -> Hsla`, `hero_atmosphere() -> [Background; 3]`, `cover_scrim() -> Background`, `cover_top_scrim() -> Background`, `composer_focus_shadow(surface: Hsla) -> Vec<BoxShadow>` | [Design Language · Gradients](DESIGN_LANGUAGE.md#gradients); the curated methods select a fixed light/dark palette used by `GenerativeArt` and curated cover art |
 
-The new fields and methods on `StyleTokens` and `AppTheme` follow the public type rules in `crates/AGENTS.md`; `MotionTokens` and `LayoutTokens` are marked `#[non_exhaustive]`.
+The new fields and methods on `StyleTokens` and `AppTheme` follow the public type rules in `crates/AGENTS.md`; `MotionTokens`, `LayoutTokens`, and `DialogTokens` are marked `#[non_exhaustive]`.
 
 ### Projection to gpui-kit
 

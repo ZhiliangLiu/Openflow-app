@@ -47,7 +47,7 @@ The minimum window is 960 × 700 ([Decided #12](DESIGN_LANGUAGE.md#decided); the
 ┌────────────────────────────── System title bar (native) ───────────────────────────────┐
 │ Global sidebar │ Header (home, browse, detail, settings) / workspace top bar 44        │
 │ 232 / 52       ├───────────────────────────────────────────────────────────────────────┤
-│                │ Document tab strip 34 (workspace only)                                │
+│                │ Document tab strip 36 (workspace only)                                │
 │                ├────────────────┬────────────────────────────────────┬─────────────────┤
 │                │ Left panel 232 │ Main area (≥ 420)                  │ Right panel 400 │
 │                │ 180–420        │                                    │ 320–640         │
@@ -63,7 +63,7 @@ The minimum window is 960 × 700 ([Decided #12](DESIGN_LANGUAGE.md#decided); the
 | Settings sidebar | Settings | 232, collapsed 52 under Compact | L1 | Same AppSidebar component as the global sidebar, with a Back row at the top |
 | Header | Non-workspace routes | Height follows content | Same background as the page | Structure in [Header Structure](#header-structure) |
 | Workspace top bar | Workspace | 44 | L1 | Breadcrumbs on the left, borderless save status in the center, search, More, Share and Run on the right |
-| Document tab strip | Workspace | 34 (`workspace.rs:834`) | L1 | Tabs scroll horizontally when they overflow, with a fixed More tabs menu at the far right; the active tab always scrolls into view |
+| Document tab strip | Workspace | 36 (`layout.workspace_tab_strip_height`) | L1 | Tabs scroll horizontally when they overflow, with a fixed More tabs menu at the far right; the active tab always scrolls into view |
 | Left panel | Workspace | 232, 180–420 (`workspace.rs:41-43`) | L1 | Tabs: Files, Outline, Assets, Skills, Templates, Library. The Library tab remembers its own width: default 280, range 220–420 |
 | Main area | Workspace | Fills, ≥ 420 | Canvas `surface.canvas`; document reading column on `surface.canvas` | Hosts the canvas or the document; split evenly when split |
 | Right panel | Workspace | 400, 320–640 (`workspace.rs:44-46`) | L1 | Inspector / Assistant tabs without underlines |
@@ -210,14 +210,15 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 
 | Region | Horizontal padding | Vertical padding | Item gap |
 | --- | --- | --- | --- |
-| Global / settings sidebar | outer 8, nav item inner 10 | top 12, bottom 12 | item 2; later titled group `space.section_gap` 12 / 16 |
+| Global / settings sidebar | outer 8, nav item inner 10 | top 12, bottom 12 | item 2; later titled group `space.section_gap` 16 / 16 |
 | Page | `page_padding_x` 48 (Compact 32) | top 48 (home 56; Short 24 / 32), bottom 40 | block 28 |
 | Header interior | — | title and description 6; description and filter bar 20; filter bar and content 16 | header buttons 8 |
-| Workspace top bar | 14 | height 44 | 12 |
-| Document tab strip | 8 | height 34 | 4 |
-| Workspace side panels | `panel_padding` 12 / 16 | 12 / 16 | row 2 |
-| Details column, inspector, info column | 16 | 16 | field 12, field group 20 |
-| Status bar | 10 | height 24 | 16 |
+| Workspace top bar | `layout.workspace_top_bar_padding_x` 14 | height `layout.workspace_top_bar_height` 44 | `layout.workspace_top_bar_gap` 12 |
+| Document tab strip | `layout.workspace_tab_strip_padding_x` 8 | height `layout.workspace_tab_strip_height` 36 | `layout.workspace_tab_strip_gap` 4 |
+| Workspace side panels | `space.panel_padding` 16 / 16 | 16 / 16 | row 2 |
+| AI / agent panel headers | `layout.panel_header_padding_x` 12 | height `layout.panel_header_height` 44 | `layout.panel_header_gap` 8 |
+| Status bar | `layout.workspace_status_bar_padding_x` 10 | height `layout.workspace_status_bar_height` 24 | `layout.workspace_status_bar_gap` 16 |
+| Details column, inspector, info column | 16 | 16 | `space.field_gap` 12, field group 20 |
 | Canvas floating layer | 12 / 16 from edges | — | 12 between floating layers |
 | Cards | `panel_padding` | `panel_padding` | 16 between cards |
 
@@ -241,10 +242,10 @@ Description Body 13/21 text.secondary (≤ 2 lines, max width 640)
 
 | Toolbar | Height | Position | Content rules |
 | --- | --- | --- | --- |
-| Filter bar FilterBar | 40 / 48 | Below the header, fixed outside the scroll area | Left: SearchField (240–320, stretchable) → type SegmentedControl → other filters (Select); right: sort Select → view switch (icon segmented) → density. Active filters are listed on the second row as Tags with "Clear all". |
+| Filter bar FilterBar | 48 | Below the header, fixed outside the scroll area | Left: SearchField (240–320, stretchable) → type SegmentedControl → other filters (Select); right: sort Select → view switch (icon segmented) → density. Active filters are listed on the second row as Tags with "Clear all". |
 | Selection bar SelectionBar | Same as the filter bar | Replaces the filter bar content | Appears with multi-select: left "N selected" + deselect; right bulk actions, with dangerous actions farthest right ([Common Patterns · Multi-Selection and Bulk Actions](PATTERNS.md#multi-selection-and-bulk-actions)) |
 | Document toolbar | `space.control_height + font.size_lg` | Fixed above the editor | Keep the filename in the tab and reserve Save for unsaved edits without a conflict. |
-| Floating toolbar FloatingToolbar | 34 | Canvas, media viewer | See [Component Interfaces · FloatingToolbar](COMPONENTS.md#floatingtoolbar) |
+| Floating toolbar FloatingToolbar | 44 | Canvas, media viewer | See [Component Interfaces · FloatingToolbar](COMPONENTS.md#floatingtoolbar) |
 | Workspace top bar | 44 | Top of the workspace | See Shell Regions above |
 
 Controls in the same toolbar group share a height (the `button_height` row of the Size table); when text buttons and icon buttons are mixed, icon buttons are square.

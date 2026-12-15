@@ -34,7 +34,7 @@ impl StyleTokens {
 }
 
 static PRECISION: StyleTokens = StyleTokens {
-    default_size: Size::Small,
+    default_size: Size::Medium,
     motion: PRECISION_MOTION,
     layout: PRECISION_LAYOUT,
     radius: RadiusTokens {
@@ -56,14 +56,19 @@ static PRECISION: StyleTokens = StyleTokens {
     space: SpaceTokens {
         panel_gap: px(0.),
         panel_inset: px(0.),
-        panel_padding: px(12.),
-        section_gap: px(12.),
-        control_height: px(28.),
+        panel_padding: px(16.),
+        section_gap: px(16.),
+        control_height: px(32.),
         control_padding_x: px(10.),
-        control_gap: px(6.),
+        control_gap: px(8.),
         node_padding: px(12.),
-        row_height: px(28.),
+        row_height: px(32.),
+        field_label_gap: px(6.),
+        field_detail_gap: px(4.),
+        field_gap: px(12.),
+        row_padding_y: px(10.),
     },
+    dialog: PRECISION_DIALOG,
     font: FontTokens {
         size_sm: px(12.),
         size_md: px(14.),
@@ -146,7 +151,12 @@ static TACTILE: StyleTokens = StyleTokens {
         control_gap: px(8.),
         node_padding: px(14.),
         row_height: px(32.),
+        field_label_gap: px(6.),
+        field_detail_gap: px(4.),
+        field_gap: px(12.),
+        row_padding_y: px(10.),
     },
+    dialog: PRECISION_DIALOG,
     font: FontTokens {
         size_sm: px(12.),
         size_md: px(14.),
@@ -257,6 +267,44 @@ const PRECISION_LAYOUT: LayoutTokens = LayoutTokens {
     popover_width: px(320.),
     creative_studio_width: px(460.),
     template_preview_width: px(380.),
+    workspace_top_bar_height: px(44.),
+    workspace_top_bar_padding_x: px(14.),
+    workspace_top_bar_gap: px(12.),
+    workspace_tab_strip_height: px(36.),
+    workspace_tab_strip_padding_x: px(8.),
+    workspace_tab_strip_gap: px(4.),
+    workspace_status_bar_height: px(24.),
+    workspace_status_bar_padding_x: px(10.),
+    workspace_status_bar_gap: px(16.),
+    panel_header_height: px(44.),
+    panel_header_padding_x: px(12.),
+    panel_header_gap: px(8.),
+    floating_toolbar_height: px(44.),
+    floating_toolbar_padding_x: px(4.),
+    floating_toolbar_gap: px(2.),
+    zoom_bar_min_width: px(166.),
+    form_actions_height: px(56.),
+    settings_slider_width: px(192.),
+    settings_value_width: px(64.),
+    accent_input_width: px(120.),
+    instructions_textarea_height: px(160.),
+    memory_textarea_height: px(128.),
+    developer_prompt_height: px(192.),
+    about_description_max_width: px(480.),
+    candidate_card_width: px(240.),
+    candidate_thumbnail_height: px(124.),
+    project_table_row_height: px(44.),
+};
+
+const PRECISION_DIALOG: DialogTokens = DialogTokens {
+    header_padding_x: px(16.),
+    header_padding_y: px(12.),
+    body_padding: px(16.),
+    footer_padding_x: px(16.),
+    footer_padding_y: px(12.),
+    action_gap: px(8.),
+    alert_padding: px(20.),
+    alert_gap: px(14.),
 };
 
 #[non_exhaustive]
@@ -268,6 +316,7 @@ pub struct StyleTokens {
     pub radius: RadiusTokens,
     pub border: BorderTokens,
     pub space: SpaceTokens,
+    pub dialog: DialogTokens,
     pub font: FontTokens,
     pub elevation: ElevationTokens,
     pub highlight: HighlightTokens,
@@ -369,6 +418,33 @@ pub struct LayoutTokens {
     pub popover_width: Pixels,
     pub creative_studio_width: Pixels,
     pub template_preview_width: Pixels,
+    pub workspace_top_bar_height: Pixels,
+    pub workspace_top_bar_padding_x: Pixels,
+    pub workspace_top_bar_gap: Pixels,
+    pub workspace_tab_strip_height: Pixels,
+    pub workspace_tab_strip_padding_x: Pixels,
+    pub workspace_tab_strip_gap: Pixels,
+    pub workspace_status_bar_height: Pixels,
+    pub workspace_status_bar_padding_x: Pixels,
+    pub workspace_status_bar_gap: Pixels,
+    pub panel_header_height: Pixels,
+    pub panel_header_padding_x: Pixels,
+    pub panel_header_gap: Pixels,
+    pub floating_toolbar_height: Pixels,
+    pub floating_toolbar_padding_x: Pixels,
+    pub floating_toolbar_gap: Pixels,
+    pub zoom_bar_min_width: Pixels,
+    pub form_actions_height: Pixels,
+    pub settings_slider_width: Pixels,
+    pub settings_value_width: Pixels,
+    pub accent_input_width: Pixels,
+    pub instructions_textarea_height: Pixels,
+    pub memory_textarea_height: Pixels,
+    pub developer_prompt_height: Pixels,
+    pub about_description_max_width: Pixels,
+    pub candidate_card_width: Pixels,
+    pub candidate_thumbnail_height: Pixels,
+    pub project_table_row_height: Pixels,
 }
 
 impl Default for LayoutTokens {
@@ -415,6 +491,29 @@ pub struct SpaceTokens {
     pub control_gap: Pixels,
     pub node_padding: Pixels,
     pub row_height: Pixels,
+    pub field_label_gap: Pixels,
+    pub field_detail_gap: Pixels,
+    pub field_gap: Pixels,
+    pub row_padding_y: Pixels,
+}
+
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq)]
+pub struct DialogTokens {
+    pub header_padding_x: Pixels,
+    pub header_padding_y: Pixels,
+    pub body_padding: Pixels,
+    pub footer_padding_x: Pixels,
+    pub footer_padding_y: Pixels,
+    pub action_gap: Pixels,
+    pub alert_padding: Pixels,
+    pub alert_gap: Pixels,
+}
+
+impl Default for DialogTokens {
+    fn default() -> Self {
+        PRECISION_DIALOG
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -504,7 +603,7 @@ const MEDIUM_METRICS: SizeMetrics = SizeMetrics {
     checkbox: px(16.),
     tag_text: px(12.),
     tag_padding_x: px(8.),
-    list_row_height: px(28.),
+    list_row_height: px(32.),
     table_row_height: px(32.),
     tab_height: px(32.),
     tab_underline_height: px(36.),
@@ -652,7 +751,7 @@ impl StyleTokens {
             Body => (px(13.), px(21.), FontWeight::NORMAL),
             Hero => (px(40.), px(48.), FontWeight::SEMIBOLD),
             PageTitle => (px(26.), px(36.), FontWeight::SEMIBOLD),
-            ModalTitle => (px(17.), px(24.), FontWeight::SEMIBOLD),
+            ModalTitle => (px(16.), px(22.), FontWeight::SEMIBOLD),
             SectionTitle => (self.font.size_lg, px(22.), FontWeight::SEMIBOLD),
             PanelTitle => (self.font.size_md, px(20.), FontWeight::SEMIBOLD),
             Control => (metrics.text, control_line_height, FontWeight::NORMAL),
@@ -704,7 +803,7 @@ impl StyleTokens {
 
 #[cfg(test)]
 mod tests {
-    use super::{StyleTheme, StyleTokens, TypographyRole};
+    use super::{DialogTokens, StyleTheme, StyleTokens, TypographyRole};
     use gpui_kit::component::Size;
     use gpui_kit::{FontWeight, px};
 
@@ -732,7 +831,7 @@ mod tests {
                 (
                     Size::Medium,
                     [
-                        32., 32., 14., 14., 10., 10., 8., 16., 36., 20., 16., 12., 8., 28., 32.,
+                        32., 32., 14., 14., 10., 10., 8., 16., 36., 20., 16., 12., 8., 32., 32.,
                         32., 36.,
                     ],
                 ),
@@ -804,6 +903,107 @@ mod tests {
     }
 
     #[test]
+    fn default_size_spacing_dialog_and_layout_tokens_match_spec() {
+        let expected_space = [
+            [
+                0., 0., 16., 16., 32., 10., 8., 12., 32., 6., 4., 12., 10.,
+            ],
+            [
+                8., 8., 16., 16., 32., 10., 8., 14., 32., 6., 4., 12., 10.,
+            ],
+        ];
+        let expected_dialog = [16., 12., 16., 16., 12., 8., 20., 14.].map(px);
+        let expected_layout = [
+            44., 14., 12., 36., 8., 4., 24., 10., 16., 44., 12., 8., 44., 4., 2., 166., 56.,
+            192., 64., 120., 160., 128., 192., 480., 240., 124., 44.,
+        ]
+        .map(px);
+        for (style, expected_space) in [StyleTheme::Precision, StyleTheme::Tactile]
+            .into_iter()
+            .zip(expected_space)
+        {
+            let tokens = StyleTokens::for_style(style);
+            assert_eq!(tokens.default_size, Size::Medium, "{style:?}");
+            assert_eq!(
+                [
+                    tokens.space.panel_gap,
+                    tokens.space.panel_inset,
+                    tokens.space.panel_padding,
+                    tokens.space.section_gap,
+                    tokens.space.control_height,
+                    tokens.space.control_padding_x,
+                    tokens.space.control_gap,
+                    tokens.space.node_padding,
+                    tokens.space.row_height,
+                    tokens.space.field_label_gap,
+                    tokens.space.field_detail_gap,
+                    tokens.space.field_gap,
+                    tokens.space.row_padding_y,
+                ],
+                expected_space.map(px),
+                "{style:?}"
+            );
+            assert_eq!(
+                [
+                    tokens.dialog.header_padding_x,
+                    tokens.dialog.header_padding_y,
+                    tokens.dialog.body_padding,
+                    tokens.dialog.footer_padding_x,
+                    tokens.dialog.footer_padding_y,
+                    tokens.dialog.action_gap,
+                    tokens.dialog.alert_padding,
+                    tokens.dialog.alert_gap,
+                ],
+                expected_dialog,
+                "{style:?}"
+            );
+            assert_eq!(tokens.dialog, DialogTokens::default(), "{style:?}");
+            let layout = tokens.layout;
+            assert_eq!(
+                [
+                    layout.workspace_top_bar_height,
+                    layout.workspace_top_bar_padding_x,
+                    layout.workspace_top_bar_gap,
+                    layout.workspace_tab_strip_height,
+                    layout.workspace_tab_strip_padding_x,
+                    layout.workspace_tab_strip_gap,
+                    layout.workspace_status_bar_height,
+                    layout.workspace_status_bar_padding_x,
+                    layout.workspace_status_bar_gap,
+                    layout.panel_header_height,
+                    layout.panel_header_padding_x,
+                    layout.panel_header_gap,
+                    layout.floating_toolbar_height,
+                    layout.floating_toolbar_padding_x,
+                    layout.floating_toolbar_gap,
+                    layout.zoom_bar_min_width,
+                    layout.form_actions_height,
+                    layout.settings_slider_width,
+                    layout.settings_value_width,
+                    layout.accent_input_width,
+                    layout.instructions_textarea_height,
+                    layout.memory_textarea_height,
+                    layout.developer_prompt_height,
+                    layout.about_description_max_width,
+                    layout.candidate_card_width,
+                    layout.candidate_thumbnail_height,
+                    layout.project_table_row_height,
+                ],
+                expected_layout,
+                "{style:?}"
+            );
+        }
+        assert_eq!(
+            StyleTokens::for_style(StyleTheme::Precision).layout.canvas_edge_margin,
+            px(12.)
+        );
+        assert_eq!(
+            StyleTokens::for_style(StyleTheme::Tactile).layout.canvas_edge_margin,
+            px(16.)
+        );
+    }
+
+    #[test]
     fn typography_roles_match_spec() {
         use TypographyRole::*;
 
@@ -813,7 +1013,7 @@ mod tests {
             (Body, [13., 21.], FontWeight::NORMAL),
             (Hero, [40., 48.], FontWeight::SEMIBOLD),
             (PageTitle, [26., 36.], FontWeight::SEMIBOLD),
-            (ModalTitle, [17., 24.], FontWeight::SEMIBOLD),
+            (ModalTitle, [16., 22.], FontWeight::SEMIBOLD),
             (SectionTitle, [16., 22.], FontWeight::SEMIBOLD),
             (PanelTitle, [14., 20.], FontWeight::SEMIBOLD),
             (Multiline, [14., 23.], FontWeight::NORMAL),

@@ -21,13 +21,10 @@ fn style_tokens_match_spec_tables() {
 
 #[test]
 fn default_size_matches_control_height() {
-    let precision = StyleTokens::for_style(StyleTheme::Precision);
-    assert_eq!(precision.default_size, Size::Small);
-    assert_eq!(precision.space.control_height, px(28.));
-    assert_eq!(precision.space.row_height, px(28.));
-
-    let tactile = StyleTokens::for_style(StyleTheme::Tactile);
-    assert_eq!(tactile.default_size, Size::Medium);
-    assert_eq!(tactile.space.control_height, px(32.));
-    assert_eq!(tactile.space.row_height, px(32.));
+    for style in [StyleTheme::Precision, StyleTheme::Tactile] {
+        let tokens = StyleTokens::for_style(style);
+        assert_eq!(tokens.default_size, Size::Medium);
+        assert_eq!(tokens.space.control_height, px(32.));
+        assert_eq!(tokens.space.row_height, px(32.));
+    }
 }

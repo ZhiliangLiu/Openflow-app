@@ -22,7 +22,7 @@ use theme::{AppTheme, Elevation, FocusRingPlacement, ResolvedMode, StyleTheme, T
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 
 use super::icons::{Concept, concept};
-use super::{scaled, typography};
+use super::{projected_kit_size, scaled, typography};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum IconButtonVariant {
@@ -269,7 +269,7 @@ impl RenderOnce for IconButton {
         let metrics = theme.style.size_metrics(button_size);
         let height = scaled(metrics.button_height, cx);
         let mut button = Button::new(self.id.clone())
-            .with_size(button_size)
+            .with_size(projected_kit_size(metrics))
             .size(height)
             .disabled(self.disabled)
             .focus_ring(false)
@@ -280,6 +280,11 @@ impl RenderOnce for IconButton {
             })
             .accessibility_label(self.label.clone())
             .selected(self.selected)
+            .when(self.selected, |button| {
+                button
+                    .bg(theme.colors.state.selected)
+                    .text_color(theme.colors.accent.text)
+            })
             .when_some(self.focus.clone(), |button, focus| {
                 button.track_focus(&focus)
             });
@@ -335,7 +340,7 @@ impl RenderOnce for IconButton {
         button = button.icon(icon);
         button = match self.variant {
             IconButtonVariant::Ghost => button.ghost(),
-            IconButtonVariant::Outline => button.outline(),
+            IconButtonVariant::Outline => button,
         };
         button = match &self.shortcut {
             Some(action) => button.tooltip_with_action(self.label, &**action, None),

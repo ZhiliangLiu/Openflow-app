@@ -118,6 +118,7 @@ The custom palette import format requires exactly 30 tokens (`library/theme/src/
 | Token | Derived from | Usage |
 | --- | --- | --- |
 | **NEW** `border.strong` | `border.default` mixed 35% toward `text.muted` | Interactive card hover border, switch off-state track border, segmented control track border |
+| **NEW** `AppTheme::border_control()` | 25% `border.default` mixed with 75% `text.muted` in sRGB, then `raise_contrast(..., [surface.sunken, surface.panel, surface.raised], 3.0, mode)` | Resting stroke of Input, Textarea, and Select (1 px in both styles); built-in values are Graphite Light `#888888` / Dark `#787878`, Paper Light `#8F8577` / Dark `#81786B`, Tide Light `#7E8B9D` / Dark `#6E7A92` |
 | **NEW** `border.hairline` | `text.primary` at Light 7% / Dark 8% opacity | Row dividers inside a surface, table header bottom line |
 | **NEW** `accent.glow` | `accent.default` at 14% opacity | Glow under active canvas connections, outer glow of selected nodes |
 | **NEW** `AppTheme::home_background() -> Hsla` | Solid `surface.canvas` mixed 65% toward `surface.panel` in Light; mixed 20% toward `surface.raised` in Dark | Populated Home page background; shell panels, node cards, and the workspace canvas keep `surface.panel`, `surface.node`, and `surface.canvas` |
@@ -205,6 +206,7 @@ Nesting rule: inner radius = max(0, outer radius − inner padding), rounded to 
 
 - All spacing uses the 4 px grid: 2, 4, 6, 8, 12, 16, 20, 24, 32, 40, 48. 6 is used for compact control gaps between a label and a control, between an icon and text, and between related controls.
 - Closer relationships get smaller spacing: label to control 6; between fields 12; between field groups 20; between cards 16; between page sections 28.
+- Precision and Tactile share the updated component spacing: `space.panel_padding` 16 / 16, `space.section_gap` 16 / 16, `space.control_height` 32 / 32, `space.control_padding_x` 10 / 10, `space.control_gap` 8 / 8, and `space.row_height` 32 / 32. `space.panel_gap` and `space.panel_inset` are 0 / 8, `space.node_padding` is 12 / 14, and `space.field_label_gap` 6, `space.field_detail_gap` 4, `space.field_gap` 12, and `space.row_padding_y` 10 are identical in both styles. Both styles default to `Size::Medium`.
 - Page-level sizes are unified as layout tokens (**NEW** `style.layout`), with no literals in views:
 
 | Token | Value | Usage |
@@ -223,8 +225,25 @@ Nesting rule: inner radius = max(0, outer radius − inner padding), rounded to 
 | `layout.agent_panel_width` | 400 | Default AI sidebar width |
 | `layout.dialog_sm` / `dialog_md` / `dialog_lg` | 360 / 440 / 560 | Three dialog widths |
 | `layout.overlay_edge_margin` | 24 | Minimum distance between an overlay and the window edge |
+| `layout.workspace_top_bar_height` / `workspace_top_bar_padding_x` / `workspace_top_bar_gap` | 44 / 14 / 12 | Workspace top bar |
+| `layout.workspace_tab_strip_height` / `workspace_tab_strip_padding_x` / `workspace_tab_strip_gap` | 36 / 8 / 4 | Workspace document tab strip |
+| `layout.workspace_status_bar_height` / `workspace_status_bar_padding_x` / `workspace_status_bar_gap` | 24 / 10 / 16 | Workspace status bar |
+| `layout.panel_header_height` / `panel_header_padding_x` / `panel_header_gap` | 44 / 12 / 8 | AI, agent, and history panel headers |
+| `layout.floating_toolbar_height` / `floating_toolbar_padding_x` / `floating_toolbar_gap` | 44 / 4 / 2 | Canvas FloatingToolbar and ZoomBar |
+| `layout.zoom_bar_min_width` | 166 | ZoomBar minimum width |
+| `layout.form_actions_height` | 56 | FormActionsBand footer |
+| `layout.settings_slider_width` / `settings_value_width` / `accent_input_width` | 192 / 64 / 120 | Settings appearance and general controls |
+| `layout.instructions_textarea_height` / `memory_textarea_height` / `developer_prompt_height` | 160 / 128 / 192 | Settings textareas |
+| `layout.about_description_max_width` | 480 | About description |
+| `layout.candidate_card_width` / `candidate_thumbnail_height` | 240 / 124 | Canvas candidate strip cards |
+| `layout.project_table_row_height` | 44 | Projects table rows |
+| `dialog.header_padding_x` / `header_padding_y` | 16 / 12 | Dialog header |
+| `dialog.body_padding` | 16 | Dialog body |
+| `dialog.footer_padding_x` / `footer_padding_y` | 16 / 12 | Dialog footer |
+| `dialog.action_gap` | 8 | Dialog footer action gap |
+| `dialog.alert_padding` / `alert_gap` | 20 / 14 | AlertDialog padding and block gap |
 
-Sidebar groups use the component spacing token `space.section_gap` 12 / 16 above later titled groups; `layout.section_gap` 28 remains page-level only.
+Sidebar groups use the component spacing token `space.section_gap` 16 / 16 above later titled groups; `layout.section_gap` 28 remains page-level only.
 
 ## Icons
 

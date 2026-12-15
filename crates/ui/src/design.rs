@@ -108,22 +108,56 @@ use gpui_kit::{
     LineFragment, ParentElement as _, Pixels, Rems, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled, Window, div, font, px, rems,
 };
-use theme::{AppTheme, Elevation, FocusRingPlacement, StyleTokens, TypographyRole};
+use theme::{AppTheme, Elevation, FocusRingPlacement, SizeMetrics, StyleTokens, TypographyRole};
 
 use icons::{Concept, concept};
 
 const MENU_ICON_COLUMN_INSET: Rems = rems(1.5);
 
 pub fn action_button(id: impl Into<ElementId>, enabled: bool, cx: &App) -> Button {
+    let size = cx.global::<AppTheme>().style.default_size;
+    action_button_sized(id, enabled, size, cx)
+}
+
+pub fn action_button_sized(
+    id: impl Into<ElementId>,
+    enabled: bool,
+    size: Size,
+    cx: &App,
+) -> Button {
     let theme = cx.global::<AppTheme>();
-    button_state(Button::new(id), enabled, false, cx)
-        .with_size(theme.style.default_size)
-        .font_weight(
-            theme
-                .style
-                .typography(TypographyRole::Button, theme.style.default_size)
-                .weight,
-        )
+    project_button_metrics(
+        button_state(Button::new(id), enabled, false, cx),
+        size,
+        cx,
+        true,
+    )
+    .font_weight(theme.style.typography(TypographyRole::Button, size).weight)
+}
+
+fn projected_kit_size(metrics: SizeMetrics) -> Size {
+    Size::Size(px(metrics.icon.as_f32() / 0.75))
+}
+
+pub(crate) fn project_button_metrics(
+    button: Button,
+    size: Size,
+    cx: &App,
+    with_box: bool,
+) -> Button {
+    if matches!(size, Size::Size(_)) {
+        return button.with_size(size);
+    }
+    let metrics = cx.global::<AppTheme>().style.size_metrics(size);
+    let button = button.with_size(projected_kit_size(metrics));
+    if with_box {
+        button
+            .h(scaled(metrics.button_height, cx))
+            .px(scaled(metrics.button_padding_x, cx))
+            .text_size(scaled(metrics.button_text, cx))
+    } else {
+        button
+    }
 }
 
 pub fn button_state(button: Button, enabled: bool, loading: bool, cx: &App) -> Button {
@@ -163,7 +197,16 @@ pub fn icon_button(
 }
 
 pub fn link_button(id: impl Into<ElementId>, enabled: bool, cx: &App) -> Button {
-    action_button(id, enabled, cx).with_variant(ButtonVariant::Link)
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    project_button_metrics(
+        button_state(Button::new(id), enabled, false, cx),
+        size,
+        cx,
+        false,
+    )
+    .with_variant(ButtonVariant::Link)
+    .font_weight(theme.style.typography(TypographyRole::Button, size).weight)
 }
 
 pub fn menu_item(label: impl Into<SharedString>, enabled: bool, cx: &App) -> PopupMenuItem {
@@ -582,9 +625,14 @@ fn raised_surface<T: Styled>(element: T, cx: &App) -> T {
 mod tests {
     extern crate gpui_kit as gpui;
 
-    use super::{action_button, button_state, check_menu_item, menu_item};
+    use super::{
+        IconButton, action_button, action_button_sized, button_state, check_menu_item, menu_item,
+    };
     use app::test_support::TestAppHarness;
-    use gpui_kit::component::{Root, WindowExt as _, h_flex, menu::PopupMenu, v_flex};
+    use gpui_kit::component::{
+        Root, Sizable as _, Size, WindowExt as _, h_flex, menu::PopupMenu, v_flex,
+    };
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         App, AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render,
         Role, Styled as _, TestAppContext, Window, div, point, px,
@@ -594,6 +642,7 @@ mod tests {
     use std::rc::Rc;
     use theme::{ThemePreference, ThemeRegistry};
 
+    use crate::design::icons::{Concept, concept};
     use crate::home::new_project::show_new_project_dialog;
     use crate::state::AppState;
     use crate::workspace::confirm_workspace_action;
@@ -604,6 +653,45 @@ mod tests {
             ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
             cx,
         );
+    }
+
+    struct ButtonSizes;
+
+    impl Render for ButtonSizes {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            v_flex()
+                .size_full()
+                .items_start()
+                .gap_2()
+                .child(action_button("action-default", true, cx).label("Default"))
+                .child(action_button_sized("action-small", true, Size::Small, cx).label("Small"))
+                .child(IconButton::new(
+                    "icon-default",
+                    concept(Concept::Copy),
+                    "Default",
+                ))
+                .child(
+                    IconButton::new("icon-small", concept(Concept::Copy), "Small")
+                        .with_size(Size::Small),
+                )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn button_projection_uses_size_metrics_heights(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) = cx.add_window_view(|_, _| ButtonSizes);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            for (id, height) in [
+                ("action-default", px(32.)),
+                ("action-small", px(28.)),
+                ("icon-default", px(32.)),
+                ("icon-small", px(28.)),
+            ] {
+                assert_eq!(window.find(id).bounds().size.height, height, "{id}");
+            }
+        });
     }
 
     struct Buttons(Rc<Cell<usize>>);

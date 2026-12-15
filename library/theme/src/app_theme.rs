@@ -361,6 +361,25 @@ impl AppTheme {
         .into()
     }
 
+    pub fn border_control(&self) -> Hsla {
+        let base = mix_srgb(
+            self.colors.border.default.into(),
+            self.colors.text.muted.into(),
+            0.25,
+        )
+        .into();
+        raise_contrast(
+            base,
+            &[
+                self.colors.surface.sunken,
+                self.colors.surface.panel,
+                self.colors.surface.raised,
+            ],
+            3.0,
+            self.mode,
+        )
+    }
+
     pub fn border_hairline(&self) -> Hsla {
         self.colors.text.primary.alpha(match self.mode {
             ResolvedMode::Light => 0.07,
@@ -773,6 +792,35 @@ mod tests {
 
     fn override_colors() -> [gpui_kit::Rgba; 3] {
         ["#409eff", "#ffff00", "#000080"].map(|text| parse_hex_color(text).unwrap())
+    }
+
+    #[test]
+    fn border_control_meets_three_to_one_on_all_surfaces() {
+        for (id, light, dark) in [
+            ("graphite", "#888888", "#787878"),
+            ("paper", "#8f8577", "#81786b"),
+            ("tide", "#7e8b9d", "#6e7a92"),
+        ] {
+            let palette = palette_by_id(id);
+            for (mode, expected) in [(ResolvedMode::Light, light), (ResolvedMode::Dark, dark)] {
+                let theme = AppTheme::resolve(StyleTheme::Precision, &palette, mode, None);
+                assert_eq!(
+                    hex_string(theme.border_control()),
+                    expected,
+                    "{id} {mode}"
+                );
+                for surface in [
+                    theme.colors.surface.sunken,
+                    theme.colors.surface.panel,
+                    theme.colors.surface.raised,
+                ] {
+                    assert!(
+                        contrast_ratio(theme.border_control(), surface) >= 3.0,
+                        "{id} {mode}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

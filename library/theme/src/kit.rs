@@ -89,7 +89,6 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut Theme) {
     let accent_pressed = theme.accent_pressed();
     let danger_hover = theme.state_layer(colors.status.danger, Interaction::Hover);
     let danger_pressed = theme.state_layer(colors.status.danger, Interaction::Pressed);
-    let secondary_pressed = theme.state_layer(colors.state.pressed, Interaction::Hover);
     let success_foreground = status_foreground(colors.status.success, colors);
     let warning_foreground = status_foreground(colors.status.warning, colors);
     let info_foreground = status_foreground(colors.status.info, colors);
@@ -131,7 +130,7 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut Theme) {
     kit.accent_foreground = colors.accent.text;
     kit.secondary = colors.state.hover;
     kit.secondary_hover = colors.state.pressed;
-    kit.secondary_active = secondary_pressed;
+    kit.secondary_active = colors.state.selected;
     kit.secondary_foreground = colors.text.primary;
     kit.ring = colors.border.focus;
     kit.drag_border = colors.border.focus;
@@ -141,7 +140,7 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut Theme) {
     });
     kit.drop_target = colors.state.selected;
     kit.list_active = colors.state.selected;
-    kit.tab_active = colors.state.selected;
+    kit.tab_active = colors.surface.raised;
     kit.table_active = colors.state.selected;
     kit.caret = colors.text.primary;
     kit.link = colors.accent.text;
@@ -163,7 +162,7 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut Theme) {
     kit.table_foot_foreground = colors.text.secondary;
     kit.table_row_border = colors.border.subtle;
     kit.tab = colors.surface.panel;
-    kit.tab_bar = colors.surface.sunken;
+    kit.tab_bar = colors.surface.panel;
     kit.tab_bar_segmented = colors.state.hover;
     kit.tab_foreground = colors.text.secondary;
     kit.tab_active_foreground = colors.text.primary;
@@ -187,7 +186,7 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut Theme) {
     kit.button_primary_foreground = on_accent;
     kit.button_secondary = colors.state.hover;
     kit.button_secondary_hover = colors.state.pressed;
-    kit.button_secondary_active = secondary_pressed;
+    kit.button_secondary_active = colors.state.selected;
     kit.button_secondary_foreground = colors.text.primary;
     kit.button_danger = colors.status.danger;
     kit.button_danger_hover = danger_hover;
@@ -388,6 +387,13 @@ mod tests {
                         assert_eq!(kit.overlay, app_theme.colors.surface.scrim);
                         assert_eq!(kit.link, app_theme.colors.accent.text);
                         assert_eq!(kit.list_hover, app_theme.colors.state.hover);
+                        assert_eq!(kit.tab_bar, app_theme.colors.surface.panel);
+                        assert_eq!(kit.tab_active, app_theme.colors.surface.raised);
+                        assert_eq!(kit.secondary_active, app_theme.colors.state.selected);
+                        assert_eq!(
+                            kit.button_secondary_active,
+                            app_theme.colors.state.selected
+                        );
                         assert_eq!(kit.table_row_border, app_theme.colors.border.subtle);
                         assert_eq!(kit.radius, app_theme.style.radius.md);
                         assert_eq!(kit.radius_lg, app_theme.style.radius.lg);

@@ -24,7 +24,7 @@ The full Figma variable names are `<palette and mode>/<path in the table below>`
 | `text/secondary` | `colors.text.secondary` | `#525252` | `#A8A8A8` | `#5E554B` | `#B5AB9C` | `#475569` | `#A3AEC2` | Secondary text |
 | `text/muted` | `colors.text.muted` | `#6B6B6B` | `#8F8F8F` | `#73685B` | `#998F80` | `#5F6E82` | `#8592AB` | Tertiary text, placeholders |
 | `text/on_accent` | `colors.text.on_accent` | `#FFFFFF` | `#FFFFFF` | `#FFFFFF` | `#1B1815` | `#FFFFFF` | `#FFFFFF` | Primary button text |
-| `border/default` | `colors.border.default` | `#E0E0E0` | `#333333` | `#E3DACB` | `#3A342D` | `#DCE3EC` | `#273047` | Outer frames, input strokes |
+| `border/default` | `colors.border.default` | `#E0E0E0` | `#333333` | `#E3DACB` | `#3A342D` | `#DCE3EC` | `#273047` | Outer frames, card and button borders |
 | `border/subtle` | `colors.border.subtle` | `#EBEBEB` | `#2A2A2A` | `#ECE5D8` | `#2F2A25` | `#E7ECF2` | `#1F2739` | Dividers, table row lines |
 | `border/focus` | `colors.border.focus` | `#2563EB` | `#5B9BFF` | `#B4532A` | `#E39C73` | `#5B4FE0` | `#A6A0FF` | Focus strokes |
 | `accent/default` | `colors.accent.default` | `#2563EB` | `#2F6FEB` | `#B4532A` | `#D98B5F` | `#5B4FE0` | `#5F55EA` | Primary actions, active indicators |
@@ -51,10 +51,11 @@ The full Figma variable names are `<palette and mode>/<path in the table below>`
 - **Focus**: `border.focus` uses the 2 px stroke described below and keeps the original size and visible keyboard focus. Where the artwork's primary button focus stroke has the same color as the fill, represent it as a visible ring contrasting with the adjacent surface, using the outer-ring position needed by the contrast check.
 - **Semantic colors**: the text of a solid danger button is `surface.canvas`, and the text of a primary button is `text.on_accent`. Status text, borders, and icons take `status.*`, and the state meaning is also expressed through an icon or text.
 - **Additional read APIs**: the pressed primary color maps to **NEW: `AppTheme::accent_pressed()`**, the 45% disabled opacity to **NEW: `StyleTokens::disabled_opacity()`**, and the 2 px focus width to **NEW: `StyleTokens::focus_ring_width()`**. These come from component painting and still allow custom palettes to be imported in the existing 30-item format.
+- **Derived input border**: `AppTheme::border_control()` keeps all 30 palette values unchanged. It mixes 25% `border.default` with 75% `text.muted` in sRGB and applies `raise_contrast(..., [surface.sunken, surface.panel, surface.raised], 3.0, mode)`. Built-in results are Graphite Light `#888888`, Graphite Dark `#787878`, Paper Light `#8F8577`, Paper Dark `#81786B`, Tide Light `#7E8B9D`, and Tide Dark `#6E7A92`. It is the resting stroke for Input, Textarea, and Select in both styles.
 
 ## Geometry, Spacing, and Shadow Mapping
 
-Figma full variable names are `Precision/<path>` or `Tactile/<path>`. Both appearance modes share geometry values. The table below maps item by item to `style.rs`, and both existing value sets already match the artwork. Precision defaults to `Size::Small`, Tactile to `Size::Medium`. Spacing usage from small to large is given by the table below and the corresponding components; the artwork defines no separate generic spacing set.
+Figma full variable names are `Precision/<path>` or `Tactile/<path>`. Both appearance modes share geometry values. The table below maps item by item to `style.rs`; both styles default to `Size::Medium`. Spacing usage from small to large is given by the table below and the corresponding components; the artwork defines no separate generic spacing set.
 
 | Figma path | `AppTheme` field | Precision | Tactile |
 | --- | --- | ---: | ---: |
@@ -68,13 +69,17 @@ Figma full variable names are `Precision/<path>` or `Tactile/<path>`. Both appea
 | `border/control_width` | `style.border.control_width` | 1 | 0 |
 | `space/panel_gap` | `style.space.panel_gap` | 0 | 8 |
 | `space/panel_inset` | `style.space.panel_inset` | 0 | 8 |
-| `space/panel_padding` | `style.space.panel_padding` | 12 | 16 |
-| `space/section_gap` | `style.space.section_gap` | 12 | 16 |
-| `space/control_height` | `style.space.control_height` | 28 | 32 |
+| `space/panel_padding` | `style.space.panel_padding` | 16 | 16 |
+| `space/section_gap` | `style.space.section_gap` | 16 | 16 |
+| `space/control_height` | `style.space.control_height` | 32 | 32 |
 | `space/control_padding_x` | `style.space.control_padding_x` | 10 | 10 |
-| `space/control_gap` | `style.space.control_gap` | 6 | 8 |
+| `space/control_gap` | `style.space.control_gap` | 8 | 8 |
 | `space/node_padding` | `style.space.node_padding` | 12 | 14 |
-| `space/row_height` | `style.space.row_height` | 28 | 32 |
+| `space/row_height` | `style.space.row_height` | 32 | 32 |
+| `space/field_label_gap` | `style.space.field_label_gap` | 6 | 6 |
+| `space/field_detail_gap` | `style.space.field_detail_gap` | 4 | 4 |
+| `space/field_gap` | `style.space.field_gap` | 12 | 12 |
+| `space/row_padding_y` | `style.space.row_padding_y` | 10 | 10 |
 | `font/size_sm` | `style.font.size_sm` | 12 | 12 |
 | `font/size_md` | `style.font.size_md` | 14 | 14 |
 | `font/size_lg` | `style.font.size_lg` | 16 | 16 |
@@ -100,6 +105,8 @@ Shadows are read through `AppTheme::shadow(Elevation::{Control, Node, Panel, Pop
 
 The `<step>/<field>` entries in the Figma `Size` collection are as follows. Shared custom-drawn controls read fields with the same names as Figma (`SizeMetrics`) through **NEW: `StyleTokens::size_metrics(size)`**; places that can directly match Kit keep using Kit size steps. Kit calls that explicitly customize `Size::Size(_)` keep their original size handling.
 
+Shared buttons project `SizeMetrics` onto Kit `Button`: `action_button`, `action_button_sized`, and `IconButton` pass `Size::Size(metrics.icon / 0.75)` so Kit's internal icon size equals `metrics.icon`, and set height, horizontal padding, and text size from `SizeMetrics`. Medium is exact (height 32, label 14, icon 16, padding 10, gap 8). Small keeps the exact height 28, padding 10, and icon 14, while Kit's label stays 14 px and its content gap stays 7 px; Large keeps a 14 px label. Call sites that pass `Size::Size(_)` keep Kit's original handling.
+
 | Figma path | Rust mapping | xs | sm | md | lg |
 | --- | --- | ---: | ---: | ---: | ---: |
 | `*/button_height` | Kit `Button::with_size`; the default step corresponds to `style.space.control_height` | 20 | 28 | 32 | 32 |
@@ -115,7 +122,7 @@ The `<step>/<field>` entries in the Figma `Size` collection are as follows. Shar
 | `*/checkbox` | Kit `Checkbox/Radio::with_size`, shared reads see below | 12 | 14 | 16 | 18 |
 | `*/tag_text` | Kit `Tag::with_size`, shared reads see below | 10 | 10 | 12 | 14 |
 | `*/tag_padding_x` | Kit `Tag::with_size`, shared reads see below | 6 | 6 | 8 | 10 |
-| `*/list_row_height` | Default step `style.space.row_height` only equals Precision sm; menus/trees follow this row | 20 | 28 | 28 | 40 |
+| `*/list_row_height` | Default step `style.space.row_height`; menus/trees follow this row | 20 | 28 | 32 | 40 |
 | `*/table_row_height` | Kit `Table::with_size`, shared reads see below | 26 | 32 | 32 | 40 |
 | `*/tab_height` | Kit `Tab::with_size`, shared reads see below | 20 | 28 | 32 | 36 |
 | `*/tab_underline_height` | Kit `Tab::with_size`, shared reads see below | 26 | 30 | 36 | 44 |
@@ -127,6 +134,7 @@ Figma has no local text styles; the following roles were measured from visible t
 | Figma layer usage | Font | Size / line height | Weight | Rust mapping |
 | --- | --- | --- | --- | --- |
 | Page title (A2, D4, D5, etc.) | System UI | 26 / 36 AUTO | 600 | NEW: `TypographyRole::PageTitle` |
+| Modal title | System UI | 16 / 22 AUTO | 600 | `TypographyRole::ModalTitle` |
 | Orchestration component family title | System UI | 22 / 31 AUTO | 600 | Reference annotation |
 | Screen dialog title (A4, D9) | System UI | 16 / 20 AUTO | 600 | Kit `DialogTitle`: gpui-kit derives the dialog accessible name only from the plain-text `.title()`, so the title must be passed as plain text, and the size and line height follow Kit |
 | Generic dialog / settings group title | System UI | 16 / 22 AUTO | 600 | `style.font.size_lg`; NEW: `TypographyRole::SectionTitle` |
@@ -185,7 +193,7 @@ Font size, height, horizontal padding, icon, and gap read the Size table. Precis
 
 ### Inputs, Selection, and Folders
 
-- **Input**: height 20/28/32/44, horizontal padding 4/10/10/12, radius same as buttons, default `surface.sunken`, `border.default`, and 1 px Precision stroke. Tactile ordinary controls use 0 px per `control_width`; keep the corresponding stroke where an error, focus, or explicit instance stroke must be expressed. Placeholder `text.muted`, value `text.primary`. Hover stroke becomes `border.strong()`, focus 2 px `border.focus`, error 1 px `status.danger` plus error text below, disabled as above. Read-only fields may be clearly distinguished from disabled.
+- **Input**: height 20/28/32/44, horizontal padding 4/10/10/12, radius same as buttons, default `surface.sunken`, resting stroke `AppTheme::border_control()` (derived, ≥3:1) at 1 px in both styles. Placeholder `text.muted`, value `text.primary`. Hover stroke becomes `border.strong()`, focus 2 px `border.focus`, error 1 px `status.danger` plus error text below, disabled removes the stroke and uses the `state.hover` surface and `text.muted`. Read-only fields may be clearly distinguished from disabled.
 - **Textarea**: component example 320×88, vertical padding 8, horizontal Precision 10 / Tactile 10, radius 6 / 10, body 14/23, wraps. Container width comes from the form. A4 uses height 68, padding 10, radius 4, and 12/18 body; details follow the corresponding screen.
 - **Select / Combobox**: same size as Input, chevron at the tail, flips direction when open and keeps the focus stroke. The dropdown aligns to the trigger's available width, `surface.raised`, 1 px `border.default`, Popover elevation, radius 6/10, padding 4, row gap 2. List rows take the step's row height, horizontal padding 8, group headings 11/16 muted, selection uses `state.selected` and a check mark. NumberInput's tail increment/decrement buttons, InputTag's internal tags, and remove buttons use the corresponding shared components, allowing content to shrink and wrap.
 - **Folder picker**: top label, description below, and the folder path and Choose on one row of equal height. The path slot fills elastically with a minimum width of 0, may visually ellipsize long paths, and the full value stays readable. Choose keeps its own width and moves to the next row when the width is too narrow; the action is disabled while submitting. Uses the existing system folder picker.
@@ -194,8 +202,8 @@ Input controls (`figma/familyInput.png`) · Input states and multiline input (`f
 
 ### Dialog / AlertDialog
 
-- **Generic Dialog**: component example outer width 392; actual width takes one of the three `layout.dialog_sm/md/lg` steps; 1 px `border.default`, `radius.overlay` (10/16), `surface.raised`, and `Elevation::Overlay`; the top edge sits at 15% of viewport height (minimum 48). Uses a `surface.scrim` scrim. Header padding 12/16, 16/22 semibold title on the left, close button on the right. Body 16, field gap 12, label 4 from the input. The footer example is `surface.sunken`, 12 top/bottom and 16 left/right, actions right-aligned 8 apart, cancel first and the primary action last.
-- **AlertDialog**: component example outer width 440, uniform padding 20, block gap 12, title 16/22, body wraps. Destructive confirmations keep an explicit target and a danger button. Screen instances C3 is 456 wide and D9 is 460 wide, both with 20 padding and 14 block gap.
+- **Generic Dialog**: component example outer width 392; actual width takes one of the three `layout.dialog_sm/md/lg` steps; 1 px `border.default`, `radius.overlay` (10/16), `surface.raised`, and `Elevation::Overlay`; the top edge sits at 15% of viewport height (minimum 48). Uses a `surface.scrim` scrim. Header padding 12/16, 16/22 semibold title on the left, close button on the right. Body 16, field gap 12, label 4 from the input. The footer example is `surface.sunken`, 12 top/bottom and 16 left/right, actions right-aligned 8 apart, cancel first and the primary action last. These measurements are `style.dialog` (`DialogTokens`): header padding `12` vertical / `16` horizontal, body padding `16`, footer padding `12` vertical / `16` horizontal, action gap `8`.
+- **AlertDialog**: component example outer width 440, uniform padding 20, block gap 14, title 16/22, body wraps. Destructive confirmations keep an explicit target and a danger button. Screen instances C3 is 456 wide and D9 is 460 wide, both with 20 padding and 14 block gap. Alert spacing reads `style.dialog.alert_padding` 20 and `style.dialog.alert_gap` 14.
 - **New project A4**: outer width 440, border 1, padding 20, region gap 14, 16/20 title. Inner width 398 = 440 − 2×(20+1). The Folder row is 398: the example is 288 path + 8 gap + 102 Choose. Label and description are 12/18, in-region gap 6. The initial instruction input is 398 wide and 68 high; the footer has a 1 px `border.subtle`, with Cancel and Create right-aligned 8 apart. The A8 existing-content hint keeps the same hierarchy and optional actions.
 - **Implementation rules**: the preferred width comes from the corresponding board; the actual outer width is limited to `min(preferred width, available viewport width − 48px)`, and extremely narrow viewports reduce the safe margin according to the available area. Content and fields use `w_full().min_w_0()` inside the layer that has already subtracted padding. Input rows use a shrinkable path slot with a button that keeps its natural width. Long hints and labels wrap normally, and when the action area is too small the whole group wraps or stacks. When the dialog is too tall, the body scrolls and the title and actions stay in the viewport. Focus trapping, focus restoration after close, cancel, errors, and submitting states follow Kit.
 
@@ -203,7 +211,7 @@ Component samples (`figma/familyDialogs.png`) · New project Light (`figma/scree
 
 ### Menus and Overlays
 
-- **DropdownMenu / ContextMenu**: example width 220, content expands with long labels and is clamped to the window. Outer padding 4, 1 px `border.default`, `surface.raised`, Popover elevation, `radius.md` 6/10. Row heights 20/28/28/40, left/right padding 8, row radius 4/8. Reserve an icon/check column on the left as needed; body text is left-aligned, text 12/13/14/16. Shortcuts and submenu arrows line up at the tail; shortcuts use the monospace role at xs 10/13, sm 11/16, md 12/18, lg 14/20, color `text.muted`. Groups are separated by 1 px `border.subtle`; the example divider occupies 2 px (including the lines); dangerous items use `status.danger` text. Ordinary hover uses `state.hover`, pressed `state.pressed`, keyboard highlight and current selection may use `state.selected`, and checked states have a mark. Disabled items are dimmed and use the arrow.
+- **DropdownMenu / ContextMenu**: example width 220, content expands with long labels and is clamped to the window. Outer padding 4, 1 px `border.default`, `surface.raised`, Popover elevation, `radius.md` 6/10. Row heights 20/28/32/40, left/right padding 8, row radius 4/8. Reserve an icon/check column on the left as needed; body text is left-aligned, text 12/13/14/16. Shortcuts and submenu arrows line up at the tail; shortcuts use the monospace role at xs 10/13, sm 11/16, md 12/18, lg 14/20, color `text.muted`. Groups are separated by 1 px `border.subtle`; the example divider occupies 2 px (including the lines); dangerous items use `status.danger` text. Ordinary hover uses `state.hover`, pressed `state.pressed`, keyboard highlight and current selection may use `state.selected`, and checked states have a mark. Disabled items are dimmed and use the arrow.
 - **Positioning, operability**: mouse triggers anchor at the event position and flip or clamp inside the four window edges; toolbars, dropdowns, and submenus anchor to the trigger. Keep arrow navigation, Esc, outside-click dismissal, registered shortcuts, and focus return. The first column of the canvas empty-space menu is Add node / Undo / Redo, with icons and hints from existing actions; the selected node/edge menu follows the same spec. B2 is the search panel after Add node opens, and the context menu appearance comes from this component family.
 - **Tooltip**: 4×8 padding, radius 4/8, background `text.primary`, foreground `surface.canvas`, text 12/18. **Popover** example width 300, padding 12/16, region gap 10, radius 6/14. **Popconfirm** example width 260, padding 12, block gap 10, footer buttons follow confirmation semantics. Overlay anchoring and colors match menus; long body text wraps. Tooltip, headings, and dividers use the normal cursor.
 
@@ -258,6 +266,51 @@ Command shortcuts and footer keys use `TypographyRole::Shortcut` at the default 
 | `layout.editor_padding_y` | 40 | `layout.popover_width` | 320 |
 | `layout.inspector_padding` | 16 | `layout.creative_studio_width` | 460 |
 | `layout.field_group_gap` | 20 | `layout.template_preview_width` | 380 |
+
+Shell, form, settings, and canvas layout tokens are identical in Precision and Tactile:
+
+| Token | px |
+| --- | ---: |
+| `layout.workspace_top_bar_height` | 44 |
+| `layout.workspace_top_bar_padding_x` | 14 |
+| `layout.workspace_top_bar_gap` | 12 |
+| `layout.workspace_tab_strip_height` | 36 |
+| `layout.workspace_tab_strip_padding_x` | 8 |
+| `layout.workspace_tab_strip_gap` | 4 |
+| `layout.workspace_status_bar_height` | 24 |
+| `layout.workspace_status_bar_padding_x` | 10 |
+| `layout.workspace_status_bar_gap` | 16 |
+| `layout.panel_header_height` | 44 |
+| `layout.panel_header_padding_x` | 12 |
+| `layout.panel_header_gap` | 8 |
+| `layout.floating_toolbar_height` | 44 |
+| `layout.floating_toolbar_padding_x` | 4 |
+| `layout.floating_toolbar_gap` | 2 |
+| `layout.zoom_bar_min_width` | 166 |
+| `layout.form_actions_height` | 56 |
+| `layout.settings_slider_width` | 192 |
+| `layout.settings_value_width` | 64 |
+| `layout.accent_input_width` | 120 |
+| `layout.instructions_textarea_height` | 160 |
+| `layout.memory_textarea_height` | 128 |
+| `layout.developer_prompt_height` | 192 |
+| `layout.about_description_max_width` | 480 |
+| `layout.candidate_card_width` | 240 |
+| `layout.candidate_thumbnail_height` | 124 |
+| `layout.project_table_row_height` | 44 |
+
+`StyleTokens::dialog` (`DialogTokens`) uses the same values in both styles:
+
+| Token | px |
+| --- | ---: |
+| `dialog.header_padding_x` | 16 |
+| `dialog.header_padding_y` | 12 |
+| `dialog.body_padding` | 16 |
+| `dialog.footer_padding_x` | 16 |
+| `dialog.footer_padding_y` | 12 |
+| `dialog.action_gap` | 8 |
+| `dialog.alert_padding` | 20 |
+| `dialog.alert_gap` | 14 |
 
 ### Home, Project, and Asset Layouts
 
