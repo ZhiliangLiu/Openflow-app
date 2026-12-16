@@ -2306,7 +2306,7 @@ impl Render for LeftSidebarPanel {
         v_flex()
             .size_full()
             .min_h_0()
-            .px(theme.style.space.control_padding_x)
+            .px(theme.style.space.panel_padding)
             .pb_2()
             .gap_2()
             .bg(theme.colors.surface.panel)
