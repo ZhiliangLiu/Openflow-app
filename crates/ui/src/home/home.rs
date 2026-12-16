@@ -939,9 +939,9 @@ impl HomeView {
 
     fn after_paint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_attachment_interest(window, cx);
-        if !self.prefs.read(cx).first_generation_celebrated()
-            && self.generation_milestone(cx)
-        {
+        let seal_generation_milestone = !self.prefs.read(cx).first_generation_celebrated()
+            && self.generation_milestone(cx);
+        if seal_generation_milestone {
             self.prefs.update(cx, |prefs, cx| {
                 prefs.set_first_generation_celebrated(true, cx);
             });
