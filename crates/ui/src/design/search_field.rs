@@ -4,10 +4,11 @@ use gpui_kit::{
     App, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
     RenderOnce, Role, SharedString, Styled as _, Window, div,
 };
-use theme::AppTheme;
+use theme::{AppTheme, TypographyRole};
 
+use super::controls::{FieldFrameState, field_control, field_frame, inner_height};
 use super::icons::{Concept, concept};
-use super::{input_style, scaled};
+use super::scaled;
 
 #[derive(IntoElement)]
 pub struct SearchField {
@@ -85,6 +86,31 @@ impl RenderOnce for SearchField {
         };
         let icon_size = scaled(metrics.icon, cx);
         let focused = state.read(cx).focus_handle(cx).is_focused(window);
+        let color = if self.disabled {
+            colors.text.muted
+        } else {
+            colors.text.primary
+        };
+        let input = Input::new(&state)
+            .appearance(false)
+            .bordered(false)
+            .focus_ring(false)
+            .disabled(self.disabled)
+            .cleanable(self.clearable)
+            .role(Role::SearchInput)
+            .prefix(
+                Icon::new(concept(Concept::Search))
+                    .with_size(Size::Size(icon_size))
+                    .text_color(colors.text.muted),
+            );
+        let input = field_control(
+            input,
+            TypographyRole::Control,
+            size,
+            Some(inner_height(theme, height)),
+            color,
+            cx,
+        );
         div()
             .w_full()
             .min_w_0()
@@ -108,15 +134,17 @@ impl RenderOnce for SearchField {
                 cx.stop_propagation();
             })
             .child(
-                input_style(Input::new(&state), size, !self.disabled, focused, false, cx)
-                    .h(height)
-                    .role(Role::SearchInput)
-                    .cleanable(self.clearable)
-                    .prefix(
-                        Icon::new(concept(Concept::Search))
-                            .with_size(Size::Size(icon_size))
-                            .text_color(colors.text.muted),
-                    ),
+                field_frame(
+                    theme,
+                    FieldFrameState {
+                        focused: !self.disabled && focused,
+                        invalid: false,
+                        disabled: self.disabled,
+                    },
+                )
+                .h(height)
+                .px(scaled(metrics.input_padding_x, cx))
+                .child(input),
             )
     }
 }

@@ -8,8 +8,7 @@ use std::time::Instant;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu};
 use gpui_kit::component::{Disableable, Icon, Sizable, Size as ControlSize, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
@@ -25,9 +24,10 @@ use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaItem, MediaSource};
 use crate::design::{
-    AppMenu, AppMenuItem, ArtTone, CountBadge, CoverArt, EmptyState, EmptyStateVariant, Field,
-    FilterBar, GenerativeArt, InlineAlert, InteractiveSurface, Row, SearchField, SegmentedControl,
-    SegmentedItem, StatusBadge, StatusTone, Surface, action_button, typography,
+    AppMenu, AppMenuItem, ArtTone, CheckboxField, CountBadge, CoverArt, EmptyState,
+    EmptyStateVariant, Field, FilterBar, GenerativeArt, InlineAlert, InputField,
+    InteractiveSurface, Row, SearchField, SegmentedControl, SegmentedItem, StatusBadge,
+    StatusTone, Surface, action_button, typography,
 };
 use crate::format::{self, integer};
 use crate::home::new_project::{
@@ -1654,10 +1654,9 @@ impl Render for DeleteProjectOptions {
             .min_w_0()
             .gap(theme.style.space.control_gap)
             .child(
-                Checkbox::new("projects-delete-trash")
-                    .checked(self.move_to_trash)
+                CheckboxField::new("projects-delete-trash", self.move_to_trash)
                     .label(trash_label.into_owned())
-                    .on_click(cx.listener(|this, checked, _, cx| {
+                    .on_change(cx.listener(|this, checked, _, cx| {
                         this.move_to_trash = *checked;
                         cx.notify();
                     })),
@@ -1696,9 +1695,8 @@ struct RenameState {
 }
 
 impl Render for RenameState {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
-        let size = theme.style.default_size;
         let error = self
             .error
             .as_ref()
@@ -1713,14 +1711,13 @@ impl Render for RenameState {
                     .id("project-rename-name")
                     .rejection_generation(self.rejection_generation)
                     .error(self.invalid_name.then(|| invalid_name.clone().into()))
-                    .child(crate::design::input_style(
-                        Input::new(&self.input).aria_label(t!("projects.rename.name").into_owned()),
-                        size,
-                        !self.submitting,
-                        self.input.read(cx).focus_handle(cx).is_focused(window),
-                        self.invalid_name,
-                        cx,
-                    )),
+                    .child(
+                        InputField::new(&self.input)
+                            .invalid(self.invalid_name)
+                            .disabled(self.submitting)
+                            .aria_label(t!("projects.rename.name").into_owned())
+                            .w_full(),
+                    ),
             )
             .when_some(error, |body, error| {
                 body.child(InlineAlert::new("rename-error", error).tone(StatusTone::Danger))

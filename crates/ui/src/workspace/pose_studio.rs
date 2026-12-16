@@ -21,8 +21,8 @@ use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use crate::design::{
-    InlineAlert, SegmentedControl, SegmentedItem, StatusBadge, StatusTone, action_button,
-    check_menu_item, typography,
+    InlineAlert, SegmentedControl, SegmentedItem, StatusBadge, StatusTone, ToggleChip, ToggleGroup,
+    action_button, check_menu_item, typography,
 };
 use crate::motion::POSE_PREVIEW_SETTLE;
 
@@ -1377,6 +1377,33 @@ impl PoseStudioPanel {
             .on_change(cx.listener(|panel, channel: &PoseRenderChannel, _, cx| {
                 panel.select_channel(*channel, cx)
             }));
+        let toggles = ToggleGroup::new()
+            .child(
+                ToggleChip::new(
+                    "pose-studio-limits",
+                    t!("pose.studio.anatomical_limits").to_string(),
+                )
+                .selected(self.state.anatomical_limits())
+                .on_change(
+                    cx.processor(|panel, _: bool, _, cx| panel.toggle_anatomical_limits(cx)),
+                ),
+            )
+            .child(
+                ToggleChip::new(
+                    "pose-studio-badges",
+                    t!("pose.studio.identity_badges").to_string(),
+                )
+                .selected(self.state.identity_badges())
+                .on_change(cx.processor(|panel, _: bool, _, cx| panel.toggle_identity_badges(cx))),
+            )
+            .child(
+                ToggleChip::new(
+                    "pose-studio-sheet",
+                    t!("pose.studio.composite_sheet").to_string(),
+                )
+                .selected(self.state.compose_two_slot_sheet())
+                .on_change(cx.processor(|panel, _: bool, _, cx| panel.toggle_composite_sheet(cx))),
+            );
         let pin_reason =
             (!self.state.selected_joint_pinned()).then(|| t!("pose.studio.no_pin").into_owned());
         h_flex()
@@ -1415,7 +1442,6 @@ impl PoseStudioPanel {
             .child(channels)
             .child(
                 action_button("pose-studio-add", can_add, cx)
-                    .xsmall()
                     .label(t!("pose.studio.add_subject"))
                     .when(!can_add, |button| {
                         button.tooltip(t!("pose.studio.subject_limit"))
@@ -1424,7 +1450,6 @@ impl PoseStudioPanel {
             )
             .child(
                 action_button("pose-studio-remove", can_remove, cx)
-                    .xsmall()
                     .ghost()
                     .label(t!("pose.studio.remove_subject"))
                     .when(!can_remove, |button| {
@@ -1432,43 +1457,9 @@ impl PoseStudioPanel {
                     })
                     .on_click(cx.listener(|panel, _, _, cx| panel.remove_subject(cx))),
             )
-            .child(
-                action_button("pose-studio-limits", true, cx)
-                    .xsmall()
-                    .when(self.state.anatomical_limits(), |button| button.secondary())
-                    .when(!self.state.anatomical_limits(), |button| button.ghost())
-                    .label(t!("pose.studio.anatomical_limits"))
-                    .on_click(cx.listener(|panel, _, _, cx| {
-                        panel.toggle_anatomical_limits(cx);
-                    })),
-            )
-            .child(
-                action_button("pose-studio-badges", true, cx)
-                    .xsmall()
-                    .when(self.state.identity_badges(), |button| button.secondary())
-                    .when(!self.state.identity_badges(), |button| button.ghost())
-                    .label(t!("pose.studio.identity_badges"))
-                    .on_click(cx.listener(|panel, _, _, cx| {
-                        panel.toggle_identity_badges(cx);
-                    })),
-            )
-            .child(
-                action_button("pose-studio-sheet", true, cx)
-                    .xsmall()
-                    .when(self.state.compose_two_slot_sheet(), |button| {
-                        button.secondary()
-                    })
-                    .when(!self.state.compose_two_slot_sheet(), |button| {
-                        button.ghost()
-                    })
-                    .label(t!("pose.studio.composite_sheet"))
-                    .on_click(cx.listener(|panel, _, _, cx| {
-                        panel.toggle_composite_sheet(cx);
-                    })),
-            )
+            .child(toggles)
             .child(
                 action_button("pose-studio-pin-ground", true, cx)
-                    .xsmall()
                     .label(t!("pose.studio.pin_ground"))
                     .on_click(cx.listener(|panel, _, _, cx| {
                         panel.pin_to_ground(cx);
@@ -1476,7 +1467,6 @@ impl PoseStudioPanel {
             )
             .child(
                 action_button("pose-studio-pin-partner", can_remove, cx)
-                    .xsmall()
                     .label(t!("pose.studio.pin_partner"))
                     .when(!can_remove, |button| {
                         button.tooltip(t!("pose.studio.needs_partner"))
@@ -1487,7 +1477,6 @@ impl PoseStudioPanel {
             )
             .child(
                 action_button("pose-studio-clear-pin", pin_reason.is_none(), cx)
-                    .xsmall()
                     .ghost()
                     .label(t!("pose.studio.clear_pin"))
                     .when_some(pin_reason.clone(), |button, reason| button.tooltip(reason))
@@ -1720,7 +1709,6 @@ impl Render for PoseStudioPanel {
             None
         };
         let adopt_button = action_button("pose-studio-adopt", adopt_reason.is_none(), cx)
-            .xsmall()
             .label(t!("pose.studio.adopt_to_node"))
             .when_some(adopt_reason.clone(), |button, reason| {
                 button.tooltip(reason)

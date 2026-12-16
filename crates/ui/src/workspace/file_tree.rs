@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu};
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -27,8 +27,8 @@ use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, EmptyState,
-    EmptyStateVariant, IconButton, InlineAlert, Row, SearchField, SegmentedControl,
-    SegmentedItem, StatusTone, action_button, input_style, tab_style, typography,
+    EmptyStateVariant, IconButton, InlineAlert, InputField, Row, SearchField, SegmentedControl,
+    SegmentedItem, StatusTone, action_button, tab_style, typography,
 };
 use crate::i18n::localize_error;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
@@ -1784,15 +1784,13 @@ impl LeftSidebarPanel {
                 }
             }
         });
-        window.open_app_dialog(cx, move |window, cx| {
+        window.open_app_dialog(cx, move |_window, cx| {
             let _subscription = &subscription;
             let state = input.read(cx);
-            let focused = state.focus_handle(cx).is_focused(window);
             let valid = valid_rename(&source, &state.value());
             let input = input.clone();
             let panel = panel.clone();
             let source = source.clone();
-            let size = cx.global::<AppTheme>().style.default_size;
             AppDialog::new("file-tree-rename")
                 .variant(DialogVariant::Form)
                 .size(DialogSize::Small)
@@ -1809,14 +1807,11 @@ impl LeftSidebarPanel {
                 .child(
                     crate::design::Field::new(t!("file_tree.rename.name"))
                         .required()
-                        .child(input_style(
-                            Input::new(&input).aria_label(t!("file_tree.rename.name").into_owned()),
-                            size,
-                            true,
-                            focused,
-                            false,
-                            cx,
-                        )),
+                        .child(
+                            InputField::new(&input)
+                                .aria_label(t!("file_tree.rename.name").into_owned())
+                                .w_full(),
+                        ),
                 )
                 .on_confirm(move |_, _, cx| {
                     let name = input.read(cx).value().trim().to_owned();

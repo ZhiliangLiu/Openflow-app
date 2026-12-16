@@ -6,17 +6,13 @@ pub mod plugins;
 pub mod shell_and_general;
 
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
-use gpui_kit::component::{IndexPath, Selectable as _};
+use gpui_kit::component::IndexPath;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use theme::{AppTheme, TypographyRole};
 
-use crate::design::{
-    action_button, input_style, selected_control, settings_field, textarea_style, typography,
-};
+use crate::design::{Field, typography};
 
 pub fn page_header(
     title: impl Into<SharedString>,
@@ -87,10 +83,12 @@ pub fn field_label(label: impl Into<SharedString>, cx: &App) -> Div {
     .child(label)
 }
 
-pub fn field(label: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> Div {
-    settings_field(cx)
-        .child(field_label(label, cx))
-        .child(control)
+pub fn field(
+    label: impl Into<SharedString>,
+    control: impl IntoElement,
+    _cx: &App,
+) -> Field {
+    Field::new(label).child(control)
 }
 
 pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
@@ -103,83 +101,6 @@ pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
     )
     .text_color(cx.global::<AppTheme>().colors.text.muted)
     .child(text)
-}
-
-pub fn filter_chip(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    selected: bool,
-    cx: &App,
-) -> Button {
-    selected_control(
-        action_button(id, true, cx).ghost().compact().label(label),
-        selected,
-        cx,
-    )
-}
-
-pub fn detail_rows() -> Div {
-    v_flex().w_full().min_w_0().gap_2()
-}
-
-pub fn detail_row(label: impl Into<SharedString>, value: impl Into<SharedString>, cx: &App) -> Div {
-    let theme = cx.global::<AppTheme>();
-    let label: SharedString = label.into();
-    let value: SharedString = value.into();
-    h_flex()
-        .w_full()
-        .min_w_0()
-        .items_start()
-        .gap_3()
-        .child(
-            typography(
-                div().w(px(84.)).flex_shrink_0(),
-                TypographyRole::Caption,
-                theme.style.default_size,
-                cx,
-            )
-            .text_color(theme.colors.text.muted)
-            .child(label),
-        )
-        .child(
-            typography(
-                div().flex_1().min_w_0(),
-                TypographyRole::Caption,
-                theme.style.default_size,
-                cx,
-            )
-            .text_color(theme.colors.text.primary)
-            .child(value),
-        )
-}
-
-pub fn input_field(
-    input: &Entity<InputState>,
-    enabled: bool,
-    invalid: bool,
-    window: &Window,
-    cx: &App,
-) -> Input {
-    let focused = input.read(cx).focus_handle(cx).is_focused(window);
-    input_style(
-        Input::new(input),
-        cx.global::<AppTheme>().style.default_size,
-        enabled,
-        focused,
-        invalid,
-        cx,
-    )
-}
-
-pub fn textarea_field(
-    input: &Entity<TextareaState>,
-    enabled: bool,
-    invalid: bool,
-    window: &Window,
-    cx: &App,
-) -> Textarea {
-    let focused = input.read(cx).focus_handle(cx).is_focused(window);
-    textarea_style(Textarea::new(input), enabled, focused, invalid, cx)
 }
 
 #[derive(Clone, Debug, PartialEq)]

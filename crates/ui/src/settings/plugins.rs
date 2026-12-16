@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::Icon;
+use gpui_kit::component::{Disableable as _, Icon};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::DropdownMenu;
@@ -16,7 +16,7 @@ use theme::{AppTheme, TypographyRole};
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, InlineAlert, SectionHeader, SettingRow,
-    StatusBadge, StatusTone, Surface, action_button, selection_switch, typography,
+    StatusBadge, StatusTone, Surface, SwitchField, action_button, typography,
 };
 use crate::i18n::localize_error;
 use crate::plugin_ui;
@@ -706,21 +706,17 @@ impl PluginsSettingsPage {
         );
         let switch_plugin = plugin_id.clone();
         let switch_view = cx.entity().downgrade();
-        let switch = selection_switch(
-            switch_id,
-            switch_label,
-            theme.style.default_size,
-            !busy,
-            enabled,
-            cx,
-        )
-        .on_change(move |checked, _, _, cx| {
-            if let Some(view) = switch_view.upgrade() {
-                view.update(cx, |this, cx| {
-                    this.set_enabled(switch_plugin.clone(), checked, cx);
-                });
-            }
-        });
+        let switch = SwitchField::new(switch_id, enabled)
+            .accessibility_label(switch_label)
+            .divider(false)
+            .disabled(busy)
+            .on_change(move |checked, _, cx| {
+                if let Some(view) = switch_view.upgrade() {
+                    view.update(cx, |this, cx| {
+                        this.set_enabled(switch_plugin.clone(), *checked, cx);
+                    });
+                }
+            });
         let configure = summary.settings_page().then(|| {
             let plugin_id = plugin_id.clone();
             action_button(

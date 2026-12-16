@@ -46,10 +46,10 @@ use crate::design::overlay_panel::claim_right_details;
 use crate::design::toast::Toast;
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, AppSplit, ArtTone, DialogActions, DialogSize, DialogVariant,
-    DropZone, EmptyState, EmptyStateVariant, FilterBar, GenerativeArt, HoldToConfirmButton,
-    InlineAlert, OverlayHeader, OverlayPanel, PageScaffold, PageWidth, Row, ScrollRegion,
-    SearchField, SegmentedControl, SegmentedItem, SelectionBar, SplitPanel, StatusTone, Surface,
-    SurfaceVariant, ToolbarSeparator, action_button, contain_vertical_scroll,
+    DropZone, EmptyState, EmptyStateVariant, FilterBar, FilterChip, GenerativeArt,
+    HoldToConfirmButton, InlineAlert, OverlayHeader, OverlayPanel, PageScaffold, PageWidth, Row,
+    ScrollRegion, SearchField, SegmentedControl, SegmentedItem, SelectionBar, SplitPanel,
+    StatusTone, Surface, SurfaceVariant, ToolbarSeparator, action_button, contain_vertical_scroll,
 };
 use crate::format;
 use crate::home::projects::RevealBatch;
@@ -2601,67 +2601,27 @@ impl AssetLibraryView {
                     None => None,
                     Some(asset_type) => asset_type_icon(asset_type).1,
                 };
-                let dot_color = category
-                    .map(|category| theme.category(category))
-                    .unwrap_or(theme.colors.text.muted);
-                let (background, border, text_color, dot_color) = match tone {
-                    TypeFilterTone::Selected => (
-                        theme.colors.accent.subtle,
-                        theme.colors.accent.default,
-                        theme.colors.text.primary,
-                        dot_color,
-                    ),
-                    TypeFilterTone::Muted => (
-                        theme.colors.surface.raised.alpha(0.),
-                        theme.colors.border.subtle,
-                        theme.colors.text.muted,
-                        theme.colors.text.muted,
-                    ),
-                    TypeFilterTone::Available => (
-                        theme.colors.surface.raised,
-                        theme.colors.border.subtle,
-                        theme.colors.text.secondary,
-                        dot_color,
-                    ),
+                let dot_color = match tone {
+                    TypeFilterTone::Muted => theme.colors.text.muted,
+                    TypeFilterTone::Selected | TypeFilterTone::Available => category
+                        .map(|category| theme.category(category))
+                        .unwrap_or(theme.colors.text.muted),
                 };
                 let label = SharedString::from(format!(
                     "{} {}",
                     filter_label(filter),
                     format::integer(count as i64)
                 ));
-                action_button(type_filter_id(filter), true, cx)
-                    .ghost()
-                    .xsmall()
-                    .rounded(theme.style.radius.full)
-                    .border(theme.style.border.width)
-                    .border_color(border)
-                    .bg(background)
-                    .text_color(text_color)
-                    .toggled(tone == TypeFilterTone::Selected)
-                    .accessibility_label(label.clone())
-                    .tooltip(label.clone())
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .items_center()
-                            .gap(theme.style.space.control_gap)
-                            .child(
-                                div()
-                                    .size(px(6.))
-                                    .flex_shrink_0()
-                                    .rounded(theme.style.radius.full)
-                                    .bg(dot_color),
-                            )
-                            .child(
-                                crate::design::typography(
-                                    div().min_w_0().truncate(),
-                                    TypographyRole::Control,
-                                    ControlSize::XSmall,
-                                    cx,
-                                )
-                                .child(label),
-                            ),
+                FilterChip::new(type_filter_id(filter), label.clone())
+                    .selected(selected == filter)
+                    .leading(
+                        div()
+                            .size(px(6.))
+                            .flex_shrink_0()
+                            .rounded(theme.style.radius.full)
+                            .bg(dot_color),
                     )
+                    .tooltip(label)
                     .on_click(move |_, _, cx| {
                         if let Some(view) = view.upgrade() {
                             apply_to_view(&view, cx, |view, cx| view.set_filter(filter, cx));

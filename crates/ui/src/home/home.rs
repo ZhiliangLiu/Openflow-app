@@ -11,7 +11,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::motion::MotionStatus;
 use gpui_kit::base::{ElementExt as _, h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::input::TextareaState;
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::tooltip::Tooltip;
@@ -31,7 +31,7 @@ use crate::design::{
     AppMenu, AppMenuItem, CoverArt, DropZone, EmptyState, EmptyStateVariant, FeatureRow, Field,
     HorizontalScroller, IconButton, InlineAlert, PageScaffold, PageWidth, ReferenceChip, Row,
     ScrollRegion, SectionHeader, SegmentedControl, SegmentedItem, StatusBadge, StatusDot,
-    StatusTone, Surface, action_button, typography,
+    StatusTone, Surface, TextareaField, action_button, typography,
 };
 use crate::format;
 use crate::home::new_project::{
@@ -1378,11 +1378,7 @@ impl HomeView {
                     .w_full()
                     .min_w_0()
                     .gap(style.space.control_gap)
-                    .child(
-                        Textarea::new(&self.composer)
-                            .appearance(false)
-                            .with_size(size),
-                    )
+                    .child(TextareaField::new(&self.composer).frameless(true))
                     .when(!self.attachments.is_empty(), |field| {
                         let attachments = h_flex().flex_wrap().gap(style.space.control_gap);
                         field.child(attachments.children(self.attachments.iter().map(
@@ -2540,13 +2536,7 @@ impl Render for PrevizHomeView {
                             .tone(StatusTone::Info),
                         )
                         .child(Field::new(t!("scene.description.label")).child(
-                            crate::design::textarea_style(
-                                Textarea::new(&self.description),
-                                false,
-                                false,
-                                false,
-                                cx,
-                            ),
+                            TextareaField::new(&self.description).disabled(true),
                         ))
                         .child(Field::new(t!("home.previz.ratio")).child(ratio_control))
                         .child(Field::new(t!("home.previz.duration")).child(duration_control))

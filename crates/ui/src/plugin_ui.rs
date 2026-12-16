@@ -6,7 +6,7 @@ use std::sync::Arc;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::spinner::Spinner;
@@ -22,8 +22,8 @@ use crate::design::dialog::{
 use crate::design::icons::{Concept, concept};
 use crate::design::toast::Toast;
 use crate::design::{
-    AppMenu, AppMenuItem, Field, IconButton, InlineAlert, SectionHeader, StatusBadge, StatusDot,
-    StatusTone, action_button, input_style, selection_switch, typography,
+    AppMenu, AppMenuItem, Field, IconButton, InlineAlert, InputField, SectionHeader, StatusBadge,
+    StatusDot, StatusTone, SwitchField, action_button, typography,
 };
 use crate::i18n::{LocalizedError, localize_error};
 use crate::state::AppState;
@@ -341,28 +341,14 @@ fn render_node(
             let a11y = resolve_label(node.a11y_key(), resolve);
             let drafter = event_drafter(node.id().clone(), app::UiEventKind::Commit);
             let sink = on_event.clone();
-            let switch = selection_switch(
-                node_element_id(plugin, node.id()),
-                a11y,
-                size,
-                enabled && !disabled,
-                *value,
-                cx,
-            )
-            .tab_stop(enabled && !disabled)
-            .on_change(move |checked, _, window, cx| {
-                sink(drafter(app::UiEventValue::Bool(checked)), window, cx);
-            });
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .gap(theme.style.space.control_gap)
-                .child(
-                    typography(div().flex_1().min_w_0(), TypographyRole::Body, size, cx)
-                        .child(label),
-                )
-                .child(switch)
+            SwitchField::new(node_element_id(plugin, node.id()), *value)
+                .label(label)
+                .accessibility_label(a11y)
+                .divider(false)
+                .disabled(!(enabled && !disabled))
+                .on_change(move |checked, window, cx| {
+                    sink(drafter(app::UiEventValue::Bool(*checked)), window, cx);
+                })
                 .into_any_element()
         }
         app::UiContent::TextInput { disabled, .. } => {
@@ -371,18 +357,11 @@ fn render_node(
             let Some(input) = inputs.get(node.id().as_str()) else {
                 return div().into_any_element();
             };
-            let focused = input.read(cx).focus_handle(cx).is_focused(window);
             Field::new(label)
                 .child(
-                    input_style(
-                        Input::new(input),
-                        size,
-                        enabled && !disabled,
-                        focused,
-                        false,
-                        cx,
-                    )
-                    .aria_label(a11y),
+                    InputField::new(input)
+                        .disabled(!(enabled && !disabled))
+                        .aria_label(a11y),
                 )
                 .into_any_element()
         }

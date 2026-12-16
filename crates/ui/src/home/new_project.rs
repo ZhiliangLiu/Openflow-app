@@ -2,10 +2,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::{Icon, Sizable, Size, WindowExt};
+use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::{Disableable, Icon, Sizable, Size, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -16,8 +16,8 @@ use crate::design::dialog::{
 };
 use crate::design::toast::Toast;
 use crate::design::{
-    Disclosure, Field, FieldRow, InlineAlert, SegmentedControl, SegmentedItem, StatusTone,
-    action_button, input_style, select_style, textarea_style, typography,
+    Disclosure, Field, FieldRow, InlineAlert, InputField, SegmentedControl, SegmentedItem,
+    SelectField, StatusTone, TextareaField, action_button, typography,
 };
 use crate::settings::{SettingsChoice, choice_select};
 use crate::shell::root::{Navigate, Route};
@@ -1485,7 +1485,7 @@ fn model_task_key(task: app::ModelTask) -> &'static str {
 }
 
 impl Render for NewProjectDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
         let status = self.status;
@@ -1500,29 +1500,19 @@ impl Render for NewProjectDialog {
                 .contains(&CreationIssue::NameRequired);
         let name_field = Field::new(t!("projects.new.name"))
             .required()
-            .child(input_style(
-                Input::new(&self.name)
-                    .w_full()
-                    .aria_label(t!("projects.new.name").into_owned()),
-                size,
-                enabled,
-                self.name.read(cx).focus_handle(cx).is_focused(window),
-                name_invalid,
-                cx,
-            ));
-        let description_field = Field::new(t!("projects.new.description")).child(input_style(
-            Input::new(&self.description)
-                .w_full()
-                .aria_label(t!("projects.new.description").into_owned()),
-            size,
-            enabled,
-            self.description
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window),
-            false,
-            cx,
-        ));
+            .child(
+                InputField::new(&self.name)
+                    .invalid(name_invalid)
+                    .disabled(!enabled)
+                    .aria_label(t!("projects.new.name").into_owned())
+                    .w_full(),
+            );
+        let description_field = Field::new(t!("projects.new.description")).child(
+            InputField::new(&self.description)
+                .disabled(!enabled)
+                .aria_label(t!("projects.new.description").into_owned())
+                .w_full(),
+        );
         let folder_field = problem
             .clone()
             .map(|problem| {
@@ -1541,14 +1531,13 @@ impl Render for NewProjectDialog {
                     .min_w_0()
                     .items_start()
                     .gap(theme.style.space.control_gap)
-                    .child(input_style(
-                        Input::new(&self.path).readonly(true).flex_1().min_w_0(),
-                        size,
-                        enabled,
-                        self.path.read(cx).focus_handle(cx).is_focused(window),
-                        problem.is_some(),
-                        cx,
-                    ))
+                    .child(
+                        InputField::new(&self.path)
+                            .read_only(true)
+                            .invalid(problem.is_some())
+                            .flex_1()
+                            .min_w_0(),
+                    )
                     .child(
                         action_button("new-project-folder", enabled, cx)
                             .icon(Icon::new(crate::design::icons::concept(
@@ -1603,16 +1592,12 @@ impl Render for NewProjectDialog {
             .child(Field::new(t!("projects.new.resolution")).child(resolution));
         let language_field = Field::new(t!("projects.new.language"))
             .description(t!("projects.new.language_hint"))
-            .child(input_style(
-                Input::new(&self.language)
-                    .w_full()
-                    .aria_label(t!("projects.new.language").into_owned()),
-                size,
-                enabled,
-                self.language.read(cx).focus_handle(cx).is_focused(window),
-                false,
-                cx,
-            ));
+            .child(
+                InputField::new(&self.language)
+                    .disabled(!enabled)
+                    .aria_label(t!("projects.new.language").into_owned())
+                    .w_full(),
+            );
         let creative_row_two = FieldRow::new()
             .child(Field::new(t!("projects.new.frame_rate")).child(frame_rate))
             .child(language_field);
@@ -1638,14 +1623,12 @@ impl Render for NewProjectDialog {
                 None => Field::new(label.clone()),
             };
             model_rows = model_rows.child(
-                field.child(select_style(
-                    Select::new(&pair.select)
-                        .w_full()
-                        .accessibility_label(label.into_owned()),
-                    size,
-                    enabled && !pair.loading && pair.configured,
-                    cx,
-                )),
+                field.child(
+                    SelectField::new(&pair.select)
+                        .accessibility_label(label.into_owned())
+                        .disabled(!(enabled && !pair.loading && pair.configured))
+                        .w_full(),
+                ),
             );
         }
         let models_field = Disclosure::new("new-project-models")
@@ -1661,16 +1644,11 @@ impl Render for NewProjectDialog {
                 cx.notify();
             }))
             .child(model_rows);
-        let prompt_field = Field::new(t!("projects.new.prompt_label")).child(textarea_style(
-            Textarea::new(&self.prompt)
-                .w_full()
-                .h(theme.style.size_metrics(Size::Medium).input_height * 2.)
-                .disabled(self.submitting),
-            !self.submitting,
-            self.prompt.read(cx).focus_handle(cx).is_focused(window),
-            false,
-            cx,
-        ));
+        let prompt_field = Field::new(t!("projects.new.prompt_label")).child(
+            TextareaField::new(&self.prompt)
+                .disabled(self.submitting)
+                .h(theme.style.size_metrics(Size::Medium).input_height * 2.),
+        );
         v_flex()
             .id("new-project-dialog")
             .w_full()

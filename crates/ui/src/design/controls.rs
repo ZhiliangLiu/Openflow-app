@@ -7,6 +7,7 @@ use gpui_kit::base::{
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::select::{Select, SelectDelegate, SelectItem, SelectState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     Disableable, FocusableExt as _, Icon, Selectable, Sizable, Size,
 };
@@ -49,10 +50,10 @@ type BoolCallback = dyn Fn(bool, &mut Window, &mut App);
 type ClickHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FieldFrameState {
-    focused: bool,
-    invalid: bool,
-    disabled: bool,
+pub(crate) struct FieldFrameState {
+    pub(crate) focused: bool,
+    pub(crate) invalid: bool,
+    pub(crate) disabled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -88,7 +89,7 @@ fn field_frame_style(theme: &AppTheme, state: FieldFrameState) -> FieldFrameStyl
     }
 }
 
-fn field_frame(theme: &AppTheme, state: FieldFrameState) -> Div {
+pub(crate) fn field_frame(theme: &AppTheme, state: FieldFrameState) -> Div {
     let tokens = field_frame_style(theme, state);
     let hover_border = theme.border_strong();
     let has_focus_ring = !tokens.focus_ring.is_empty();
@@ -117,11 +118,11 @@ fn field_frame(theme: &AppTheme, state: FieldFrameState) -> Div {
         })
 }
 
-fn inner_height(theme: &AppTheme, height: Pixels) -> Pixels {
+pub(crate) fn inner_height(theme: &AppTheme, height: Pixels) -> Pixels {
     (height - theme.style.border.width * 2.).max(Pixels::ZERO)
 }
 
-fn field_control<T: Styled>(
+pub(crate) fn field_control<T: Styled>(
     control: T,
     role: TypographyRole,
     size: Size,
@@ -184,10 +185,13 @@ pub struct InputField {
     read_only: bool,
     aria_label: Option<SharedString>,
     cleanable: bool,
+    mask_toggle: bool,
     suffix: Option<AnyElement>,
     end_aligned: bool,
     size: Option<Size>,
     disabled: bool,
+    font_family_role: Option<TypographyRole>,
+    field_id: Option<ElementId>,
     style: StyleRefinement,
 }
 
@@ -200,10 +204,13 @@ impl InputField {
             read_only: false,
             aria_label: None,
             cleanable: false,
+            mask_toggle: false,
             suffix: None,
             end_aligned: false,
             size: None,
             disabled: false,
+            font_family_role: None,
+            field_id: None,
             style: StyleRefinement::default(),
         }
     }
@@ -216,10 +223,13 @@ impl InputField {
             read_only: false,
             aria_label: None,
             cleanable: false,
+            mask_toggle: false,
             suffix: None,
             end_aligned: false,
             size: None,
             disabled: false,
+            font_family_role: None,
+            field_id: None,
             style: StyleRefinement::default(),
         }
     }
@@ -244,6 +254,11 @@ impl InputField {
         self
     }
 
+    pub(crate) fn mask_toggle(mut self) -> Self {
+        self.mask_toggle = true;
+        self
+    }
+
     pub fn suffix(mut self, suffix: impl IntoElement) -> Self {
         self.suffix = Some(suffix.into_any_element());
         self
@@ -251,6 +266,16 @@ impl InputField {
 
     pub fn end_aligned(mut self, end: bool) -> Self {
         self.end_aligned = end;
+        self
+    }
+
+    pub(crate) fn font_family_role(mut self, role: TypographyRole) -> Self {
+        self.font_family_role = Some(role);
+        self
+    }
+
+    pub(crate) fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.field_id = Some(id.into());
         self
     }
 }
@@ -284,10 +309,13 @@ impl RenderOnce for InputField {
             read_only,
             aria_label,
             cleanable,
+            mask_toggle,
             suffix,
             end_aligned,
             size,
             disabled,
+            font_family_role,
+            field_id,
             style,
         } = self;
         let theme = cx.global::<AppTheme>();
@@ -329,12 +357,19 @@ impl RenderOnce for InputField {
         } else {
             theme.colors.text.primary
         };
-        let mut input = Input::new(&state)
+        let mut input = Input::new(&state);
+        if let Some(field_id) = field_id {
+            input = input.id(field_id);
+        }
+        let mut input = input
             .appearance(false)
             .bordered(false)
             .focus_ring(false)
             .disabled(disabled)
             .cleanable(cleanable);
+        if mask_toggle {
+            input = input.mask_toggle();
+        }
         if let Some(label) = aria_label {
             input = input.aria_label(label);
         }
@@ -349,6 +384,10 @@ impl RenderOnce for InputField {
             color,
             cx,
         );
+        let input = match font_family_role {
+            Some(role) => input.font_family(theme.style.typography(role, size).family),
+            None => input,
+        };
         field_frame(
             theme,
             FieldFrameState {
@@ -370,8 +409,10 @@ pub struct TextareaField {
     state: Entity<TextareaState>,
     invalid: bool,
     frameless: bool,
+    aria_label: Option<SharedString>,
     size: Option<Size>,
     disabled: bool,
+    font_family_role: Option<TypographyRole>,
     style: StyleRefinement,
 }
 
@@ -381,8 +422,10 @@ impl TextareaField {
             state: state.clone(),
             invalid: false,
             frameless: false,
+            aria_label: None,
             size: None,
             disabled: false,
+            font_family_role: None,
             style: StyleRefinement::default(),
         }
     }
@@ -394,6 +437,16 @@ impl TextareaField {
 
     pub fn frameless(mut self, frameless: bool) -> Self {
         self.frameless = frameless;
+        self
+    }
+
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
+    }
+
+    pub(crate) fn font_family_role(mut self, role: TypographyRole) -> Self {
+        self.font_family_role = Some(role);
         self
     }
 }
@@ -424,8 +477,10 @@ impl RenderOnce for TextareaField {
             state,
             invalid,
             frameless,
+            aria_label,
             size,
             disabled,
+            font_family_role,
             style,
         } = self;
         let theme = cx.global::<AppTheme>();
@@ -437,11 +492,18 @@ impl RenderOnce for TextareaField {
         } else {
             theme.colors.text.primary
         };
-        let textarea = Textarea::new(&state)
+        let mut textarea = Textarea::new(&state)
             .appearance(false)
             .bordered(false)
             .disabled(disabled);
+        if let Some(label) = aria_label {
+            textarea = textarea.aria_label(label);
+        }
         let textarea = field_control(textarea, TypographyRole::Multiline, size, None, color, cx);
+        let textarea = match font_family_role {
+            Some(role) => textarea.font_family(theme.style.typography(role, size).family),
+            None => textarea,
+        };
         if frameless {
             return div()
                 .w_full()
@@ -841,6 +903,7 @@ pub struct CheckboxField {
     indeterminate: bool,
     label: Option<SharedString>,
     accessibility_label: Option<SharedString>,
+    tooltip: Option<SharedString>,
     on_change: Option<Rc<BoolChangeHandler>>,
     size: Option<Size>,
     disabled: bool,
@@ -855,6 +918,7 @@ impl CheckboxField {
             indeterminate: false,
             label: None,
             accessibility_label: None,
+            tooltip: None,
             on_change: None,
             size: None,
             disabled: false,
@@ -874,6 +938,11 @@ impl CheckboxField {
 
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(tooltip.into());
         self
     }
 
@@ -922,6 +991,7 @@ impl RenderOnce for CheckboxField {
             indeterminate,
             label,
             accessibility_label,
+            tooltip,
             on_change,
             size,
             disabled,
@@ -1026,6 +1096,9 @@ impl RenderOnce for CheckboxField {
                 )
             });
         checkbox
+            .when_some(tooltip, |checkbox, tooltip| {
+                checkbox.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            })
             .refine_style(&layout_style(style))
             .into_any_element()
     }
@@ -1225,8 +1298,7 @@ impl RenderOnce for SwitchField {
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
-            .w_full()
+            .when(has_text, |switch| switch.w_full().justify_between())
             .min_h(scaled(metrics.hit, cx))
             .gap(scaled(theme.style.space.control_gap, cx))
             .cursor_default()
@@ -1237,7 +1309,10 @@ impl RenderOnce for SwitchField {
                     .border_color(theme.border_hairline())
             })
             .when(!has_text, |switch| {
-                switch.min_w(scaled(metrics.hit, cx)).justify_center()
+                switch
+                    .min_w(scaled(metrics.hit, cx))
+                    .justify_center()
+                    .flex_shrink_0()
             })
             .when(disabled, |switch| {
                 switch.opacity(theme.style.disabled_opacity())
@@ -1336,6 +1411,7 @@ pub struct FilterChip {
     selected: bool,
     leading: Option<AnyElement>,
     icon: Option<Icon>,
+    tooltip: Option<SharedString>,
     on_click: Option<Rc<ClickHandler>>,
     size: Option<Size>,
     disabled: bool,
@@ -1350,6 +1426,7 @@ impl FilterChip {
             selected: false,
             leading: None,
             icon: None,
+            tooltip: None,
             on_click: None,
             size: None,
             disabled: false,
@@ -1369,6 +1446,11 @@ impl FilterChip {
 
     pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(tooltip.into());
         self
     }
 
@@ -1420,6 +1502,7 @@ impl RenderOnce for FilterChip {
             selected,
             leading,
             icon,
+            tooltip,
             on_click,
             size,
             disabled,
@@ -1473,6 +1556,9 @@ impl RenderOnce for FilterChip {
             .when_some(on_click, |button, handler| {
                 button.on_click(move |event, window, cx| handler(event, window, cx))
             })
+            .when_some(tooltip, |button, tooltip| {
+                button.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            })
             .refine_style(&layout_style(style))
     }
 }
@@ -1483,6 +1569,8 @@ pub struct ToggleChip {
     label: SharedString,
     selected: bool,
     icon: Option<Icon>,
+    accessibility_label: Option<SharedString>,
+    tooltip: Option<SharedString>,
     on_change: Option<Rc<BoolCallback>>,
     size: Option<Size>,
     disabled: bool,
@@ -1496,6 +1584,8 @@ impl ToggleChip {
             label: label.into(),
             selected: false,
             icon: None,
+            accessibility_label: None,
+            tooltip: None,
             on_change: None,
             size: None,
             disabled: false,
@@ -1510,6 +1600,16 @@ impl ToggleChip {
 
     pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(tooltip.into());
         self
     }
 
@@ -1560,6 +1660,8 @@ impl RenderOnce for ToggleChip {
             label,
             selected,
             icon,
+            accessibility_label,
+            tooltip,
             on_change,
             size,
             disabled,
@@ -1573,10 +1675,11 @@ impl RenderOnce for ToggleChip {
         let pressed = theme.state_layer(colors.background, Interaction::Pressed);
         let ring = theme.focus_ring(FocusRingPlacement::Outset, theme.colors.surface.panel);
         let disabled_opacity = chip_opacity(theme, disabled);
+        let accessible_label = accessibility_label.unwrap_or_else(|| label.clone());
         let chip = Toggle::new(id)
             .pressed(selected)
             .disabled(disabled)
-            .accessibility_label(label.clone())
+            .accessibility_label(accessible_label)
             .cursor_default()
             .h(scaled(metrics.button_height, cx))
             .px(scaled(metrics.button_padding_x, cx))
@@ -1602,7 +1705,11 @@ impl RenderOnce for ToggleChip {
                     .text_color(colors.text),
             );
         }
-        chip.child(label).refine_style(&layout_style(style))
+        chip.child(label)
+            .when_some(tooltip, |chip, tooltip| {
+                chip.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            })
+            .refine_style(&layout_style(style))
     }
 }
 
@@ -1826,6 +1933,35 @@ mod tests {
             window.focus_next(cx);
             window.render_frame(cx);
             assert!(window.focused(cx).is_none());
+        });
+    }
+
+    struct ReadOnlyStateHost(Entity<InputState>);
+
+    impl Render for ReadOnlyStateHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(300.)).child(
+                InputField::new(&self.0)
+                    .read_only(true)
+                    .aria_label("Read-only field"),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn read_only_input_state_field_skips_focus_traversal(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) = cx.add_window_view(|window, cx| {
+            ReadOnlyStateHost(cx.new(|cx| InputState::new(window, cx).default_value("Locked")))
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.focus_next(cx);
+            window.render_frame(cx);
+            assert!(window.focused(cx).is_none());
+            let field = window.find_by_label("Read-only field");
+            assert!(field.visible());
+            assert_eq!(field.bounds().size.height, px(32.));
         });
     }
 

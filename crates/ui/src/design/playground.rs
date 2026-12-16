@@ -1825,7 +1825,7 @@ impl ComponentGalleryView {
                             .description("Show the feature across the workspace.")
                             .with_size(p.size)
                             .disabled(p.disabled)
-                            .on_change(move |checked, _, _, cx| {
+                            .on_change(move |checked, _, cx| {
                                 if let Some(view) = view.upgrade() {
                                     view.update(cx, |this, cx| {
                                         this.props.switch_checked = *checked;
@@ -4527,7 +4527,7 @@ impl ComponentGalleryView {
             .accessibility_label(title)
             .divider(false)
             .with_size(Size::Small)
-            .on_change(move |next, _, _, cx| {
+            .on_change(move |next, _, cx| {
                 if let Some(view) = view.upgrade() {
                     view.update(cx, |this, cx| {
                         apply(&mut this.props, *next);

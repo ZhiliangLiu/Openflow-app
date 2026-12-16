@@ -4,8 +4,7 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
@@ -14,7 +13,7 @@ use rust_i18n::t;
 use theme::{SharedAppTheme, TypographyRole};
 
 use crate::design::icons::{Concept, concept};
-use crate::design::{IconButton, Row, SearchField, action_button, input_style, typography};
+use crate::design::{CheckboxField, IconButton, InputField, Row, SearchField, action_button, typography};
 use crate::i18n::localize_count;
 
 use crate::shell::root::control_size;
@@ -511,21 +510,23 @@ fn result_row(
                         .items_center()
                         .gap_2()
                         .child(
-                            Checkbox::new(SharedString::from(format!("search-file-check-{path}")))
-                                .checked(selected)
-                                .disabled(*exceeded_cap || replacing)
-                                .when(*exceeded_cap, |checkbox| {
-                                    checkbox.tooltip(t!("doc.search.over_cap_excluded"))
-                                })
-                                .accessibility_label(path.clone())
-                                .on_click({
-                                    let panel = panel.clone();
-                                    move |checked, _, cx| {
-                                        panel.update(cx, |panel, cx| {
-                                            panel.toggle_file(file_index, *checked, cx);
-                                        });
-                                    }
-                                }),
+                            CheckboxField::new(
+                                SharedString::from(format!("search-file-check-{path}")),
+                                selected,
+                            )
+                            .disabled(*exceeded_cap || replacing)
+                            .when(*exceeded_cap, |checkbox| {
+                                checkbox.tooltip(t!("doc.search.over_cap_excluded"))
+                            })
+                            .accessibility_label(path.clone())
+                            .on_change({
+                                let panel = panel.clone();
+                                move |checked, _, cx| {
+                                    panel.update(cx, |panel, cx| {
+                                        panel.toggle_file(file_index, *checked, cx);
+                                    });
+                                }
+                            }),
                         )
                         .child(Icon::new(icon).small().text_color(muted)),
                 )
@@ -635,10 +636,11 @@ pub struct OpenSearchDocument(pub app::WorkspacePath);
 impl gpui_kit::EventEmitter<OpenSearchDocument> for ProjectSearchPanel {}
 
 impl Render for ProjectSearchPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.results.rows();
         let (file_count, match_count) = self.results.selected_counts();
         let panel = cx.entity();
+        let case_view = panel.downgrade();
         let replacing = self.replacing;
         let can_search = !replacing && !self.query.read(cx).value().is_empty();
         let theme = SharedAppTheme::get(cx);
@@ -673,14 +675,17 @@ impl Render for ProjectSearchPanel {
                         ),
                     )
                     .child(
-                        Checkbox::new("search-case-sensitive")
+                        CheckboxField::new("search-case-sensitive", self.case_sensitive)
                             .label(t!("doc.search.case_sensitive").into_owned())
-                            .checked(self.case_sensitive)
                             .disabled(self.replacing)
-                            .on_click(cx.listener(|this, checked, _, cx| {
-                                this.case_sensitive = *checked;
-                                this.clear_search(cx);
-                            })),
+                            .on_change(move |checked, _, cx| {
+                                if let Some(view) = case_view.upgrade() {
+                                    view.update(cx, |this, cx| {
+                                        this.case_sensitive = *checked;
+                                        this.clear_search(cx);
+                                    });
+                                }
+                            }),
                     )
                     .child(
                         action_button("search-run", can_search, cx)
@@ -716,19 +721,10 @@ impl Render for ProjectSearchPanel {
                     .items_center()
                     .flex_wrap()
                     .child(
-                        input_style(
-                            Input::new(&self.replacement),
-                            size,
-                            !self.replacing,
-                            self.replacement
-                                .read(cx)
-                                .focus_handle(cx)
-                                .is_focused(window),
-                            false,
-                            cx,
-                        )
-                        .flex_1()
-                        .min_w_32(),
+                        InputField::new(&self.replacement)
+                            .disabled(replacing)
+                            .flex_1()
+                            .min_w_32(),
                     )
                     .child(
                         action_button(

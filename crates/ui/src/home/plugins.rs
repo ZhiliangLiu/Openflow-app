@@ -6,7 +6,7 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -16,7 +16,7 @@ use crate::design::icons::{Concept, concept};
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, InlineAlert, PageScaffold, PageWidth,
-    SectionHeader, StatusBadge, StatusTone, Surface, action_button, button_state, selection_switch,
+    SectionHeader, StatusBadge, StatusTone, Surface, SwitchField, action_button, button_state,
     typography,
 };
 use crate::home::projects::RevealBatch;
@@ -470,21 +470,17 @@ impl PluginsView {
         );
         let switch_plugin = plugin_id.clone();
         let switch_view = cx.entity().downgrade();
-        let switch = selection_switch(
-            switch_id,
-            switch_label,
-            theme.style.default_size,
-            !busy,
-            enabled,
-            cx,
-        )
-        .on_change(move |checked, _, _, cx| {
-            if let Some(view) = switch_view.upgrade() {
-                view.update(cx, |this, cx| {
-                    this.set_enabled(switch_plugin.clone(), checked, cx);
-                });
-            }
-        });
+        let switch = SwitchField::new(switch_id, enabled)
+            .accessibility_label(switch_label)
+            .divider(false)
+            .disabled(busy)
+            .on_change(move |checked, _, cx| {
+                if let Some(view) = switch_view.upgrade() {
+                    view.update(cx, |this, cx| {
+                        this.set_enabled(switch_plugin.clone(), *checked, cx);
+                    });
+                }
+            });
         let configure = plugin.settings_page().then(|| {
             let plugin_id = plugin_id.clone();
             action_button(

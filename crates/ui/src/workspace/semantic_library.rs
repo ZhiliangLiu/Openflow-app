@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui_kit::base::Selectable as _;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu};
 use gpui_kit::component::{Disableable as _, Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
@@ -22,8 +22,8 @@ use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource};
 use crate::design::toast::Toast;
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, DropZone,
-    EmptyState, EmptyStateVariant, IconButton, SearchField, Surface, SurfaceVariant,
-    action_button, action_button_sized, check_menu_item, input_style, selected_control, typography,
+    EmptyState, EmptyStateVariant, FilterChip, IconButton, InputField, SearchField, Surface,
+    SurfaceVariant, action_button, action_button_sized, check_menu_item, typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 
@@ -2186,7 +2186,7 @@ impl Render for SemanticLibraryDragPreview {
 impl gpui_kit::EventEmitter<SemanticLibraryEvent> for SemanticLibrary {}
 
 impl Render for SemanticLibrary {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
         let entries = self.visible_entries_shared();
@@ -2199,20 +2199,13 @@ impl Render for SemanticLibrary {
             .into_iter()
             .map(|value| {
                 let active = value == filter;
-                selected_control(
-                    action_button(library_filter_id(value), true, cx)
-                        .xsmall()
-                        .ghost()
-                        .toggled(active)
-                        .flex_shrink_0()
-                        .label(value.label())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_filter(value, cx);
-                        })),
-                    active,
-                    cx,
-                )
-                .into_any_element()
+                FilterChip::new(library_filter_id(value), value.label())
+                    .selected(active)
+                    .flex_shrink_0()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_filter(value, cx);
+                    }))
+                    .into_any_element()
             })
             .collect::<Vec<_>>();
         let create_row = self.creating.then(|| {
@@ -2396,19 +2389,12 @@ impl Render for SemanticLibrary {
                         .items_center()
                         .gap_2()
                         .child(
-                            div().flex_1().min_w_0().child(input_style(
-                                Input::new(&self.create_name)
-                                    .w_full()
-                                    .aria_label(t!("workspace.library.create_name").into_owned()),
-                                size,
-                                !self.saving,
-                                self.create_name
-                                    .read(cx)
-                                    .focus_handle(cx)
-                                    .is_focused(window),
-                                false,
-                                cx,
-                            )),
+                            div().flex_1().min_w_0().child(
+                                InputField::new(&self.create_name)
+                                    .disabled(self.saving)
+                                    .aria_label(t!("workspace.library.create_name").into_owned())
+                                    .w_full(),
+                            ),
                         )
                         .child(if self.create_mode == CreateTargetMode::GenerationNode {
                             generation_kind_menu

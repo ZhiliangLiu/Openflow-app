@@ -4,11 +4,10 @@ use std::time::Instant;
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::menu::DropdownMenu;
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::{Icon, IndexPath, Selectable, Sizable, WindowExt};
+use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::{Disableable, Icon, IndexPath, Selectable, Sizable, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -17,17 +16,16 @@ use theme::{AppTheme, TypographyRole};
 use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    ActionState, AppDialog, AppMenu, AppMenuItem, ColumnWidth, DialogActions, DialogSize,
-    DialogVariant, EmptyState, EmptyStateVariant, Field, FieldRow, FormActions, InlineAlert,
-    MultiStateButton, Row, SectionHeader, SegmentedControl, SegmentedItem, SimpleTable,
-    StatusBadge, StatusTone, Surface, TableColumn, TableRow, action_button, select_style,
-    selection_switch, typography,
+    ActionState, AppDialog, AppMenu, AppMenuItem, CheckboxField, ColumnWidth, DialogActions,
+    DialogSize, DialogVariant, EmptyState, EmptyStateVariant, Field, FieldRow, FilterChip,
+    FormActions, InlineAlert, InputField, MultiStateButton, NumberField, Row, SectionHeader,
+    SegmentedControl, SegmentedItem, SelectField, SimpleTable, StatusBadge, StatusTone, Surface,
+    SwitchField, TableColumn, TableRow, TextareaField, action_button, typography,
 };
 use crate::format;
 use crate::i18n::localize_count;
 use crate::settings::{
-    SettingsChoice, caption, choice_select, filter_chip, input_field, is_select_confirm,
-    page_header, textarea_field,
+    SettingsChoice, caption, choice_select, is_select_confirm, page_header,
 };
 use crate::shell::root::{RouteTransitionDirection, sample_content_transition};
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
@@ -684,9 +682,11 @@ impl Render for DiscoveredModels {
                                     Some(
                                         Row::new(format!("text-discovered-row-{}", model.id))
                                             .leading(
-                                                Checkbox::new(format!("text-discovered-{id}"))
-                                                    .checked(checked)
-                                                    .accessibility_label(model.label.clone()),
+                                                CheckboxField::new(
+                                                    format!("text-discovered-{id}"),
+                                                    checked,
+                                                )
+                                                .accessibility_label(model.label.clone()),
                                             )
                                             .child(model.label.clone())
                                             .child(caption(model.id.clone(), cx))
@@ -973,7 +973,7 @@ fn headers_text(headers: &[(String, String)]) -> String {
 }
 
 impl Render for ProviderEditor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let editing = self.original.is_some();
         let theme = cx.global::<AppTheme>().clone();
         let discovering = self.discovered.read(cx).discovering;
@@ -1043,14 +1043,14 @@ impl Render for ProviderEditor {
             .gap(theme.style.space.section_gap)
             .child(
                 Field::new(t!("models.text.provider_id")).required().child(
-                    input_field(&self.provider_id, true, false, window, cx)
-                        .readonly(editing)
+                    InputField::new(&self.provider_id)
+                        .read_only(editing)
                         .aria_label(t!("models.text.provider_id").into_owned()),
                 ),
             )
             .child(
                 Field::new(t!("models.text.label")).required().child(
-                    input_field(&self.label, true, false, window, cx)
+                    InputField::new(&self.label)
                         .aria_label(t!("models.text.label").into_owned()),
                 ),
             )
@@ -1064,7 +1064,7 @@ impl Render for ProviderEditor {
             )
             .child(
                 Field::new(t!("models.text.base_url")).required().child(
-                    input_field(&self.url, true, false, window, cx)
+                    InputField::new(&self.url)
                         .aria_label(t!("models.text.base_url").into_owned()),
                 ),
             )
@@ -1075,7 +1075,8 @@ impl Render for ProviderEditor {
                     .description(t!("models.text.api_key_keep"))
                     .error(self.key_error.clone())
                     .child(
-                        input_field(&self.key, true, key_invalid, window, cx)
+                        InputField::new(&self.key)
+                            .invalid(key_invalid)
                             .mask_toggle()
                             .aria_label(t!("models.text.api_key").into_owned()),
                     ),
@@ -1084,7 +1085,7 @@ impl Render for ProviderEditor {
                 Field::new(t!("models.text.headers"))
                     .description(t!("models.text.headers_hint"))
                     .child(
-                        textarea_field(&self.headers, true, false, window, cx)
+                        TextareaField::new(&self.headers)
                             .h(px(80.0))
                             .aria_label(t!("models.text.headers").into_owned()),
                     ),
@@ -1308,7 +1309,7 @@ impl ModelEditor {
 }
 
 impl Render for ModelEditor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let editing = self.original.is_some();
         let theme = cx.global::<AppTheme>().clone();
         let toggles = [
@@ -1343,20 +1344,30 @@ impl Render for ModelEditor {
                         .gap(theme.style.space.control_gap)
                         .items_center()
                         .child(
-                            Checkbox::new(format!("text-reasoning-level-{}", level.as_str()))
-                                .checked(enabled)
-                                .label(reasoning_level_label(level))
-                                .on_click(cx.listener(move |this, checked, _, cx| {
-                                    if *checked {
-                                        this.levels.insert(level);
-                                    } else {
-                                        this.levels.remove(&level);
+                            CheckboxField::new(
+                                format!("text-reasoning-level-{}", level.as_str()),
+                                enabled,
+                            )
+                            .label(reasoning_level_label(level))
+                            .on_change({
+                                let editor = cx.entity().downgrade();
+                                move |checked, _, cx| {
+                                    if let Some(editor) = editor.upgrade() {
+                                        editor.update(cx, |this, cx| {
+                                            if *checked {
+                                                this.levels.insert(level);
+                                            } else {
+                                                this.levels.remove(&level);
+                                            }
+                                            cx.notify();
+                                        });
                                     }
-                                    cx.notify();
-                                })),
+                                }
+                            }),
                         )
                         .child(
-                            input_field(input, enabled, false, window, cx)
+                            InputField::new(input)
+                                .disabled(!enabled)
                                 .flex_1()
                                 .aria_label(t!("models.text.reasoning_wire").into_owned()),
                         )
@@ -1364,11 +1375,11 @@ impl Render for ModelEditor {
                 }),
             ));
         }
-        let tokens = |input: &Entity<InputState>, label: String, window: &Window| {
-            input_field(input, true, false, window, cx)
+        let tokens = |input: &Entity<InputState>, label: String| {
+            NumberField::new(input)
                 .flex_1()
                 .aria_label(label)
-                .suffix(caption(t!("models.text.tokens_unit"), cx))
+                .suffix(t!("models.text.tokens_unit"))
         };
         v_flex()
             .w_full()
@@ -1380,14 +1391,14 @@ impl Render for ModelEditor {
                     field = field.required();
                 }
                 field.child(
-                    input_field(&self.model_id, true, false, window, cx)
-                        .readonly(editing)
+                    InputField::new(&self.model_id)
+                        .read_only(editing)
                         .aria_label(t!("models.text.model_id").into_owned()),
                 )
             })
             .child(
                 Field::new(t!("models.text.model_label")).required().child(
-                    input_field(&self.label, true, false, window, cx)
+                    InputField::new(&self.label)
                         .aria_label(t!("models.text.model_label").into_owned()),
                 ),
             )
@@ -1399,7 +1410,6 @@ impl Render for ModelEditor {
                             .child(tokens(
                                 &self.context_window,
                                 t!("models.text.table.context").into_owned(),
-                                window,
                             )),
                     )
                     .child(
@@ -1408,7 +1418,6 @@ impl Render for ModelEditor {
                             .child(tokens(
                                 &self.max_output,
                                 t!("models.text.table.max_output").into_owned(),
-                                window,
                             )),
                     ),
             )
@@ -1942,8 +1951,9 @@ impl TextModelsPage {
             let label = entry.config().label.clone();
             chips = chips.child({
                 let selected = selected_provider.as_deref() == Some(id.as_str());
-                filter_chip(format!("text-provider-{id}"), label, selected, cx).on_click(
-                    cx.listener(move |this, _, _, cx| {
+                FilterChip::new(format!("text-provider-{id}"), label)
+                    .selected(selected)
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         let changed = this.selected_provider.as_ref() != Some(&id);
                         this.selected_provider = Some(id.clone());
                         this.selected_model = None;
@@ -1952,8 +1962,7 @@ impl TextModelsPage {
                             this.detail_transition = detail_transition(false, cx);
                         }
                         cx.notify();
-                    }),
-                )
+                    }))
             });
         }
         let add_provider = action_button("text-provider-add", true, cx)
@@ -2168,11 +2177,10 @@ impl RuleField {
     fn render(
         &self,
         index: usize,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<ConfigureEditor>,
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
-        let size = theme.style.default_size;
         match self {
             RuleField::Input {
                 label,
@@ -2187,7 +2195,8 @@ impl RuleField {
                 }
                 field_view
                     .child(
-                        input_field(input, true, error.is_some(), window, cx)
+                        InputField::new(input)
+                            .invalid(error.is_some())
                             .aria_label(SharedString::from(label.clone())),
                     )
                     .into_any_element()
@@ -2214,7 +2223,8 @@ impl RuleField {
                 }
                 field_view
                     .child(
-                        input_field(input, true, error.is_some(), window, cx)
+                        InputField::new(input)
+                            .invalid(error.is_some())
                             .aria_label(SharedString::from(label.clone()))
                             .flex_none()
                             .w(theme.style.layout.reading_width * 0.2),
@@ -2222,47 +2232,34 @@ impl RuleField {
                     .into_any_element()
             }
             RuleField::Boolean {
-                field,
-                label,
-                value,
-            } => Field::new(label.clone())
-                .child(
-                    selection_switch(
-                        format!("media-rule-{field}"),
-                        label.clone(),
-                        size,
-                        true,
-                        *value,
-                        cx,
-                    )
-                    .on_change({
-                        let editor = cx.weak_entity();
-                        move |checked, _, _, cx| {
-                            let Some(editor) = editor.upgrade() else {
-                                return;
-                            };
-                            editor.update(cx, |editor, cx| {
-                                if let Some(RuleField::Boolean { value, .. }) =
-                                    editor.fields.get_mut(index)
-                                    && *value != checked
-                                {
-                                    *value = checked;
-                                    cx.notify();
-                                }
-                            });
-                        }
-                    }),
-                )
+                field, label, value, ..
+            } => SwitchField::new(format!("media-rule-{field}"), *value)
+                .label(label.clone())
+                .divider(false)
+                .on_change({
+                    let editor = cx.weak_entity();
+                    move |checked, _, cx| {
+                        let Some(editor) = editor.upgrade() else {
+                            return;
+                        };
+                        editor.update(cx, |editor, cx| {
+                            if let Some(RuleField::Boolean { value, .. }) =
+                                editor.fields.get_mut(index)
+                                && *value != *checked
+                            {
+                                *value = *checked;
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
                 .into_any_element(),
             RuleField::Select { label, select, .. } => Field::new(label.clone())
-                .child(select_style(
-                    Select::new(select)
-                        .w_full()
-                        .accessibility_label(SharedString::from(label.clone())),
-                    size,
-                    true,
-                    cx,
-                ))
+                .child(
+                    SelectField::new(select)
+                        .accessibility_label(SharedString::from(label.clone()))
+                        .w_full(),
+                )
                 .into_any_element(),
         }
     }
@@ -2576,18 +2573,16 @@ impl Render for ConfigureEditor {
         }
         if let Some(origin) = self.pending_loopback_origin.clone() {
             let editor = cx.entity().downgrade();
-            let switch = selection_switch(
+            let switch = SwitchField::new(
                 ElementId::Name("media-loopback-confirm".into()),
-                t!("models.media.loopback_allow").into_owned(),
-                theme.style.default_size,
-                true,
                 self.allow_loopback,
-                cx,
             )
-            .on_change(move |checked, _, _, cx| {
+            .label(t!("models.media.loopback_allow"))
+            .divider(false)
+            .on_change(move |checked, _, cx| {
                 if let Some(editor) = editor.upgrade() {
                     editor.update(cx, |editor, cx| {
-                        editor.allow_loopback = checked;
+                        editor.allow_loopback = *checked;
                         cx.notify();
                     });
                 }
@@ -2601,15 +2596,7 @@ impl Render for ConfigureEditor {
                         "media-loopback-callout",
                         t!("models.media.loopback_confirm", origin = origin).into_owned(),
                     ))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap(theme.style.space.control_gap)
-                            .child(caption(t!("models.media.loopback_allow"), cx))
-                            .child(switch),
-                    ),
+                    .child(switch),
             );
         }
         if self.requires_secret {
@@ -2622,7 +2609,7 @@ impl Render for ConfigureEditor {
                 Field::new(t!("models.text.api_key"))
                     .description(description)
                     .child(
-                        input_field(&self.key, true, false, window, cx)
+                        InputField::new(&self.key)
                             .mask_toggle()
                             .aria_label(t!("models.text.api_key").into_owned()),
                     ),
@@ -3037,7 +3024,7 @@ impl LegacyDeleteEditor {
 }
 
 impl Render for LegacyDeleteEditor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let mut view = v_flex()
             .w_full()
@@ -3049,7 +3036,7 @@ impl Render for LegacyDeleteEditor {
                     file = self.file_name.clone()
                 ))
                 .child(
-                    input_field(&self.confirmation, true, false, window, cx).aria_label(
+                    InputField::new(&self.confirmation).aria_label(
                         t!(
                             "models.media.legacy_delete_hint",
                             file = self.file_name.clone()
@@ -3109,7 +3096,7 @@ impl CostReminderEditor {
 }
 
 impl Render for CostReminderEditor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         v_flex()
             .w_full()
@@ -3119,15 +3106,13 @@ impl Render for CostReminderEditor {
                 view.child(caption(t!("models.media.price_unknown"), cx))
             })
             .child(
-                Field::new(t!("models.media.reminder_enabled")).child(
-                    Checkbox::new("media-reminder-enabled")
-                        .checked(self.enabled)
-                        .accessibility_label(t!("models.media.reminder_enabled"))
-                        .on_click(cx.listener(|this, checked, _, cx| {
-                            this.enabled = *checked;
-                            cx.notify();
-                        })),
-                ),
+                CheckboxField::new("media-reminder-enabled", self.enabled)
+                    .label(t!("models.media.reminder_enabled"))
+                    .accessibility_label(t!("models.media.reminder_enabled"))
+                    .on_change(cx.listener(|this, checked, _, cx| {
+                        this.enabled = *checked;
+                        cx.notify();
+                    })),
             )
             .child(
                 Field::new(t!("models.media.reminder_amount")).child(
@@ -3141,7 +3126,7 @@ impl Render for CostReminderEditor {
                                 .child(t!("models.media.currency_symbol")),
                         )
                         .child(
-                            input_field(&self.amount, true, false, window, cx)
+                            InputField::new(&self.amount)
                                 .flex_1()
                                 .aria_label(t!("models.media.reminder_amount").into_owned()),
                         ),
@@ -4302,14 +4287,9 @@ impl MediaModelsPage {
         let theme = cx.global::<AppTheme>().clone();
         let models = self.filtered_models();
         let model_count = models.len();
-        let provider_filter = select_style(
-            Select::new(&self.provider_select)
-                .w_full()
-                .accessibility_label(t!("models.text.table.provider").into_owned()),
-            theme.style.default_size,
-            true,
-            cx,
-        );
+        let provider_filter = SelectField::new(&self.provider_select)
+            .accessibility_label(t!("models.text.table.provider").into_owned())
+            .w_full();
         let type_filter = SegmentedControl::new("media-type-filter", self.media_type)
             .with_size(theme.style.default_size)
             .item(SegmentedItem::text(None, t!("models.media.type.all")))

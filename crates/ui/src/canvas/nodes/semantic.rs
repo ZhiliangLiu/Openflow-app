@@ -17,7 +17,7 @@ use app::{
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, Redo, Undo};
+use gpui_kit::component::input::{Escape, InputEvent, InputState, Redo, Undo};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::tag::Tag;
@@ -60,8 +60,8 @@ use crate::design::media::viewer::{ViewerOpenResult, ViewerOrigin, visible_origi
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, DropZone, EmptyState, EmptyStateVariant, FloatingToolbar,
-    HoldToConfirmButton, IconButton, StatusBadge, StatusDot, StatusTone, Surface, SurfaceVariant,
-    ToolbarSeparator, action_button, input_style, typography,
+    HoldToConfirmButton, IconButton, InputField, StatusBadge, StatusDot, StatusTone, Surface,
+    SurfaceVariant, ToolbarSeparator, action_button, typography,
 };
 use crate::plugin_ui;
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
@@ -6948,7 +6948,7 @@ fn card_title_row(
     active_generation: Option<&ActiveGeneration>,
     panel: &WeakEntity<SemanticCanvasPanel>,
     rename_input: Option<&Entity<InputState>>,
-    window: &Window,
+    _window: &Window,
     cx: &App,
 ) -> Div {
     let theme = cx.global::<AppTheme>();
@@ -6958,7 +6958,6 @@ fn card_title_row(
         .then_some(active_generation)
         .flatten();
     let title_element = if let Some(input) = rename_input {
-        let focused = input.read(cx).focus_handle(cx).is_focused(window);
         let cancel_panel = panel.clone();
         div()
             .id(semantic_card_element_id("semantic-card-rename", card.id()))
@@ -6978,16 +6977,12 @@ fn card_title_row(
                     cx.stop_propagation();
                 }
             })
-            .child(input_style(
-                Input::new(input)
-                    .w_full()
-                    .aria_label(t!("canvas.semantic.media.rename.label").into_owned()),
-                Size::Small,
-                true,
-                focused,
-                false,
-                cx,
-            ))
+            .child(
+                InputField::new(input)
+                    .with_size(Size::Small)
+                    .aria_label(t!("canvas.semantic.media.rename.label").into_owned())
+                    .w_full(),
+            )
             .into_any_element()
     } else {
         card_typography(

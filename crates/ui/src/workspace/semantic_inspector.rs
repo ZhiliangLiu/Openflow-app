@@ -7,9 +7,9 @@ use std::time::Duration;
 use gpui_kit::base::{Selectable as _, h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::description_list::{DescriptionItem, DescriptionList};
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Escape, InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::DropdownMenu;
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
@@ -46,15 +46,15 @@ use crate::design::toast::Toast;
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, Disclosure,
     EmptyState, EmptyStateVariant, Field, FieldRow, HoldToConfirmButton, IconButton, InlineAlert,
-    MentionAcceptance, MentionPicker, MentionState, ReferenceAnchor,
+    InputField, MentionAcceptance, MentionPicker, MentionState, ReferenceAnchor,
     ReferenceDetails, ReferenceDetailsEvent, ScrollRegion, SearchField, SegmentedControl,
-    SegmentedItem, StatusBadge, StatusDot, StatusTone, Surface, SurfaceVariant, action_button,
+    SegmentedItem, SelectField, StatusBadge, StatusDot, StatusTone, Surface, SurfaceVariant,
+    SwitchField, TextareaField, action_button,
     apply_mention, apply_reference_edit, check_menu_item, completion_with_recency,
-    format_diagnostic, format_diagnostic_error, input_style, link_button,
+    format_diagnostic, format_diagnostic_error, link_button,
     mention_page_size, mention_refinement_marker, recent_mentions, record_recent_mention,
     canvas_image_candidates, reference_addresses, reference_at_offset, reference_catalog_for,
-    reopen_closed_chip_for_refinement, select_style, selection_switch, tab_style, textarea_style,
-    typography, with_description_only,
+    reopen_closed_chip_for_refinement, tab_style, typography, with_description_only,
 };
 use crate::settings::{SettingsChoice, choice_select, is_select_confirm};
 use crate::state::{AppState, ErrorCenter, UiPreferences};
@@ -5669,9 +5669,8 @@ fn reference_count(snapshot: &app::SemanticSnapshot, address: &str) -> usize {
 }
 
 impl Render for AddVariantState {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
-        let size = theme.style.default_size;
         v_flex()
             .w_full()
             .min_w_0()
@@ -5681,16 +5680,13 @@ impl Render for AddVariantState {
                     .id("semantic-inspector-add-variant-name")
                     .rejection_generation(self.rejection_generation)
                     .error(self.error.clone())
-                    .child(input_style(
-                        Input::new(&self.input)
-                            .w_full()
-                            .aria_label(t!("workspace.inspector.variant_name").into_owned()),
-                        size,
-                        !self.submitting,
-                        self.input.read(cx).focus_handle(cx).is_focused(window),
-                        self.error.is_some(),
-                        cx,
-                    )),
+                    .child(
+                        InputField::new(&self.input)
+                            .invalid(self.error.is_some())
+                            .disabled(self.submitting)
+                            .aria_label(t!("workspace.inspector.variant_name").into_owned())
+                            .w_full(),
+                    ),
             )
     }
 }
@@ -6305,19 +6301,12 @@ impl Render for SemanticInspector {
                 .w_full()
                 .min_w_0()
                 .gap_1()
-                .child(input_style(
-                    Input::new(&self.rename_input)
-                        .w_full()
-                        .aria_label(t!("workspace.inspector.new_id").into_owned()),
-                    size,
-                    !self.saving,
-                    self.rename_input
-                        .read(cx)
-                        .focus_handle(cx)
-                        .is_focused(window),
-                    false,
-                    cx,
-                ))
+                .child(
+                    InputField::new(&self.rename_input)
+                        .disabled(self.saving)
+                        .aria_label(t!("workspace.inspector.new_id").into_owned())
+                        .w_full(),
+                )
                 .child(
                     typography(div(), TypographyRole::Caption, Size::Small, cx)
                         .text_color(theme.colors.text.muted)
@@ -6504,7 +6493,6 @@ impl Render for SemanticInspector {
         };
         let generation_kind = row.generation_kind();
         let generation_output = snapshot.core().output_media(row.root()).is_some();
-        let name_focused = self.name_input.read(cx).focus_handle(cx).is_focused(window);
         let header_actions = h_flex()
             .items_center()
             .gap_1()
@@ -6559,17 +6547,13 @@ impl Render for SemanticInspector {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(input_style(
-                            Input::new(&self.name_input)
+                        .child(
+                            InputField::new(&self.name_input)
                                 .id("semantic-inspector-name")
-                                .w_full()
-                                .aria_label(t!("workspace.inspector.name").into_owned()),
-                            size,
-                            !self.saving,
-                            name_focused,
-                            false,
-                            cx,
-                        )),
+                                .disabled(self.saving)
+                                .aria_label(t!("workspace.inspector.name").into_owned())
+                                .w_full(),
+                        ),
                 )
                 .child(
                     div()
@@ -6698,19 +6682,12 @@ impl Render for SemanticInspector {
                         .items_center()
                         .gap_2()
                         .child(
-                            div().flex_1().min_w_0().child(input_style(
-                                Input::new(&self.variant_name_input).w_full().aria_label(
-                                    t!("workspace.inspector.variant_name").into_owned(),
-                                ),
-                                size,
-                                !self.saving,
-                                self.variant_name_input
-                                    .read(cx)
-                                    .focus_handle(cx)
-                                    .is_focused(window),
-                                false,
-                                cx,
-                            )),
+                            div().flex_1().min_w_0().child(
+                                InputField::new(&self.variant_name_input)
+                                    .disabled(self.saving)
+                                    .aria_label(t!("workspace.inspector.variant_name").into_owned())
+                                    .w_full(),
+                            ),
                         )
                         .when_some(variant_delete, |row, delete| row.child(delete)),
                 )
@@ -6722,19 +6699,12 @@ impl Render for SemanticInspector {
                     .w_full()
                     .gap_1()
                     .child(h_flex().flex_wrap().gap_1().children(alias_chips))
-                    .child(input_style(
-                        Input::new(&self.alias_input)
-                            .w_full()
-                            .aria_label(t!("workspace.inspector.add_alias").into_owned()),
-                        size,
-                        !self.saving,
-                        self.alias_input
-                            .read(cx)
-                            .focus_handle(cx)
-                            .is_focused(window),
-                        false,
-                        cx,
-                    )),
+                    .child(
+                        InputField::new(&self.alias_input)
+                            .disabled(self.saving)
+                            .aria_label(t!("workspace.inspector.add_alias").into_owned())
+                            .w_full(),
+                    ),
             );
         let delete_action = {
             let panel = cx.entity().downgrade();
@@ -6947,16 +6917,11 @@ impl Render for SemanticInspector {
                 )
         });
         let description_field = has_variant.then(|| {
-            Field::new(t!("workspace.inspector.description")).child(textarea_style(
-                Textarea::new(&self.description_input).w_full(),
-                !self.saving,
-                self.description_input
-                    .read(cx)
-                    .focus_handle(cx)
-                    .is_focused(window),
-                false,
-                cx,
-            ))
+            Field::new(t!("workspace.inspector.description")).child(
+                TextareaField::new(&self.description_input)
+                    .disabled(self.saving)
+                    .w_full(),
+            )
         });
         let document_summary = (!is_generation && !is_entity)
             .then(|| row.summary().or_else(|| row.description()))
@@ -9487,23 +9452,18 @@ impl SemanticInspector {
                     FrameInputMode::Time => &self.inputs_time_input,
                     FrameInputMode::Frame => &self.inputs_frame_input,
                 };
-                let focused = input.read(cx).focus_handle(cx).is_focused(window);
                 let aria_key = match editor.mode {
                     FrameInputMode::Time => "workspace.inspector.inputs.frame.time",
                     FrameInputMode::Frame => "workspace.inspector.inputs.frame.frame",
                 };
                 children.push(
-                    input_style(
-                        Input::new(input)
-                            .w_full()
-                            .aria_label(t!(aria_key).into_owned()),
-                        ComponentSize::Small,
-                        enabled,
-                        focused,
-                        self.inputs_error.is_some(),
-                        cx,
-                    )
-                    .into_any_element(),
+                    InputField::new(input)
+                        .invalid(self.inputs_error.is_some())
+                        .disabled(!enabled)
+                        .aria_label(t!(aria_key).into_owned())
+                        .with_size(ComponentSize::Small)
+                        .w_full()
+                        .into_any_element(),
                 );
             } else if matches!(
                 selector,
@@ -10510,16 +10470,11 @@ impl SemanticInspector {
                         ))
                     })
                     .when(recipe_params.is_empty(), |panel| {
-                        panel.child(textarea_style(
-                            Textarea::new(&self.params_input).w_full(),
-                            !self.saving,
-                            self.params_input
-                                .read(cx)
-                                .focus_handle(cx)
-                                .is_focused(window),
-                            false,
-                            cx,
-                        ))
+                        panel.child(
+                            TextareaField::new(&self.params_input)
+                                .disabled(self.saving)
+                                .w_full(),
+                        )
                     })
             })
             .when(!incompatible.is_empty(), |panel| {
@@ -10693,37 +10648,34 @@ impl SemanticInspector {
                         FieldRow::new()
                             .child(
                                 Field::new(t!("workspace.inspector.generation.provider")).child(
-                                    select_style(
-                                        Select::new(&self.provider_select)
-                                            .w_full()
-                                            .placeholder(provider_placeholder)
-                                            .accessibility_label(
-                                                t!("workspace.inspector.generation.provider")
-                                                    .into_owned(),
-                                            ),
-                                        size,
-                                        select_enabled,
-                                        cx,
-                                    ),
+                                    SelectField::new(&self.provider_select)
+                                        .placeholder(provider_placeholder)
+                                        .accessibility_label(
+                                            t!("workspace.inspector.generation.provider")
+                                                .into_owned(),
+                                        )
+                                        .disabled(!select_enabled)
+                                        .w_full(),
                                 ),
                             )
                             .child(
                                 Field::new(t!("workspace.inspector.generation.model")).child(
-                                    select_style(
-                                        Select::new(&self.model_select)
-                                            .w_full()
-                                            .placeholder(model_placeholder)
-                                            .accessibility_label(
-                                                t!("workspace.inspector.generation.model")
-                                                    .into_owned(),
-                                            ),
-                                        size,
-                                        select_enabled
-                                            && self.generation_recipe.as_ref().is_some_and(
-                                                |recipe| !recipe.provider.trim().is_empty(),
-                                            ),
-                                        cx,
-                                    ),
+                                    SelectField::new(&self.model_select)
+                                        .placeholder(model_placeholder)
+                                        .accessibility_label(
+                                            t!("workspace.inspector.generation.model")
+                                                .into_owned(),
+                                        )
+                                        .disabled(
+                                            !(select_enabled
+                                                && self
+                                                    .generation_recipe
+                                                    .as_ref()
+                                                    .is_some_and(|recipe| {
+                                                        !recipe.provider.trim().is_empty()
+                                                    })),
+                                        )
+                                        .w_full(),
                                 ),
                             ),
                     )
@@ -10806,11 +10758,10 @@ impl SemanticInspector {
         &self,
         field: &app::SemanticModelParameter,
         input: Entity<InputState>,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
-        let size = theme.style.default_size;
         let enabled = !self.saving;
         let key = field.key().to_owned();
         let control_id =
@@ -10844,20 +10795,21 @@ impl SemanticInspector {
                     .id(control_id("switch"))
                     .test_support()
                     .child(
-                        selection_switch(
-                            control_id("switch-control"),
-                            key.clone(),
-                            Size::Small,
-                            enabled,
-                            checked,
-                            cx,
-                        )
-                        .on_change(move |checked, _, window, cx| {
-                            input_for_change.update(cx, |input, cx| {
-                                input.set_value(if checked { "true" } else { "false" }, window, cx);
-                            });
-                            panel.update(cx, |_, cx| cx.notify());
-                        }),
+                        SwitchField::new(control_id("switch-control"), checked)
+                            .accessibility_label(key.clone())
+                            .with_size(Size::Small)
+                            .divider(false)
+                            .disabled(!enabled)
+                            .on_change(move |checked, window, cx| {
+                                input_for_change.update(cx, |input, cx| {
+                                    input.set_value(
+                                        if *checked { "true" } else { "false" },
+                                        window,
+                                        cx,
+                                    );
+                                });
+                                panel.update(cx, |_, cx| cx.notify());
+                            }),
                     )
                     .into_any_element()
             }
@@ -10930,17 +10882,11 @@ impl SemanticInspector {
                     )
                     .into_any_element()
             }
-            ParameterControl::Input => input_style(
-                Input::new(&input)
-                    .w_full()
-                    .aria_label(SharedString::from(key.clone())),
-                size,
-                enabled,
-                input.read(cx).focus_handle(cx).is_focused(window),
-                false,
-                cx,
-            )
-            .into_any_element(),
+            ParameterControl::Input => InputField::new(&input)
+                .disabled(!enabled)
+                .aria_label(SharedString::from(key.clone()))
+                .w_full()
+                .into_any_element(),
         }
     }
 }
@@ -11184,7 +11130,6 @@ impl SemanticInspector {
             .filter(|rename| rename.media_id == media.id)
             .map(|rename| rename.input.clone())
         {
-            let focused = input.read(cx).focus_handle(cx).is_focused(window);
             div()
                 .id(SharedString::from(format!("semantic-media-rename-{identity}")))
                 .test_support()
@@ -11201,16 +11146,13 @@ impl SemanticInspector {
                         cx.stop_propagation();
                     }
                 })
-                .child(input_style(
-                    Input::new(&input)
-                        .w_full()
-                        .aria_label(t!("workspace.inspector.media_rename").into_owned()),
-                    Size::Small,
-                    !self.saving,
-                    focused,
-                    false,
-                    cx,
-                ))
+                .child(
+                    InputField::new(&input)
+                        .disabled(self.saving)
+                        .aria_label(t!("workspace.inspector.media_rename").into_owned())
+                        .with_size(Size::Small)
+                        .w_full(),
+                )
                 .into_any_element()
         } else {
             let media_id_for_name = media.id.clone();
@@ -12870,19 +12812,13 @@ impl SemanticInspector {
                             cx.stop_propagation();
                         }
                     })
-                    .child(input_style(
-                        Input::new(&self.media_title_input)
-                            .w_full()
-                            .aria_label(t!("workspace.inspector.media_rename").into_owned()),
-                        Size::Small,
-                        !self.media_title_saving,
-                        self.media_title_input
-                            .read(cx)
-                            .focus_handle(cx)
-                            .is_focused(window),
-                        false,
-                        cx,
-                    )),
+                    .child(
+                        InputField::new(&self.media_title_input)
+                            .disabled(self.media_title_saving)
+                            .aria_label(t!("workspace.inspector.media_rename").into_owned())
+                            .with_size(Size::Small)
+                            .w_full(),
+                    ),
             )
             .child(
                 Tag::new()

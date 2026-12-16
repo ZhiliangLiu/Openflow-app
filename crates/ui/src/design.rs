@@ -97,17 +97,15 @@ pub use table::{ColumnAlign, ColumnWidth, SimpleTable, TableColumn, TableRow};
 pub use tabs::{TabItem, Tabs, TabsVariant};
 pub use task_center::{TaskCenterButton, TaskCenterPopover};
 
-use gpui_kit::base::{LogicalStyledExt as _, Switch};
+use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::{AlertDialog, Cancel, Confirm, DialogFooter};
-use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::select::{Select, SelectDelegate, SelectItem};
 use gpui_kit::component::tab::Tab;
 use gpui_kit::component::{
-    Disableable as _, FocusableExt as _, Icon, Sizable as _, Size, Theme, h_flex, v_flex,
+    Disableable as _, FocusableExt as _, Icon, Sizable as _, Size, Theme, h_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -115,7 +113,7 @@ use gpui_kit::{
     LineFragment, ParentElement as _, Pixels, Rems, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled, Window, div, font, px, rems,
 };
-use theme::{AppTheme, Elevation, FocusRingPlacement, SizeMetrics, StyleTokens, TypographyRole};
+use theme::{AppTheme, Elevation, FocusRingPlacement, SizeMetrics, TypographyRole};
 
 use icons::{Concept, concept};
 
@@ -287,83 +285,6 @@ fn menu_row(
     .disabled(!enabled)
 }
 
-pub fn input_style(
-    input: Input,
-    size: Size,
-    enabled: bool,
-    focused: bool,
-    invalid: bool,
-    cx: &App,
-) -> Input {
-    field_style(
-        input.with_size(size).disabled(!enabled).bordered(false),
-        size,
-        enabled,
-        focused,
-        invalid,
-        cx,
-    )
-    .when(!matches!(size, Size::Size(_)), |input| {
-        input_dimensions(input, size, cx)
-    })
-}
-
-pub fn textarea_style(
-    input: Textarea,
-    enabled: bool,
-    focused: bool,
-    invalid: bool,
-    cx: &App,
-) -> Textarea {
-    let style = &cx.global::<AppTheme>().style;
-    field_style(
-        input
-            .with_size(style.default_size)
-            .disabled(!enabled)
-            .bordered(false),
-        style.default_size,
-        enabled,
-        focused,
-        invalid,
-        cx,
-    )
-    .line_height(scaled(
-        style
-            .typography(TypographyRole::Multiline, style.default_size)
-            .line_height,
-        cx,
-    ))
-}
-
-pub fn select_style<D>(select: Select<D>, size: Size, enabled: bool, cx: &App) -> Select<D>
-where
-    D: SelectDelegate + 'static,
-    <D::Item as SelectItem>::Value: PartialEq + Clone,
-{
-    clickable(
-        field_style(
-            select.with_size(size).disabled(!enabled),
-            size,
-            enabled,
-            false,
-            false,
-            cx,
-        )
-        .when(!matches!(size, Size::Size(_)), |select| {
-            input_dimensions(select, size, cx)
-        }),
-        enabled,
-    )
-}
-
-fn input_dimensions<T: Styled>(input: T, size: Size, cx: &App) -> T {
-    let metrics = cx.global::<AppTheme>().style.size_metrics(size);
-    input
-        .h(scaled(metrics.input_height, cx))
-        .px(scaled(metrics.input_padding_x, cx))
-        .py_0()
-}
-
 pub fn tab_style(tab: Tab, size: Size, enabled: bool, cx: &App) -> Tab {
     let theme = cx.global::<AppTheme>();
     clickable(tab.with_size(size).disabled(!enabled), enabled)
@@ -417,72 +338,6 @@ pub fn clickable<T: Styled>(control: T, _enabled: bool) -> T {
     control.cursor_default()
 }
 
-pub fn selection_switch(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    size: Size,
-    enabled: bool,
-    checked: bool,
-    cx: &App,
-) -> Switch {
-    let theme = cx.global::<AppTheme>();
-    let metrics = theme.style.size_metrics(size);
-    let surface = if checked {
-        theme.colors.accent.default
-    } else {
-        theme.colors.surface.sunken
-    };
-    let thumb = if checked {
-        theme.colors.text.on_accent
-    } else {
-        theme.colors.text.muted
-    };
-    let stroke = theme.style.border.width;
-    let inset = stroke * 2.;
-    let track_height = scaled(metrics.switch_height, cx);
-    let track_width = scaled(metrics.switch_width, cx);
-
-    clickable(Switch::new(id), enabled)
-        .checked(checked)
-        .disabled(!enabled)
-        .accessibility_label(label)
-        .flex_shrink_0()
-        .w(track_width)
-        .h(track_height)
-        .p(inset - stroke)
-        .border(stroke)
-        .border_color(if checked {
-            surface
-        } else {
-            theme.colors.border.default
-        })
-        .rounded(theme.style.radius.full)
-        .bg(surface)
-        .flex()
-        .flex_row_dir(cx)
-        .items_center()
-        .when(checked, |switch| switch.justify_end())
-        .when(enabled, |switch| {
-            switch
-                .hover(|style| style.bg(surface.blend(theme.colors.state.hover)))
-                .active(|style| style.bg(surface.blend(theme.colors.state.pressed)))
-                .focus_visible(|style| {
-                    style.shadow(
-                        theme.focus_ring(FocusRingPlacement::Outset, theme.colors.surface.panel),
-                    )
-                })
-        })
-        .when(!enabled, |switch| {
-            switch.opacity(theme.style.disabled_opacity())
-        })
-        .child(
-            div()
-                .size(track_height - inset * 2.)
-                .rounded(theme.style.radius.full)
-                .bg(thumb),
-        )
-}
-
 pub fn alert_dialog_style(dialog: AlertDialog, preferred_width: Pixels, cx: &App) -> AlertDialog {
     raised_surface(dialog.width(preferred_width), cx)
         .p(px(20.))
@@ -516,23 +371,6 @@ pub fn confirm_footer(
         .child(confirm_button.on_click(|_, window, cx| {
             window.dispatch_action(Box::new(Confirm { secondary: false }), cx)
         }))
-}
-
-pub fn settings_row(cx: &App) -> Div {
-    let style = &cx.global::<AppTheme>().style;
-    h_flex()
-        .w_full()
-        .min_w_0()
-        .flex_wrap()
-        .justify_between()
-        .gap(style.space.section_gap)
-        .py_2p5()
-        .px_3()
-}
-
-pub fn settings_field(cx: &App) -> Div {
-    let style = &cx.global::<AppTheme>().style;
-    v_flex().w_full().min_w_0().gap(style.space.control_gap)
 }
 
 pub fn typography<T: Styled>(element: T, role: TypographyRole, size: Size, cx: &App) -> T {
@@ -575,41 +413,6 @@ pub(crate) fn text_scale(cx: &App) -> f32 {
 
 pub(crate) fn scaled(length: Pixels, cx: &App) -> Pixels {
     length * text_scale(cx)
-}
-
-fn field_style<T: Styled + FluentBuilder>(
-    field: T,
-    size: Size,
-    enabled: bool,
-    focused: bool,
-    invalid: bool,
-    cx: &App,
-) -> T {
-    let theme = cx.global::<AppTheme>();
-    let colors = &theme.colors;
-    let style = &theme.style;
-    let (border_width, border_color) = if invalid {
-        (style.border.width, colors.status.danger)
-    } else {
-        (style.border.control_width, colors.border.default)
-    };
-    typography(field, TypographyRole::Control, size, cx)
-        .bg(colors.surface.sunken)
-        .text_color(colors.text.primary)
-        .rounded(control_radius(style, size))
-        .border(border_width)
-        .border_color(border_color)
-        .when(enabled && focused, |field| {
-            field.shadow(theme.focus_ring(FocusRingPlacement::Inset, colors.surface.sunken))
-        })
-        .when(!enabled, |field| field.opacity(style.disabled_opacity()))
-}
-
-fn control_radius(style: &StyleTokens, size: Size) -> Pixels {
-    match size {
-        Size::XSmall => style.radius.sm,
-        Size::Small | Size::Medium | Size::Large | Size::Size(_) => style.radius.md,
-    }
 }
 
 fn raised_surface<T: Styled>(element: T, cx: &App) -> T {

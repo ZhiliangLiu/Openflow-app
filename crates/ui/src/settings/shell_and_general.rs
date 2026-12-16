@@ -1,13 +1,11 @@
 use app::{SettingsPatch, UpdateStatus};
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{
-    ReduceMotionPreference, Switch, h_flex, set_reduce_motion_preference, v_flex,
-};
+use gpui_kit::base::{ReduceMotionPreference, h_flex, set_reduce_motion_preference, v_flex};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, Selectable};
+use gpui_kit::component::{Disableable as _, Icon, Selectable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -23,17 +21,15 @@ use crate::design::status::StatusTone;
 use crate::design::{
     AppDialog, AppSidebar, BrandBackdrop, ChoiceCard, ColorSwatch, DialogActions, DialogSize,
     DialogVariant, EmptyState, EmptyStateVariant, Field, FormActions, FormActionsBand, InlineAlert,
-    NavItem, NavSection, PageScaffold, PageWidth, SectionHeader, SegmentedControl, SegmentedItem,
-    SettingRow, Surface, SurfaceVariant, ThemePreview, action_button, link_button,
-    selection_switch, typography,
+    InputField, NavItem, NavSection, PageScaffold, PageWidth, SectionHeader, SegmentedControl,
+    SegmentedItem, SettingRow, Surface, SurfaceVariant, SwitchField, TextareaField, ThemePreview,
+    action_button, link_button, typography,
 };
 use crate::format;
 use crate::i18n::{LocalePreference, LocalizedError, localize_error};
 use crate::layout::WindowClass;
-use crate::settings::{input_field, textarea_field};
 use crate::shell::root::{
-    Navigate, NavigateBack, SettingsSection, control_size, reduce_motion_value,
-    stored_reduce_motion,
+    Navigate, NavigateBack, SettingsSection, reduce_motion_value, stored_reduce_motion,
 };
 use crate::snapshot::SnapshotOverlay;
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
@@ -126,11 +122,16 @@ fn row_divider(index: usize, count: usize) -> bool {
     index + 1 < count
 }
 
+enum GeneralCardControl {
+    Setting(AnyElement),
+    Switch(AnyElement),
+}
+
 fn general_card<const N: usize>(
     id: &'static str,
     title: &'static str,
     rows: [(&'static str, &'static str); N],
-    controls: [AnyElement; N],
+    controls: [GeneralCardControl; N],
     cx: &mut Context<SettingsShell>,
 ) -> Surface {
     let theme = cx.global::<AppTheme>();
@@ -142,12 +143,16 @@ fn general_card<const N: usize>(
         .border_t(theme.style.border.divider_width)
         .border_color(theme.border_hairline());
     for (index, ((title, description), control)) in rows.into_iter().zip(controls).enumerate() {
-        list = list.child(
-            SettingRow::new(t!(title))
+        let divider = row_divider(index, N);
+        let row = match control {
+            GeneralCardControl::Setting(control) => SettingRow::new(t!(title))
                 .description(t!(description))
                 .control(control)
-                .divider(row_divider(index, N)),
-        );
+                .divider(divider)
+                .into_any_element(),
+            GeneralCardControl::Switch(switch) => switch,
+        };
+        list = list.child(row);
     }
     surface_card(cx)
         .child(SectionHeader::new(t!(title)))
@@ -455,14 +460,14 @@ fn set_textarea_placeholder(
 }
 
 fn on_switch_change(
-    switch: Switch,
+    switch: SwitchField,
     cx: &mut Context<SettingsShell>,
     handler: impl Fn(&mut SettingsShell, bool, &mut Context<SettingsShell>) + 'static,
-) -> Switch {
+) -> SwitchField {
     let view = cx.entity().downgrade();
-    switch.on_change(move |checked, _, _, cx| {
+    switch.on_change(move |checked, _, cx| {
         if let Some(view) = view.upgrade() {
-            view.update(cx, |this, cx| handler(this, checked, cx));
+            view.update(cx, |this, cx| handler(this, *checked, cx));
         }
     })
 }
@@ -1582,14 +1587,10 @@ impl SettingsShell {
             }));
         let notifications_enabled = self.prefs.read(cx).notifications_enabled();
         let notifications = on_switch_change(
-            selection_switch(
-                "general-notifications",
-                t!("settings.general.notifications").into_owned(),
-                control_size(cx),
-                true,
-                notifications_enabled,
-                cx,
-            ),
+            SwitchField::new("general-notifications", notifications_enabled)
+                .label(t!("settings.general.notifications"))
+                .description(t!("settings.general.notifications_description"))
+                .divider(row_divider(2, GENERAL_PREFERENCES_ROWS.len())),
             cx,
             |this, checked, cx| {
                 this.prefs.update(cx, |prefs, cx| {
@@ -1600,14 +1601,10 @@ impl SettingsShell {
         );
         let asset_folders_expanded = self.prefs.read(cx).asset_folders_expanded();
         let asset_folders = on_switch_change(
-            selection_switch(
-                "general-assets-expanded",
-                t!("settings.general.asset_folders").into_owned(),
-                control_size(cx),
-                true,
-                asset_folders_expanded,
-                cx,
-            ),
+            SwitchField::new("general-assets-expanded", asset_folders_expanded)
+                .label(t!("settings.general.asset_folders"))
+                .description(t!("settings.general.asset_folders_description"))
+                .divider(row_divider(3, GENERAL_PREFERENCES_ROWS.len())),
             cx,
             |this, checked, cx| {
                 this.prefs.update(cx, |prefs, cx| {
@@ -1618,14 +1615,10 @@ impl SettingsShell {
         );
         let edge_animation_enabled = self.prefs.read(cx).edge_animation_enabled();
         let edge_animation = on_switch_change(
-            selection_switch(
-                "general-edge-animation",
-                t!("settings.general.edge_animation").into_owned(),
-                control_size(cx),
-                true,
-                edge_animation_enabled,
-                cx,
-            ),
+            SwitchField::new("general-edge-animation", edge_animation_enabled)
+                .label(t!("settings.general.edge_animation"))
+                .description(t!("settings.general.edge_animation_description"))
+                .divider(row_divider(0, GENERAL_CANVAS_ROWS.len())),
             cx,
             |this, checked, cx| {
                 this.prefs.update(cx, |prefs, cx| {
@@ -1658,10 +1651,10 @@ impl SettingsShell {
             "settings.general.preferences",
             GENERAL_PREFERENCES_ROWS,
             [
-                language.into_any_element(),
-                appearance_control.into_any_element(),
-                notifications.into_any_element(),
-                asset_folders.into_any_element(),
+                GeneralCardControl::Setting(language.into_any_element()),
+                GeneralCardControl::Setting(appearance_control.into_any_element()),
+                GeneralCardControl::Switch(notifications.into_any_element()),
+                GeneralCardControl::Switch(asset_folders.into_any_element()),
             ],
             cx,
         );
@@ -1670,8 +1663,8 @@ impl SettingsShell {
             "settings.general.canvas",
             GENERAL_CANVAS_ROWS,
             [
-                edge_animation.into_any_element(),
-                edge_control.into_any_element(),
+                GeneralCardControl::Switch(edge_animation.into_any_element()),
+                GeneralCardControl::Setting(edge_control.into_any_element()),
             ],
             cx,
         );
@@ -1791,21 +1784,9 @@ impl SettingsShell {
                 ),
             )
             .child(
-                div()
-                    .w(rems(4.))
-                    .h(theme.style.space.control_height)
-                    .px(theme.style.space.control_padding_x)
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .rounded(theme.style.radius.md)
-                    .border(theme.style.border.width)
-                    .border_color(theme.colors.border.default)
-                    .bg(theme.colors.surface.sunken)
-                    .child(
-                        typography(div(), TypographyRole::Control, theme.style.default_size, cx)
-                            .child(format::percentage(u32::from(scale))),
-                    ),
+                InputField::read_only_value(format::percentage(u32::from(scale)))
+                    .end_aligned(true)
+                    .w(theme.style.layout.settings_value_width),
             );
         let mut accent_group = h_flex()
             .flex_wrap()
@@ -1878,9 +1859,10 @@ impl SettingsShell {
                 .gap(theme.style.space.control_gap)
                 .child(custom_swatch)
                 .child(
-                    input_field(&self.accent_hex, true, self.accent_invalid, window, cx)
-                        .w(rems(7.5))
-                        .aria_label(t!("settings.appearance.accent_custom").into_owned()),
+                    InputField::new(&self.accent_hex)
+                        .invalid(self.accent_invalid)
+                        .aria_label(t!("settings.appearance.accent_custom").into_owned())
+                        .w(rems(7.5)),
                 ),
         );
         let accent_error = self
@@ -1909,14 +1891,9 @@ impl SettingsShell {
         };
         let startup_enabled = self.prefs.read(cx).startup_animation();
         let startup = on_switch_change(
-            selection_switch(
-                "appearance-startup",
-                t!("settings.appearance.startup_anim").into_owned(),
-                control_size(cx),
-                true,
-                startup_enabled,
-                cx,
-            ),
+            SwitchField::new("appearance-startup", startup_enabled)
+                .label(t!("settings.appearance.startup_anim"))
+                .divider(false),
             cx,
             |this, enabled, cx| {
                 this.prefs.update(cx, |prefs, cx| {
@@ -1984,11 +1961,7 @@ impl SettingsShell {
                     .description(t!("settings.appearance.motion_description"))
                     .control(reduce_motion),
             )
-            .child(
-                SettingRow::new(t!("settings.appearance.startup_anim"))
-                    .control(startup)
-                    .divider(false),
-            );
+            .child(startup);
         let display_card = surface_card(cx)
             .child(SectionHeader::new(t!(
                 "settings.appearance.display_section"
@@ -2052,8 +2025,9 @@ impl SettingsShell {
         instructions_card = instructions_card
             .child(
                 Field::new(t!("settings.editor.content")).child(
-                    textarea_field(&self.personalization, instructions_ready, false, window, cx)
-                        .h(rems(10.)),
+                    TextareaField::new(&self.personalization)
+                        .disabled(!instructions_ready)
+                        .h(theme.style.layout.instructions_textarea_height),
                 ),
             )
             .child(
@@ -2075,42 +2049,34 @@ impl SettingsShell {
                             })),
                     ),
             );
+        let memory_switch = on_switch_change(
+            SwitchField::new("personalization-memory-enabled", memory_enabled)
+                .label(t!("settings.personalization.memory_enabled"))
+                .description(t!("settings.personalization.memory_enabled_description"))
+                .divider(false),
+            cx,
+            |this, checked, cx| {
+                this.memory_enabled = checked;
+                this.prefs.update(cx, |prefs, cx| {
+                    prefs.set_setting(
+                        vec![
+                            "settings".to_owned(),
+                            "personalization".to_owned(),
+                            "memoryEnabled".to_owned(),
+                        ],
+                        Value::Bool(checked),
+                        cx,
+                    );
+                });
+                cx.notify();
+            },
+        );
         let mut memory_card = surface_card(cx)
             .child(
                 SectionHeader::new(t!("settings.personalization.memory_title"))
                     .description(t!("settings.personalization.memory_description")),
             )
-            .child(
-                SettingRow::new(t!("settings.personalization.memory_enabled"))
-                    .description(t!("settings.personalization.memory_enabled_description"))
-                    .control(on_switch_change(
-                        selection_switch(
-                            "personalization-memory-enabled",
-                            t!("settings.personalization.memory_enabled").into_owned(),
-                            control_size(cx),
-                            true,
-                            memory_enabled,
-                            cx,
-                        ),
-                        cx,
-                        |this, checked, cx| {
-                            this.memory_enabled = checked;
-                            this.prefs.update(cx, |prefs, cx| {
-                                prefs.set_setting(
-                                    vec![
-                                        "settings".to_owned(),
-                                        "personalization".to_owned(),
-                                        "memoryEnabled".to_owned(),
-                                    ],
-                                    Value::Bool(checked),
-                                    cx,
-                                );
-                            });
-                            cx.notify();
-                        },
-                    ))
-                    .divider(false),
-            );
+            .child(memory_switch);
         if let Some(error) = self.memory_state.error.clone() {
             memory_card = memory_card.child(document_error_alert(
                 "memory",
@@ -2142,7 +2108,9 @@ impl SettingsShell {
         } else {
             memory_card =
                 memory_card.child(Field::new(t!("settings.editor.content")).child(
-                    textarea_field(&self.memory, memory_ready, false, window, cx).h(rems(8.)),
+                    TextareaField::new(&self.memory)
+                        .disabled(!memory_ready)
+                        .h(theme.style.layout.memory_textarea_height),
                 ));
         }
         memory_card = memory_card.child(
@@ -2220,7 +2188,7 @@ impl SettingsShell {
             .into_any_element()
     }
 
-    fn render_developer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_developer(&self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if !self.prefs.read(cx).developer_unlocked() {
             return surface_card(cx)
                 .child(
@@ -2245,6 +2213,7 @@ impl SettingsShell {
                 )
                 .into_any_element();
         }
+        let theme = cx.global::<AppTheme>().clone();
         let prompt = self.developer_prompt.read(cx).value().to_string();
         let invalid = !system_prompt_valid(&prompt);
         let enabled =
@@ -2264,8 +2233,10 @@ impl SettingsShell {
                         )
                     }))
                     .child(
-                        textarea_field(&self.developer_prompt, enabled, invalid, window, cx)
-                            .h(rems(12.)),
+                        TextareaField::new(&self.developer_prompt)
+                            .invalid(invalid)
+                            .disabled(!enabled)
+                            .h(theme.style.layout.developer_prompt_height),
                     ),
             );
         if let Some(error) = self.developer_error.clone() {

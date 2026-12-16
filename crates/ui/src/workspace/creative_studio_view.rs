@@ -6,8 +6,7 @@ use std::sync::Arc;
 use app::{AssetType, NleExportFormat, WorkspacePath};
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::progress::Progress;
@@ -28,10 +27,10 @@ use crate::design::media::card::frame_presentation;
 use crate::design::media::extract::ExtractionService;
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
 use crate::design::{
-    ColumnAlign, ColumnWidth, EmptyState, EmptyStateVariant, InlineAlert, ScrollRegion,
-    SimpleTable, StatusBadge, StatusTone, Surface, SurfaceVariant, TableColumn, TableRow,
-    IconButton, ToolbarSeparator, action_button, input_style, menu_item,
-    reference_source_address, selected_control, typography,
+    CheckboxField, ColumnAlign, ColumnWidth, EmptyState, EmptyStateVariant, InlineAlert,
+    InputField, ScrollRegion, SimpleTable, StatusBadge, StatusTone, Surface, SurfaceVariant,
+    TableColumn, TableRow, ToggleChip, IconButton, ToolbarSeparator, action_button, menu_item,
+    reference_source_address, typography,
 };
 use crate::format;
 use crate::state::AppState;
@@ -648,7 +647,7 @@ impl CreativeStudioPanel {
 
     pub fn render_inline_prompt_bar_for_entity(
         panel: &Entity<Self>,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
         let (
@@ -679,10 +678,6 @@ impl CreativeStudioPanel {
         }
         let theme = cx.global::<AppTheme>();
         let space = theme.style.space.clone();
-        let focused = inline_prompt_input
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window);
         let submit_panel = panel.clone();
         let dismiss_panel = panel.clone();
         let escape_panel = panel.clone();
@@ -716,15 +711,11 @@ impl CreativeStudioPanel {
                             }),
                     )
                     .child(
-                        div().flex_1().min_w_0().child(input_style(
-                            Input::new(&inline_prompt_input)
-                                .aria_label(t!("studio.inline_prompt.placeholder").to_string()),
-                            ControlSize::Small,
-                            true,
-                            focused,
-                            false,
-                            cx,
-                        )),
+                        div().flex_1().min_w_0().child(
+                            InputField::new(&inline_prompt_input)
+                                .aria_label(t!("studio.inline_prompt.placeholder").to_string())
+                                .with_size(ControlSize::Small),
+                        ),
                     )
                     .child(
                         action_button("studio-inline-submit", can_submit, cx)
@@ -785,7 +776,7 @@ impl CreativeStudioPanel {
 
     pub fn render_inline_prompt_bar(
         &self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.state.inline_prompt.open {
@@ -795,11 +786,6 @@ impl CreativeStudioPanel {
         let space = theme.style.space.clone();
         let count = self.state.inline_prompt.selected_nodes.len();
         let locked_guard = self.state.inline_prompt.respect_locked_nodes;
-        let focused = self
-            .inline_prompt_input
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window);
         let can_submit = !self.state.inline_prompt.draft_instruction.trim().is_empty();
         let error = self.state.inline_prompt.error.clone();
 
@@ -832,15 +818,11 @@ impl CreativeStudioPanel {
                             }),
                     )
                     .child(
-                        div().flex_1().min_w_0().child(input_style(
-                            Input::new(&self.inline_prompt_input)
-                                .aria_label(t!("studio.inline_prompt.placeholder").to_string()),
-                            ControlSize::Small,
-                            true,
-                            focused,
-                            false,
-                            cx,
-                        )),
+                        div().flex_1().min_w_0().child(
+                            InputField::new(&self.inline_prompt_input)
+                                .aria_label(t!("studio.inline_prompt.placeholder").to_string())
+                                .with_size(ControlSize::Small),
+                        ),
                     )
                     .child(
                         action_button("studio-inline-submit", can_submit, cx)
@@ -1173,21 +1155,17 @@ impl CreativeStudioPanel {
         for cut in &tl.cut_points {
             let cut_index = cut.cut_index;
             let selected = self.state.effective_cut_index() == Some(cut_index);
-            cut_picker = cut_picker.child(selected_control(
-                action_button(
+            cut_picker = cut_picker.child(
+                ToggleChip::new(
                     SharedString::from(format!("rough-cut-point-{cut_index}")),
-                    true,
-                    cx,
+                    t!("studio.rough_cut.cut", index = cut_index + 1).to_string(),
                 )
-                .label(t!("studio.rough_cut.cut", index = cut_index + 1).to_string())
-                .with_size(ControlSize::XSmall)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .selected(selected)
+                .on_change(cx.processor(move |this, _: bool, _, cx| {
                     this.state.selected_cut_index = Some(cut_index);
                     cx.notify();
                 })),
-                selected,
-                cx,
-            ));
+            );
         }
 
         let export_menu_panel = cx.entity().downgrade();
@@ -1285,7 +1263,7 @@ impl CreativeStudioPanel {
     fn render_lightbox(
         &self,
         frames: &StudioFrames,
-        window: &Window,
+        _window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
@@ -1536,24 +1514,18 @@ impl CreativeStudioPanel {
                     col = col_idx + 1
                 )
                 .to_string();
-                let button = action_button(
+                let button = ToggleChip::new(
                     SharedString::from(format!("pin-zone-{col_idx}-{row_idx}")),
-                    true,
-                    cx,
+                    format!("{},{}", col_idx + 1, row_idx + 1),
                 )
-                .label(format!("{},{}", col_idx + 1, row_idx + 1))
+                .selected(selected)
                 .accessibility_label(region_label.clone())
                 .tooltip(region_label)
-                .when(selected, |button| {
-                    button.border_color(theme.colors.accent.default)
-                })
-                .toggled(selected)
-                .with_size(ControlSize::XSmall)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_change(cx.processor(move |this, _: bool, _, cx| {
                     this.state.pin_to_fix_zone = (col_idx, row_idx);
                     cx.notify();
                 }));
-                row_el = row_el.child(selected_control(button, selected, cx));
+                row_el = row_el.child(button);
             }
             grid = grid.child(row_el);
         }
@@ -1656,18 +1628,10 @@ impl CreativeStudioPanel {
                             ),
                     )
                     .child(grid)
-                    .child(input_style(
-                        Input::new(&self.pin_to_fix_input)
+                    .child(
+                        InputField::new(&self.pin_to_fix_input)
                             .aria_label(t!("studio.lightbox.pin_to_fix.placeholder").to_string()),
-                        ControlSize::Small,
-                        true,
-                        self.pin_to_fix_input
-                            .read(cx)
-                            .focus_handle(cx)
-                            .is_focused(window),
-                        false,
-                        cx,
-                    ))
+                    )
                     .child(
                         h_flex()
                             .w_full()
@@ -1959,11 +1923,10 @@ impl CreativeStudioPanel {
                             .items_center()
                             .gap(space.control_gap)
                             .child(
-                                Checkbox::new("matrix-select-all")
-                                    .checked(all_selected)
+                                CheckboxField::new("matrix-select-all", all_selected)
                                     .indeterminate(partially_selected)
                                     .accessibility_label(select_all_label.clone())
-                                    .on_click(cx.listener(|this, checked, _, cx| {
+                                    .on_change(cx.listener(|this, checked, _, cx| {
                                         this.state.set_all_matrix_cells(*checked);
                                         cx.notify();
                                     })),
@@ -2027,18 +1990,16 @@ impl CreativeStudioPanel {
                         cx.notify();
                     }))
                     .cell(
-                        Checkbox::new(SharedString::from(format!(
-                            "matrix-cell-check-{cell_index}"
-                        )))
-                        .checked(selected)
+                        CheckboxField::new(
+                            SharedString::from(format!("matrix-cell-check-{cell_index}")),
+                            selected,
+                        )
                         .accessibility_label(label)
-                        .on_click(cx.listener(
-                            move |this, checked, _, cx| {
-                                cx.stop_propagation();
-                                this.state.set_matrix_cell_selected(cell_index, *checked);
-                                cx.notify();
-                            },
-                        )),
+                        .on_change(cx.listener(move |this, checked, _, cx| {
+                            cx.stop_propagation();
+                            this.state.set_matrix_cell_selected(cell_index, *checked);
+                            cx.notify();
+                        })),
                     )
                     .cell(
                         h_flex()
@@ -2728,7 +2689,7 @@ impl CreativeStudioPanel {
                             format!("recipe-param-{}", param.key).into(),
                         ))
                         .w_full()
-                        .child(Input::new(input).small()),
+                        .child(InputField::new(input)),
                 );
             }
             if !param.choices.is_empty() {
@@ -2777,20 +2738,16 @@ impl CreativeStudioPanel {
             for node_id in &anchor.linked_nodes {
                 let target = node_id.clone();
                 let highlighted = self.state.highlighted_canvas_nodes.contains(node_id);
-                chips = chips.child(selected_control(
-                    action_button(
+                chips = chips.child(
+                    ToggleChip::new(
                         SharedString::from(format!("sync-anchor-{idx}-{target}")),
-                        true,
-                        cx,
+                        target.clone(),
                     )
-                    .label(target.clone())
-                    .with_size(ControlSize::XSmall)
-                    .on_click(cx.listener(move |_, _, _, cx| {
+                    .selected(highlighted)
+                    .on_change(cx.processor(move |_, _: bool, _, cx| {
                         cx.emit(CreativeStudioEvent::SelectCanvasNode(target.clone()));
                     })),
-                    highlighted,
-                    cx,
-                ));
+                );
             }
             list = list.child(
                 Surface::new()

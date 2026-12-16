@@ -7,7 +7,7 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{Icon, IndexPath, Sizable as _, Size, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
@@ -19,12 +19,11 @@ use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     ActionState, AppDialog, DialogActions, DialogSize, DialogVariant, EmptyState,
-    EmptyStateVariant, Field, MultiStateButton, SearchField, StatusBadge, StatusTone, Surface,
-    action_button, select_style, selection_switch, typography,
+    EmptyStateVariant, Field, MultiStateButton, SearchField, SelectField, StatusBadge, StatusTone,
+    Surface, SwitchField, action_button, typography,
 };
 use crate::i18n::localize_count;
 use crate::settings::{SettingsChoice, caption, choice_select, is_select_confirm, page_header};
-use crate::shell::root::control_size;
 use crate::state::{AppState, ErrorCenter, UiPreferences};
 
 const PAGE_SIZE: u32 = 200;
@@ -743,18 +742,12 @@ impl Render for ExportForm {
             .w_full()
             .min_w_0()
             .gap(cx.global::<AppTheme>().style.space.section_gap)
-            .child(Field::new(t!("logs.export.scope")).child(select_style(
-                Select::new(&self.scope_select).w_full(),
-                control_size(cx),
-                true,
-                cx,
-            )))
-            .child(Field::new(t!("logs.export.range")).child(select_style(
-                Select::new(&self.range_select).w_full(),
-                control_size(cx),
-                true,
-                cx,
-            )))
+            .child(Field::new(t!("logs.export.scope")).child(
+                SelectField::new(&self.scope_select).w_full(),
+            ))
+            .child(Field::new(t!("logs.export.range")).child(
+                SelectField::new(&self.range_select).w_full(),
+            ))
             .child(caption(t!("logs.export.hint"), cx))
     }
 }
@@ -1185,24 +1178,15 @@ impl LogsDiagnosticsPage {
             .flex_wrap()
             .gap(style.space.control_gap)
             .items_center()
-            .child(div().w(px(140.)).flex_shrink_0().child(select_style(
-                Select::new(&self.scope_select).w_full(),
-                control_size(cx),
-                true,
-                cx,
-            )))
-            .child(div().w(px(160.)).flex_shrink_0().child(select_style(
-                Select::new(&self.range_select).w_full(),
-                control_size(cx),
-                true,
-                cx,
-            )))
-            .child(div().w(px(140.)).flex_shrink_0().child(select_style(
-                Select::new(&self.level_select).w_full(),
-                control_size(cx),
-                true,
-                cx,
-            )))
+            .child(div().w(px(140.)).flex_shrink_0().child(
+                SelectField::new(&self.scope_select).w_full(),
+            ))
+            .child(div().w(px(160.)).flex_shrink_0().child(
+                SelectField::new(&self.range_select).w_full(),
+            ))
+            .child(div().w(px(140.)).flex_shrink_0().child(
+                SelectField::new(&self.level_select).w_full(),
+            ))
             .child(
                 div()
                     .flex_1()
@@ -1404,56 +1388,28 @@ impl LogsDiagnosticsPage {
     }
 
     fn render_canvas_perf_switch(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.global::<AppTheme>().clone();
         Surface::new()
             .w_full()
             .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .justify_between()
-                    .items_center()
-                    .gap(theme.style.space.section_gap)
-                    .child(
-                        v_flex()
-                            .min_w_0()
-                            .gap_1()
-                            .child(
-                                typography(
-                                    div(),
-                                    TypographyRole::Control,
-                                    theme.style.default_size,
-                                    cx,
-                                )
-                                .child(t!("logs.canvas_perf.title").into_owned()),
-                            )
-                            .child(caption(t!("logs.canvas_perf.hint"), cx)),
-                    )
-                    .child(
-                        selection_switch(
-                            "logs-canvas-perf",
-                            t!("logs.canvas_perf.title").into_owned(),
-                            control_size(cx),
-                            true,
-                            self.detailed,
-                            cx,
-                        )
-                        .on_change({
-                            let page = cx.weak_entity();
-                            move |checked, _, _, cx| {
-                                let Some(page) = page.upgrade() else {
-                                    return;
-                                };
-                                page.update(cx, |this, cx| {
-                                    this.detailed = checked;
-                                    this.prefs.update(cx, |prefs, cx| {
-                                        prefs.set_canvas_perf_detailed(checked, cx);
-                                    });
-                                    cx.notify();
+                SwitchField::new("logs-canvas-perf", self.detailed)
+                    .label(t!("logs.canvas_perf.title").into_owned())
+                    .description(t!("logs.canvas_perf.hint"))
+                    .divider(false)
+                    .on_change({
+                        let page = cx.weak_entity();
+                        move |checked, _, cx| {
+                            let Some(page) = page.upgrade() else {
+                                return;
+                            };
+                            page.update(cx, |this, cx| {
+                                this.detailed = *checked;
+                                this.prefs.update(cx, |prefs, cx| {
+                                    prefs.set_canvas_perf_detailed(*checked, cx);
                                 });
-                            }
-                        }),
-                    ),
+                                cx.notify();
+                            });
+                        }
+                    }),
             )
             .into_any_element()
     }

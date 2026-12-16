@@ -16,8 +16,8 @@ use app::WorkspacePath;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Icon, Selectable as _, Sizable as _, Size};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::{Disableable, Icon, Selectable as _, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -28,8 +28,8 @@ use crate::design::dialog::{
 };
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    EmptyState, EmptyStateVariant, InlineAlert, Row, ScrollRegion, StatusBadge, StatusBadgeVariant,
-    StatusTone, action_button, input_style, typography,
+    EmptyState, EmptyStateVariant, InlineAlert, InputField, Row, ScrollRegion, StatusBadge,
+    StatusBadgeVariant, StatusTone, action_button, typography,
 };
 use crate::format::date_time;
 use crate::i18n::{localize_count, localize_error};
@@ -1188,19 +1188,14 @@ impl Render for ProjectHistoryPanel {
                             .items_center()
                             .gap_2()
                             .child(
-                                div().flex_1().min_w_0().child(input_style(
-                                    Input::new(&self.checkpoint_title).w_full().aria_label(
-                                        t!("project_history.checkpoint.title").into_owned(),
-                                    ),
-                                    size,
-                                    !saving_checkpoint,
-                                    self.checkpoint_title
-                                        .read(cx)
-                                        .focus_handle(cx)
-                                        .is_focused(window),
-                                    false,
-                                    cx,
-                                )),
+                                div().flex_1().min_w_0().child(
+                                    InputField::new(&self.checkpoint_title)
+                                        .disabled(saving_checkpoint)
+                                        .aria_label(
+                                            t!("project_history.checkpoint.title").into_owned(),
+                                        )
+                                        .w_full(),
+                                ),
                             )
                             .child(
                                 action_button("project-history-checkpoint", checkpoint_enabled, cx)
