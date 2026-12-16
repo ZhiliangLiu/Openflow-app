@@ -132,10 +132,9 @@ async fn generation_nodes_of_every_kind_are_created_and_audio_requires_a_mode() 
         .await
         .expect("create image node");
     assert!(image.path().as_str().starts_with(".openflow/scratch/test/nodes/"));
-    assert!(image.transaction().recorded_in_history());
-
-    handle.undo_project().await.expect("undo image node");
-    assert!(handle.read_project_file(image.path()).await.is_err());
+    assert!(!image.transaction().recorded_in_history());
+    assert!(handle.read_project_file(image.path()).await.is_ok());
+    assert!(handle.undo_project().await.expect("undo").is_none());
 
     app.shutdown().await.expect("shutdown");
 }
@@ -238,6 +237,55 @@ async fn saving_an_adopted_output_imports_a_copy_into_the_entity_and_undo_revert
         entity_bytes
     );
 
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn saving_an_adopted_image_into_a_new_variant_creates_it_in_one_step() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = common::create_semantic_project(&handle, &temp, "entity-new-variant").await;
+    let entity = create_entity(&handle, "林霄", "character").await;
+    write_adopted_image_node(
+        &handle,
+        &directory,
+        "<image-gen id=\"look1\" name=\"定妆\">\n  <params />\n  <prompt>test</prompt>\n</image-gen>\n",
+    )
+    .await;
+    let source = adopted_output_source(&directory);
+    let (target, entity_bytes) = entity_target(&handle, &entity, EntityMediaPlacement::Append).await;
+    let target = app::EntityMediaTarget::new(
+        target.entity().clone(),
+        symbol("generated"),
+        target.expected_entity_revision().clone(),
+        EntityMediaPlacement::Append,
+    )
+    .with_new_variant_name("Generated variant");
+    let receipt = handle
+        .save_entity_image(
+            SaveEntityImageRequest::new(handle.project_epoch().expect("epoch"), source, target),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("save into new variant");
+    assert_eq!(receipt.variant(), &symbol("generated"));
+    let updated = String::from_utf8(
+        handle
+            .read_project_file(entity.path())
+            .await
+            .expect("updated entity"),
+    )
+    .expect("utf8");
+    assert!(updated.contains("<variant id=\"generated\" name=\"Generated variant\">"));
+    assert!(updated.contains(receipt.media_path().as_str()));
+    handle.undo_project().await.expect("undo new variant save");
+    assert_eq!(
+        handle
+            .read_project_file(entity.path())
+            .await
+            .expect("reverted entity"),
+        entity_bytes
+    );
     app.shutdown().await.expect("shutdown");
 }
 

@@ -20,8 +20,9 @@ use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext, Bounds, Entity, HeadlessAppContext, Keystroke, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, SharedString,
-    TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta,
+    ScrollEvent, ScrollSource, SharedString, TitlebarOptions, TouchPhase, WindowBounds,
+    WindowOptions, point, px, size,
 };
 use serde_json::{Value, json};
 use theme::{AppTheme, AppearanceMode, PaletteId, ResolvedMode, StyleTheme};
@@ -356,6 +357,7 @@ enum FixtureState {
     ReferenceDocument,
     SemanticLibrary,
     SemanticInspector,
+    SemanticInspectorGeneration,
     SemanticMediaInspector,
     SemanticSceneInspector,
     SemanticCanvas,
@@ -407,6 +409,7 @@ fn is_semantic_fixture(fixture: FixtureState) -> bool {
         fixture,
         FixtureState::SemanticLibrary
             | FixtureState::SemanticInspector
+            | FixtureState::SemanticInspectorGeneration
             | FixtureState::SemanticMediaInspector
             | FixtureState::SemanticSceneInspector
             | FixtureState::SemanticCanvas
@@ -448,6 +451,7 @@ fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
         | FixtureState::ReferenceDocument
         | FixtureState::SemanticLibrary
         | FixtureState::SemanticInspector
+        | FixtureState::SemanticInspectorGeneration
         | FixtureState::SemanticMediaInspector
         | FixtureState::SemanticSceneInspector
         | FixtureState::SemanticCanvas
@@ -664,6 +668,13 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
         slug: "semantic-inspector",
         aliases: &[],
         fixture: FixtureState::SemanticInspector,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-inspector-generation",
+        aliases: &[],
+        fixture: FixtureState::SemanticInspectorGeneration,
         window_height: None,
     },
     RouteSpec {
@@ -2308,6 +2319,12 @@ fn capture_route_inner(
                             workspace.open_inspector("linxiao", window, cx);
                         });
                     }
+                    FixtureState::SemanticInspectorGeneration => {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.open_inspector("inn", window, cx);
+                            workspace.snapshot_seed_scratch_generation(window, cx);
+                        });
+                    }
                     FixtureState::SemanticMediaInspector => {
                         workspace.update(cx, |workspace, cx| {
                             workspace.open_inspector_target(
@@ -2379,6 +2396,21 @@ fn capture_route_inner(
             });
         })
         .map_err(|error| format!("failed to open semantic panel: {error}"))?;
+        if spec.fixture == FixtureState::SemanticInspectorGeneration {
+            cx.update_window(window_handle, |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::Scroll(ScrollEvent {
+                        position: point(px(1100.), px(500.)),
+                        delta: ScrollDelta::Pixels(point(px(0.), px(-320.))),
+                        modifiers: Modifiers::default(),
+                        touch_phase: TouchPhase::Moved,
+                        source: ScrollSource::Pointer,
+                    }),
+                    cx,
+                );
+            })
+            .map_err(|error| format!("window unavailable while scrolling inspector: {error}"))?;
+        }
         settle(cx, ROUTE_SETTLE_DELAY);
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     }

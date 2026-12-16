@@ -142,6 +142,12 @@ chapter = "03-semantic-library-and-entities.md"
 shows = "Workspace 右面板 Inspector：surface.panel、项目 ID 折叠 Disclosure、分区/类目 Tag、provider/model 子标签、按类型的参数控件、提示词 focus ring、仅生成节点显示的 Locate on canvas。"
 
 [[screenshot]]
+id = "semantic-inspector-generation"
+route = "semantic-inspector-generation"
+chapter = "03-semantic-library-and-entities.md"
+shows = "Workspace 右面板 Inspector 的实体临时生图区域：提示词、供应商、模型、参数（aspect-ratio）、重新生成与继续到画布按钮，以及内联候选区域。"
+
+[[screenshot]]
 id = "semantic-media-inspector"
 route = "semantic-media-inspector"
 chapter = "03-semantic-library-and-entities.md"

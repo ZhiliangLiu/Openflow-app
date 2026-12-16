@@ -30,6 +30,9 @@ use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
 
 use app::{CanvasDocumentV2, CancellationToken, escape_xml_attribute, escape_xml_text};
 
+use crate::canvas::candidate_strip::{
+    CandidateStrip, ScratchEntityTarget, ScratchNewVariantTarget,
+};
 use crate::canvas::nodes::semantic::{
     CanvasMediaNode, SemanticCardStatus, SemanticInspectorTarget, media_asset_type,
 };
@@ -106,10 +109,8 @@ pub enum SemanticInspectorEvent {
         source_entity: Option<String>,
         source_variant: Option<String>,
     },
-    GenerateImageNode {
-        request: app::SemanticGenerationNodeRequest,
-        source_entity: String,
-        source_variant: Option<String>,
+    ContinueScratchOnCanvas {
+        node: app::NodeKey,
     },
     LocateOnCanvas {
         address: Option<String>,
@@ -547,6 +548,19 @@ struct InputFrameEditor {
     mode: FrameInputMode,
 }
 
+struct ScratchGenerationState {
+    entity: SymbolId,
+    variant: SymbolId,
+    session: String,
+    node_key: app::NodeKey,
+    recipe: GenerationRecipe,
+    prompt_input: Entity<TextareaState>,
+    params_input: Entity<TextareaState>,
+    candidate_strip: Entity<CandidateStrip>,
+    busy: bool,
+    error: Option<SharedString>,
+}
+
 pub struct SemanticInspector {
     app_state: Entity<AppState>,
     selected: Option<String>,
@@ -642,6 +656,7 @@ pub struct SemanticInspector {
     save_generation: u64,
     media_generation: u64,
     generation_sources: BTreeMap<String, (String, Option<String>)>,
+    scratch_generation: Option<ScratchGenerationState>,
     history_back: Vec<SemanticInspectorTarget>,
     history_forward: Vec<SemanticInspectorTarget>,
     pending_history: Option<HistoryDirection>,
@@ -983,6 +998,7 @@ impl SemanticInspector {
             save_generation: 0,
             media_generation: 0,
             generation_sources: BTreeMap::new(),
+            scratch_generation: None,
             history_back: Vec::new(),
             history_forward: Vec::new(),
             pending_history: None,
@@ -1297,6 +1313,7 @@ impl SemanticInspector {
             self.select_now(address, window, cx);
             return;
         }
+        self.cleanup_scratch_generation(cx);
         self.record_history_switch(&target);
         self.save_generation = self.save_generation.wrapping_add(1);
         self.generation_preview_load = self.generation_preview_load.wrapping_add(1);
@@ -1677,6 +1694,27 @@ impl SemanticInspector {
     }
 
     fn select_now(&mut self, address: String, window: &mut Window, cx: &mut Context<Self>) {
+        let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
+        let variant = snapshot
+            .as_ref()
+            .and_then(|snapshot| variant_selection(snapshot, &address));
+        let keep_scratch = self.scratch_generation.as_ref().is_some_and(|state| {
+            snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.resolve_row(&address))
+                .is_some_and(|row| {
+                    row.category() == app::SymbolCategory::Entity
+                        && row.root() == &state.entity
+                        && variant
+                            .as_deref()
+                            .and_then(|variant| SymbolId::parse(variant).ok())
+                            .as_ref()
+                            == Some(&state.variant)
+                })
+        });
+        if !keep_scratch {
+            self.cleanup_scratch_generation(cx);
+        }
         self.record_history_switch(&SemanticInspectorTarget::Address(address.clone()));
         self.save_generation = self.save_generation.wrapping_add(1);
         self.generation_preview_load = self.generation_preview_load.wrapping_add(1);
@@ -1684,11 +1722,6 @@ impl SemanticInspector {
         self.cancel_card_load();
         self.canvas_card = None;
         self.pending_card = None;
-        let variant = self
-            .app_state
-            .read(cx)
-            .semantic_snapshot()
-            .and_then(|snapshot| variant_selection(snapshot, &address));
         self.pending_selection = None;
         self.project_id_expanded = false;
         self.identity_expanded = false;
@@ -1721,6 +1754,7 @@ impl SemanticInspector {
     }
 
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cleanup_scratch_generation(cx);
         if let Some(node) = self.generation_node_id() {
             self.clear_node_prompt_draft(&node, cx);
         }
@@ -2096,6 +2130,139 @@ impl SemanticInspector {
         }
     }
 
+    fn scratch_entity_target(
+        snapshot: &app::SemanticSnapshot,
+        entity: &SymbolId,
+        variant: &SymbolId,
+    ) -> Option<ScratchEntityTarget> {
+        let entity_row = snapshot.resolve_row(entity.as_str())?;
+        let entity_name = entity_row.display_name();
+        let display_label = if variant.as_str() == "default" {
+            entity_name.to_owned()
+        } else {
+            let variant_address = format!("{}/{}", entity.as_str(), variant.as_str());
+            let variant_name = snapshot
+                .resolve_row(&variant_address)
+                .map(|row| row.display_name())
+                .unwrap_or(variant.as_str());
+            format!("{entity_name} · {variant_name}")
+        };
+        let taken = variants(snapshot, entity.as_str())
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<BTreeSet<_>>();
+        let new_variant_id = unique_id("generated", "variant", &taken);
+        let new_variant_id = SymbolId::parse(&new_variant_id).ok()?;
+        let new_variant_name =
+            t!("workspace.inspector.scratch_generation.new_variant_name").into_owned();
+        Some(ScratchEntityTarget {
+            entity: entity.clone(),
+            variant: variant.clone(),
+            display_label,
+            new_variant: Some(ScratchNewVariantTarget {
+                variant: new_variant_id,
+                display_label: format!("{entity_name} · {new_variant_name}"),
+                name: new_variant_name,
+            }),
+        })
+    }
+
+    fn cancel_scratch_task(&mut self, state: &ScratchGenerationState, cx: &mut Context<Self>) {
+        let task = self
+            .app_state
+            .read(cx)
+            .active_generation_task_id(state.node_key.id())
+            .cloned();
+        if let Some(task) = task {
+            let handle = self.app_state.read(cx).handle().clone();
+            if let Err(error) = handle.cancel(&task) {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "inspector scratch task cancel failed"
+                );
+            }
+        }
+    }
+
+    fn cleanup_scratch_generation(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.scratch_generation.take() else {
+            return;
+        };
+        self.cancel_scratch_task(&state, cx);
+        let handle = self.app_state.read(cx).handle().clone();
+        if handle.project_epoch().is_err() {
+            return;
+        }
+        let session = state.session;
+        cx.spawn(async move |_this, _cx| {
+            if let Err(error) = handle
+                .delete_scratch_session(session, Default::default())
+                .await
+                && error.code().as_str() != "project_model.stale_plan"
+            {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "inspector scratch cleanup failed"
+                );
+            }
+        })
+        .detach();
+    }
+
+    fn attach_scratch_generation(
+        &mut self,
+        entity: SymbolId,
+        variant: SymbolId,
+        session: String,
+        node_key: app::NodeKey,
+        recipe: GenerationRecipe,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prompt_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(
+                    t!("workspace.inspector.scratch_generation.prompt_placeholder").into_owned(),
+                )
+                .auto_grow(3, 8)
+        });
+        prompt_input.update(cx, |input, cx| {
+            input.set_value(recipe.prompt().to_owned(), window, cx);
+        });
+        let params_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(t!("workspace.inspector.generation.params_placeholder").into_owned())
+                .auto_grow(2, 4)
+        });
+        params_input.update(cx, |input, cx| {
+            input.set_value(recipe.params_text(), window, cx);
+        });
+        let app_state = self.app_state.clone();
+        let candidate_strip =
+            cx.new(|cx| CandidateStrip::new(app_state, node_key.clone(), cx));
+        let target = self
+            .app_state
+            .read(cx)
+            .semantic_snapshot()
+            .and_then(|snapshot| Self::scratch_entity_target(&snapshot, &entity, &variant));
+        candidate_strip.update(cx, |strip, cx| {
+            strip.set_source_entity_hint(Some((entity.clone(), variant.clone())), cx);
+            strip.set_scratch_entity_target(target, cx);
+        });
+        self.scratch_generation = Some(ScratchGenerationState {
+            entity,
+            variant,
+            session,
+            node_key,
+            recipe,
+            prompt_input,
+            params_input,
+            candidate_strip,
+            busy: false,
+            error: None,
+        });
+    }
+
     fn generate_image_for_selected_entity(
         &mut self,
         include_default_primary_ref: bool,
@@ -2134,11 +2301,38 @@ impl SemanticInspector {
         let Ok(variant_id) = SymbolId::parse(&variant_str) else {
             return;
         };
+        if self
+            .scratch_generation
+            .as_ref()
+            .is_some_and(|state| state.entity == entity_id && state.variant == variant_id)
+        {
+            return;
+        }
+        self.cleanup_scratch_generation(cx);
         let desc_ref = if variant_str == "default" {
             format!("@{{{}#desc}}", entity_id.as_str())
         } else {
             format!("@{{{}/{}#desc}}", entity_id.as_str(), variant_id.as_str())
         };
+        let model = snapshot
+            .manifest()
+            .model_defaults()
+            .get(app::ModelTask::Image)
+            .map(|selection| {
+                app::SemanticGenerationModel::explicit(selection.provider(), selection.model())
+            })
+            .or_else(|| {
+                self.generation_choices
+                    .iter()
+                    .find(|choice| choice.kind == GenerationKind::Image)
+                    .map(|choice| {
+                        app::SemanticGenerationModel::explicit(
+                            choice.provider.clone(),
+                            choice.model.clone(),
+                        )
+                    })
+            })
+            .unwrap_or(app::SemanticGenerationModel::Inherit);
         let mut request = app::SemanticGenerationNodeRequest::new(
             epoch,
             format!(
@@ -2148,6 +2342,7 @@ impl SemanticInspector {
             ),
             GenerationKind::Image,
         )
+        .with_model(model)
         .with_prompt(desc_ref)
         .with_source_entity(entity_id.clone(), variant_id.clone());
         if include_default_primary_ref && variant_str != "default" {
@@ -2156,18 +2351,397 @@ impl SemanticInspector {
                 format!("{}/default#image", entity_id.as_str()),
             ));
         }
-        if self.app_state.read(cx).active_canvas().is_none() {
-            Toast::info(t!("workspace.inspector.no_canvas").into_owned()).push(window, cx);
-            return;
-        }
+        let session = app::SessionId::new().as_str().to_owned();
+        let origin = self.saved_origin(cx);
         self.saving = true;
         self.error = None;
         cx.notify();
-        cx.emit(SemanticInspectorEvent::GenerateImageNode {
-            request,
-            source_entity: entity_id.as_str().to_owned(),
-            source_variant: Some(variant_id.as_str().to_owned()),
+        let session_for_cleanup = session.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = async {
+                let receipt = handle
+                    .create_generation_node(
+                        request,
+                        app::SemanticNodeTarget::scratch(session.clone()),
+                        None,
+                        Default::default(),
+                    )
+                    .await?;
+                let snapshot = handle.semantic_snapshot()?;
+                let recipe = snapshot
+                    .core()
+                    .row_in_scope(receipt.key().scope(), receipt.id().as_str())
+                    .and_then(GenerationRecipe::from_row)
+                    .ok_or_else(|| {
+                        app::AppError::builder(app::ErrorCode::from_static(
+                            "project_model.invalid_schema",
+                        ))
+                        .build()
+                    })?;
+                Ok((receipt, recipe))
+            }
+            .await;
+            if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                if !inspector.origin_matches(&origin, cx) {
+                    let handle = inspector.app_state.read(cx).handle().clone();
+                    if result.is_ok() {
+                        cx.spawn(async move |_this, _cx| {
+                            if let Err(error) = handle
+                                .delete_scratch_session(
+                                    session_for_cleanup,
+                                    Default::default(),
+                                )
+                                .await
+                            {
+                                logging::warn!(
+                                    error.code = %error.code(),
+                                    "inspector scratch abandon cleanup failed"
+                                );
+                            }
+                        })
+                        .detach();
+                    }
+                    return;
+                }
+                inspector.saving = false;
+                match result {
+                    Ok((receipt, recipe)) => {
+                        inspector.attach_scratch_generation(
+                            entity_id.clone(),
+                            variant_id.clone(),
+                            session.clone(),
+                            receipt.key().clone(),
+                            recipe,
+                            window,
+                            cx,
+                        );
+                        inspector.regenerate_scratch_generation(window, cx);
+                    }
+                    Err(error) => {
+                        inspector.error = Some(crate::i18n::localize_error(&error).message.into());
+                    }
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "inspector scratch generation create update failed");
+            }
+        })
+        .detach();
+    }
+
+    fn select_scratch_provider(&mut self, provider: String, cx: &mut Context<Self>) {
+        let Some(state) = self.scratch_generation.as_mut() else {
+            return;
+        };
+        if provider == state.recipe.provider() {
+            return;
+        }
+        let model = generation_model_options(
+            &self.generation_choices,
+            GenerationKind::Image,
+            &provider,
+            "",
+        )
+        .into_iter()
+        .next()
+        .map(|(model, _)| model)
+        .unwrap_or_default();
+        state.recipe = state.recipe.with_model(&provider, &model);
+        cx.notify();
+    }
+
+    fn select_scratch_model(&mut self, provider: String, model: String, cx: &mut Context<Self>) {
+        let Some(state) = self.scratch_generation.as_mut() else {
+            return;
+        };
+        if state.recipe.provider() == provider && state.recipe.model() == model {
+            return;
+        }
+        state.recipe = state.recipe.with_model(&provider, &model);
+        cx.notify();
+    }
+
+    fn scratch_generation_status(&self, cx: &App) -> Option<GenerationRunStatus> {
+        let node = self.scratch_generation.as_ref()?.node_key.id().clone();
+        let state = self.app_state.read(cx);
+        if let Some(snapshot) = state.active_generation_task(&node) {
+            let status = match snapshot.state() {
+                app::TaskState::Queued => GenerationStatus::Queued,
+                app::TaskState::Running => GenerationStatus::Running,
+                _ => GenerationStatus::Running,
+            };
+            let progress = snapshot
+                .progress()
+                .and_then(|progress| progress.fraction())
+                .map(|fraction| fraction as f32);
+            let stage = snapshot
+                .progress()
+                .and_then(|progress| progress.stage())
+                .map(crate::i18n::localize_stage)
+                .filter(|stage| !stage.is_empty())
+                .map(SharedString::from);
+            return Some(GenerationRunStatus {
+                status,
+                elapsed: snapshot.elapsed(std::time::Instant::now()),
+                progress,
+                stage,
+                cancellable: true,
+            });
+        }
+        if state.node_is_starting_generation(&node) || state.node_is_generating(&node) {
+            return Some(GenerationRunStatus {
+                status: GenerationStatus::Queued,
+                elapsed: Duration::ZERO,
+                progress: None,
+                stage: None,
+                cancellable: false,
+            });
+        }
+        None
+    }
+
+    fn regenerate_scratch_generation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving {
+            return;
+        }
+        let Some(state) = self.scratch_generation.as_ref() else {
+            return;
+        };
+        let node_key = state.node_key.clone();
+        let node_id = node_key.id().clone();
+        if state.busy || self.app_state.read(cx).node_is_generating(&node_id) {
+            return;
+        }
+        let prompt = state.prompt_input.read(cx).value().to_string();
+        let params = parse_parameter_lines(&state.params_input.read(cx).value());
+        let current = state.recipe.clone();
+        let next = current.clone().with_prompt(&prompt).with_params(params);
+        let edit = generation_recipe_edit(&current, &next);
+        let expected = self
+            .app_state
+            .read(cx)
+            .semantic_snapshot()
+            .and_then(|snapshot| {
+                snapshot
+                    .core()
+                    .row_in_scope(node_key.scope(), node_key.id().as_str())
+                    .and_then(|row| snapshot.text(row.file()))
+                    .map(|source| app::FileRevision::from_bytes(source.as_bytes()))
+            });
+        if edit.is_some() && expected.is_none() {
+            if let Some(state) = self.scratch_generation.as_mut() {
+                state.error =
+                    Some(t!("workspace.inspector.generation.project_unavailable").into());
+            }
+            cx.notify();
+            return;
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        if let Some(state) = self.scratch_generation.as_mut() {
+            state.recipe = next;
+            state.busy = true;
+            state.error = None;
+        }
+        self.app_state.update(cx, |state, cx| {
+            state.begin_generation_start(node_id.clone(), cx);
         });
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            if let (Some(edit), Some(expected)) = (edit, expected)
+                && let Err(error) = handle
+                    .update_semantic_generation_recipe(node_key.clone(), edit, expected)
+                    .await
+            {
+                if let Err(report) = this.update_in(cx, |inspector, window, cx| {
+                    inspector.app_state.update(cx, |state, cx| {
+                        state.end_generation_start(&node_id, cx);
+                    });
+                    if let Some(state) = inspector
+                        .scratch_generation
+                        .as_mut()
+                        .filter(|state| state.node_key == node_key)
+                    {
+                        state.busy = false;
+                        state.error = Some(generation_error_text(&error));
+                    }
+                    window.refresh();
+                    cx.notify();
+                }) {
+                    logging::warn!(reason = ?report, "inspector scratch recipe update failed");
+                }
+                return;
+            }
+            let quote = crate::state::runtime::run_task(handle.plan_semantic_run(vec![
+                node_key.clone(),
+            ]))
+            .await
+            .unwrap_or_else(|_| Err(crate::state::runtime::runtime_unavailable()));
+            let quote = match quote {
+                Ok(quote) => quote,
+                Err(error) => {
+                    if let Err(report) = this.update_in(cx, |inspector, window, cx| {
+                        inspector.app_state.update(cx, |state, cx| {
+                            state.end_generation_start(&node_id, cx);
+                        });
+                        if let Some(state) = inspector
+                            .scratch_generation
+                            .as_mut()
+                            .filter(|state| state.node_key == node_key)
+                        {
+                            state.busy = false;
+                            state.error = Some(generation_error_text(&error));
+                        }
+                        window.refresh();
+                        cx.notify();
+                    }) {
+                        logging::warn!(reason = ?report, "inspector scratch plan update failed");
+                    }
+                    return;
+                }
+            };
+            let task = match handle.run_semantic_plan(quote, app::CascadeMode::Automatic) {
+                Ok(task) => task,
+                Err(error) => {
+                    if let Err(report) = this.update_in(cx, |inspector, window, cx| {
+                        inspector.app_state.update(cx, |state, cx| {
+                            state.end_generation_start(&node_id, cx);
+                        });
+                        if let Some(state) = inspector
+                            .scratch_generation
+                            .as_mut()
+                            .filter(|state| state.node_key == node_key)
+                        {
+                            state.busy = false;
+                            state.error = Some(generation_error_text(&error));
+                        }
+                        window.refresh();
+                        cx.notify();
+                    }) {
+                        logging::warn!(reason = ?report, "inspector scratch run update failed");
+                    }
+                    return;
+                }
+            };
+            let task_id = task.id().clone();
+            if let Err(report) = this.update_in(cx, |inspector, _window, cx| {
+                if let Some(state) = inspector
+                    .scratch_generation
+                    .as_mut()
+                    .filter(|state| state.node_key == node_key)
+                {
+                    state.busy = false;
+                }
+                inspector.app_state.update(cx, |state, cx| {
+                    state.end_generation_start(&node_id, cx);
+                    state.register_generation_task(node_id.clone(), task_id.clone(), cx);
+                });
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?report, "inspector scratch running update failed");
+            }
+            let result = crate::state::runtime::run_task(Ok(task))
+                .await
+                .unwrap_or_else(|_| Err(crate::state::runtime::runtime_unavailable()));
+            if let Err(report) = this.update_in(cx, |inspector, window, cx| {
+                inspector.app_state.update(cx, |state, cx| {
+                    state.end_generation_start(&node_id, cx);
+                    state.clear_generation_task(&node_id, &task_id, cx);
+                });
+                if let Some(state) = inspector
+                    .scratch_generation
+                    .as_mut()
+                    .filter(|state| state.node_key == node_key)
+                {
+                    state.busy = false;
+                    let strip = state.candidate_strip.clone();
+                    match &result {
+                        Ok(summary) => {
+                            state.error = generation_summary_error(summary, &node_id);
+                        }
+                        Err(error) => {
+                            state.error = Some(generation_error_text(error));
+                        }
+                    }
+                    strip.update(cx, |strip, cx| strip.refresh(cx));
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?report, "inspector scratch result update failed");
+            }
+        })
+        .detach();
+    }
+
+    pub fn snapshot_seed_scratch_generation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            return;
+        };
+        let Some(selected) = self.selected.clone() else {
+            return;
+        };
+        let Some(row) = snapshot.resolve_row(&selected) else {
+            return;
+        };
+        if row.category() != app::SymbolCategory::Entity {
+            return;
+        }
+        let entity = row.root().clone();
+        let Ok(variant) = SymbolId::parse(
+            self.selected_variant
+                .as_deref()
+                .unwrap_or("default"),
+        ) else {
+            return;
+        };
+        let Ok(node_id) = SymbolId::parse("draft") else {
+            return;
+        };
+        let Ok(session_scope) = project_model::SymbolScope::scratch("snapshot-inspector") else {
+            return;
+        };
+        let node_key = app::NodeKey::new(session_scope, node_id);
+        let recipe = GenerationRecipe::new("snapshot-media", "snapshot-image")
+            .with_params(vec![("aspect-ratio".to_owned(), "16:9".to_owned())])
+            .with_prompt(&format!(
+                "@{{{}/{}#desc}} 雨夜回眸，电影剧照",
+                entity.as_str(),
+                variant.as_str()
+            ));
+        self.attach_scratch_generation(
+            entity,
+            variant,
+            "snapshot-inspector".to_owned(),
+            node_key,
+            recipe,
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn scratch_generation_moved(&mut self) {
+        self.scratch_generation = None;
+    }
+
+    pub(crate) fn scratch_generation_failed(
+        &mut self,
+        error: &app::AppError,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(state) = self.scratch_generation.as_mut() {
+            state.error = Some(crate::i18n::localize_error(error).message.into());
+        }
+        cx.notify();
     }
 
     pub(crate) fn generation_node_create_succeeded(
@@ -2180,22 +2754,6 @@ impl SemanticInspector {
         self.saving = false;
         self.error = None;
         self.remember_generation_source(address, source_entity, source_variant);
-        cx.notify();
-    }
-
-    pub(crate) fn generation_node_create_failed(
-        &mut self,
-        error: &app::AppError,
-        cx: &mut Context<Self>,
-    ) {
-        self.saving = false;
-        self.error = Some(crate::i18n::localize_error(error).message.into());
-        cx.notify();
-    }
-
-    pub(crate) fn generation_node_create_aborted(&mut self, cx: &mut Context<Self>) {
-        self.saving = false;
-        self.error = None;
         cx.notify();
     }
 
@@ -4179,6 +4737,16 @@ impl SemanticInspector {
 
     fn select_variant(&mut self, variant: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_variant.as_deref() != Some(variant.as_str()) {
+            let keep_scratch = SymbolId::parse(&variant)
+                .ok()
+                .is_some_and(|variant| {
+                    self.scratch_generation
+                        .as_ref()
+                        .is_some_and(|state| state.variant == variant)
+                });
+            if !keep_scratch {
+                self.cleanup_scratch_generation(cx);
+            }
             self.selected_variant = Some(variant);
             self.selected_media.clear();
             self.media_rename = None;
@@ -8295,7 +8863,11 @@ impl Render for SemanticInspector {
                 )
                 .child(variant_strip)
         });
-        let entity_generate = has_variant
+        let scratch_selected = self.scratch_generation.as_ref().is_some_and(|state| {
+            state.entity.as_str() == row.root().as_str()
+                && state.variant.as_str() == selected_variant_value
+        });
+        let entity_generate = (!scratch_selected && has_variant)
             .then(|| {
                 let kind = row.entity_kind()?;
                 if kind == app::EntityKind::Voice {
@@ -8484,6 +9056,9 @@ impl Render for SemanticInspector {
             }
             if let Some(description) = description_field {
                 body = body.child(description);
+            }
+            if scratch_selected {
+                body = body.child(self.scratch_generation_section(cx));
             }
         } else if let Some(summary) = document_summary {
             body = body.child(summary);
@@ -11589,6 +12164,281 @@ impl SemanticInspector {
                             )
                             .child(cancel),
                     ),
+            )
+            .into_any_element()
+    }
+
+    fn scratch_generation_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let selected_root = self
+            .app_state
+            .read(cx)
+            .semantic_snapshot()
+            .and_then(|snapshot| {
+                self.selected
+                    .as_deref()
+                    .and_then(|address| snapshot.resolve_row(address))
+                    .map(|row| row.root().clone())
+            });
+        let selected_variant = self
+            .selected_variant
+            .as_deref()
+            .and_then(|variant| SymbolId::parse(variant).ok());
+        let Some(state) = self.scratch_generation.as_ref().filter(|state| {
+            selected_root.as_ref() == Some(&state.entity)
+                && selected_variant.as_ref() == Some(&state.variant)
+        }) else {
+            return div().into_any_element();
+        };
+        let running = self.scratch_generation_status(cx);
+        let active = state.busy || running.is_some();
+        let has_canvas = self.current_canvas.is_some();
+        let provider_options = generation_provider_options(
+            &self.generation_choices,
+            GenerationKind::Image,
+            state.recipe.provider(),
+        );
+        let provider_label = provider_options
+            .iter()
+            .find(|(id, _)| id == state.recipe.provider())
+            .map(|(_, label)| label.clone())
+            .unwrap_or_else(|| {
+                t!("workspace.inspector.generation.provider_placeholder").into_owned()
+            });
+        let model_options = generation_model_options(
+            &self.generation_choices,
+            GenerationKind::Image,
+            state.recipe.provider(),
+            state.recipe.model(),
+        );
+        let model_label = model_options
+            .iter()
+            .find(|(id, _)| id == state.recipe.model())
+            .map(|(_, label)| label.clone())
+            .unwrap_or_else(|| {
+                t!("workspace.inspector.generation.model_placeholder").into_owned()
+            });
+        let provider_weak = cx.weak_entity();
+        let provider_options_for_menu = provider_options.clone();
+        let model_weak = cx.weak_entity();
+        let model_options_for_menu = model_options.clone();
+        let current_provider = state.recipe.provider().to_owned();
+        let regenerate = action_button_sized(
+            "scratch-generation-regenerate",
+            !self.saving && !active,
+            ComponentSize::Small,
+            cx,
+        )
+        .primary()
+        .label(t!("workspace.inspector.scratch_generation.regenerate"))
+        .on_click(cx.listener(|inspector, _, window, cx| {
+            inspector.regenerate_scratch_generation(window, cx);
+        }));
+        let continue_node = state.node_key.clone();
+        let mut continue_button = action_button_sized(
+            "scratch-generation-continue",
+            has_canvas && !self.saving && !active,
+            ComponentSize::Small,
+            cx,
+        )
+        .label(t!("workspace.inspector.scratch_generation.continue_on_canvas"))
+        .on_click(cx.listener(move |_inspector, _, _, cx| {
+            cx.emit(SemanticInspectorEvent::ContinueScratchOnCanvas {
+                node: continue_node.clone(),
+            });
+        }));
+        if !has_canvas {
+            continue_button = continue_button
+                .tooltip(t!("workspace.inspector.scratch_generation.no_canvas_tooltip").into_owned());
+        }
+        let detail = running.as_ref().and_then(GenerationRunStatus::detail);
+        let running_label = running.as_ref().map(GenerationRunStatus::banner_label);
+        let status = running_label.map(|label| {
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(theme.style.space.control_gap)
+                .child(StatusDot::new(StatusTone::Running))
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .gap_1()
+                        .child(
+                            typography(
+                                div(),
+                                TypographyRole::Body,
+                                ComponentSize::Small,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.primary)
+                            .child(label),
+                        )
+                        .when_some(detail, |column, detail| {
+                            column.child(
+                                typography(
+                                    div(),
+                                    TypographyRole::Caption,
+                                    ComponentSize::Small,
+                                    cx,
+                                )
+                                .text_color(theme.colors.text.muted)
+                                .child(detail),
+                            )
+                        }),
+                )
+                .into_any_element()
+        });
+        let error = state.error.clone().map(|error| {
+            InlineAlert::new("scratch-generation-error", error)
+                .tone(StatusTone::Danger)
+                .action(
+                    action_button_sized(
+                        "scratch-generation-retry",
+                        !self.saving && !active,
+                        ComponentSize::Small,
+                        cx,
+                    )
+                    .label(t!("workspace.inspector.scratch_generation.retry"))
+                    .on_click(cx.listener(|inspector, _, window, cx| {
+                        inspector.regenerate_scratch_generation(window, cx);
+                    })),
+                )
+                .into_any_element()
+        });
+        let strip = state.candidate_strip.clone();
+        let prompt_input = state.prompt_input.clone();
+        let params_input = state.params_input.clone();
+        Field::new(t!("workspace.inspector.scratch_generation.title"))
+            .description(t!("workspace.inspector.scratch_generation.hint"))
+            .child(
+                v_flex()
+                    .id("semantic-scratch-generation")
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .gap(theme.style.space.field_gap)
+                    .child(
+                        Field::new(t!("workspace.inspector.generation.prompt")).child(
+                            TextareaField::new(&prompt_input)
+                                .aria_label(
+                                    t!("workspace.inspector.generation.prompt").into_owned(),
+                                )
+                                .w_full(),
+                        ),
+                    )
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(theme.style.space.field_gap)
+                            .child(
+                                Field::new(t!("workspace.inspector.generation.provider")).child(
+                                    SelectTrigger::new("scratch-generation-provider")
+                                        .disabled(self.saving)
+                                        .label(provider_label)
+                                        .dropdown_menu(move |menu, _, cx| {
+                                            provider_options_for_menu
+                                                .clone()
+                                                .into_iter()
+                                                .fold(
+                                                menu,
+                                                |menu, (id, label)| {
+                                                    let inspector = provider_weak.clone();
+                                                    let chosen = id.clone();
+                                                    menu.item(
+                                                        check_menu_item(label, false, None, cx)
+                                                            .on_click(move |_, _, cx| {
+                                                                if let Some(inspector) =
+                                                                    inspector.upgrade()
+                                                                {
+                                                                    inspector.update(
+                                                                        cx,
+                                                                        |inspector, cx| {
+                                                                            inspector
+                                                                                .select_scratch_provider(
+                                                                                    chosen.clone(),
+                                                                                    cx,
+                                                                                );
+                                                                        },
+                                                                    );
+                                                                }
+                                                            }),
+                                                    )
+                                                },
+                                            )
+                                        }),
+                                ),
+                            )
+                            .child(
+                                Field::new(t!("workspace.inspector.generation.model")).child(
+                                    SelectTrigger::new("scratch-generation-model")
+                                        .disabled(self.saving)
+                                        .label(model_label)
+                                        .dropdown_menu(move |menu, _, cx| {
+                                            model_options_for_menu
+                                                .clone()
+                                                .into_iter()
+                                                .fold(
+                                                menu,
+                                                |menu, (model, label)| {
+                                                    let inspector = model_weak.clone();
+                                                    let provider = current_provider.clone();
+                                                    let chosen = model.clone();
+                                                    menu.item(
+                                                        check_menu_item(label, false, None, cx)
+                                                            .on_click(move |_, _, cx| {
+                                                                if let Some(inspector) =
+                                                                    inspector.upgrade()
+                                                                {
+                                                                    inspector.update(
+                                                                        cx,
+                                                                        |inspector, cx| {
+                                                                            inspector
+                                                                                .select_scratch_model(
+                                                                                    provider.clone(),
+                                                                                    chosen.clone(),
+                                                                                    cx,
+                                                                                );
+                                                                        },
+                                                                    );
+                                                                }
+                                                            }),
+                                                    )
+                                                },
+                                            )
+                                        }),
+                                ),
+                            )
+                            .child(
+                                Field::new(t!("workspace.inspector.generation.params"))
+                                    .description(t!(
+                                        "workspace.inspector.scratch_generation.params_hint"
+                                    ))
+                                    .child(
+                                        TextareaField::new(&params_input)
+                                            .aria_label(
+                                                t!("workspace.inspector.generation.params")
+                                                    .into_owned(),
+                                            )
+                                            .w_full(),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_end()
+                            .gap(theme.style.space.control_gap)
+                            .child(continue_button)
+                            .child(regenerate),
+                    )
+                    .when_some(status, |panel, status| panel.child(status))
+                    .when_some(error, |panel, error| panel.child(error))
+                    .child(strip),
             )
             .into_any_element()
     }

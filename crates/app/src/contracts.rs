@@ -93,7 +93,7 @@ pub use crate::semantic_canvas::{
     SemanticCanvasMount, SemanticCanvasPaste, SemanticCanvasReceipt, SemanticCanvasView,
     SemanticEntityMountReceipt, SemanticImageDrop, SemanticImageDropReceipt,
     SemanticImagePlacement, SemanticInputBindingRequest, SemanticInputRemoval, SemanticMediaImport,
-    SemanticMediaImportReceipt, SemanticMediaMount, SemanticSymbolDeleteImpact,
+    SemanticMediaImportReceipt, SemanticMediaMount, SemanticScratchMove, SemanticSymbolDeleteImpact,
 };
 pub use crate::semantic_recipe::{
     SemanticGenerationModel, SemanticGenerationRecipeEdit, SemanticGenerationRecipeReceipt,
@@ -2054,6 +2054,7 @@ pub struct EntityMediaTarget {
     expected_entity_revision: FileRevision,
     placement: EntityMediaPlacement,
     media_name: Option<String>,
+    new_variant_name: Option<String>,
     primary_change_confirmed: bool,
 }
 
@@ -2070,6 +2071,7 @@ impl EntityMediaTarget {
             expected_entity_revision,
             placement,
             media_name: None,
+            new_variant_name: None,
             primary_change_confirmed: false,
         }
     }
@@ -2079,9 +2081,18 @@ impl EntityMediaTarget {
         self
     }
 
+    pub fn with_new_variant_name(mut self, name: impl Into<String>) -> Self {
+        self.new_variant_name = Some(name.into());
+        self
+    }
+
     pub fn with_primary_change_confirmed(mut self) -> Self {
         self.primary_change_confirmed = true;
         self
+    }
+
+    pub fn new_variant_name(&self) -> Option<&str> {
+        self.new_variant_name.as_deref()
     }
 
     pub fn entity(&self) -> &SymbolId {

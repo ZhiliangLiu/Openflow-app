@@ -2423,7 +2423,10 @@ impl AppHandle {
                 }
                 None => None,
             };
-            let transaction = ProjectTransaction::new(epoch).with_patches(patches);
+            let mut transaction = ProjectTransaction::new(epoch).with_patches(patches);
+            if matches!(target_scope, SymbolScope::Scratch(_)) {
+                transaction = transaction.without_undo();
+            }
             let tx_receipt = handle.commit_locked(transaction, cancel).await?;
             drop(lane);
             let canvas_receipt = canvas_info.map(|(canvas_path, nodes, expected)| {
@@ -3273,6 +3276,13 @@ impl AppHandle {
         if current_revision != plan.revision {
             return Err(app_error("project_model.revision_conflict"));
         }
+        crate::scratch::sweep_scratch_sessions(
+            workspace,
+            SystemTime::now(),
+            crate::scratch::SCRATCH_SESSION_MAX_AGE,
+            &CancellationToken::new(),
+        )
+        .await;
         let runtime_session = epoch.session();
         let mut opened = if plan.skip_recovery {
             let (manifest, _) = read_manifest(workspace).await?;
@@ -5876,6 +5886,22 @@ pub struct SemanticGenerationNodeReceipt {
 }
 
 impl SemanticGenerationNodeReceipt {
+    pub(crate) fn new(
+        key: NodeKey,
+        path: WorkspacePath,
+        revision: FileRevision,
+        transaction: TransactionReceipt,
+        canvas: Option<crate::semantic_canvas::SemanticCanvasReceipt>,
+    ) -> Self {
+        Self {
+            key,
+            path,
+            revision,
+            transaction,
+            canvas,
+        }
+    }
+
     pub fn id(&self) -> &SymbolId {
         self.key.id()
     }

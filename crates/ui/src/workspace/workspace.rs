@@ -644,84 +644,73 @@ impl WorkspaceShell {
                         inspector.request_prompt_focus(address.clone(), window, cx);
                     });
                 }
-                SemanticInspectorEvent::GenerateImageNode {
-                    request,
-                    source_entity,
-                    source_variant,
-                } => {
+                SemanticInspectorEvent::ContinueScratchOnCanvas { node } => {
                     let Some(canvas) = this.semantic_canvas.clone() else {
-                        this.inspector.update(cx, |inspector, cx| {
-                            inspector.generation_node_create_aborted(cx);
-                        });
-                        Toast::info(t!("workspace.inspector.no_canvas").into_owned())
-                            .push(window, cx);
                         return;
                     };
                     let Some(path) = this.canvas_path.clone() else {
-                        this.inspector.update(cx, |inspector, cx| {
-                            inspector.generation_node_create_aborted(cx);
-                        });
-                        Toast::info(t!("workspace.inspector.no_canvas").into_owned())
-                            .push(window, cx);
                         return;
                     };
                     let Some(at) = canvas.read(cx).viewport_center() else {
-                        this.inspector.update(cx, |inspector, cx| {
-                            inspector.generation_node_create_aborted(cx);
-                        });
-                        Toast::info(t!("workspace.inspector.no_canvas").into_owned())
-                            .push(window, cx);
                         return;
                     };
                     let handle = this.app_state.read(cx).handle().clone();
-                    let request = request.clone();
-                    let source_entity = source_entity.clone();
-                    let source_variant = source_variant.clone();
-                    let mount = app::SemanticCanvasMount::new(path.clone(), at);
-                    let target = app::SemanticNodeTarget::canvas(path.clone());
+                    let node = node.clone();
                     cx.spawn_in(window, async move |this, cx| {
-                        let result = handle
-                            .create_generation_node(request, target, Some(mount), Default::default())
-                            .await;
+                        let result = async {
+                            let epoch = handle.project_epoch()?;
+                            let request = app::SemanticScratchMove::new(
+                                epoch,
+                                node,
+                                path.clone(),
+                                at,
+                            );
+                            handle
+                                .move_semantic_scratch_node_to_canvas(
+                                    request,
+                                    Default::default(),
+                                )
+                                .await
+                        }
+                        .await;
                         let reloaded = if result.is_ok() {
                             handle.open_semantic_canvas(&path).await.ok()
                         } else {
                             None
                         };
-                        let update = this.update_in(cx, |workspace, window, cx| {
-                            match result {
-                                Ok(receipt) => {
-                                    if let Some(view) = reloaded
-                                        && workspace.canvas_path.as_ref() == Some(&path)
-                                        && workspace.loading_canvas.is_none()
-                                    {
-                                        workspace.install_canvas_view(path.clone(), view, false, cx);
-                                    }
-                                    let address = receipt.id().as_str().to_owned();
-                                    workspace.inspector.update(cx, |inspector, cx| {
-                                        inspector.generation_node_create_succeeded(
-                                            address.clone(),
-                                            Some(source_entity),
-                                            source_variant,
-                                            cx,
-                                        );
-                                    });
-                                    workspace.open_inspector(address.clone(), window, cx);
-                                    workspace.inspector.update(cx, |inspector, cx| {
-                                        inspector.request_prompt_focus(address, window, cx);
+                        let update = this.update_in(cx, |workspace, window, cx| match result {
+                            Ok(receipt) => {
+                                if let Some(view) = reloaded
+                                    && workspace.canvas_path.as_ref() == Some(&path)
+                                    && workspace.loading_canvas.is_none()
+                                {
+                                    workspace.install_canvas_view(path.clone(), view, false, cx);
+                                }
+                                workspace.inspector.update(cx, |inspector, _cx| {
+                                    inspector.scratch_generation_moved();
+                                });
+                                if let Some(canvas) = workspace.semantic_canvas.clone()
+                                    && let Some(node_id) = receipt
+                                        .canvas()
+                                        .and_then(|canvas| canvas.node_ids().first().cloned())
+                                {
+                                    canvas.update(cx, |panel, cx| {
+                                        panel.focus_node(&node_id, window, cx);
                                     });
                                 }
-                                Err(error) => {
-                                    workspace.inspector.update(cx, |inspector, cx| {
-                                        inspector.generation_node_create_failed(&error, cx);
-                                    });
-                                }
+                                let address = receipt.id().as_str().to_owned();
+                                workspace.open_inspector(address, window, cx);
+                            }
+                            Err(error) => {
+                                workspace.inspector.update(cx, |inspector, cx| {
+                                    inspector.scratch_generation_failed(&error, cx);
+                                });
                             }
                         });
                         if let Err(error) = update {
                             logging::warn!(
                                 reason = ?error,
-                                "inspector generation node create update failed"
+                                "inspector scratch continue update failed"
                             );
                         }
                     })
@@ -1744,6 +1733,16 @@ impl WorkspaceShell {
         let library = self.library.clone();
         window.defer(cx, move |window, cx| {
             library.update(cx, |library, cx| library.focus(window, cx));
+        });
+    }
+
+    pub fn snapshot_seed_scratch_generation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.inspector.update(cx, |inspector, cx| {
+            inspector.snapshot_seed_scratch_generation(window, cx);
         });
     }
 

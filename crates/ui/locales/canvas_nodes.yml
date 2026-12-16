@@ -407,6 +407,45 @@ workspace.inspector.generation.parse_failed:
 workspace.inspector.generation.project_unavailable:
   en: 'The project is not available'
   zh-CN: '项目当前不可用'
+workspace.inspector.scratch_generation.title:
+  en: 'Generate image'
+  zh-CN: '生成图片'
+workspace.inspector.scratch_generation.hint:
+  en: 'Temporary in this Inspector panel until you save it to the entity.'
+  zh-CN: '结果只保存在检查器的临时区域，直到你保存到实体。'
+workspace.inspector.scratch_generation.prompt_placeholder:
+  en: 'Describe the image'
+  zh-CN: '描述图片'
+workspace.inspector.scratch_generation.params_hint:
+  en: 'One key=value per line, for example aspect-ratio=16:9'
+  zh-CN: '每行一个 key=value，例如 aspect-ratio=16:9'
+workspace.inspector.scratch_generation.regenerate:
+  en: 'Regenerate'
+  zh-CN: '重新生成'
+workspace.inspector.scratch_generation.retry:
+  en: 'Retry'
+  zh-CN: '重试'
+workspace.inspector.scratch_generation.continue_on_canvas:
+  en: 'Continue on canvas'
+  zh-CN: '继续到画布'
+workspace.inspector.scratch_generation.no_canvas_tooltip:
+  en: 'Open a canvas to continue this node there.'
+  zh-CN: '请先打开画布，再继续到画布。'
+workspace.inspector.scratch_generation.save_to_entity:
+  en: 'Save to entity'
+  zh-CN: '保存到实体'
+workspace.inspector.scratch_generation.save_to_entity_target:
+  en: 'Save to %{target}'
+  zh-CN: '保存到「%{target}」'
+workspace.inspector.scratch_generation.save_as_new_variant:
+  en: 'Save as new variant'
+  zh-CN: '另存为新变体'
+workspace.inspector.scratch_generation.save_as_new_variant_target:
+  en: 'Save as new variant for %{target}'
+  zh-CN: '另存为新变体「%{target}」'
+workspace.inspector.scratch_generation.new_variant_name:
+  en: 'Generated variant'
+  zh-CN: '生成变体'
 
 node.candidate.adopted_not_undoable:
   en: 'Candidate take adopted (exceeds undo history limit)'

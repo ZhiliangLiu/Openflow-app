@@ -943,3 +943,65 @@ fn a_real_workspace_tab_mounts_inputs_runs_and_adopts_one_revision(cx: &mut Test
     assert_eq!(provider.recorded_requests().len(), 1);
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
+
+fn scratch_node_count(directory: &Path) -> usize {
+    let root = directory.join(".openflow/scratch");
+    let Ok(sessions) = std::fs::read_dir(&root) else {
+        return 0;
+    };
+    sessions
+        .flatten()
+        .filter(|session| session.path().is_dir())
+        .map(|session| {
+            std::fs::read_dir(session.path().join("nodes"))
+                .map(|nodes| nodes.flatten().filter(|node| node.path().is_file()).count())
+                .unwrap_or_default()
+        })
+        .sum()
+}
+
+#[gpui_kit::test]
+fn generating_an_entity_image_in_the_inspector_does_not_create_a_canvas_card(
+    cx: &mut TestAppContext,
+) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    let directory = create_project(&handle, &runtime, directory.path());
+    write_file(
+        &handle,
+        &runtime,
+        "entities/linxiao.xml",
+        r#"<entity id="linxiao" kind="character" name="林霄">
+  <variant id="default" name="少年">
+    <desc>黑发微乱，穿青色布衣。</desc>
+  </variant>
+</entity>
+"#,
+    );
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let canvas = directory.join("canvases/main/canvas.json");
+    let canvas_before = std::fs::read(&canvas).expect("canvas before");
+    let state = app_state(&handle, cx);
+    let (inspector, window) =
+        cx.add_window_view(|window, cx| SemanticInspector::new(state, window, cx));
+    window.update(|window, cx| {
+        inspector.update(cx, |inspector, cx| {
+            inspector.select("linxiao", window, cx);
+        });
+        window.draw(cx).clear(cx);
+        window.click("semantic-inspector-entity-generate-image", cx);
+    });
+    wait_until(&runtime, window, "scratch generation node", |_window| {
+        scratch_node_count(&directory) == 1
+    });
+    window.run_until_parked();
+    assert_eq!(
+        std::fs::read(&canvas).expect("canvas after"),
+        canvas_before,
+        "generating in the Inspector must not create a canvas card"
+    );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}

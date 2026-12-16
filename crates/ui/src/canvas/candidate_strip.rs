@@ -488,9 +488,45 @@ pub struct RecommendedEntityTarget {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ScratchNewVariantTarget {
+    pub(crate) variant: app::SymbolId,
+    pub(crate) name: String,
+    pub(crate) display_label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ScratchEntityTarget {
+    pub(crate) entity: app::SymbolId,
+    pub(crate) variant: app::SymbolId,
+    pub(crate) display_label: String,
+    pub(crate) new_variant: Option<ScratchNewVariantTarget>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CandidateEntityTarget {
+    entity: app::SymbolId,
+    variant: app::SymbolId,
+    display_label: String,
+    placement: app::EntityMediaPlacement,
+    new_variant_name: Option<String>,
+}
+
+impl From<RecommendedEntityTarget> for CandidateEntityTarget {
+    fn from(target: RecommendedEntityTarget) -> Self {
+        Self {
+            entity: target.entity,
+            variant: target.variant,
+            display_label: target.display_label,
+            placement: target.placement,
+            new_variant_name: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum PendingCandidateAction {
-    SaveToEntity(RecommendedEntityTarget),
-    AdoptAndSave(RecommendedEntityTarget),
+    SaveToEntity(CandidateEntityTarget),
+    AdoptAndSave(CandidateEntityTarget),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -521,6 +557,7 @@ pub struct CandidateStrip {
     stale_choice: Option<app::CandidateTakeId>,
     pending_confirmation: Option<PendingCandidateConfirmation>,
     source_entity_hint: Option<(app::SymbolId, app::SymbolId)>,
+    scratch_entity_target: Option<ScratchEntityTarget>,
     last_adopted: Option<app::CandidateTakeId>,
     focus_handle: FocusHandle,
     error: Option<SharedString>,
@@ -559,6 +596,7 @@ impl CandidateStrip {
             stale_choice: None,
             pending_confirmation: None,
             source_entity_hint: None,
+            scratch_entity_target: None,
             last_adopted: None,
             focus_handle,
             error: None,
@@ -878,11 +916,20 @@ impl CandidateStrip {
         cx.notify();
     }
 
+    pub(crate) fn set_scratch_entity_target(
+        &mut self,
+        target: Option<ScratchEntityTarget>,
+        cx: &mut Context<Self>,
+    ) {
+        self.scratch_entity_target = target;
+        cx.notify();
+    }
+
     pub fn recommended_entity_target(&self, cx: &App) -> Option<RecommendedEntityTarget> {
         let snapshot = self.app_state.read(cx).handle().semantic_snapshot().ok()?;
         resolve_recommended_entity_target(
             snapshot.core(),
-            &self.node,
+            &self.node_key,
             self.source_entity_hint.as_ref(),
         )
     }
@@ -925,6 +972,54 @@ impl CandidateStrip {
         }
     }
 
+    fn scratch_save_clicked(
+        &mut self,
+        index: usize,
+        new_variant: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.scratch_entity_target.clone() else {
+            return;
+        };
+        let Some(take) = self.candidates.get(index).cloned() else {
+            return;
+        };
+        if take.is_adopted() {
+            return;
+        }
+        let spec = if new_variant {
+            let Some(new_variant) = target.new_variant else {
+                return;
+            };
+            CandidateEntityTarget {
+                entity: target.entity,
+                variant: new_variant.variant,
+                display_label: new_variant.display_label,
+                placement: app::EntityMediaPlacement::Append,
+                new_variant_name: Some(new_variant.name),
+            }
+        } else {
+            CandidateEntityTarget {
+                entity: target.entity,
+                variant: target.variant,
+                display_label: target.display_label,
+                placement: app::EntityMediaPlacement::Append,
+                new_variant_name: None,
+            }
+        };
+        self.selected = index;
+        self.pending_confirmation = None;
+        self.execute_candidate_action(
+            PendingCandidateAction::AdoptAndSave(spec),
+            take,
+            false,
+            false,
+            window,
+            cx,
+        );
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "explicit confirmation flags avoid hidden state"
@@ -932,7 +1027,7 @@ impl CandidateStrip {
     fn run_entity_save_action(
         &mut self,
         adopt_and_save: bool,
-        target_spec: RecommendedEntityTarget,
+        target_spec: CandidateEntityTarget,
         take: app::CandidateTake,
         stale_confirmed: bool,
         primary_change_confirmed: bool,
@@ -980,6 +1075,9 @@ impl CandidateStrip {
                     entity_revision,
                     target_spec.placement,
                 );
+                if let Some(name) = target_spec.new_variant_name.clone() {
+                    target = target.with_new_variant_name(name);
+                }
                 if primary_change_confirmed {
                     target = target.with_primary_change_confirmed();
                 }
@@ -1121,7 +1219,7 @@ impl CandidateStrip {
             self.selected = index;
             self.pending_confirmation = None;
             self.execute_candidate_action(
-                PendingCandidateAction::AdoptAndSave(target),
+                PendingCandidateAction::AdoptAndSave(target.into()),
                 take,
                 false,
                 false,
@@ -1148,7 +1246,7 @@ impl CandidateStrip {
             self.selected = index;
             self.pending_confirmation = None;
             self.execute_candidate_action(
-                PendingCandidateAction::SaveToEntity(target),
+                PendingCandidateAction::SaveToEntity(target.into()),
                 take,
                 false,
                 false,
@@ -1287,20 +1385,40 @@ impl CandidateStrip {
         let node_str = self.node.as_str().to_owned();
         let take_id = take.id().to_string();
         let adopted = take.is_adopted();
+        let scratch_target = self.scratch_entity_target.clone();
         h_flex()
             .min_w_0()
             .items_center()
             .flex_wrap()
             .gap(theme.style.space.control_gap)
-            .when_some(recommended.clone(), |row, target| {
-                let label = t!(
-                    "node.candidate.adopt_and_save",
-                    target = target.display_label
-                );
-                row.child(
+            .when(scratch_target.is_none(), |row| {
+                row.when_some(recommended.clone(), |row, target| {
+                    let label = t!(
+                        "node.candidate.adopt_and_save",
+                        target = target.display_label
+                    );
+                    row.child(
+                        action_button_sized(
+                            SharedString::from(format!(
+                                "candidate-adopt-save-{}-{}",
+                                self.node.as_str(),
+                                take.id()
+                            )),
+                            !self.adopting && !adopted,
+                            ComponentSize::Small,
+                            cx,
+                        )
+                        .label(label)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.adopt_and_save_clicked(index, target.clone(), window, cx);
+                        })),
+                    )
+                })
+                .child(
                     action_button_sized(
                         SharedString::from(format!(
-                            "candidate-adopt-save-{}-{}",
+                            "candidate-adopt-{}-{}",
                             self.node.as_str(),
                             take.id()
                         )),
@@ -1308,97 +1426,131 @@ impl CandidateStrip {
                         ComponentSize::Small,
                         cx,
                     )
-                    .label(label)
+                    .label(if recommended.is_some() {
+                        t!("node.candidate.adopt_only")
+                    } else {
+                        t!("node.candidate.adopt")
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.adopt_and_save_clicked(index, target.clone(), window, cx);
+                        this.adopt_clicked(index, window, cx);
                     })),
                 )
-            })
-            .child(
-                action_button_sized(
-                    SharedString::from(format!(
-                        "candidate-adopt-{}-{}",
-                        self.node.as_str(),
-                        take.id()
-                    )),
-                    !self.adopting && !adopted,
-                    ComponentSize::Small,
-                    cx,
-                )
-                .label(if recommended.is_some() {
-                    t!("node.candidate.adopt_only")
-                } else {
-                    t!("node.candidate.adopt")
+                .when(saves_to_entity, |row| {
+                    let target_take_id = take.id().clone();
+                    row.child(
+                        SelectTrigger::new(SharedString::from(format!(
+                            "candidate-save-entity-{node_str}-{take_id}"
+                        )))
+                        .with_size(ComponentSize::Small)
+                        .disabled(self.adopting)
+                        .label(t!("node.candidate.save_to_entity"))
+                        .dropdown_menu(move |menu, _, cx| {
+                            entity_save_targets(&targets_state, cx)
+                                .iter()
+                                .fold(menu, |menu, target| {
+                                    let save_strip = strip_weak.clone();
+                                    let save_target = target.clone();
+                                    let save_take_id = target_take_id.clone();
+                                    let primary_strip = strip_weak.clone();
+                                    let mut primary_target = target.clone();
+                                    let primary_take_id = target_take_id.clone();
+                                    primary_target.placement =
+                                        app::EntityMediaPlacement::SetPrimary;
+                                    let append_label = format!(
+                                        "{} ({})",
+                                        target.display_label,
+                                        t!("node.candidate.placement.append")
+                                    );
+                                    let primary_label = format!(
+                                        "{} ({})",
+                                        target.display_label,
+                                        t!("node.candidate.placement.set_primary")
+                                    );
+                                    menu.item(
+                                        check_menu_item(append_label, false, None, cx).on_click(
+                                            move |_, window, cx| {
+                                                if let Some(strip) = save_strip.upgrade() {
+                                                    strip.update(cx, |this, cx| {
+                                                        this.save_only_clicked(
+                                                            &save_take_id,
+                                                            save_target.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }
+                                            },
+                                        ),
+                                    )
+                                    .item(
+                                        check_menu_item(primary_label, false, None, cx).on_click(
+                                            move |_, window, cx| {
+                                                if let Some(strip) = primary_strip.upgrade() {
+                                                    strip.update(cx, |this, cx| {
+                                                        this.save_only_clicked(
+                                                            &primary_take_id,
+                                                            primary_target.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }
+                                            },
+                                        ),
+                                    )
+                                })
+                        }),
+                    )
                 })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.adopt_clicked(index, window, cx);
-                })),
-            )
-            .when(saves_to_entity, |row| {
-                let target_take_id = take.id().clone();
+            })
+            .when_some(scratch_target, |row, target| {
                 row.child(
-                    SelectTrigger::new(SharedString::from(format!(
-                        "candidate-save-entity-{node_str}-{take_id}"
-                    )))
-                    .with_size(ComponentSize::Small)
-                    .disabled(self.adopting)
-                    .label(t!("node.candidate.save_to_entity"))
-                    .dropdown_menu(move |menu, _, cx| {
-                        entity_save_targets(&targets_state, cx)
-                            .iter()
-                            .fold(menu, |menu, target| {
-                                let save_strip = strip_weak.clone();
-                                let save_target = target.clone();
-                                let save_take_id = target_take_id.clone();
-                                let primary_strip = strip_weak.clone();
-                                let mut primary_target = target.clone();
-                                let primary_take_id = target_take_id.clone();
-                                primary_target.placement = app::EntityMediaPlacement::SetPrimary;
-                                let append_label = format!(
-                                    "{} ({})",
-                                    target.display_label,
-                                    t!("node.candidate.placement.append")
-                                );
-                                let primary_label = format!(
-                                    "{} ({})",
-                                    target.display_label,
-                                    t!("node.candidate.placement.set_primary")
-                                );
-                                menu.item(check_menu_item(append_label, false, None, cx).on_click(
-                                    move |_, window, cx| {
-                                        if let Some(strip) = save_strip.upgrade() {
-                                            strip.update(cx, |this, cx| {
-                                                this.save_only_clicked(
-                                                    &save_take_id,
-                                                    save_target.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            });
-                                        }
-                                    },
-                                ))
-                                .item(
-                                    check_menu_item(primary_label, false, None, cx).on_click(
-                                        move |_, window, cx| {
-                                            if let Some(strip) = primary_strip.upgrade() {
-                                                strip.update(cx, |this, cx| {
-                                                    this.save_only_clicked(
-                                                        &primary_take_id,
-                                                        primary_target.clone(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                });
-                                            }
-                                        },
-                                    ),
-                                )
-                            })
-                    }),
+                    action_button_sized(
+                        SharedString::from(format!(
+                            "candidate-save-entity-{}-{}",
+                            self.node.as_str(),
+                            take.id()
+                        )),
+                        !self.adopting && !adopted,
+                        ComponentSize::Small,
+                        cx,
+                    )
+                    .label(t!("workspace.inspector.scratch_generation.save_to_entity"))
+                    .accessibility_label(t!(
+                        "workspace.inspector.scratch_generation.save_to_entity_target",
+                        target = target.display_label
+                    ))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.scratch_save_clicked(index, false, window, cx);
+                    })),
                 )
+                .when_some(target.new_variant, |row, new_variant| {
+                    row.child(
+                        action_button_sized(
+                            SharedString::from(format!(
+                                "candidate-save-new-variant-{}-{}",
+                                self.node.as_str(),
+                                take.id()
+                            )),
+                            !self.adopting && !adopted,
+                            ComponentSize::Small,
+                            cx,
+                        )
+                        .label(t!(
+                            "workspace.inspector.scratch_generation.save_as_new_variant"
+                        ))
+                        .accessibility_label(t!(
+                            "workspace.inspector.scratch_generation.save_as_new_variant_target",
+                            target = new_variant.display_label
+                        ))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.scratch_save_clicked(index, true, window, cx);
+                        })),
+                    )
+                })
             })
             .when_some(preview_enabled, |row, enabled| {
                 let label = if enabled {
@@ -1490,7 +1642,8 @@ impl Render for CandidateStrip {
             .ok()
             .and_then(|snapshot| {
                 snapshot
-                    .resolve_row(self.node.as_str())
+                    .core()
+                    .row_in_scope(self.node_key.scope(), self.node.as_str())
                     .and_then(|row| row.generation_kind())
             })
             == Some(app::GenerationKind::Image);
@@ -1839,10 +1992,10 @@ impl Render for CandidateStrip {
 
 fn resolve_recommended_entity_target(
     snapshot: &project_model::SemanticSnapshot,
-    node: &app::SymbolId,
+    node: &app::NodeKey,
     hint: Option<&(app::SymbolId, app::SymbolId)>,
 ) -> Option<RecommendedEntityTarget> {
-    let row = snapshot.resolve_row(node.as_str())?;
+    let row = snapshot.row_in_scope(node.scope(), node.id().as_str())?;
     if row.generation_kind() != Some(app::GenerationKind::Image) {
         return None;
     }
