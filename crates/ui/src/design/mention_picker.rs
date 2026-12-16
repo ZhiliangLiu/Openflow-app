@@ -2135,48 +2135,27 @@ impl RenderOnce for MentionPicker {
                             .items_center()
                             .gap(theme.style.space.control_gap)
                             .children(
-                                hint_actions
-                                    .into_iter()
-                                    .enumerate()
-                                    .flat_map(|(index, action)| {
-                                        let mut parts = Vec::new();
-                                        if index > 0 {
-                                            parts.push(
-                                                typography(
-                                                    div(),
-                                                    TypographyRole::Caption,
-                                                    size,
-                                                    cx,
-                                                )
-                                                .text_color(muted)
-                                                .child(SharedString::from("·"))
-                                                .into_any_element(),
-                                            );
-                                        }
-                                        parts.push(
-                                            h_flex()
-                                                .items_center()
-                                                .gap(theme.style.space.field_label_gap)
-                                                .children(action.keys().iter().map(|key| {
-                                                    shortcut_keycap(Kbd::label(*key), cx)
-                                                        .into_any_element()
-                                                }))
-                                                .child(
-                                                    typography(
-                                                        div(),
-                                                        TypographyRole::Caption,
-                                                        size,
-                                                        cx,
-                                                    )
-                                                    .text_color(muted)
-                                                    .child(SharedString::from(
-                                                        t!(action.label_key()).into_owned(),
-                                                    )),
-                                                )
-                                                .into_any_element(),
-                                        );
-                                        parts
-                                    }),
+                                hint_actions.into_iter().map(|action| {
+                                    h_flex()
+                                        .items_center()
+                                        .gap(theme.style.space.field_label_gap)
+                                        .children(action.keys().iter().map(|key| {
+                                            shortcut_keycap(Kbd::label(*key), cx).into_any_element()
+                                        }))
+                                        .child(
+                                            typography(
+                                                div(),
+                                                TypographyRole::Caption,
+                                                size,
+                                                cx,
+                                            )
+                                            .text_color(muted)
+                                            .child(SharedString::from(
+                                                t!(action.label_key()).into_owned(),
+                                            )),
+                                        )
+                                        .into_any_element()
+                                }),
                             ),
                     ),
             )

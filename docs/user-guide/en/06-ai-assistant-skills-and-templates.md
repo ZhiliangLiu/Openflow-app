@@ -8,11 +8,11 @@ Open the `Assistant` tab in the Workspace right panel (`Cmd/Ctrl+J` toggles the 
 
 ![Assistant conversation in the right panel](../assets/screenshots/en/assistant-panel.png)
 
-Automatic context appears in the tray above the input. On its own it leaves the outlined `Send` button disabled. Type a message to highlight `Send`. During a run use `Stop` to interrupt it. Themed Markdown shows resolved `@{…}` references as names and keeps code literal. Each message has an action row below it: `Copy` and `Fork from here`. The row is visible under the latest assistant reply and appears on hover or keyboard focus elsewhere. Copying your message preserves the original addresses. Use `Copy` below a long reply to copy all its text, including the original reference addresses. Thinking and tool details are excluded.
+Automatic context appears in the tray above the input. On its own it leaves the outlined `Send` button disabled. Type a message to highlight `Send`. During a run use `Stop` to interrupt it. Themed Markdown shows resolved `@{…}` references as names and keeps code literal. Each message has an action row below it with labeled `Copy` and `Fork from here` buttons. The row is visible under the latest assistant reply and appears on hover or keyboard focus elsewhere; `Copy` briefly swaps its icon to confirm. Copying your message preserves the original addresses. Use `Copy` below a long reply to copy all its text, including the original reference addresses. Thinking and tool details are excluded.
 
 ### Model and Reasoning Level Selector
 
-In the Assistant composer footer, choose `Default model` (configured in `Settings`) or override it with any connected text provider/model for the current conversation. The app remembers the selected model and each model's own reasoning level: starting a new chat, reopening the project or restarting Openflow restores your last selection, and reopening an existing conversation shows the model and level recorded in that conversation.
+In the Assistant composer footer, the two selectors are labeled with icons, `Model: <selection>` and `Thinking: <level>`, so they stay distinct; in a narrow panel the footer wraps its controls onto two rows. Choose `Default model` (configured in `Settings`) or override it with any connected text provider/model for the current conversation. The app remembers the selected model and each model's own reasoning level: starting a new chat, reopening the project or restarting Openflow restores your last selection, and reopening an existing conversation shows the model and level recorded in that conversation.
 
 For models that support extended reasoning (`Long thinking`), choose a reasoning level. The first entry, `Model default`, sends no thinking parameter at all, so the provider uses the model's native behavior; the second entry, `Off`, explicitly disables thinking. When the model's API cannot disable thinking, `Off` appears as `Off (not supported by this model)` and cannot be selected, while `Model default` stays available.
 
@@ -50,14 +50,14 @@ Thinking and tool-use rows form one compact list in the transcript and update wh
 | Tool | Expanded content |
 | :--- | :--- |
 | `Read skill` | One card per skill with its localized name, description, and source (`Built-in` or the project-relative `SKILL.md` path), plus `Open` for project skills |
-| `Run command`, `List folder` | The command line, standard output, error output, and exit status |
+| `Run command`, `List folder` | The command line with a hover tooltip and copy button, the labeled working directory, and the captured output with a copy button |
 | `Apply patch` | Changed files with `Added` / `Changed` / `Deleted` and line counts, then the annotated diff |
 | `Write file` | The target path and the file content |
 | Other tools | Arguments and result in separate labeled sections, with string values shown as readable text |
 
 A batched skill read shows `Read skills` with up to three names and a `+N` count for the rest; a single skill with a relative reference shows `Read skill reference` and the reference path. Skill rows never show the skill body. A failed tool shows the failure reason once, followed by its details. Long command, patch, and JSON results render the first part only and offer `Show more`; expanded output offers `Show less` to return to the preview.
 
-In addition to thinking and tool rows, multi-step turns render inline **Plan checklists** (tracking completed, in-progress, and pending steps) and **Sub-agent** delegation cards directly inside the transcript stream:
+In addition to thinking and tool rows, multi-step turns render inline **Plan checklists** (the plan title, every step with a completed, in-progress, or pending status icon, and a segmented progress bar) and clickable **Sub-agent** delegation cards directly inside the transcript stream:
 
 ![Assistant Transcript with Expanded Chain of Thought, Tool Calls, Command Output, Plan Checklist, and Sub-Agent](../assets/screenshots/en/assistant-thinking-tools.png)
 
@@ -68,7 +68,7 @@ The composer (`Continue… @ to mention nodes or files, / for skills`) supports 
 - **`@` mentions (`Insert mention`)**: Reference `Project references` (entities, variants, documents, generation nodes) or `Browse context` across `Templates`, `Canvases` (`Current canvas`, `Other canvases`), and `Assets` (`Global assets`). Selected mentions appear as removable chips (`Remove <label>`). Pressing `↑`/`↓` moves the highlight immediately, and built-in template names and descriptions follow the app language. The picker shares the same `/` or `→` drill-down, `#` selector list, `←` step-back, and post-chip `/` or `#` reopening with `Esc` restore described in `Semantic Library and Entities`.
 - **`/` skills**: Type `/` to invoke any built-in or project skill directly in the turn.
 - **Attachments**: Attach up to **20** files per message.
-- **Context gauge**: Displays current context usage as a percentage (`Context N% of used/limit tokens` for assistive technology). Hover the gauge to see the context window limit, used tokens with their percentage, and remaining tokens; token counts use `k` and `M` formatting such as `124k tokens (12%)`, `876k tokens`, and a `1M tokens` window. Click `Jump to latest` to scroll back to the bottom of a long stream, or `Stop` to interrupt an active run.
+- **Context gauge**: Displays current context usage as a percentage (`Context N% of used/limit tokens` for assistive technology). Hover the gauge to see the context window limit, used tokens with their percentage, and remaining tokens; token counts use `k` and `M` formatting such as `124k tokens (12%)`, `876k tokens`, and a `1M tokens` window. A round arrow button appears at the lower right when you scroll up; hover it for `Jump to latest` (or the number of new messages) and click to return to the bottom of a long stream, or click `Stop` to interrupt an active run.
 
 ### Message Queue, Branching, Editing, and Compaction
 
@@ -103,7 +103,7 @@ Sensitive or cost-bearing actions pause execution and present an inline **Approv
 | Approval Category | Prompt / Safeguard |
 | :--- | :--- |
 | MCP & external runtimes | `Allow launching the configured MCP process?`, `Allow a non-loopback HTTP connection?`, `Install this MCP bundle?`, `Remove this MCP bundle?`, `Probe the configured runtime?` |
-| Shell commands | `Run command` — shows the command in a monospace block with its working directory and, when the Assistant supplies one, its reason. On macOS, commands run inside the **macOS Seatbelt** sandbox by default; a command that asks to leave the sandbox carries the `Runs outside sandbox` badge. |
+| Shell commands | `Run command` — shows the command in a borderless monospace block with a copy button and its labeled working directory, and when the Assistant supplies one, its reason. On macOS, commands run inside the **macOS Seatbelt** sandbox by default; a command that asks to leave the sandbox carries the `Runs outside sandbox` badge. |
 | File patches | `Edit files` — lists the affected files with their added and removed line counts before the patch is applied. |
 | Generation cost | `Approve this generation cost?` — confirms estimated media spend before dispatching paid provider calls. |
 
@@ -117,7 +117,7 @@ When the Assistant needs a creative decision or clarification, it displays **The
 
 ## Subagents and Teams (`storyboardTeam`)
 
-The Assistant can delegate specialized work to isolated **subagents**—when inspecting a subagent transcript, click `Back to parent Assistant` to return to the main thread.
+The Assistant can delegate specialized work to isolated **subagents**. Each sub-agent card in the transcript shows its name, a status badge (`Running`, `Completed`, `Failed`, `Limit reached`, `Cancelled`, or `Awaiting input`), the task summary, and any result preview; click the card to open its transcript, and click `Back to parent Assistant` in the header to return to the main thread.
 
 Openflow ships with the built-in **`storyboardTeam` (`Storyboard Team`)** multi-agent team:
 
@@ -146,7 +146,7 @@ Open the `Skills` tab in the Workspace left panel to inspect the skills availabl
 
 The `workflow` skill also governs how image prompts use the project style. Asset image prompts carry only the style lines the image type needs: a character sheet or portrait takes identity and material lines, a scene takes space and light, a prop takes structure and material, and retouching takes none. The complete style stays frozen in the project `AGENTS.md`, one axis per line.
 
-Openflow also supports **Protocol skills**—standardized skill packages stored in your workspace or global configuration that extend the Assistant with custom workflows and references. Built-in skill names follow the app language; hover a skill to read its localized description. Custom skills always show their own name and description.
+Openflow also supports **Protocol skills**—standardized skill packages stored in your workspace or global configuration that extend the Assistant with custom workflows and references. Each skill row shows a concept icon and its full wrapped description (hover for the same localized description); built-in skill names follow the app language, and custom skills always show their own name and description. Clicking a skill opens the Assistant panel and inserts `/skill:<id> ` at the cursor so you can add details before sending.
 
 ## Templates Tab
 
@@ -169,7 +169,7 @@ The new template appears in the `Templates` tab and in the `@` mention list of t
 
 ### Template Preview Panel (`TemplatePreviewPanel`)
 
-Select a template to see its content under the `Template` heading. Built-in template names follow the app language and omit the file location and refresh control. Custom templates always show their own name. Available actions depend on the source.
+Select a template to see its content under the `Template` heading; the selected template stays highlighted in the left list while its preview is open. Built-in template names follow the app language and omit the file location and refresh control. Custom templates always show their own name. Available actions depend on the source.
 
 - `Attach to chat`: Inserts the template into the Assistant composer as a context reference.
 - `Edit in editor`: Opens a writable `Global` or `Project` template in your local text editor.

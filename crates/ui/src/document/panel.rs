@@ -100,6 +100,44 @@ fn save_visible(dirty: bool, loaded: bool, conflict: bool) -> bool {
     dirty && loaded && !conflict
 }
 
+fn media_reference(path: &app::AssetPath) -> String {
+    project_model::Target::media(path.as_str()).as_braced()
+}
+
+async fn list_project_media_assets(
+    handle: &app::AppHandle,
+) -> Result<Vec<app::AssetEntry>, app::AppError> {
+    const MAX_ASSET_DIRECTORIES: usize = 128;
+    let mut assets = Vec::new();
+    let mut pending = vec![app::AssetPath::root()];
+    let mut visited = 0usize;
+    while let Some(directory) = pending.pop() {
+        if visited >= MAX_ASSET_DIRECTORIES {
+            break;
+        }
+        visited += 1;
+        let page = handle
+            .list_assets(&directory, app::AssetQuery::default())
+            .await?;
+        for entry in page.entries() {
+            match entry.asset_type() {
+                app::AssetType::Directory => pending.push(entry.path().clone()),
+                app::AssetType::Image | app::AssetType::Video | app::AssetType::Audio => {
+                    assets.push(entry.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+    assets.sort_by(|left, right| {
+        left.name()
+            .to_lowercase()
+            .cmp(&right.name().to_lowercase())
+            .then_with(|| left.path().as_str().cmp(right.path().as_str()))
+    });
+    Ok(assets)
+}
+
 fn picker_anchor(caret: Option<&ReferenceBounds>, fallback: Point<Pixels>) -> ReferenceAnchor {
     match caret.filter(|bounds| bounds.get().is_some()) {
         Some(bounds) => ReferenceAnchor::tracking(bounds.clone()),
@@ -1454,11 +1492,12 @@ impl DocumentPanel {
             return;
         }
         if mode == DocumentViewMode::Source {
-            let text = self.editor_text(cx);
-            self.source_editor.update(cx, |state, cx| {
-                state.set_value(SharedString::from(text), window, cx);
-            });
-            self.source_active = false;
+            if !self.source_active {
+                let text = self.editor_text(cx);
+                self.source_editor.update(cx, |state, cx| {
+                    state.set_value(SharedString::from(text), window, cx);
+                });
+            }
             self.source_mention_range = None;
         }
         self.mode = mode;
@@ -1503,9 +1542,7 @@ impl DocumentPanel {
         cx.notify();
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
-            let result = handle
-                .list_assets(&app::AssetPath::root(), app::AssetQuery::default())
-                .await;
+            let result = list_project_media_assets(&handle).await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {
                     let Some(picker) = panel.asset_picker.as_mut() else {
@@ -1513,25 +1550,7 @@ impl DocumentPanel {
                     };
                     picker.loading = false;
                     match result {
-                        Ok(page) => {
-                            let mut entries = page
-                                .entries()
-                                .iter()
-                                .filter(|entry| {
-                                    matches!(
-                                        entry.asset_type(),
-                                        app::AssetType::Image
-                                            | app::AssetType::Video
-                                            | app::AssetType::Audio
-                                    )
-                                })
-                                .cloned()
-                                .collect::<Vec<_>>();
-                            entries.sort_by(|left, right| {
-                                left.name()
-                                    .to_lowercase()
-                                    .cmp(&right.name().to_lowercase())
-                            });
+                        Ok(entries) => {
                             picker.entries = entries;
                             picker.error = None;
                         }
@@ -1545,7 +1564,10 @@ impl DocumentPanel {
     }
 
     fn open_insert_asset_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.document.is_none() || self.mode == DocumentViewMode::Preview {
+        if self.document.is_none()
+            || self.mode == DocumentViewMode::Preview
+            || (self.mode == DocumentViewMode::RichText && self.editor.is_none())
+        {
             return;
         }
         self.asset_search
@@ -1711,7 +1733,9 @@ impl DocumentPanel {
             let disabled_reason = if loading {
                 Some(SharedString::from(t!("doc.asset_picker.loading").into_owned()))
             } else if has_error {
-                Some(SharedString::from(t!("doc.asset_picker.empty").into_owned()))
+                Some(SharedString::from(
+                    t!("doc.asset_picker.load_failed").into_owned(),
+                ))
             } else if selected.is_none() {
                 Some(SharedString::from(
                     t!("doc.asset_picker.select_hint").into_owned(),
@@ -1770,7 +1794,7 @@ impl DocumentPanel {
         if self.mode == DocumentViewMode::Preview {
             return;
         }
-        let reference = format!("@{{media:{}}}", path.as_str());
+        let reference = media_reference(path);
         if self.mode == DocumentViewMode::Source {
             let reference = SharedString::from(reference);
             self.source_editor.update(cx, |state, cx| {
@@ -1833,7 +1857,9 @@ impl DocumentPanel {
                 panel.set_mode(*mode, window, cx)
             }));
         let current_mode = self.mode;
-        let insert_enabled = loaded && current_mode != DocumentViewMode::Preview;
+        let insert_enabled = loaded
+            && current_mode != DocumentViewMode::Preview
+            && (current_mode == DocumentViewMode::Source || self.editor.is_some());
         let insert_label = SharedString::from(t!("doc.action.insert_asset").into_owned());
         let panel = cx.weak_entity();
         let more = IconButton::new("doc-more", concept(Concept::More), t!("doc.action.more"))
@@ -1889,27 +1915,31 @@ impl DocumentPanel {
                 cx.listener(|panel, _, window, cx| panel.open_insert_asset_dialog(window, cx)),
             );
 
-        let left = h_flex()
+        let left = h_flex().items_center().gap(gap);
+        let left = if modes_overflow {
+            left.child(more)
+        } else {
+            left.child(mode_control)
+                .when(insert_overflow, |row| row.child(more))
+                .on_prepaint(width_recorder(measured.clone(), ToolbarWidth::InlineLeft))
+        };
+        let actions = h_flex()
             .items_center()
             .gap(gap)
-            .when(!modes_overflow, |row| row.child(mode_control))
-            .when(modes_overflow, |row| row.child(more))
-            .when(!modes_overflow, |row| {
-                row.on_prepaint(width_recorder(measured.clone(), ToolbarWidth::InlineLeft))
-            });
-        let actions = h_flex()
+            .when(conflict, |row| row.child(save_copy).child(overwrite))
+            .when(!conflict && save_shown, |row| row.child(save))
+            .on_prepaint(width_recorder(measured.clone(), ToolbarWidth::Actions));
+        let right = h_flex()
             .items_center()
             .gap(gap)
             .when(!insert_overflow, |row| {
                 row.child(
                     div()
-                        .on_prepaint(width_recorder(measured.clone(), ToolbarWidth::InsertAsset))
+                        .on_prepaint(width_recorder(measured, ToolbarWidth::InsertAsset))
                         .child(insert_asset),
                 )
             })
-            .when(conflict, |row| row.child(save_copy).child(overwrite))
-            .when(!conflict && save_shown, |row| row.child(save))
-            .on_prepaint(width_recorder(measured, ToolbarWidth::Actions));
+            .child(actions);
 
         h_flex()
             .w_full()
@@ -1917,7 +1947,7 @@ impl DocumentPanel {
             .justify_between()
             .gap(gap)
             .child(left)
-            .child(actions)
+            .child(right)
     }
 
     fn toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2214,7 +2244,8 @@ impl gpui_kit::EventEmitter<DocumentReferenceJump> for DocumentPanel {}
 mod tests {
     use super::{
         AttachedOverlay, DocumentToolbarGroup, ReferenceAnchor, ReferenceBounds, copy_file_name,
-        is_external_link, picker_anchor, project_relative, save_visible, toolbar_overflow,
+        is_external_link, media_reference, picker_anchor, project_relative, save_visible,
+        toolbar_overflow,
     };
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
@@ -2396,6 +2427,12 @@ mod tests {
         assert!(!save_visible(false, true, false));
         assert!(!save_visible(true, false, false));
         assert!(!save_visible(true, true, true));
+    }
+
+    #[test]
+    fn inserted_media_references_use_canonical_encoding() {
+        let path = app::AssetPath::parse("imports/A B}.png").expect("asset path");
+        assert_eq!(media_reference(&path), "@{media:imports/A%20B%7D.png}");
     }
 
     #[test]

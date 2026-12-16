@@ -2581,8 +2581,7 @@ fn reasoning_label(level: Option<app::ThinkingLevel>) -> SharedString {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
-    use std::cell::Cell;
-use std::collections::BTreeMap;
+    use std::collections::BTreeMap;
     use std::rc::Rc;
     use std::time::Duration;
 

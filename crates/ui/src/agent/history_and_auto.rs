@@ -1132,7 +1132,7 @@ impl Render for HistoryView {
             .size_full()
             .min_h_0()
             .min_w_0()
-            .bg(theme.colors.surface.sunken)
+            .bg(theme.colors.surface.panel)
             .key_context("AgentPanel")
             .on_action(cx.listener(|view, _: &NewChat, window, cx| view.new_chat(window, cx)))
             .track_focus(&self.focus)

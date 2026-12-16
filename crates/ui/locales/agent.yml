@@ -494,6 +494,9 @@ agent.fork.note:
 agent.command.more:
   en: 'Showing the last %{shown} of %{total} lines'
   zh-CN: '显示最后 %{shown} 行，共 %{total} 行'
+agent.command.directory:
+  en: 'Directory: %{path}'
+  zh-CN: '目录：%{path}'
 agent.model.default:
   en: 'Default model'
   zh-CN: '默认模型'

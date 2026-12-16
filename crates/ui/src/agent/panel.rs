@@ -8,7 +8,7 @@ use app::{AgentApprovalPolicy, AppHandle, ContextUsage};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::text::{TextView as StreamingTextView, TextViewMotion};
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputState, TextareaState};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::message_scroller::MessageScroller;
@@ -511,6 +511,8 @@ impl TranscriptViewportView {
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.observe(&transcript, |_, _, cx| cx.notify()));
         subscriptions.push(cx.observe(&thumbnails, |_, _, cx| cx.notify()));
+        let scroller = transcript.read(cx).scroller().clone();
+        subscriptions.push(cx.observe(&scroller, |_, _, cx| cx.notify()));
         Self {
             app_state,
             transcript,
@@ -670,6 +672,7 @@ impl AgentPanel {
                         this.history_open = false;
                         this.history.update(cx, |history, cx| history.reset(cx));
                         this.session = None;
+                        this.parent_file = None;
                         this.current_file = this
                             .app_state
                             .update(cx, |state, _| state.take_pending_agent_session())
@@ -1208,6 +1211,7 @@ impl AgentPanel {
 
     fn open_target(&mut self, mut target: SessionTarget, cx: &mut Context<Self>) {
         let fallback_file = self.current_file.clone();
+        let fallback_parent = self.parent_file.clone();
         if matches!(&target, SessionTarget::Current | SessionTarget::Existing(_)) && self.opening {
             return;
         }
@@ -1232,6 +1236,9 @@ impl AgentPanel {
                 None
             }
         };
+        if !matches!(&target, SessionTarget::Current) {
+            self.parent_file = None;
+        }
         let fallback_file = match &target {
             SessionTarget::Current
             | SessionTarget::Existing(_)
@@ -1284,6 +1291,7 @@ impl AgentPanel {
                         }
                         panel.opening = false;
                         panel.current_file = fallback_file;
+                        panel.parent_file = fallback_parent.clone();
                         panel.report_error(error, cx);
                         panel
                             .take_pending_drafts()
@@ -1312,6 +1320,7 @@ impl AgentPanel {
                         }
                         panel.opening = false;
                         panel.current_file = fallback_file;
+                        panel.parent_file = fallback_parent.clone();
                         panel.report_error(error, cx);
                         panel
                             .take_pending_drafts()
@@ -3332,7 +3341,7 @@ impl AgentPanel {
             .map(|approval| {
                 let panel = cx.weak_entity();
                 let expired = self.approval_answers.expired(approval.id());
-                let primary = next.as_ref() == Some(approval.id());
+                let primary = next == Some(approval.id());
                 let approval_id = approval.id().clone();
                 cards::render_approval(&approval, expired, primary, cx, move |action, _, cx| {
                     let choice = match action {
@@ -3925,7 +3934,7 @@ fn render_message_actions(
     let fork_label = SharedString::from(t!("agent.message.fork").into_owned());
     let fork_panel = (*panel).clone();
     let fork_ready = entry_id.as_ref() != LIVE_ENTRY_ID;
-    let mut copy = cards::copy_action(copy_id, copy_text);
+    let mut copy = cards::copy_action(copy_id, copy_text).label_visible();
     if !always {
         copy = copy.reveal_on_hover(group.clone());
     }
@@ -3935,6 +3944,7 @@ fn render_message_actions(
         fork_label,
     )
     .with_size(Size::Small)
+    .label_visible()
     .disabled(streaming || !fork_ready)
     .on_click(move |_, _, cx| {
         if let Some(panel) = fork_panel.upgrade() {
@@ -4049,7 +4059,7 @@ fn row_element_id(row: &TranscriptRow) -> ElementId {
             checklist.explanation.as_deref().unwrap_or_default()
         ))),
         TranscriptRow::SubAgent { view } => {
-            ElementId::Name(SharedString::from(format!("agent-sub-{}", view.name)))
+            ElementId::Name(SharedString::from(format!("agent-sub-{}", view.file)))
         }
         TranscriptRow::PromptProposal { proposal, .. } => ElementId::Name(SharedString::from(
             format!("agent-proposal-{}", proposal.call_id()),
@@ -4197,18 +4207,64 @@ fn plan_progress(checklist: &app::Checklist, cx: &App) -> AnyElement {
             .text_color(theme.colors.text.secondary)
             .child(t!("agent.plan").into_owned()),
     );
+    if let Some(explanation) = checklist.explanation.as_ref() {
+        card = card.child(
+            typography(
+                div().min_w_0().whitespace_normal(),
+                TypographyRole::Control,
+                size,
+                cx,
+            )
+            .text_color(theme.colors.text.primary)
+            .child(SharedString::from(explanation.clone())),
+        );
+    }
+    if !checklist.items.is_empty() {
+        let rows = checklist
+            .items
+            .iter()
+            .map(|item| {
+                let tone = match item.status {
+                    app::ChecklistStatus::Pending => StatusTone::Neutral,
+                    app::ChecklistStatus::InProgress => StatusTone::Running,
+                    app::ChecklistStatus::Completed => StatusTone::Success,
+                    _ => StatusTone::Neutral,
+                };
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        Icon::new(status(tone))
+                            .with_size(Size::Small)
+                            .text_color(tone.color(theme)),
+                    )
+                    .child(
+                        typography(div().min_w_0().whitespace_normal(), TypographyRole::Body, size, cx)
+                            .text_color(if matches!(item.status, app::ChecklistStatus::Pending) {
+                                theme.colors.text.secondary
+                            } else {
+                                theme.colors.text.primary
+                            })
+                            .child(SharedString::from(item.step.clone())),
+                    )
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        card = card.child(
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.field_detail_gap)
+                .children(rows),
+        );
+    }
     if !stages.is_empty() {
         card = card.child(
             StageProgress::new(ElementId::Name(format!("agent-plan-progress-{key}").into()))
                 .stages(stages)
                 .current(current, None),
-        );
-    }
-    if let Some(explanation) = checklist.explanation.as_ref() {
-        card = card.child(
-            typography(div(), TypographyRole::Body, size, cx)
-                .text_color(theme.colors.text.secondary)
-                .child(SharedString::from(explanation.clone())),
         );
     }
     card.into_any_element()
@@ -4527,7 +4583,15 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             tail_lines,
             total_lines,
             ..
-        } => cards::render_command_output(command, cwd, *unsandboxed, tail_lines, *total_lines, cx),
+        } => cards::render_command_output(
+            entry_id.as_ref(),
+            command,
+            cwd,
+            *unsandboxed,
+            tail_lines,
+            *total_lines,
+            cx,
+        ),
         TranscriptRow::PlanChecklist { checklist } => plan_progress(checklist, cx),
         TranscriptRow::SubAgent { view } => {
             let click_panel = (*panel).clone();
@@ -4549,11 +4613,12 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                 )
                 .into_any_element();
             Row::new(ElementId::Name(
-                format!("agent-sub-row-{}", view.name).into(),
+                format!("agent-sub-row-{}", view.file).into(),
             ))
             .with_size(size)
             .multiline()
             .label(SharedString::from(view.name.clone()))
+            .hide_label()
             .leading(
                 Icon::new(concept(Concept::Assistant))
                     .with_size(Size::Small)
@@ -4769,9 +4834,28 @@ impl Render for TranscriptViewportView {
         } else {
             SharedString::from(t!("agent.composer.jump_latest"))
         };
+        let scroller = self.transcript.read(cx).scroller().clone();
+        let scrolled_up = scroller.read(cx).is_scrolled_up();
+        let jump_button = scrolled_up.then(|| {
+            let jump_size = theme.style.space.control_height - theme.style.space.control_gap;
+            let jump_panel = scroller.clone();
+            Button::new("agent-jump-latest")
+                .with_size(Size::Size(jump_size))
+                .icon(Icon::new(IconName::ArrowDown))
+                .tooltip(jump_label.clone())
+                .accessibility_label(jump_label.clone())
+                .rounded(theme.style.radius.full)
+                .border_1()
+                .border_color(theme.colors.border.default)
+                .bg(theme.colors.surface.raised)
+                .text_color(theme.colors.text.primary)
+                .on_click(move |_, _, cx| {
+                    jump_panel.update(cx, |state, cx| state.scroll_to_end(cx));
+                })
+        });
         let rows = MessageScroller::new(
             "agent-transcript",
-            self.transcript.read(cx).scroller().clone(),
+            scroller,
             {
                 let transcript = transcript.clone();
                 let composer = composer.clone();
@@ -4856,14 +4940,7 @@ impl Render for TranscriptViewportView {
         )
         .with_row_style(StyleRefinement::default().pb(px(0.)))
         .scrollbar(true)
-        .jump_button(true)
-        .with_jump_button_label(SharedString::from(t!("agent.composer.jump_latest")))
-        .with_jump_button_renderer(move |button| {
-            button
-                .small()
-                .icon(Icon::new(IconName::ArrowDown))
-                .label(jump_label)
-        })
+        .jump_button(false)
         .with_bottom_fade(surface)
         .flex_1()
         .min_h_0();
@@ -4872,6 +4949,7 @@ impl Render for TranscriptViewportView {
         let interest_cache = self.thumbnails.clone();
         let last_image_state = self.last_image_state.clone();
         v_flex()
+            .relative()
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -4892,6 +4970,15 @@ impl Render for TranscriptViewportView {
                 });
             })
             .child(rows)
+            .when_some(jump_button, |column, button| {
+                column.child(
+                    div()
+                        .absolute()
+                        .right(theme.style.space.control_gap)
+                        .bottom(theme.style.space.control_gap)
+                        .child(button),
+                )
+            })
     }
 }
 

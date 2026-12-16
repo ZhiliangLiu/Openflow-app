@@ -43,6 +43,11 @@ async fn unknown_task_and_expired_interactions_return_stable_errors() {
         .expect_err("missing question");
     assert_eq!(question_err.code().as_str(), "app.request_expired");
 
+    let skip_err = handle
+        .skip_question(QuestionId::from_host("missing-q"))
+        .expect_err("missing skipped question");
+    assert_eq!(skip_err.code().as_str(), "app.request_expired");
+
     let approval_err = handle
         .answer_approval(
             ApprovalId::from_host("missing-a"),

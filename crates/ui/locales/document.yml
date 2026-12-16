@@ -32,6 +32,9 @@ doc.asset_picker.loading:
 doc.asset_picker.empty:
   en: 'This project has no image, video, or audio assets.'
   zh-CN: '此项目暂无图片、视频或音频素材。'
+doc.asset_picker.load_failed:
+  en: 'Could not load project assets.'
+  zh-CN: '无法载入项目素材。'
 doc.asset_picker.no_match:
   en: 'No matching assets'
   zh-CN: '没有匹配的素材'

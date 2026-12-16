@@ -874,6 +874,7 @@ pub(crate) fn render_tool_detail_chunk(
 }
 
 pub fn render_command_output(
+    id_prefix: &str,
     command: &str,
     working_directory: &str,
     unsandboxed: bool,
@@ -890,10 +891,16 @@ pub fn render_command_output(
         .collect::<Vec<_>>()
         .join("\n");
     let style = mono_text_style(cx);
+    let command_text = command.to_owned();
+    let command_tooltip = command.to_owned();
+    let command_clip = command.to_owned();
+    let output_clip = body.clone();
     surface_inset(cx)
         .gap_1()
         .child(
             h_flex()
+                .w_full()
+                .min_w_0()
                 .gap_2()
                 .items_center()
                 .child(
@@ -902,9 +909,23 @@ pub fn render_command_output(
                         .text_color(theme.colors.text.secondary),
                 )
                 .child(
-                    typography(div().min_w_0(), TypographyRole::Code, size, cx)
-                        .truncate()
-                        .child(SharedString::from(command.to_owned())),
+                    typography(
+                        div()
+                            .id(ElementId::Name(
+                                format!("agent-command-line-{id_prefix}").into(),
+                            ))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(SharedString::from(command_tooltip.clone()))
+                                    .build(window, cx)
+                            }),
+                        TypographyRole::Code,
+                        size,
+                        cx,
+                    )
+                    .child(SharedString::from(command_text)),
                 )
                 .when(unsandboxed, |row| {
                     row.child(
@@ -912,15 +933,43 @@ pub fn render_command_output(
                             .with_size(Size::Small)
                             .text_color(theme.colors.status.warning),
                     )
-                }),
+                })
+                .child(copy_action(
+                    ElementId::Name(format!("agent-command-copy-{id_prefix}").into()),
+                    move |_| command_clip.clone(),
+                )),
         )
-        .child(
-            typography(div(), TypographyRole::Metadata, size, cx)
-                .text_color(theme.colors.text.muted)
-                .child(SharedString::from(working_directory.to_owned())),
-        )
+        .child(directory_row(
+            format!("agent-command-directory-{id_prefix}"),
+            working_directory.to_owned(),
+            cx,
+        ))
         .when(!body.is_empty(), |card| {
-            card.child(highlighted_text(body, Vec::new(), &style))
+            card.child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                typography(div(), TypographyRole::Caption, size, cx)
+                                    .text_color(theme.colors.text.muted)
+                                    .child(t!("agent.tool.output").into_owned()),
+                            )
+                            .child(copy_action(
+                                ElementId::Name(
+                                    format!("agent-command-output-copy-{id_prefix}").into(),
+                                ),
+                                move |_| output_clip.clone(),
+                            )),
+                    )
+                    .child(highlighted_text(body, Vec::new(), &style)),
+            )
         })
         .when(total_lines > shown.len(), |card| {
             card.child(
@@ -1208,6 +1257,7 @@ fn command_text_view_style(cx: &App) -> TextViewStyle {
     let theme = cx.global::<AppTheme>();
     TextViewStyle::default().code_block(
         StyleRefinement::default()
+            .border_0()
             .p(Pixels::ZERO)
             .bg(theme.transparent()),
     )
@@ -1300,6 +1350,12 @@ fn shortened_path(path: &str) -> String {
 fn directory_row(id: impl Into<ElementId>, path: String, cx: &App) -> AnyElement {
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
+    let display = t!(
+        "agent.command.directory",
+        path = shortened_path(&path)
+    )
+    .into_owned();
+    let tooltip_path = path.clone();
     h_flex()
         .id(id)
         .gap_1()
@@ -1315,9 +1371,9 @@ fn directory_row(id: impl Into<ElementId>, path: String, cx: &App) -> AnyElement
             typography(div().min_w_0(), TypographyRole::Caption, size, cx)
                 .truncate()
                 .text_color(theme.colors.text.muted)
-                .child(SharedString::from(shortened_path(&path))),
+                .child(SharedString::from(display)),
         )
-        .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+        .tooltip(move |window, cx| Tooltip::new(tooltip_path.clone()).build(window, cx))
         .into_any_element()
 }
 
