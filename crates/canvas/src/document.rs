@@ -698,67 +698,10 @@ impl CanvasDocumentV2 {
         if !root.is_empty() {
             return Err(CanvasError::InvalidDocument("root"));
         }
-        let mut raw = Vec::with_capacity(values.len());
-        let mut positions = HashMap::with_capacity(values.len());
-        let mut parents = HashMap::with_capacity(values.len());
-        let mut seen = HashSet::with_capacity(values.len());
-        for value in &values {
-            let Value::Object(object) = value else {
-                return Err(CanvasError::InvalidDocument("node"));
-            };
-            let mut fields = object.clone();
-            let node_id = NodeId::parse(&take_string(&mut fields, "id")?)?;
-            let node_type = take_text(&mut fields, "type")?;
-            let position = match fields.shift_remove("position") {
-                Some(value) => parse_point_value(value)?,
-                None => return Err(CanvasError::InvalidDocument("position")),
-            };
-            let parent = match fields.shift_remove("parentNode") {
-                Some(Value::String(parent)) => Some(NodeId::parse(&parent)?),
-                Some(_) => return Err(CanvasError::InvalidDocument("parent")),
-                None => None,
-            };
-            if !seen.insert(node_id.clone()) {
-                return Err(CanvasError::InvalidNodeId);
-            }
-            positions.insert(node_id.clone(), position);
-            parents.insert(node_id.clone(), parent.clone());
-            raw.push((node_id, node_type, position, parent));
-        }
-        let mut normalized = false;
         let mut nodes = Vec::with_capacity(values.len());
         let mut index = HashMap::with_capacity(values.len());
-        for ((node_id, node_type, position, parent), value) in raw.into_iter().zip(values) {
-            if node_type == "group" {
-                normalized = true;
-                continue;
-            }
-            let mut world = position;
-            let mut current = parent;
-            let mut visited = HashSet::new();
-            visited.insert(node_id);
-            while let Some(parent_id) = current {
-                if !visited.insert(parent_id.clone()) {
-                    break;
-                }
-                let Some(parent_position) = positions.get(&parent_id) else {
-                    break;
-                };
-                world = Point::new(
-                    world.x() + parent_position.x(),
-                    world.y() + parent_position.y(),
-                )
-                .map_err(|_| CanvasError::InvalidDocument("position"))?;
-                current = parents.get(&parent_id).cloned().flatten();
-            }
-            let Value::Object(mut fields) = value else {
-                return Err(CanvasError::InvalidDocument("node"));
-            };
-            if fields.shift_remove("parentNode").is_some() {
-                normalized = true;
-            }
-            fields.insert("position".to_owned(), Value::Object(point_object(world)));
-            let node = CanvasNode::from_value(Value::Object(fields))?;
+        for value in values {
+            let node = CanvasNode::from_value(value)?;
             index.insert(node.id().clone(), nodes.len());
             nodes.push(Arc::new(node));
         }
@@ -768,11 +711,7 @@ impl CanvasDocumentV2 {
             aliases,
             nodes,
             index,
-            original_bytes: if normalized {
-                None
-            } else {
-                Some(Arc::from(bytes))
-            },
+            original_bytes: Some(Arc::from(bytes)),
         };
         document.validate()?;
         Ok(document)
@@ -1153,43 +1092,11 @@ mod tests {
     }
 
     #[test]
-    fn legacy_groups_normalize_members_to_absolute_positions() {
-        let input = r##"{
-            "openflowCanvas": true,
-            "version": 2,
-            "id": "main",
-            "name": "Main",
-            "nodes": [
-                {"id": "note", "type": "note", "parentNode": "inner", "position": {"x": 5, "y": 7}, "data": {"text": "keep"}},
-                {"id": "outer", "type": "group", "position": {"x": 100, "y": 50}, "size": {"width": 400, "height": 300}, "data": {"name": "Outer", "style": {"color": "#336699"}}},
-                {"id": "inner", "type": "group", "parentNode": "outer", "position": {"x": 20, "y": 10}, "data": {}},
-                {"id": "media", "type": "media", "parentNode": "outer", "position": {"x": 1, "y": 2}, "data": {"src": "media/imports/a.png"}}
-            ]
-        }"##;
-        let document = CanvasDocumentV2::parse(input.as_bytes()).expect("legacy canvas");
-        let ids: Vec<&str> = document
-            .nodes()
-            .iter()
-            .map(|node| node.id().as_str())
-            .collect();
-        assert_eq!(ids, ["note", "media"]);
-        assert_eq!(
-            document.node(&NodeId::parse("note").expect("note id")).expect("note").position(),
-            Point::new(125.0, 67.0).expect("point")
-        );
-        assert_eq!(
-            document.node(&NodeId::parse("media").expect("media id")).expect("media").position(),
-            Point::new(101.0, 52.0).expect("point")
-        );
-        let bytes = document.to_bytes().expect("normalized bytes");
-        assert_ne!(bytes, input.as_bytes());
-        let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
-        let nodes = value["nodes"].as_array().expect("nodes array");
-        assert_eq!(nodes.len(), 2);
-        assert!(nodes.iter().all(|node| node.get("parentNode").is_none()));
-        assert!(nodes.iter().all(|node| node["type"] != "group"));
-        let reparsed = CanvasDocumentV2::parse(&bytes).expect("reparsed");
-        assert_eq!(reparsed.nodes().len(), 2);
+    fn group_nodes_and_parent_links_are_rejected() {
+        let group = r#"{"openflowCanvas":true,"version":2,"id":"main","name":"Main","nodes":[{"id":"outer","type":"group","position":{"x":0,"y":0},"data":{}}]}"#;
+        assert!(CanvasDocumentV2::parse(group.as_bytes()).is_err());
+        let parented = r#"{"openflowCanvas":true,"version":2,"id":"main","name":"Main","nodes":[{"id":"note","type":"note","parentNode":"outer","position":{"x":0,"y":0},"data":{"text":"keep"}}]}"#;
+        assert!(CanvasDocumentV2::parse(parented.as_bytes()).is_err());
     }
 
     #[test]

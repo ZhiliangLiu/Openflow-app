@@ -54,7 +54,7 @@ The `serde_json` features apply uniformly across the whole workspace in a single
 
 ### Document model
 
-[Canvas data and projection](project-model.md#canvas-data-and-projection) is the data contract. `CanvasDocument` keeps node order, indexing by ID and shared snapshots. Node coordinates are absolute. Legacy canvases containing group nodes or parent links are normalized on read by dropping the group nodes and converting their members to absolute coordinates. Legacy canvases and unknown node types are refused on open; the original bytes are kept when the document is unedited and needs no normalization.
+[Canvas data and projection](project-model.md#canvas-data-and-projection) is the data contract. `CanvasDocument` keeps node order, indexing by ID and shared snapshots. Node coordinates are absolute. Legacy canvases containing group nodes or parent links, and unknown node types, are refused on open; the original bytes are kept when the document is unedited.
 
 ### Shared snapshot
 
@@ -350,7 +350,7 @@ Business commands, errors, queries and arrangement scope enums may gain variants
 
 | Scenario | Acceptance |
 |---|---|
-| New format round trip | Reject old samples safely; cover `ref`, `media`, `note`, `previz` and the viewport, normalize legacy group nodes to absolute positions, and keep the original bytes when unedited and unnormalized. |
+| New format round trip | Reject old samples safely; cover `ref`, `media`, `note`, `previz` and the viewport, reject legacy group nodes and parent links, and keep the original bytes when unedited. |
 | Structure and file header | Reject non-canvases, invalid viewports, illegal or duplicate node IDs. Cover reordered root keys, a truncated file header and a nested fake marker. |
 | Commands and patches | Batch commands take effect atomically, roll back on failure, a drag produces one patch, and a viewport-only change is saved separately; the project transaction applies patches in reverse. |
 | Clipboard and copying | Runtime field cleanup, paste position; `app` tests cross-project rejection, tokens and delete authorization. |

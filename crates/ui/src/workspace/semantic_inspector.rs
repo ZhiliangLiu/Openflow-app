@@ -106,6 +106,11 @@ pub enum SemanticInspectorEvent {
         source_entity: Option<String>,
         source_variant: Option<String>,
     },
+    GenerateImageNode {
+        request: app::SemanticGenerationNodeRequest,
+        source_entity: String,
+        source_variant: Option<String>,
+    },
     LocateOnCanvas {
         address: Option<String>,
         node: Option<String>,
@@ -2151,36 +2156,47 @@ impl SemanticInspector {
                 format!("{}/default#image", entity_id.as_str()),
             ));
         }
+        if self.app_state.read(cx).active_canvas().is_none() {
+            Toast::info(t!("workspace.inspector.no_canvas").into_owned()).push(window, cx);
+            return;
+        }
         self.saving = true;
         self.error = None;
         cx.notify();
-        let source_entity = Some(entity_id.as_str().to_owned());
-        let source_variant = Some(variant_id.as_str().to_owned());
-        cx.spawn_in(window, async move |this, cx| {
-            let result = handle
-                .create_generation_node(request, None, Default::default())
-                .await;
-            if let Err(error) = this.update_in(cx, |inspector, _window, cx| {
-                inspector.saving = false;
-                match result {
-                    Ok(receipt) => {
-                        let address = receipt.id().as_str().to_owned();
-                        cx.emit(SemanticInspectorEvent::GenerationNodeCreated {
-                            address,
-                            source_entity,
-                            source_variant,
-                        });
-                    }
-                    Err(error) => {
-                        inspector.error = Some(crate::i18n::localize_error(&error).message.into());
-                    }
-                }
-                cx.notify();
-            }) {
-                logging::warn!(reason = ?error, "entity generation node create update failed");
-            }
-        })
-        .detach();
+        cx.emit(SemanticInspectorEvent::GenerateImageNode {
+            request,
+            source_entity: entity_id.as_str().to_owned(),
+            source_variant: Some(variant_id.as_str().to_owned()),
+        });
+    }
+
+    pub(crate) fn generation_node_create_succeeded(
+        &mut self,
+        address: String,
+        source_entity: Option<String>,
+        source_variant: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.saving = false;
+        self.error = None;
+        self.remember_generation_source(address, source_entity, source_variant);
+        cx.notify();
+    }
+
+    pub(crate) fn generation_node_create_failed(
+        &mut self,
+        error: &app::AppError,
+        cx: &mut Context<Self>,
+    ) {
+        self.saving = false;
+        self.error = Some(crate::i18n::localize_error(error).message.into());
+        cx.notify();
+    }
+
+    pub(crate) fn generation_node_create_aborted(&mut self, cx: &mut Context<Self>) {
+        self.saving = false;
+        self.error = None;
+        cx.notify();
     }
 
     fn save_adopted_output_to_entity(
@@ -2208,7 +2224,8 @@ impl SemanticInspector {
         let Ok(node_id) = SymbolId::parse(&node_address) else {
             return;
         };
-        if snapshot.core().output_media(&node_id).is_none() {
+        let node_key = self.app_state.read(cx).node_key(&node_id);
+        if snapshot.core().output_media_in(&node_key).is_none() {
             return;
         }
         let Some(entity_row) = snapshot.row(entity_id.as_str()) else {
@@ -2221,7 +2238,7 @@ impl SemanticInspector {
         cx.spawn_in(window, async move |this, cx| {
             let result = async {
                 let result_path =
-                    app::WorkspacePath::parse(&format!("results/{}.json", node_id.as_str()))?;
+                    crate::state::app_state::result_path_for_node(&node_key, "json")?;
                 let result_bytes = handle.read_project_file(&result_path).await?;
                 let result_revision = app::FileRevision::from_bytes(&result_bytes);
                 let entity_path = app::WorkspacePath::parse(&entity_file)?;
@@ -2236,7 +2253,7 @@ impl SemanticInspector {
                 if confirm_primary_change {
                     target = target.with_primary_change_confirmed();
                 }
-                let source = app::EntityImageSource::adopted_output(node_id, result_revision);
+                let source = app::EntityImageSource::adopted_output(node_key, result_revision);
                 let request = app::SaveEntityImageRequest::new(epoch, source, target);
                 handle.save_entity_image(request, Default::default()).await
             }
@@ -4584,12 +4601,17 @@ impl SemanticInspector {
         let Some(row) = self.selected_row(cx) else {
             return;
         };
-        let symbol = row.root().clone();
+        let symbol = self.app_state.read(cx).node_key(row.root());
         let cascade_delete = self
             .app_state
             .read(cx)
             .semantic_snapshot()
-            .and_then(|snapshot| snapshot.row(symbol.as_str()))
+            .and_then(|snapshot| {
+                snapshot
+                    .core()
+                    .row_in_scope(symbol.scope(), symbol.id().as_str())
+                    .cloned()
+            })
             .is_some_and(|root| match root.category() {
                 app::SymbolCategory::Entity | app::SymbolCategory::GenerationNode => true,
                 app::SymbolCategory::Project
@@ -4750,7 +4772,7 @@ impl SemanticInspector {
         cx: &mut Context<Self>,
     ) {
         let panel = cx.weak_entity();
-        let symbol = impact.symbol().clone();
+        let symbol = impact.key().clone();
         let display_name = impact.display_name().to_owned();
         let reference_count = impact.reference_count();
         let canvas_card_count = impact.canvas_card_count();
@@ -4826,7 +4848,7 @@ impl SemanticInspector {
 
     fn delete_symbol_permanently(
         &mut self,
-        symbol: SymbolId,
+        symbol: app::NodeKey,
         epoch: app::ProjectEpoch,
         handle: app::AppHandle,
         origin: SavedOrigin,
@@ -7067,7 +7089,8 @@ fn generation_source_for_media(
                     .collect()
             })
             .unwrap_or_default();
-        let generated_milliseconds = app_state.semantic_candidates(row.root()).and_then(|takes| {
+        let node_key = app::NodeKey::new(row.scope().clone(), row.root().clone());
+        let generated_milliseconds = app_state.semantic_candidates(&node_key).and_then(|takes| {
             takes.iter().find_map(|take| {
                 let candidate = take.media_path()?;
                 let candidate = candidate.strip_prefix("media/").unwrap_or(candidate);
@@ -8885,6 +8908,7 @@ impl SemanticInspector {
         if old_role == new_role && canonical_target(&old_target) == canonical_target(&new_target) {
             return;
         }
+        let node = self.app_state.read(cx).node_key(&node);
         let handle = self.app_state.read(cx).handle().clone();
         self.saving = true;
         self.inputs_error = None;
@@ -8947,6 +8971,7 @@ impl SemanticInspector {
         let Some(node) = self.generation_node_id() else {
             return;
         };
+        let node = self.app_state.read(cx).node_key(&node);
         let mut unique_targets: Vec<String> = Vec::with_capacity(targets.len());
         for target in targets {
             let canonical = canonical_target(&target);
@@ -9008,6 +9033,7 @@ impl SemanticInspector {
         let Some(node) = self.generation_node_id() else {
             return;
         };
+        let node = self.app_state.read(cx).node_key(&node);
         let base = target_base_address(&target);
         self.close_inputs_frame_editor(&base);
         let handle = self.app_state.read(cx).handle().clone();
@@ -9277,12 +9303,14 @@ impl SemanticInspector {
             self.generation_param_inputs.clear();
             self.incompatible_params.clear();
         }
+        let node_key = self.app_state.read(cx).node_key(&node);
         let handle = self.app_state.read(cx).handle().clone();
         self.generation_schema_loading = true;
         self.generation_schema_error = None;
         cx.notify();
-        let receiver =
-            crate::state::runtime::spawn(async move { handle.semantic_model_schema(node).await });
+        let receiver = crate::state::runtime::spawn(async move {
+            handle.semantic_model_schema(node_key).await
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = match receiver.await {
                 Ok(result) => result,
@@ -9765,7 +9793,11 @@ impl SemanticInspector {
         let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
             return;
         };
-        let Some(row) = snapshot.row(node.as_str()) else {
+        let node_key = self.app_state.read(cx).node_key(&node);
+        let Some(row) = snapshot
+            .core()
+            .row_in_scope(node_key.scope(), node_key.id().as_str())
+        else {
             return;
         };
         let Some(source) = snapshot.text(row.file()) else {
@@ -9789,7 +9821,7 @@ impl SemanticInspector {
         cx.spawn_in(window, async move |this, cx| {
             if let Some(edit) = edit
                 && let Err(error) = handle
-                    .update_semantic_generation_recipe(node.clone(), edit, expected)
+                    .update_semantic_generation_recipe(node_key.clone(), edit, expected)
                     .await
             {
                 if let Err(report) = this.update_in(cx, |inspector, window, cx| {
@@ -9808,9 +9840,10 @@ impl SemanticInspector {
                 }
                 return;
             }
-            let quote =
-                crate::state::runtime::run_task(handle.plan_semantic_run(vec![node.clone()]))
-                    .await
+            let quote = crate::state::runtime::run_task(
+                handle.plan_semantic_run(vec![node_key.clone()]),
+            )
+            .await
                     .unwrap_or_else(|_| Err(crate::state::runtime::runtime_unavailable()));
             let quote = match quote {
                 Ok(quote) => quote,
@@ -10035,7 +10068,11 @@ impl SemanticInspector {
             cx.notify();
             return;
         };
-        let Some(row) = snapshot.row(node.as_str()) else {
+        let node_key = self.app_state.read(cx).node_key(&node);
+        let Some(row) = snapshot
+            .core()
+            .row_in_scope(node_key.scope(), node_key.id().as_str())
+        else {
             return;
         };
         let Some(source) = snapshot.text(row.file()) else {
@@ -10052,7 +10089,7 @@ impl SemanticInspector {
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = handle
-                .update_semantic_generation_recipe(node, edit, expected)
+                .update_semantic_generation_recipe(node_key, edit, expected)
                 .await;
             if let Err(error) = this.update_in(cx, |inspector, window, cx| {
                 inspector.generation_busy = false;
@@ -10117,6 +10154,7 @@ impl SemanticInspector {
         let Ok(node) = app::SymbolId::parse(&node_address) else {
             return;
         };
+        let node_key = self.app_state.read(cx).node_key(&node);
         let project_id = self
             .app_state
             .read(cx)
@@ -10148,8 +10186,10 @@ impl SemanticInspector {
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let start = match prompt_override {
-                Some(prompt) => handle.preview_compilation_for_prompt(node, prompt),
-                None => handle.preview_compilation(node),
+                Some(prompt) => {
+                    handle.preview_compilation_for_prompt(node_key.clone(), prompt)
+                }
+                None => handle.preview_compilation(node_key.clone()),
             };
             let receiver = crate::state::runtime::run_task(start);
             let result = receiver
@@ -10645,7 +10685,7 @@ fn generation_summary_error(
     let outcome = summary
         .outcomes()
         .iter()
-        .find(|outcome| outcome.node() == node)
+        .find(|outcome| outcome.node().id() == node)
         .or_else(|| {
             summary.outcomes().iter().find(|outcome| {
                 !matches!(
@@ -16295,7 +16335,7 @@ summary: First episode
             .runtime
             .block_on(handle.delete_semantic_symbol_permanently(
                 epoch,
-                temp,
+                app::NodeKey::global(temp),
                 app::CancellationToken::new(),
             ))
             .expect("temp deleted");
