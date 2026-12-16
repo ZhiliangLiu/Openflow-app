@@ -5,7 +5,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::component::button::Button;
 use gpui::component::shimmer::ShimmerText;
 use gpui::component::{Disableable, Icon, Sizable, Size, v_flex};
 use gpui::prelude::FluentBuilder as _;
@@ -16,6 +15,7 @@ use gpui::{
 use theme::{AppTheme, TypographyRole};
 
 use super::frame::MediaFrame;
+use crate::design::ActionButton;
 use crate::design::generative_art::{ArtTone, GenerativeArt};
 use crate::design::status::StatusTone;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
@@ -617,7 +617,7 @@ impl RenderOnce for GenerationFrame {
                 },
             ));
         }
-        let actions: Vec<Button> = presentation
+        let actions: Vec<ActionButton> = presentation
             .actions
             .iter()
             .filter_map(|action| {

@@ -16,7 +16,7 @@ use crate::design::icons::{Concept, concept};
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, InlineAlert, PageScaffold, PageWidth,
-    SectionHeader, StatusBadge, StatusTone, Surface, SwitchField, action_button, button_state,
+    SectionHeader, StatusBadge, StatusTone, Surface, SwitchField, action_button,
     typography,
 };
 use crate::home::projects::RevealBatch;
@@ -377,21 +377,17 @@ impl PluginsView {
             return h_flex().into_any_element();
         }
         let available = !matches!(&availability, PluginAvailability::Loading);
-        let install = button_state(
-            action_button("plugins-install", available, cx)
-                .primary()
-                .icon(Icon::new(concept(Concept::Add)))
-                .label(if self.installing {
-                    t!("plugins.install.running")
-                } else {
-                    t!("plugins.install")
-                })
-                .track_focus(&self.install_focus)
-                .on_click(cx.listener(|this, _, window, cx| this.install(window, cx))),
-            available,
-            self.installing,
-            cx,
-        );
+        let install = action_button("plugins-install", available && !self.installing, cx)
+            .primary()
+            .icon(Icon::new(concept(Concept::Add)))
+            .label(if self.installing {
+                t!("plugins.install.running")
+            } else {
+                t!("plugins.install")
+            })
+            .loading(self.installing)
+            .track_focus(&self.install_focus)
+            .on_click(cx.listener(|this, _, window, cx| this.install(window, cx)));
         h_flex()
             .flex_shrink_0()
             .items_center()

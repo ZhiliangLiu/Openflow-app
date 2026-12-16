@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::{AlertDialog, Cancel, Confirm, Dialog, DialogEntrance};
 use gpui_kit::component::{Icon, Sizable as _, Size, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -15,6 +15,7 @@ use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
 
 use super::row::styled_text;
+use super::ActionButton;
 use super::scroll_region::{contain_vertical_scroll, persistent_scroll_handle};
 
 type DialogConfirm = dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool;
@@ -41,7 +42,7 @@ pub enum DialogSize {
 pub struct DialogActions {
     cancel: Option<SharedString>,
     primary: Option<SharedString>,
-    leading: Option<Button>,
+    leading: Option<ActionButton>,
     primary_disabled: bool,
     primary_disabled_reason: Option<SharedString>,
 }
@@ -61,7 +62,7 @@ impl DialogActions {
         self
     }
 
-    pub fn leading(mut self, button: Button) -> Self {
+    pub fn leading(mut self, button: ActionButton) -> Self {
         self.leading = Some(button);
         self
     }

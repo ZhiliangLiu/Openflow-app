@@ -97,25 +97,29 @@ pub use table::{ColumnAlign, ColumnWidth, SimpleTable, TableColumn, TableRow};
 pub use tabs::{TabItem, Tabs, TabsVariant};
 pub use task_center::{TaskCenterButton, TaskCenterPopover};
 
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::button::{
+    Button, ButtonRounded, ButtonVariant, ButtonVariants,
+};
 use gpui_kit::component::dialog::{AlertDialog, Cancel, Confirm, DialogFooter};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{
-    Disableable as _, FocusableExt as _, Icon, Sizable as _, Size, Theme, h_flex,
+    Disableable, FocusableExt as _, Icon, Selectable, Sizable, Size, Theme, h_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Action, App, Div, ElementId, FocusHandle, Font, IndentAdjustment, InteractiveElement as _,
-    LineFragment, ParentElement as _, Pixels, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, Window, div, font, px,
+    Action, AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, Font, FontWeight,
+    IndentAdjustment, InteractiveElement, Interactivity, IntoElement, LineFragment,
+    ParentElement, Pixels, RenderOnce, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div, font, px,
 };
 use theme::{AppTheme, Elevation, FocusRingPlacement, SizeMetrics, TypographyRole};
 
 use icons::{Concept, concept};
 
-pub fn action_button(id: impl Into<ElementId>, enabled: bool, cx: &App) -> Button {
+pub fn action_button(id: impl Into<ElementId>, enabled: bool, cx: &App) -> ActionButton {
     let size = cx.global::<AppTheme>().style.default_size;
     action_button_sized(id, enabled, size, cx)
 }
@@ -125,19 +129,217 @@ pub fn action_button_sized(
     enabled: bool,
     size: Size,
     cx: &App,
-) -> Button {
+) -> ActionButton {
     let theme = cx.global::<AppTheme>();
-    project_button_metrics(
+    ActionButton::new(
         button_state(Button::new(id), enabled, false, cx),
         size,
-        cx,
         true,
+        theme.style.typography(TypographyRole::Button, size).weight,
     )
-    .font_weight(theme.style.typography(TypographyRole::Button, size).weight)
+}
+
+#[derive(IntoElement)]
+pub struct ActionButton {
+    button: Button,
+    size: Size,
+    with_box: bool,
+    font_weight: FontWeight,
+    has_label: bool,
+    has_children: bool,
+    kit_size: Option<Size>,
+    style: StyleRefinement,
+}
+
+impl ActionButton {
+    fn new(button: Button, size: Size, with_box: bool, font_weight: FontWeight) -> Self {
+        Self {
+            button,
+            size,
+            with_box,
+            font_weight,
+            has_label: false,
+            has_children: false,
+            kit_size: None,
+            style: StyleRefinement::default(),
+        }
+    }
+
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.has_label = true;
+        self.button = self.button.label(label);
+        self
+    }
+
+    pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.button = self.button.icon(icon);
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.button = self.button.tooltip(tooltip);
+        self
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.button = self.button.accessibility_label(label);
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.button = self.button.on_click(handler);
+        self
+    }
+
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.button = self.button.loading(loading);
+        self
+    }
+
+    pub fn toggled(mut self, toggled: bool) -> Self {
+        self.button = self.button.toggled(toggled);
+        self
+    }
+
+    pub fn track_focus(mut self, focus_handle: &FocusHandle) -> Self {
+        self.button = self.button.track_focus(focus_handle);
+        self
+    }
+
+    pub fn tab_stop(mut self, tab_stop: bool) -> Self {
+        self.button = self.button.tab_stop(tab_stop);
+        self
+    }
+
+    pub fn aria_expanded(mut self, expanded: bool) -> Self {
+        self.button = self.button.aria_expanded(expanded);
+        self
+    }
+
+    pub fn outline(mut self) -> Self {
+        self.button = self.button.outline();
+        self
+    }
+
+    pub fn rounded(mut self, rounded: impl Into<ButtonRounded>) -> Self {
+        self.button = self.button.rounded(rounded);
+        self
+    }
+}
+
+impl Styled for ActionButton {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl ParentElement for ActionButton {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.has_children = true;
+        self.button.extend(elements);
+    }
+}
+
+impl InteractiveElement for ActionButton {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.button.interactivity()
+    }
+}
+
+impl Selectable for ActionButton {
+    fn selected(mut self, selected: bool) -> Self {
+        self.button = self.button.selected(selected);
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.button.is_selected()
+    }
+}
+
+impl Disableable for ActionButton {
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.button = self.button.disabled(disabled);
+        self
+    }
+}
+
+impl Sizable for ActionButton {
+    fn with_size(mut self, size: impl Into<Size>) -> Self {
+        self.kit_size = Some(size.into());
+        self
+    }
+}
+
+impl ButtonVariants for ActionButton {
+    fn with_variant(mut self, variant: ButtonVariant) -> Self {
+        self.button = self.button.with_variant(variant);
+        self
+    }
+}
+
+impl DropdownMenu for ActionButton {}
+
+impl RenderOnce for ActionButton {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let ActionButton {
+            button,
+            size,
+            with_box,
+            font_weight,
+            has_label,
+            has_children,
+            kit_size,
+            style,
+        } = self;
+        let icon_only = with_box && !has_label && !has_children;
+        let mut button =
+            project_action_button_metrics(button, size, cx, with_box, icon_only)
+                .font_weight(font_weight)
+                .refine_style(&style);
+        if let Some(kit_size) = kit_size {
+            button = button.with_size(kit_size);
+        }
+        button
+    }
 }
 
 fn projected_kit_size(metrics: SizeMetrics) -> Size {
     Size::Size(px(metrics.icon.as_f32() / 0.75))
+}
+
+fn project_action_button_metrics(
+    button: Button,
+    size: Size,
+    cx: &App,
+    with_box: bool,
+    icon_only: bool,
+) -> Button {
+    if matches!(size, Size::Size(_)) {
+        return button.with_size(size);
+    }
+    let metrics = cx.global::<AppTheme>().style.size_metrics(size);
+    let button = button.with_size(projected_kit_size(metrics));
+    if !with_box {
+        return button;
+    }
+    if icon_only {
+        let height = scaled(metrics.button_height, cx);
+        button
+            .w_auto()
+            .h(height)
+            .min_w(height)
+            .px_0()
+            .text_size(scaled(metrics.button_text, cx))
+    } else {
+        button
+            .h(scaled(metrics.button_height, cx))
+            .px(scaled(metrics.button_padding_x, cx))
+            .text_size(scaled(metrics.button_text, cx))
+    }
 }
 
 pub(crate) fn project_button_metrics(
@@ -146,19 +348,7 @@ pub(crate) fn project_button_metrics(
     cx: &App,
     with_box: bool,
 ) -> Button {
-    if matches!(size, Size::Size(_)) {
-        return button.with_size(size);
-    }
-    let metrics = cx.global::<AppTheme>().style.size_metrics(size);
-    let button = button.with_size(projected_kit_size(metrics));
-    if with_box {
-        button
-            .h(scaled(metrics.button_height, cx))
-            .px(scaled(metrics.button_padding_x, cx))
-            .text_size(scaled(metrics.button_text, cx))
-    } else {
-        button
-    }
+    project_action_button_metrics(button, size, cx, with_box, false)
 }
 
 pub fn button_state(button: Button, enabled: bool, loading: bool, cx: &App) -> Button {
@@ -420,7 +610,7 @@ mod tests {
 
     use super::{
         ActionState, IconButton, MultiStateButton, action_button, action_button_sized,
-        button_state, check_menu_item, menu_item, selected_control,
+        check_menu_item, menu_item, selected_control,
     };
     use app::test_support::TestAppHarness;
     use gpui_kit::component::{
@@ -464,6 +654,16 @@ mod tests {
                     cx,
                 ))
                 .child(action_button_sized("action-small", true, Size::Small, cx).label("Small"))
+                .child(
+                    action_button("action-icon-default", true, cx)
+                        .icon(concept(Concept::Add))
+                        .accessibility_label("Add"),
+                )
+                .child(
+                    action_button_sized("action-icon-small", true, Size::Small, cx)
+                        .icon(concept(Concept::Add))
+                        .accessibility_label("Add small"),
+                )
                 .child(IconButton::new(
                     "icon-default",
                     concept(Concept::Copy),
@@ -505,6 +705,23 @@ mod tests {
         });
     }
 
+    #[gpui_kit::test]
+    fn icon_only_action_button_is_square(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) = cx.add_window_view(|_, _| ButtonSizes);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            for (id, size) in [
+                ("action-icon-default", px(32.)),
+                ("action-icon-small", px(28.)),
+            ] {
+                let bounds = window.find(id).bounds();
+                assert_eq!(bounds.size.width, size, "{id}");
+                assert_eq!(bounds.size.height, size, "{id}");
+            }
+        });
+    }
+
     struct Buttons(Rc<Cell<usize>>);
 
     impl Render for Buttons {
@@ -519,7 +736,8 @@ mod tests {
                     .into_iter()
                     .map(|(label, enabled, loading)| {
                         let clicks = self.0.clone();
-                        button_state(action_button(label, enabled, cx), enabled, loading, cx)
+                        action_button(label, enabled, cx)
+                            .loading(loading)
                             .label(label)
                             .w(px(100.))
                             .h(px(32.))

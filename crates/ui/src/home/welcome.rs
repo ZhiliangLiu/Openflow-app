@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Icon;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
+use gpui_kit::component::button::{ButtonVariant, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu};
 use gpui_kit::component::Size;
 use gpui_kit::prelude::FluentBuilder;
@@ -16,8 +16,8 @@ use crate::design::brand::card_media_radius;
 use crate::design::generative_art::art_fallback;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    AppMenu, AppMenuItem, ArtTone, HeroHeader, HeroHeaderVariant, InlineAlert, ScrollRegion,
-    SelectTrigger, StatusTone, action_button, action_button_sized, typography,
+    ActionButton, AppMenu, AppMenuItem, ArtTone, HeroHeader, HeroHeaderVariant, InlineAlert,
+    ScrollRegion, SelectTrigger, StatusTone, action_button, action_button_sized, typography,
 };
 use crate::format::integer;
 use crate::home::new_project::{
@@ -103,7 +103,7 @@ fn welcome_action_size(style: &StyleTokens) -> Size {
     style.default_size
 }
 
-fn welcome_action_button(action: WelcomeAction, cx: &App) -> Button {
+fn welcome_action_button(action: WelcomeAction, cx: &App) -> ActionButton {
     let size = welcome_action_size(&cx.global::<AppTheme>().style);
     action_button_sized(action.id(), true, size, cx).with_variant(action.variant())
 }

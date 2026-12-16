@@ -47,7 +47,7 @@ use super::{
     StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant, SwitchField,
     TableColumn, TableRow, TaskCenterButton, TextStateSwap, TextareaField, ThemePreview,
     TabItem, Tabs, TabsVariant, ToggleChip, ToggleGroup, ToolbarSeparator, ReferenceChip,
-    action_button, action_button_sized, button_state, category_name, completion,
+    action_button, action_button_sized, category_name, completion,
     diagnostic_message, list_row, selected_control, typography,
 };
 
@@ -1430,19 +1430,15 @@ impl ComponentGalleryView {
         let p = &self.props;
         match self.active {
             StoryId::Button => {
-                let mut btn = button_state(
-                    action_button("demo-button", !p.disabled, cx),
-                    !p.disabled,
-                    p.loading,
-                    cx,
-                )
-                .with_size(p.size)
-                .label("Run action")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.props.click_count += 1;
-                    this.props.last_event = SharedString::from("Button clicked");
-                    cx.notify();
-                }));
+                let mut btn = action_button("demo-button", !p.disabled && !p.loading, cx)
+                    .loading(p.loading)
+                    .with_size(p.size)
+                    .label("Run action")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.props.click_count += 1;
+                        this.props.last_event = SharedString::from("Button clicked");
+                        cx.notify();
+                    }));
                 if p.button_with_icon {
                     btn = btn.icon(Icon::new(concept(Concept::Run)));
                 }

@@ -279,13 +279,13 @@ Buttons use Kit `Button` primitives (`Button::new(id).primary()` / `.outline()` 
 
 | Helper | Behavior |
 | --- | --- |
-| `action_button(id, enabled, cx)` | Enabled or disabled button at `style.default_size` (Medium) with focus handling, disabled text color, and projected box metrics |
+| `action_button(id, enabled, cx)` | Returns `ActionButton`, an enabled or disabled button at `style.default_size` (Medium) with focus handling, disabled text color, and box metrics projected when rendered |
 | `action_button_sized(id, enabled, size, cx)` | Same pipeline at an explicit `Size`; use it instead of `.with_size(...)` after `action_button` |
-| `button_state(button, enabled, loading, cx)` | Adds disabled, loading, focus, clickable, and text-color states to an already projected `Button`; it does not project size |
+| `button_state(button, enabled, loading, cx)` | Adds disabled, loading, focus, clickable, and text-color states to an already projected raw `Button`; it does not project size |
 | `link_button(id, enabled, cx)` | Link variant projected without box height, padding, or text-size overrides |
 | `IconButton` | Projects its selected size inside `render`; `IconButtonVariant::Ghost` uses the Ghost variant, `IconButtonVariant::Outline` keeps the default Kit variant, and selected uses `state.selected` with `accent.text` |
 
-Size projection passes `Size::Size(metrics.icon / 0.75)` to Kit so the icon size equals `metrics.icon`, and sets height, horizontal padding, and text size from `SizeMetrics`. Medium is exact (32 high, 14 px label, 16 px icon); Small keeps height 28 and icon 14 while Kit's label remains 14 px. Disabling uses `Disableable::disabled`, with no additional `opacity(disabled_opacity)`.
+Size projection passes `Size::Size(metrics.icon / 0.75)` to Kit so the icon size equals `metrics.icon`, and sets height, horizontal padding, and text size from `SizeMetrics`. Medium is exact (32 high, 14 px label, 16 px icon); Small keeps height 28 and icon 14 while Kit's label remains 14 px. An icon-only `ActionButton` (an `.icon(...)` with no `.label(...)` or children) clears horizontal padding and uses `width = height` for its size with the icon centered, so it is square; pure icon controls should still use `IconButton` where its variants fit. Disabling uses `Disableable::disabled`, with no additional `opacity(disabled_opacity)`.
 
 #### IconButton
 

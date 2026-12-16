@@ -3,13 +3,13 @@ use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 
 use gpui_kit::component::WindowExt;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::*;
 use rust_i18n::t;
 
 use crate::design::dialog::AppDialogWindowExt;
-use crate::design::{AppDialog, DialogActions, DialogVariant};
+use crate::design::{AppDialog, DialogActions, DialogVariant, action_button};
 use crate::state::{AppState, ErrorCenter, WindowGeometryState};
 use crate::workspace::workspace::{OpenInspector, OpenLibrary, ToggleLeftPanel, ToggleRightPanel};
 
@@ -183,11 +183,11 @@ pub fn install_close_guard(window: &mut Window, app_state: WeakEntity<AppState>,
         );
         let confirmed = confirmed.clone();
         let dialog_id = "window-close";
-        window.open_app_dialog(cx, move |_window, _cx| {
+        window.open_app_dialog(cx, move |_window, cx| {
             let cancel_confirmed = confirmed.clone();
             let discard_handle = handle.clone();
             let discard_confirmed = confirmed.clone();
-            let discard = Button::new("close-discard")
+            let discard = action_button("close-discard", true, cx)
                 .outline()
                 .danger()
                 .label(t!("window.close.dont_save").into_owned())

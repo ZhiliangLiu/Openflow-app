@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::{Icon, Sizable as _, Size, alert::Alert, button::Button};
+use gpui_kit::component::{Icon, Sizable as _, Size, alert::Alert};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
@@ -12,7 +12,7 @@ use theme::{AppTheme, TypographyRole};
 
 use super::icons::{Concept, concept, status};
 use super::status::StatusTone;
-use super::{action_button_sized, typography};
+use super::{ActionButton, action_button_sized, typography};
 
 type CloseHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -23,7 +23,7 @@ pub struct InlineAlert {
     message: SharedString,
     title: Option<SharedString>,
     detail: Option<SharedString>,
-    action: Option<Button>,
+    action: Option<ActionButton>,
     dismissible: bool,
     on_close: Option<CloseHandler>,
 }
@@ -57,7 +57,7 @@ impl InlineAlert {
         self
     }
 
-    pub fn action(mut self, action: Button) -> Self {
+    pub fn action(mut self, action: ActionButton) -> Self {
         self.action = Some(action);
         self
     }
