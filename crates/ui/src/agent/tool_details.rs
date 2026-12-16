@@ -361,6 +361,7 @@ fn command_presentation(tool: &ToolCallView) -> ToolPresentation {
         return presentation;
     };
     let (status, stdout, stderr) = split_command_result(result);
+    let has_stream_output = !stdout.is_empty() || !stderr.is_empty();
     presentation.exit_status = status;
     if !stdout.is_empty() {
         presentation.sections.push(ToolSection::new(
@@ -376,7 +377,7 @@ fn command_presentation(tool: &ToolCallView) -> ToolPresentation {
             stderr,
         ));
     }
-    if presentation.sections.is_empty()
+    if !has_stream_output
         && presentation.exit_status.is_none()
         && !result.trim().is_empty()
     {
@@ -927,6 +928,43 @@ mod tests {
         let presentation = format_tool(&tool("ls", json!({"path": "docs"}), Some("one\ntwo")), &[]);
         assert_eq!(presentation.target.as_deref(), Some("ls docs"));
         assert_eq!(presentation.sections[0].content, "one\ntwo");
+    }
+
+    #[test]
+    fn command_target_trims_whitespace_and_crlf_while_section_keeps_full_command() {
+        let command = "  echo hello  \r\n";
+        let presentation = format_tool(&tool("exec_command", json!({"cmd": command}), None), &[]);
+        assert_eq!(presentation.target.as_deref(), Some("echo hello"));
+        assert_eq!(presentation.sections.len(), 1);
+        assert_eq!(presentation.sections[0].label, SectionLabel::Command);
+        assert_eq!(presentation.sections[0].content, command);
+    }
+
+    #[test]
+    fn commands_without_markers_keep_command_and_output_sections() {
+        for name in ["exec_command", "shell"] {
+            let presentation = format_tool(
+                &tool(name, json!({"cmd": "echo hello"}), Some("one\ntwo")),
+                &[],
+            );
+            assert_eq!(presentation.sections.len(), 2);
+            assert_eq!(presentation.sections[0].label, SectionLabel::Command);
+            assert_eq!(presentation.sections[1].label, SectionLabel::Output);
+            assert_eq!(presentation.sections[1].content, "one\ntwo");
+        }
+    }
+
+    #[test]
+    fn failed_commands_keep_command_section_without_repeating_error_output() {
+        for name in ["exec_command", "shell"] {
+            let mut failed = tool(name, json!({"cmd": "boom"}), Some("boom"));
+            failed.status = ToolStatus::Error;
+            let presentation = format_tool(&failed, &[]);
+            assert_eq!(presentation.error.as_deref(), Some("boom"));
+            assert_eq!(presentation.sections.len(), 1);
+            assert_eq!(presentation.sections[0].label, SectionLabel::Command);
+            assert_eq!(presentation.sections[0].content, "boom");
+        }
     }
 
     #[test]

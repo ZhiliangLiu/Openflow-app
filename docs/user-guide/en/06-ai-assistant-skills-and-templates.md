@@ -57,7 +57,7 @@ Thinking and tool-use rows form one compact list in the transcript and update wh
 | `Write file` | The target path and the file content |
 | Other tools | Arguments and result in separate labeled sections, with string values shown as readable text |
 
-A batched skill read shows `Read skills` with up to three names and a `+N` count for the rest; a single skill with a relative reference shows `Read skill reference` and the reference path. Skill rows never show the skill body. A failed tool shows the failure reason once, followed by its details. Long command, patch, and JSON results render the first part only and offer `Show more`; expanded output offers `Show less` to return to the preview.
+A batched skill read shows `Read skills` with up to three names and a `+N` count for the rest; a single skill with a relative reference shows `Read skill reference` and the reference path. Skill rows never show the skill body. A failed tool shows the failure reason once, followed by its details. Command tool rows collapse the command to one line in the summary, and their details show the full command, including multi-line commands, in a `Command` section. Long command, patch, and JSON results render the first part only and offer `Show more`; expanded output offers `Show less` to return to the preview.
 
 In addition to thinking and tool rows, multi-step turns render inline **Plan checklists** (the plan title, every step with a completed, in-progress, or pending status icon, and a segmented progress bar) and clickable **Sub-agent** delegation cards directly inside the transcript stream:
 
