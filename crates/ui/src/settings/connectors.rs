@@ -498,7 +498,7 @@ impl Render for AddConnectorDialog {
             .typography(TypographyRole::Multiline, style.default_size)
             .line_height
             * crate::design::text_scale(cx);
-        let height = line * 2. + style.space.control_gap * 2.;
+        let height = line * 3. + style.space.control_gap * 2.;
         v_flex()
             .w_full()
             .min_w_0()
@@ -1227,7 +1227,7 @@ impl ConnectorsPage {
                         .children(grant_labels.into_iter().map(|label| caption(label, cx))),
                 ),
             )
-            .child(caption(t!("connectors.mcp.next_turn_hint"), cx))
+            .child(caption(t!("connectors.mcp.next_turn_hint_changes"), cx))
             .into_any_element()
     }
 
@@ -1338,13 +1338,13 @@ impl ConnectorsPage {
                             .flex_shrink_0()
                             .gap_3()
                             .items_center()
-                            .child(server_status(enabled))
+                            .child(team_status(enabled))
                             .child(
                                 action_button(format!("team-toggle-{name}"), true, cx)
                                     .label(if enabled {
                                         t!("connectors.a2a.disconnect")
                                     } else {
-                                        t!("connectors.a2a.connect")
+                                        t!("connectors.a2a.enable")
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.apply(
@@ -1374,6 +1374,21 @@ fn server_status(enabled: bool) -> StatusBadge {
             t!("connectors.mcp.running")
         } else {
             t!("connectors.mcp.stopped")
+        },
+    )
+}
+
+fn team_status(enabled: bool) -> StatusBadge {
+    StatusBadge::new(
+        if enabled {
+            StatusTone::Success
+        } else {
+            StatusTone::Neutral
+        },
+        if enabled {
+            t!("connectors.a2a.online")
+        } else {
+            t!("connectors.a2a.offline")
         },
     )
 }

@@ -85,6 +85,8 @@ pub enum Concept {
     Prop,
     Style,
     Voice,
+    Selected,
+    Unselected,
 }
 
 pub fn concept(concept: Concept) -> IconName {
@@ -168,6 +170,8 @@ pub fn concept(concept: Concept) -> IconName {
         Concept::Prop => IconName::Package,
         Concept::Style => IconName::Palette,
         Concept::Voice => IconName::Mic,
+        Concept::Selected => IconName::CircleCheck,
+        Concept::Unselected => IconName::Circle,
     }
 }
 
@@ -254,6 +258,8 @@ mod tests {
         assert_eq!(concept(Concept::About), IconName::Info);
         assert_eq!(concept(Concept::Sidebar), IconName::PanelLeft);
         assert_eq!(concept(Concept::LeftPanel), IconName::PanelLeftOpen);
+        assert_eq!(concept(Concept::Selected), IconName::CircleCheck);
+        assert_eq!(concept(Concept::Unselected), IconName::Circle);
         assert_eq!(concept(Concept::RightPanel), IconName::PanelRight);
         assert_eq!(concept(Concept::Inspector), IconName::Inspector);
         assert_eq!(concept(Concept::Focus), IconName::Focus);

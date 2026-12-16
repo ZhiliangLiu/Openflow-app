@@ -1,13 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::rc::Rc;
 use std::time::Instant;
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{InputState, TextareaState};
-use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::select::{SelectEvent, SelectState};
-use gpui_kit::component::{Disableable, Icon, IndexPath, Selectable, Sizable, WindowExt};
+use gpui_kit::component::{Disableable, Icon, IndexPath, Selectable, Sizable, Size, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -16,7 +14,7 @@ use theme::{AppTheme, TypographyRole};
 use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    ActionState, AppDialog, AppMenu, AppMenuItem, CheckboxField, ColumnWidth, DialogActions,
+    ActionState, AppDialog, CheckboxField, ColumnWidth, DialogActions,
     DialogSize, DialogVariant, EmptyState, EmptyStateVariant, Field, FieldRow, FilterChip,
     FormActions, InlineAlert, InputField, MultiStateButton, NumberField, Row, SectionHeader,
     SegmentedControl, SegmentedItem, SelectField, SimpleTable, StatusBadge, StatusTone, Surface,
@@ -158,18 +156,63 @@ fn media_type_label(media_type: app::MediaType) -> String {
     }
 }
 
+fn localized_key(key: &str) -> Option<String> {
+    let translated = crate::i18n::localize_key(key);
+    (!translated.is_empty()
+        && translated != key
+        && !translated.contains("translation missing"))
+    .then_some(translated)
+}
+
 fn rule_label(rule: &serde_json::Value, field: &str) -> String {
+    if let Some(label) = rule
+        .get("titleKey")
+        .and_then(serde_json::Value::as_str)
+        .and_then(localized_key)
+    {
+        return label;
+    }
+    if let Some(label) = localized_key(&format!("models.media.rule.{field}")) {
+        return label;
+    }
     if let Some(label) = rule.get("label").and_then(serde_json::Value::as_str) {
         return label.to_owned();
     }
-    let translated = rule
-        .get("titleKey")
+    field.to_owned()
+}
+
+fn rule_option_label(field: &str, option: &serde_json::Value) -> String {
+    let value = option
+        .get("value")
         .and_then(serde_json::Value::as_str)
-        .map(crate::i18n::localize_key);
-    match translated {
-        Some(label) if !label.contains("translation missing") => label,
-        _ => field.to_owned(),
+        .unwrap_or_default();
+    localized_key(&format!("models.media.rule_option.{field}.{value}")).unwrap_or_else(|| {
+        option
+            .get("label")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(value)
+            .to_owned()
+    })
+}
+
+fn missing_field_label(descriptor: &app::ProviderDescriptor, field: &str) -> String {
+    if field.eq_ignore_ascii_case("apiKey") || field.eq_ignore_ascii_case("api_key") {
+        return t!("models.text.api_key").into_owned();
     }
+    if let Some(rule) = descriptor.rules.iter().find(|rule| {
+        rule_field_name(rule).is_some_and(|name| name.eq_ignore_ascii_case(field))
+    }) {
+        return rule_label(rule, rule_field_name(rule).unwrap_or(field));
+    }
+    field.to_owned()
+}
+
+fn missing_fields_label(descriptor: &app::ProviderDescriptor, fields: &[String]) -> String {
+    fields
+        .iter()
+        .map(|field| missing_field_label(descriptor, field))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn rule_field_name(rule: &serde_json::Value) -> Option<&str> {
@@ -450,6 +493,21 @@ fn detail_item(label: impl Into<SharedString>, value: impl IntoElement, cx: &App
         .gap(gap)
         .child(caption(label, cx))
         .child(value)
+}
+
+fn detail_grid(theme: &AppTheme, mut items: Vec<Div>) -> Div {
+    if items.len() % 2 == 1
+        && let Some(last) = items.pop()
+    {
+        items.push(last.col_span(2));
+    }
+    div()
+        .w_full()
+        .min_w_0()
+        .grid()
+        .grid_cols(2)
+        .gap(theme.style.space.section_gap)
+        .children(items)
 }
 
 fn truncate_sha256(hash: &str) -> String {
@@ -1021,12 +1079,21 @@ impl Render for ProviderEditor {
             ActionState::Idle
         };
         let mut protocol = SegmentedControl::new("text-protocol", self.protocol);
-        for option in [
-            app::Protocol::OpenAiCompletions,
-            app::Protocol::OpenAiResponses,
-            app::Protocol::AnthropicMessages,
+        for (option, label) in [
+            (
+                app::Protocol::OpenAiCompletions,
+                t!("models.text.protocol.openai_completions"),
+            ),
+            (
+                app::Protocol::OpenAiResponses,
+                t!("models.text.protocol.openai_responses"),
+            ),
+            (
+                app::Protocol::AnthropicMessages,
+                t!("models.text.protocol.anthropic_messages"),
+            ),
         ] {
-            protocol = protocol.item(SegmentedItem::text(option, option.as_str()));
+            protocol = protocol.item(SegmentedItem::text(option, label));
         }
         let fetch = MultiStateButton::new("text-provider-fetch", fetch_state)
             .label(ActionState::Idle, t!("models.text.fetch_models"))
@@ -1102,19 +1169,24 @@ impl Render for ProviderEditor {
                         .aria_label(t!("models.text.base_url").into_owned()),
                 ),
             )
-            .child(
+            .child({
+                let key_hint = if editing {
+                    t!("models.text.api_key_keep")
+                } else {
+                    t!("models.text.api_key_new_hint")
+                };
                 Field::new(t!("models.text.api_key"))
                     .id("text-provider-key-field")
                     .rejection_generation(self.key_rejection_generation)
-                    .description(t!("models.text.api_key_keep"))
+                    .description(key_hint)
                     .error(self.key_error.clone())
                     .child(
                         InputField::new(&self.key)
                             .invalid(key_invalid)
                             .mask_toggle()
                             .aria_label(t!("models.text.api_key").into_owned()),
-                    ),
-            )
+                    )
+            })
             .child(
                 Field::new(t!("models.text.headers"))
                     .description(t!("models.text.headers_hint"))
@@ -1442,10 +1514,7 @@ impl Render for ModelEditor {
             ));
         }
         let tokens = |input: &Entity<InputState>, label: String| {
-            NumberField::new(input)
-                .flex_1()
-                .aria_label(label)
-                .suffix(t!("models.text.tokens_unit"))
+            NumberField::new(input).flex_1().aria_label(label)
         };
         v_flex()
             .w_full()
@@ -1469,23 +1538,26 @@ impl Render for ModelEditor {
                 ),
             )
             .child(
-                FieldRow::new()
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(theme.style.space.field_detail_gap)
                     .child(
-                        Field::new(t!("models.text.table.context"))
-                            .description(t!("models.text.inherit_hint"))
-                            .child(tokens(
-                                &self.context_window,
-                                t!("models.text.table.context").into_owned(),
-                            )),
+                        FieldRow::new()
+                            .child(
+                                Field::new(t!("models.text.table.context")).child(tokens(
+                                    &self.context_window,
+                                    t!("models.text.table.context").into_owned(),
+                                )),
+                            )
+                            .child(
+                                Field::new(t!("models.text.table.max_output")).child(tokens(
+                                    &self.max_output,
+                                    t!("models.text.table.max_output").into_owned(),
+                                )),
+                            ),
                     )
-                    .child(
-                        Field::new(t!("models.text.table.max_output"))
-                            .description(t!("models.text.inherit_hint"))
-                            .child(tokens(
-                                &self.max_output,
-                                t!("models.text.table.max_output").into_owned(),
-                            )),
-                    ),
+                    .child(caption(t!("models.text.token_limits_hint"), cx)),
             )
             .child(reasoning_field)
             .when_some(self.error.clone(), |view, error| {
@@ -1922,81 +1994,51 @@ impl TextModelsPage {
             .w_full()
             .gap(gap)
             .child(SectionHeader::new(model.label.clone()).trailing(edit))
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_start()
-                    .gap(gap)
-                    .child(
-                        detail_item(
-                            t!("models.text.model_id"),
-                            detail_text_value(model.id.clone(), TypographyRole::Code, false, cx),
-                            cx,
-                        )
-                        .flex_1(),
-                    )
-                    .child(
-                        detail_item(
-                            t!("models.text.table.provider"),
-                            detail_text_value(
-                                entry.config().label.clone(),
-                                TypographyRole::Body,
-                                false,
-                                cx,
-                            ),
-                            cx,
-                        )
-                        .flex_1(),
+            .child(detail_grid(
+                &theme,
+                vec![
+                    detail_item(
+                        t!("models.text.model_id"),
+                        detail_text_value(model.id.clone(), TypographyRole::Code, false, cx),
+                        cx,
                     ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .h(theme.style.border.divider_width)
-                    .bg(theme.border_hairline()),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_start()
-                    .gap(gap)
-                    .child(
-                        detail_item(
-                            t!("models.text.table.context"),
-                            detail_text_value(
-                                token_label(model.context_window),
-                                TypographyRole::Metadata,
-                                model.context_window.is_none(),
-                                cx,
-                            ),
+                    detail_item(
+                        t!("models.text.table.provider"),
+                        detail_text_value(
+                            entry.config().label.clone(),
+                            TypographyRole::Body,
+                            false,
                             cx,
-                        )
-                        .flex_1(),
-                    )
-                    .child(
-                        detail_item(
-                            t!("models.text.table.max_output"),
-                            detail_text_value(
-                                token_label(model.max_output_tokens),
-                                TypographyRole::Metadata,
-                                model.max_output_tokens.is_none(),
-                                cx,
-                            ),
-                            cx,
-                        )
-                        .flex_1(),
-                    )
-                    .child(
-                        detail_item(
-                            t!("models.text.table.reasoning"),
-                            detail_text_value(reasoning, TypographyRole::Body, false, cx),
-                            cx,
-                        )
-                        .flex_1(),
+                        ),
+                        cx,
                     ),
-            )
+                    detail_item(
+                        t!("models.text.table.context"),
+                        detail_text_value(
+                            token_label(model.context_window),
+                            TypographyRole::Metadata,
+                            model.context_window.is_none(),
+                            cx,
+                        ),
+                        cx,
+                    ),
+                    detail_item(
+                        t!("models.text.table.max_output"),
+                        detail_text_value(
+                            token_label(model.max_output_tokens),
+                            TypographyRole::Metadata,
+                            model.max_output_tokens.is_none(),
+                            cx,
+                        ),
+                        cx,
+                    ),
+                    detail_item(
+                        t!("models.text.table.reasoning"),
+                        detail_text_value(reasoning, TypographyRole::Body, false, cx),
+                        cx,
+                    ),
+                ],
+            ))
             .into_any_element()
     }
 
@@ -2050,33 +2092,26 @@ impl TextModelsPage {
             .on_click(cx.listener(|this, _, window, cx| {
                 this.open_provider_editor(None, window, cx);
             }));
-        let edit_provider = Rc::new(cx.listener(|this, _: &ClickEvent, window, cx| {
-            let provider = this.selected_entry().map(|entry| entry.config().clone());
-            this.open_provider_editor(provider, window, cx);
-        }));
-        let add_model = Rc::new(cx.listener(|this, _: &ClickEvent, window, cx| {
-            this.open_model_editor(None, window, cx);
-        }));
-        let provider_menu = action_button("text-provider-menu", selected_provider.is_some(), cx)
-            .ghost()
-            .compact()
-            .icon(Icon::new(concept(Concept::More)))
-            .accessibility_label(t!("models.text.provider_menu"))
-            .tooltip(t!("models.text.provider_menu"))
-            .dropdown_menu(move |menu, window, cx| {
-                let add_model = add_model.clone();
-                let edit_provider = edit_provider.clone();
-                AppMenu::new()
-                    .item(
-                        AppMenuItem::new(t!("models.text.add_model"))
-                            .on_select(move |event, window, cx| add_model(event, window, cx)),
-                    )
-                    .item(
-                        AppMenuItem::new(t!("models.text.edit_provider"))
-                            .on_select(move |event, window, cx| edit_provider(event, window, cx)),
-                    )
-                    .build_in(menu, window, cx)
-            });
+        let provider_actions = h_flex()
+            .flex_shrink_0()
+            .flex_wrap()
+            .items_center()
+            .gap(theme.style.space.control_gap)
+            .child(
+                action_button("text-provider-edit", selected_provider.is_some(), cx)
+                    .label(t!("models.text.edit_provider"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let provider = this.selected_entry().map(|entry| entry.config().clone());
+                        this.open_provider_editor(provider, window, cx);
+                    })),
+            )
+            .child(
+                action_button("text-model-add", selected_provider.is_some(), cx)
+                    .label(t!("models.text.add_model"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_model_editor(None, window, cx);
+                    })),
+            );
         let table = self
             .selected_entry()
             .map(|entry| self.render_table(entry, cx));
@@ -2129,7 +2164,7 @@ impl TextModelsPage {
                                         .items_center()
                                         .gap(theme.style.space.control_gap)
                                         .child(chips)
-                                        .child(div().flex_shrink_0().child(provider_menu)),
+                                        .child(provider_actions),
                                 ),
                         )
                     })
@@ -2453,12 +2488,8 @@ impl ConfigureEditor {
                         else {
                             continue;
                         };
-                        let option_label = option
-                            .get("label")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or(value);
                         choices.push(SettingsChoice::new(
-                            option_label.to_owned(),
+                            rule_option_label(field, option),
                             value.to_owned(),
                         ));
                         values.push(value.to_owned());
@@ -2961,6 +2992,7 @@ impl Render for AddProviderDialog {
             }
             AddProviderBody::Choices => {
                 if let Some(choices) = self.choices.as_ref() {
+                    view = view.child(caption(t!("models.media.add_provider_select"), cx));
                     let mut rows = v_flex().w_full().min_w_0();
                     for (index, choice) in choices.iter().enumerate() {
                         let label = choice.label().to_owned();
@@ -2979,6 +3011,19 @@ impl Render for AddProviderDialog {
                             ))
                             .multiline()
                             .selected(selected)
+                            .leading(
+                                Icon::new(concept(if selected {
+                                    Concept::Selected
+                                } else {
+                                    Concept::Unselected
+                                }))
+                                .with_size(Size::Small)
+                                .text_color(if selected {
+                                    theme.colors.accent.default
+                                } else {
+                                    theme.colors.text.muted
+                                }),
+                            )
                             .child(
                                 v_flex()
                                     .min_w_0()
@@ -3209,21 +3254,14 @@ impl Render for CostReminderEditor {
             )
             .child(
                 Field::new(t!("models.media.reminder_amount")).child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .gap(theme.style.space.control_gap)
-                        .child(
+                    InputField::new(&self.amount)
+                        .prefix(
                             typography(div(), TypographyRole::Body, theme.style.default_size, cx)
                                 .text_color(theme.colors.text.secondary)
                                 .child(t!("models.media.currency_symbol")),
                         )
-                        .child(
-                            InputField::new(&self.amount)
-                                .invalid(self.error.is_some())
-                                .flex_1()
-                                .aria_label(t!("models.media.reminder_amount").into_owned()),
-                        ),
+                        .invalid(self.error.is_some())
+                        .aria_label(t!("models.media.reminder_amount").into_owned()),
                 ),
             )
             .when_some(self.error.clone(), |view, error| {
@@ -3877,7 +3915,7 @@ impl MediaModelsPage {
                 .when(!entry.missing_fields().is_empty(), |cell| {
                     let details = t!(
                         "models.media.missing_fields",
-                        fields = entry.missing_fields().join(", ")
+                        fields = missing_fields_label(entry.descriptor(), entry.missing_fields())
                     )
                     .into_owned();
                     cell.tooltip(move |window, cx| {
@@ -3937,7 +3975,10 @@ impl MediaModelsPage {
                 status_cell = status_cell.child(StatusBadge::new(status.0, status.1));
                 if !missing.is_empty() {
                     status_cell = status_cell.child(caption(
-                        t!("models.media.missing_fields", fields = missing.join(", ")),
+                        t!(
+                            "models.media.missing_fields",
+                            fields = missing_fields_label(entry.descriptor(), missing)
+                        ),
                         cx,
                     ));
                 }
@@ -4008,84 +4049,59 @@ impl MediaModelsPage {
         );
         let status = availability_badge(state);
         let source = source_badge(entry.source());
-        let missing = entry.missing_fields().join(", ");
+        let missing = missing_fields_label(entry.descriptor(), entry.missing_fields());
         let reason = source_reason(entry.source()).map(|reason| {
             let localized = crate::i18n::localize_error(reason);
             (localized.message, localized.external_quote)
         });
-        let mut detail = Surface::new()
-            .w_full()
-            .gap(gap)
-            .child(SectionHeader::new(entry.descriptor().label.clone()))
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_start()
-                    .gap(gap)
-                    .child(
-                        detail_item(
-                            t!("models.text.provider_id"),
-                            detail_text_value(
-                                entry.descriptor().id.clone(),
-                                TypographyRole::Code,
-                                false,
-                                cx,
-                            ),
-                            cx,
-                        )
-                        .flex_1(),
-                    )
-                    .child(
-                        detail_item(
-                            t!("models.media.status"),
-                            StatusBadge::new(status.0, status.1),
-                            cx,
-                        )
-                        .flex_1(),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_start()
-                    .gap(gap)
-                    .child(
-                        detail_item(
-                            t!("models.media.source"),
-                            StatusBadge::new(source.0, source.1),
-                            cx,
-                        )
-                        .flex_1(),
-                    )
-                    .child(
-                        detail_item(
-                            t!("models.text.table.provider"),
-                            detail_text_value(
-                                entry.descriptor().label.clone(),
-                                TypographyRole::Body,
-                                false,
-                                cx,
-                            ),
-                            cx,
-                        )
-                        .flex_1(),
-                    ),
-            );
+        let mut status_value = v_flex().min_w_0().gap_0p5();
+        status_value = status_value.child(StatusBadge::new(status.0, status.1));
+        if !missing.is_empty() {
+            status_value = status_value.child(caption(
+                t!("models.media.missing_fields", fields = missing),
+                cx,
+            ));
+        }
+        let mut items = vec![
+            detail_item(
+                t!("models.text.provider_id"),
+                detail_text_value(
+                    entry.descriptor().id.clone(),
+                    TypographyRole::Code,
+                    false,
+                    cx,
+                ),
+                cx,
+            ),
+            detail_item(
+                t!("models.text.table.provider"),
+                detail_text_value(
+                    entry.descriptor().label.clone(),
+                    TypographyRole::Body,
+                    false,
+                    cx,
+                ),
+                cx,
+            ),
+            detail_item(
+                t!("models.media.source"),
+                StatusBadge::new(source.0, source.1),
+                cx,
+            ),
+        ];
         if let Some(plugin) = source_plugin_id(entry.settings()) {
-            detail = detail.child(detail_item(
+            items.push(detail_item(
                 t!("models.media.source_plugin_id"),
                 detail_text_value(plugin.to_owned(), TypographyRole::Code, false, cx),
                 cx,
             ));
         }
-        if !missing.is_empty() {
-            detail = detail.child(caption(
-                t!("models.media.missing_fields", fields = missing),
-                cx,
-            ));
-        }
+        items.push(detail_item(t!("models.media.status"), status_value, cx));
+        let mut detail = Surface::new()
+            .w_full()
+            .gap(gap)
+            .child(SectionHeader::new(entry.descriptor().label.clone()))
+            .child(detail_grid(&theme, items));
         if let Some((message, external)) = reason {
             let mut alert =
                 InlineAlert::new("media-source-reason", message).tone(StatusTone::Warning);
@@ -4236,11 +4252,12 @@ impl MediaModelsPage {
         let availability = model_availability(entry_state, media_type);
         let status = availability_badge(availability);
         let source = source_badge(entry.source());
-        let missing = entry.missing_fields().join(", ");
+        let missing = missing_fields_label(entry.descriptor(), entry.missing_fields());
         let reason = source_reason(entry.source()).map(|reason| {
             let localized = crate::i18n::localize_error(reason);
             (localized.message, localized.external_quote)
         });
+        let supports_balance = entry.descriptor().supports_balance;
         let balance = self
             .balance
             .as_ref()
@@ -4266,110 +4283,71 @@ impl MediaModelsPage {
                 cx,
             ));
         }
-        let mut detail = Surface::new()
-            .w_full()
-            .gap(gap)
-            .child(SectionHeader::new(model.label.clone()))
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_start()
-                    .gap(gap)
-                    .child(
-                        detail_item(
-                            t!("models.text.model_id"),
-                            detail_text_value(model.id.clone(), TypographyRole::Code, false, cx),
-                            cx,
-                        )
-                        .flex_1(),
-                    )
-                    .child(
-                        detail_item(
-                            t!("models.text.provider_id"),
-                            detail_text_value(
-                                entry.descriptor().id.clone(),
-                                TypographyRole::Code,
-                                false,
-                                cx,
-                            ),
-                            cx,
-                        )
-                        .flex_1(),
-                    ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .h(theme.style.border.divider_width)
-                    .bg(theme.border_hairline()),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_start()
-                    .gap(gap)
-                    .child(
-                        detail_item(
-                            t!("models.media.type"),
-                            detail_text_value(
-                                media_type
-                                    .map(media_type_label)
-                                    .unwrap_or_else(|| MISSING_VALUE.to_owned()),
-                                TypographyRole::Body,
-                                media_type_missing,
-                                cx,
-                            ),
-                            cx,
-                        )
-                        .flex_1(),
-                    )
-                    .child(detail_item(t!("models.media.status"), status_value, cx).flex_1()),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_start()
-                    .gap(gap)
-                    .child(
-                        detail_item(
-                            t!("models.media.source"),
-                            StatusBadge::new(source.0, source.1),
-                            cx,
-                        )
-                        .flex_1(),
-                    )
-                    .child(
-                        detail_item(
-                            t!("models.text.table.provider"),
-                            detail_text_value(
-                                entry.descriptor().label.clone(),
-                                TypographyRole::Body,
-                                false,
-                                cx,
-                            ),
-                            cx,
-                        )
-                        .flex_1(),
-                    ),
-            );
+        if !supports_balance {
+            status_value = status_value.child(caption(
+                t!("models.media.balance_unsupported"),
+                cx,
+            ));
+        }
+        let refresh_tooltip = if !ready {
+            Some(t!("models.media.configure_first").into_owned())
+        } else if !supports_balance {
+            Some(t!("models.media.balance_unsupported").into_owned())
+        } else {
+            None
+        };
+        let mut items = vec![
+            detail_item(
+                t!("models.text.model_id"),
+                detail_text_value(model.id.clone(), TypographyRole::Code, false, cx),
+                cx,
+            ),
+            detail_item(
+                t!("models.text.provider_id"),
+                detail_text_value(
+                    entry.descriptor().id.clone(),
+                    TypographyRole::Code,
+                    false,
+                    cx,
+                ),
+                cx,
+            ),
+            detail_item(
+                t!("models.text.table.provider"),
+                detail_text_value(
+                    entry.descriptor().label.clone(),
+                    TypographyRole::Body,
+                    false,
+                    cx,
+                ),
+                cx,
+            ),
+            detail_item(
+                t!("models.media.type"),
+                detail_text_value(
+                    media_type
+                        .map(media_type_label)
+                        .unwrap_or_else(|| MISSING_VALUE.to_owned()),
+                    TypographyRole::Body,
+                    media_type_missing,
+                    cx,
+                ),
+                cx,
+            ),
+            detail_item(
+                t!("models.media.source"),
+                StatusBadge::new(source.0, source.1),
+                cx,
+            ),
+        ];
         if let Some(plugin) = source_plugin_id(entry.settings()) {
-            detail = detail.child(detail_item(
+            items.push(detail_item(
                 t!("models.media.source_plugin_id"),
                 detail_text_value(plugin.to_owned(), TypographyRole::Code, false, cx),
                 cx,
             ));
         }
-        if let Some((message, external)) = reason {
-            let mut alert =
-                InlineAlert::new("media-source-reason", message).tone(StatusTone::Warning);
-            if let Some(external) = external {
-                alert = alert.detail(external);
-            }
-            detail = detail.child(alert);
-        }
+        items.push(detail_item(t!("models.media.status"), status_value, cx));
         if let Some(balance) = balance {
             let mut balance_value = v_flex().min_w_0().gap_0p5();
             balance_value = balance_value.child(detail_text_value(
@@ -4381,7 +4359,24 @@ impl MediaModelsPage {
             if balance_stale {
                 balance_value = balance_value.child(caption(t!("models.media.balance_stale"), cx));
             }
-            detail = detail.child(detail_item(t!("models.media.balance"), balance_value, cx));
+            items.push(detail_item(
+                t!("models.media.balance"),
+                balance_value,
+                cx,
+            ));
+        }
+        let mut detail = Surface::new()
+            .w_full()
+            .gap(gap)
+            .child(SectionHeader::new(model.label.clone()))
+            .child(detail_grid(&theme, items));
+        if let Some((message, external)) = reason {
+            let mut alert =
+                InlineAlert::new("media-source-reason", message).tone(StatusTone::Warning);
+            if let Some(external) = external {
+                alert = alert.detail(external);
+            }
+            detail = detail.child(alert);
         }
         if media_type == Some(app::MediaType::Audio) {
             detail = detail.child(caption(t!("models.media.audio_wav_only"), cx));
@@ -4696,6 +4691,46 @@ mod tests {
         assert!(valid_api_key_header("secret-123"));
         assert!(!valid_api_key_header("secret\nother"));
         assert!(!valid_api_key_header("密钥"));
+    }
+
+    #[test]
+    fn rule_labels_prefer_localized_title_keys_and_missing_fields_are_localized() {
+        let _guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+        let titled = json!({
+            "field": "baseUrl",
+            "type": "input",
+            "label": "Raw label",
+            "titleKey": "providers.rules.volcengine.baseUrl"
+        });
+        assert_eq!(super::rule_label(&titled, "baseUrl"), "Base URL");
+        let plugin_rule = json!({
+            "field": "watermark",
+            "type": "boolean",
+            "label": "Watermark"
+        });
+        assert_eq!(super::rule_label(&plugin_rule, "watermark"), "水印");
+        let custom_rule = json!({
+            "field": "customField",
+            "type": "input",
+            "label": "Custom label"
+        });
+        assert_eq!(super::rule_label(&custom_rule, "customField"), "Custom label");
+        let mut descriptor = app::ProviderDescriptor::new("test", "Test", "1.0.0");
+        descriptor.rules = vec![json!({
+            "field": "region",
+            "type": "select",
+            "label": "Region",
+            "options": [
+                { "value": "global", "label": "Global" },
+                { "value": "eu", "label": "Europe" }
+            ]
+        })];
+        assert_eq!(
+            super::missing_fields_label(&descriptor, &["apiKey".to_owned(), "region".to_owned()]),
+            "API 密钥, 区域"
+        );
+        let option = &descriptor.rules[0]["options"][0];
+        assert_eq!(super::rule_option_label("region", option), "全球");
     }
 
     #[test]

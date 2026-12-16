@@ -1409,6 +1409,11 @@ fn plugin_actions_expose_resolved_labels_and_destinations() {
     assert_eq!(actions[0].label(), "Caption image");
     assert_eq!(actions[0].destinations().len(), 1);
     assert_eq!(actions[0].destinations()[0], "https://captions.example.com");
+    let localized = handle
+        .plugin_node_actions(&symbol, "zh-CN")
+        .expect("localized plugin actions");
+    assert_eq!(localized.len(), 1);
+    assert_eq!(localized[0].label(), "为图像添加说明");
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 

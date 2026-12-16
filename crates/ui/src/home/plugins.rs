@@ -10,7 +10,7 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, TypographyRole};
+use theme::{AppTheme, Category, TypographyRole};
 
 use crate::design::icons::{Concept, concept};
 use crate::design::toast::Toast;
@@ -550,12 +550,11 @@ impl PluginsView {
             .min_w_0()
             .items_center()
             .flex_wrap()
-            .gap(theme.style.space.control_gap)
-            .child(switch);
+            .gap(theme.style.space.control_gap);
         if let Some(configure) = configure {
             actions = actions.child(configure);
         }
-        actions = actions.child(menu);
+        actions = actions.child(switch).child(menu);
         let mut card = Surface::new()
             .padding(theme.style.space.panel_padding)
             .child(
@@ -568,7 +567,7 @@ impl PluginsView {
                         Icon::new(concept(Concept::Plugins))
                             .small()
                             .flex_shrink_0()
-                            .text_color(theme.colors.accent.default),
+                            .text_color(theme.category(Category::Tool)),
                     )
                     .child(
                         typography(

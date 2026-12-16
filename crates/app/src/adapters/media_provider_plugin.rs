@@ -1730,6 +1730,7 @@ pub(crate) fn parse_provider_rules(rules: &[Value]) -> Result<Vec<ProviderRule>,
                 "field"
                     | "type"
                     | "label"
+                    | "titleKey"
                     | "value"
                     | "options"
                     | "minimum"
@@ -3851,6 +3852,26 @@ mod tests {
         settings.insert("retries".into(), json!(2));
         settings.insert("region".into(), json!("other"));
         assert!(validate_provider_settings(&rules, &settings).is_err());
+    }
+
+    #[test]
+    fn rule_title_keys_are_accepted_for_display_localization() {
+        let rules = vec![
+            json!({
+                "field": "region",
+                "type": "select",
+                "label": "Region",
+                "titleKey": "providers.rules.example.region",
+                "options": [{ "value": "global", "label": "Global" }]
+            }),
+            json!({
+                "field": "note",
+                "type": "input",
+                "label": "Note",
+                "titleKey": "providers.rules.example.note"
+            }),
+        ];
+        assert_eq!(parse_provider_rules(&rules).expect("rules").len(), 2);
     }
 
     #[test]

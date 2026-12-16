@@ -89,6 +89,8 @@ pub const SETTINGS_LOCALE_EN: &str =
     r#"{"actions.caption":"Caption image","example.running":"Running"}"#;
 pub const NODE_ACTION_LOCALE_EN: &str =
     r#"{"actions.caption":"Caption image","example.running":"Running"}"#;
+pub const NODE_ACTION_LOCALE_ZH: &str =
+    r#"{"actions.caption":"为图像添加说明","example.running":"正在运行"}"#;
 pub const MEDIA_LOCALE_EN: &str = r#"{"media.catalog":"Example models"}"#;
 
 const SCRATCH: u32 = 512;

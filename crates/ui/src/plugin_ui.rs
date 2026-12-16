@@ -454,7 +454,7 @@ pub fn permission_rows(permissions: &[String], cx: &App) -> Vec<AnyElement> {
             let check = Icon::new(concept(Concept::Copied))
                 .with_size(Size::Small)
                 .flex_shrink_0()
-                .text_color(theme.colors.status.success);
+                .text_color(theme.colors.text.secondary);
             let text = typography(div(), TypographyRole::Body, size, cx)
                 .text_color(theme.colors.text.primary)
                 .child(label);

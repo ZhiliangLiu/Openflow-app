@@ -30,8 +30,8 @@ plugins.empty.title:
   en: 'No plugins installed'
   zh-CN: '尚未安装插件'
 plugins.empty.description:
-  en: 'Plugins add settings pages and node actions to Openflow. Install a package to begin.'
-  zh-CN: '插件可以为 Openflow 添加设置页和节点操作。安装安装包即可开始。'
+  en: 'Plugins add settings pages and node actions to Openflow. Choose a .ofplugin package to begin.'
+  zh-CN: '插件可以为 Openflow 添加设置页和节点操作。选择 .ofplugin 安装包即可开始。'
 plugins.card.meta:
   en: '%{id} · %{version}'
   zh-CN: '%{id} · %{version}'
