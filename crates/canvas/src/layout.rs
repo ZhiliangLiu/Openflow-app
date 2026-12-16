@@ -10,9 +10,6 @@ use crate::error::CanvasError;
 use crate::session::ViewPatch;
 use crate::structure::selection_roots_v2;
 
-const SEQUENCE_WRAP_COLUMNS: usize = 6;
-const SEQUENCE_WRAP_MIN_RANKS: usize = 7;
-const SEQUENCE_WRAP_MIN_EDGES: usize = 4;
 const HUB_MIN_OUT_DEGREE: usize = 4;
 const DUMMY_LANE_HEIGHT: f64 = 12.0;
 const DUMMY_LANE_GAP: f64 = 12.0;
@@ -680,7 +677,7 @@ fn identify_hub_roots(
     hubs
 }
 
-fn attach_hub_header_to_components(
+fn attach_hub_rail_to_components(
     components: &mut [SmartComponent],
     hub_roots: &HashSet<usize>,
     lifted: &HashMap<(usize, usize), LiftedEdge>,
@@ -689,6 +686,7 @@ fn attach_hub_header_to_components(
     roles: &[SemanticNodeRole],
     sort_keys: &[String],
     node_gap: f64,
+    rank_gap: f64,
 ) -> Result<Vec<usize>, CanvasError> {
     if hub_roots.is_empty() {
         return Ok(Vec::new());
@@ -712,7 +710,7 @@ fn attach_hub_header_to_components(
 
     for hub in sorted_hubs {
         let mut target_components = HashSet::new();
-        let mut target_xs = Vec::new();
+        let mut target_ys = Vec::new();
         for edge in lifted.values() {
             if edge.source != hub {
                 continue;
@@ -720,23 +718,23 @@ fn attach_hub_header_to_components(
             if let Some(&component_index) = node_component.get(&edge.target) {
                 target_components.insert(component_index);
                 if let Some(component) = components.get(component_index)
-                    && let Some((_, node_x, _)) = component
+                    && let Some((_, _, node_y)) = component
                         .nodes
                         .iter()
                         .find(|(node, _, _)| *node == edge.target)
                 {
-                    target_xs.push(*node_x);
+                    target_ys.push(*node_y);
                 }
             }
         }
         if target_components.len() == 1
             && let Some(&component_index) = target_components.iter().next()
         {
-            let anchor_x = average(&target_xs).unwrap_or(0.0);
+            let anchor_y = average(&target_ys).unwrap_or(0.0);
             component_hubs
                 .entry(component_index)
                 .or_default()
-                .push((hub, anchor_x));
+                .push((hub, anchor_y));
         } else {
             global_hubs.push(hub);
         }
@@ -754,8 +752,8 @@ fn attach_hub_header_to_components(
                 .then_with(|| sort_keys.get(left.0).cmp(&sort_keys.get(right.0)))
                 .then_with(|| left.0.cmp(&right.0))
         });
-        let mut max_hub_height = 0.0_f64;
-        let mut total_hub_width = 0.0_f64;
+        let mut max_hub_width = 0.0_f64;
+        let mut total_hub_height = 0.0_f64;
         for (index, (hub, _)) in hubs.iter().enumerate() {
             let width = widths
                 .get(*hub)
@@ -766,22 +764,28 @@ fn attach_hub_header_to_components(
                 .copied()
                 .ok_or(CanvasError::InvalidCommand)?;
             if index > 0 {
-                total_hub_width += node_gap;
+                total_hub_height += node_gap;
             }
-            total_hub_width += width;
-            max_hub_height = max_hub_height.max(height);
+            total_hub_height += height;
+            max_hub_width = max_hub_width.max(width);
         }
         let edge_count: usize = lifted
             .values()
             .filter(|edge| hubs.iter().any(|(hub, _)| *hub == edge.source))
             .count();
-        let corridor = (node_gap * 0.5 + (edge_count as f64) * 10.0).clamp(48.0, 140.0);
-        let shift_y = max_hub_height + corridor;
-        for (_, _, node_y) in &mut component.nodes {
-            *node_y += shift_y;
+        let corridor = (rank_gap + (edge_count as f64) * 6.0).clamp(rank_gap, rank_gap + 140.0);
+        let shift_x = max_hub_width + corridor;
+        for (_, node_x, _) in &mut component.nodes {
+            *node_x += shift_x;
         }
-        component.height += shift_y;
-        let mut hub_x = 0.0_f64;
+        let hub_start_y = ((component.height - total_hub_height) / 2.0).max(0.0);
+        let flow_shift_y = ((total_hub_height - component.height) / 2.0).max(0.0);
+        for (_, _, node_y) in &mut component.nodes {
+            *node_y += flow_shift_y;
+        }
+        component.width += shift_x;
+        component.height = (component.height + flow_shift_y).max(total_hub_height);
+        let mut hub_y = hub_start_y;
         for (hub, _) in &hubs {
             let width = widths
                 .get(*hub)
@@ -791,13 +795,13 @@ fn attach_hub_header_to_components(
                 .get(*hub)
                 .copied()
                 .ok_or(CanvasError::InvalidCommand)?;
-            let hub_y = max_hub_height - height;
-            component.nodes.push((*hub, hub_x, hub_y));
+            component
+                .nodes
+                .push((*hub, max_hub_width - width, hub_y));
             component.min_root = component.min_root.min(*hub);
             component.node_count += 1;
-            hub_x += width + node_gap;
+            hub_y += height + node_gap;
         }
-        component.width = component.width.max(total_hub_width);
     }
 
     Ok(global_hubs)
@@ -822,9 +826,16 @@ fn build_hub_component(
             .then_with(|| sort_keys.get(*left).cmp(&sort_keys.get(*right)))
             .then_with(|| left.cmp(right))
     });
+    let mut max_width = 0.0_f64;
+    for root in &ordered {
+        let width = widths
+            .get(*root)
+            .copied()
+            .ok_or(CanvasError::InvalidCommand)?;
+        max_width = max_width.max(width);
+    }
     let mut nodes = Vec::with_capacity(ordered.len());
-    let mut x = 0.0_f64;
-    let mut max_height = 0.0_f64;
+    let mut y = 0.0_f64;
     let mut min_root = usize::MAX;
     for root in ordered {
         let width = widths
@@ -835,16 +846,15 @@ fn build_hub_component(
             .get(root)
             .copied()
             .ok_or(CanvasError::InvalidCommand)?;
-        nodes.push((root, x, 0.0));
-        x += width + node_gap;
-        max_height = max_height.max(height);
+        nodes.push((root, max_width - width, y));
+        y += height + node_gap;
         min_root = min_root.min(root);
     }
     Ok(Some(SmartComponent {
         node_count: nodes.len(),
         nodes,
-        width: (x - node_gap).max(0.0),
-        height: max_height,
+        width: max_width,
+        height: (y - node_gap).max(0.0),
         min_root,
     }))
 }
@@ -1032,7 +1042,7 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
         }
     }
 
-    let global_hubs = attach_hub_header_to_components(
+    let global_hubs = attach_hub_rail_to_components(
         &mut components,
         &hub_roots,
         &lifted,
@@ -1041,6 +1051,7 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
         &roles,
         &sort_keys,
         node_gap,
+        rank_gap,
     )?;
 
     let global_hub_component = build_hub_component(
@@ -1080,7 +1091,16 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
         .chain(buckets.iter().map(|bucket| bucket.width))
         .chain(global_hub_component.iter().map(|hub| hub.width))
         .fold(0.0_f64, f64::max);
-    let row_width = widest.max(((flow_area + isolated_area) * aspect).sqrt());
+    let flow_origin_x = global_hub_component
+        .as_ref()
+        .map_or(0.0, |hub| hub.width + group_gap);
+    let max_flow_width = components
+        .iter()
+        .map(|component| component.width)
+        .fold(0.0_f64, f64::max);
+    let row_width = widest
+        .max(((flow_area + isolated_area) * aspect).sqrt())
+        .max(flow_origin_x + max_flow_width);
 
     components.sort_by(|left, right| {
         right
@@ -1095,14 +1115,13 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
         for (root, node_x, node_y) in &hub_component.nodes {
             layout.insert(*root, (*node_x, *node_y));
         }
-        y = hub_component.height + group_gap;
     }
 
-    let mut x = 0.0;
+    let mut x = flow_origin_x;
     let mut row_height = 0.0;
     for component in &components {
-        if x > 0.0 && x + component.width > row_width {
-            x = 0.0;
+        if x > flow_origin_x && x + component.width > row_width {
+            x = flow_origin_x;
             y += row_height + group_gap;
             row_height = 0.0;
         }
@@ -1112,14 +1131,16 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
         x += component.width + group_gap;
         row_height = row_height.max(component.height);
     }
-    let flow_bottom = if components.is_empty() && global_hub_component.is_none() {
+    let mut flow_bottom = if components.is_empty() {
         0.0
-    } else if components.is_empty() {
-        y
     } else {
         y + row_height
     };
+    if let Some(hub_component) = &global_hub_component {
+        flow_bottom = flow_bottom.max(hub_component.height);
+    }
 
+    let bucket_gap = rank_gap;
     let mut isolated_x = 0.0;
     let mut isolated_y = if components.is_empty() && global_hub_component.is_none() {
         0.0
@@ -1136,7 +1157,7 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
         for (root, node_x, node_y) in &bucket.nodes {
             layout.insert(*root, (isolated_x + node_x, isolated_y + node_y));
         }
-        isolated_x += bucket.width + group_gap;
+        isolated_x += bucket.width + bucket_gap;
         isolated_row_height = isolated_row_height.max(bucket.height);
     }
 
@@ -1219,17 +1240,6 @@ fn build_flow_component(
                 .total_cmp(&right.vertical)
                 .then(left.root.cmp(&right.root))
         });
-    }
-
-    let sequence_edge_count = lifted
-        .values()
-        .filter(|edge| {
-            edge.sequence > 0 && member.contains(&edge.source) && member.contains(&edge.target)
-        })
-        .count();
-
-    if ranks.len() >= SEQUENCE_WRAP_MIN_RANKS && sequence_edge_count >= SEQUENCE_WRAP_MIN_EDGES {
-        return layout_wrapped_ranks(&ranks, node_gap, rank_gap);
     }
 
     let mut rank_of_root: HashMap<usize, usize> = HashMap::with_capacity(member.len());
@@ -1389,76 +1399,6 @@ fn build_flow_component(
         nodes,
         width: (rank_x - rank_gap).max(0.0),
         height: max_bottom,
-        min_root,
-    }))
-}
-
-fn layout_wrapped_ranks(
-    ranks: &[(f64, Vec<SmartEntry>)],
-    node_gap: f64,
-    rank_gap: f64,
-) -> Result<Option<SmartComponent>, CanvasError> {
-    let columns = SEQUENCE_WRAP_COLUMNS.min(ranks.len());
-    let mut column_widths = vec![0.0_f64; columns];
-    for (rank_index, (_, entries)) in ranks.iter().enumerate() {
-        let column = rank_index % columns;
-        for entry in entries {
-            if let Some(slot) = column_widths.get_mut(column) {
-                *slot = slot.max(entry.width);
-            }
-        }
-    }
-    let mut column_xs = Vec::with_capacity(columns);
-    let mut cursor_x = 0.0_f64;
-    for width in &column_widths {
-        column_xs.push(cursor_x);
-        cursor_x += width + rank_gap;
-    }
-    let total_width = (cursor_x - rank_gap).max(0.0);
-    let row_count = ranks.len().div_ceil(columns);
-    let mut row_heights = vec![0.0_f64; row_count];
-    for (rank_index, (_, entries)) in ranks.iter().enumerate() {
-        let row = rank_index / columns;
-        let mut rank_height = 0.0_f64;
-        for (index, entry) in entries.iter().enumerate() {
-            if index > 0 {
-                rank_height += node_gap;
-            }
-            rank_height += entry.height;
-        }
-        if let Some(slot) = row_heights.get_mut(row) {
-            *slot = slot.max(rank_height);
-        }
-    }
-    let band_gap = node_gap + 64.0;
-    let mut row_ys = Vec::with_capacity(row_count);
-    let mut cursor_y = 0.0_f64;
-    for height in &row_heights {
-        row_ys.push(cursor_y);
-        cursor_y += height + band_gap;
-    }
-    let total_height = (cursor_y - band_gap).max(0.0);
-    let mut nodes = Vec::new();
-    let mut min_root = usize::MAX;
-    for (rank_index, (_, entries)) in ranks.iter().enumerate() {
-        let row = rank_index / columns;
-        let column = rank_index % columns;
-        let rank_x = column_xs.get(column).copied().unwrap_or(0.0);
-        let mut node_y = row_ys.get(row).copied().unwrap_or(0.0);
-        for entry in entries {
-            nodes.push((entry.root, rank_x, node_y));
-            node_y += entry.height + node_gap;
-            min_root = min_root.min(entry.root);
-        }
-    }
-    if nodes.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(SmartComponent {
-        node_count: nodes.len(),
-        nodes,
-        width: total_width,
-        height: total_height,
         min_root,
     }))
 }
