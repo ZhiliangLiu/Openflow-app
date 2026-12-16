@@ -6433,13 +6433,17 @@ impl InputPickerDialogState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let roles: &[&str] = if role == "sequence" {
-            &["sequence"]
+        let role_entries = if role == "sequence" {
+            add_input_menu_entries_for_roles(
+                &snapshot,
+                &row,
+                schema.as_ref(),
+                canvas_media,
+                &["sequence"],
+            )
         } else {
-            input_roles_for_generation(row.generation_kind().unwrap_or(GenerationKind::Text))
+            add_input_menu_entries(&snapshot, &row, schema.as_ref(), canvas_media)
         };
-        let role_entries =
-            add_input_menu_entries_for_roles(&snapshot, &row, schema.as_ref(), canvas_media, roles);
         let role = if role_entries.iter().any(|(_, id, _)| id == &role) {
             role
         } else {
