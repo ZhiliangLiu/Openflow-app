@@ -231,8 +231,15 @@ pub(crate) struct AtTrigger {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SlashTrigger {
+    pub(crate) query: String,
+    pub(crate) range: Range<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum MentionContext {
     Trigger(AtTrigger),
+    Slash(SlashTrigger),
     Completion(Range<usize>),
 }
 
@@ -299,6 +306,27 @@ pub(crate) fn parse_at_trigger(text: &str, cursor: usize) -> Option<AtTrigger> {
     })
 }
 
+pub(crate) fn parse_slash_trigger(text: &str, cursor: usize) -> Option<SlashTrigger> {
+    let cursor = cursor.min(text.len());
+    if !text.is_char_boundary(cursor) {
+        return None;
+    }
+    let before = &text[..cursor];
+    let slash_index = before.rfind('/')?;
+    if !before[..slash_index].chars().all(char::is_whitespace) {
+        return None;
+    }
+    let token = &before[slash_index + 1..];
+    if token.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let query = token.strip_prefix("skill:").unwrap_or(token).to_owned();
+    Some(SlashTrigger {
+        query,
+        range: slash_index..cursor,
+    })
+}
+
 const UNIFIED_CATEGORY_SLOTS: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -331,6 +359,45 @@ pub(crate) fn matches_template(
         };
         let forms =
             SearchForms::for_candidate(candidate.label(), &aliases, &id, Some(detail.as_str()));
+        if let Some(result) = matcher.match_forms(&forms, &search) {
+            matched.push((
+                result.score(),
+                index,
+                candidate.with_match(result.label_ranges().to_vec(), result.pinyin_only()),
+            ));
+        }
+    }
+    matched.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+    matched
+        .into_iter()
+        .map(|(_, _, candidate)| candidate)
+        .collect()
+}
+
+pub(crate) fn matches_skill(skills: &[app::SkillEntry], query: &str) -> Vec<MentionCandidate> {
+    let search = SearchQuery::new(query);
+    let candidates = skills
+        .iter()
+        .filter(|entry| !entry.name.starts_with("protocol/"));
+    if search.is_empty() {
+        return candidates.map(MentionCandidate::from_skill).collect();
+    }
+    let mut matcher = SearchMatcher::new();
+    let mut matched = Vec::new();
+    for (index, entry) in candidates.enumerate() {
+        let candidate = MentionCandidate::from_skill(entry);
+        let aliases = vec![entry.display_name.clone(), entry.name.clone()];
+        let detail = if candidate.preview() == entry.description.as_str() {
+            candidate.preview().to_owned()
+        } else {
+            format!("{}\n{}", candidate.preview(), entry.description)
+        };
+        let forms = SearchForms::for_candidate(
+            candidate.label(),
+            &aliases,
+            &entry.name,
+            Some(detail.as_str()),
+        );
         if let Some(result) = matcher.match_forms(&forms, &search) {
             matched.push((
                 result.score(),
@@ -470,6 +537,7 @@ pub(crate) fn pending_mention_from_candidate(candidate: &MentionCandidate) -> Op
         }),
         MentionCandidateKind::Symbol(_)
         | MentionCandidateKind::Category { .. }
+        | MentionCandidateKind::Skill { .. }
         | MentionCandidateKind::CanvasFile { .. }
         | MentionCandidateKind::CanvasImage { .. }
         | MentionCandidateKind::AssetDirectory { .. } => None,
@@ -502,6 +570,7 @@ pub(crate) fn apply_mention_candidate(
         && !matches!(
             candidate.kind(),
             MentionCandidateKind::Category { .. }
+                | MentionCandidateKind::Skill { .. }
                 | MentionCandidateKind::CanvasFile { .. }
                 | MentionCandidateKind::AssetDirectory { .. }
         )
@@ -511,7 +580,9 @@ pub(crate) fn apply_mention_candidate(
     }
     let range = mention.range().clone();
     let outcome = match candidate.kind().clone() {
-        MentionCandidateKind::Symbol(_) | MentionCandidateKind::CanvasImage { .. } => {
+        MentionCandidateKind::Symbol(_)
+        | MentionCandidateKind::CanvasImage { .. }
+        | MentionCandidateKind::Skill { .. } => {
             let acceptance = mention.acceptance()?;
             match apply_mention(editor, &acceptance, window, cx) {
                 Ok(()) => MentionPickOutcome::Reference,
@@ -780,6 +851,7 @@ pub struct Composer {
     mention: MentionState,
     snapshot: Option<Arc<app::SemanticSnapshot>>,
     templates: Vec<app::TemplateEntry>,
+    skills: Vec<app::SkillEntry>,
     pending_mentions: Vec<PendingMention>,
     active_scope: Option<app::MentionScope>,
     mention_request_id: u64,
@@ -864,6 +936,7 @@ impl Composer {
             mention: MentionState::default(),
             snapshot: None,
             templates: Vec::new(),
+            skills: Vec::new(),
             pending_mentions: Vec::new(),
             active_scope: None,
             mention_request_id: 0,
@@ -928,6 +1001,18 @@ impl Composer {
         self.refresh_mention(cx);
     }
 
+    pub(crate) fn set_skills(&mut self, skills: Vec<app::SkillEntry>, cx: &mut Context<Self>) {
+        self.skills = skills;
+        let slash_trigger_open = self.input.as_ref().is_some_and(|input| {
+            input.read(cx).caret_source().is_some_and(|caret| {
+                parse_slash_trigger(caret.text(), caret.offset()).is_some()
+            })
+        });
+        if slash_trigger_open {
+            self.refresh_mention(cx);
+        }
+    }
+
     pub fn pending_mentions(&self) -> &[PendingMention] {
         &self.pending_mentions
     }
@@ -959,6 +1044,9 @@ impl Composer {
         let caret = input.read(cx).caret_source()?;
         if caret.in_code() {
             return None;
+        }
+        if let Some(trigger) = parse_slash_trigger(caret.text(), caret.offset()) {
+            return Some(MentionContext::Slash(trigger));
         }
         if let Some(trigger) = parse_at_trigger(caret.text(), caret.offset()) {
             return Some(MentionContext::Trigger(trigger));
@@ -1124,6 +1212,23 @@ impl Composer {
             return;
         }
         self.remote_request = None;
+        if let Some(trigger) = parse_slash_trigger(caret.text(), caret.offset()) {
+            self.mention_request_id = self.mention_request_id.wrapping_add(1);
+            self.active_scope = None;
+            let candidates = matches_skill(&self.skills, &trigger.query);
+            if candidates.is_empty() {
+                self.dismiss_mention();
+            } else {
+                self.mention.refresh_with_breadcrumb(
+                    candidates,
+                    trigger.range.clone(),
+                    Some(t!("agent.mention.scope.skills").into_owned().into()),
+                );
+                self.mention_context = Some(MentionContext::Slash(trigger));
+            }
+            cx.notify();
+            return;
+        }
         if let Some(trigger) = parse_at_trigger(caret.text(), caret.offset()) {
             match trigger.kind {
                 AtTriggerKind::Templates => {
@@ -1285,6 +1390,29 @@ impl Composer {
         let Some(input) = self.input.clone() else {
             return;
         };
+        if let Some(index) = index {
+            self.mention.select(index);
+        }
+        let selected_skill = self.mention.selected().is_some_and(|candidate| {
+            matches!(candidate.kind(), MentionCandidateKind::Skill { .. })
+        });
+        if selected_skill {
+            let Some(acceptance) = self.mention.acceptance() else {
+                self.dismiss_mention();
+                cx.notify();
+                return;
+            };
+            if let Err(error) = apply_mention(&input, &acceptance, window, cx) {
+                logging::warn!(reason = ?error, "composer skill insertion refused");
+                self.dismiss_mention();
+                cx.notify();
+                return;
+            }
+            self.dismiss_mention();
+            self.focus(window, cx);
+            cx.notify();
+            return;
+        }
         let snapshot = self.snapshot.clone();
         let outcome = apply_mention_candidate(
             &mut self.mention,
@@ -2857,9 +2985,10 @@ mod tests {
         AtTrigger, AtTriggerKind, COMPOSER_MAX_ROWS, Composer, ComposerEvent, ComposerModel,
         EnterAction, MentionContext, PendingMention, RemoteMentionRequest, SendButtonStyle,
         context_limit_in_range, context_limit_presets, context_usage_summary, context_warning,
-        enter_action, has_real_input, outgoing_text, parse_at_trigger, parse_context_limit_input,
-        permission_color, permission_icon_concept, push_pending_mention, refinement_acceptance,
-        send_button_style, unified_candidates, MentionSurface,
+        enter_action, has_real_input, matches_skill, outgoing_text, parse_at_trigger,
+        parse_context_limit_input, parse_slash_trigger, permission_color, permission_icon_concept,
+        push_pending_mention, refinement_acceptance, send_button_style, unified_candidates,
+        MentionSurface,
     };
 
     fn usage(tokens: u64, context_window: u64, compact_at: u64, percent: f64) -> app::ContextUsage {
@@ -3569,6 +3698,125 @@ mod tests {
 
         assert!(parse_at_trigger("user@example.com", 16).is_none());
         assert!(parse_at_trigger("@{entity/hero}", 14).is_none());
+    }
+
+    #[test]
+    fn parse_slash_trigger_requires_message_start_and_rejects_spaces_and_paths() {
+        let bare = parse_slash_trigger("/", 1).expect("bare slash trigger");
+        assert_eq!(bare.query, "");
+        assert_eq!(bare.range, 0..1);
+
+        let indented = parse_slash_trigger("  /work", 7).expect("indented slash trigger");
+        assert_eq!(indented.query, "work");
+        assert_eq!(indented.range, 2..7);
+
+        let scoped = parse_slash_trigger("/skill:work", 11).expect("skill prefix trigger");
+        assert_eq!(scoped.query, "work");
+        assert_eq!(scoped.range, 0..11);
+
+        assert!(parse_slash_trigger("/skill:work ", 12).is_none());
+        assert!(parse_slash_trigger("check a/b", 9).is_none());
+        assert!(parse_slash_trigger("16/9", 4).is_none());
+        assert!(parse_slash_trigger("https://a.b", 11).is_none());
+        assert!(parse_slash_trigger("@entity/default", 15).is_none());
+    }
+
+    fn skill_entry(
+        name: &str,
+        display_name: &str,
+        description: &str,
+        location: &str,
+    ) -> app::SkillEntry {
+        app::SkillEntry {
+            name: name.to_owned(),
+            display_name: display_name.to_owned(),
+            description: description.to_owned(),
+            location: location.to_owned(),
+            disable_model_invocation: false,
+        }
+    }
+
+    #[test]
+    fn matches_skill_filters_protocol_skills_and_searches_names_and_descriptions() {
+        let skills = vec![
+            skill_entry(
+                "protocol/entity",
+                "Entity XML protocol",
+                "Internal entity schema",
+                "builtin://protocol/entity/SKILL.md",
+            ),
+            skill_entry(
+                "workflow",
+                "Workflow fallback",
+                "Fallback description",
+                "builtin://workflow/SKILL.md",
+            ),
+            skill_entry(
+                "custom-story",
+                "Custom story helper",
+                "Draft scenes with continuity checks",
+                "project://.agents/skills/custom-story/SKILL.md",
+            ),
+        ];
+
+        let _english = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let all = matches_skill(&skills, "");
+        assert_eq!(all.len(), 2);
+        let workflow = all
+            .iter()
+            .find(|candidate| candidate.address() == "skill:workflow")
+            .expect("builtin skill");
+        assert_eq!(workflow.label(), "Video production workflow");
+        assert_eq!(workflow.insert_text(), "/skill:workflow ");
+        assert!(matches!(
+            workflow.kind(),
+            MentionCandidateKind::Skill {
+                name,
+                builtin: true
+            } if name == "workflow"
+        ));
+
+        let by_id = matches_skill(&skills, "custom-story");
+        assert_eq!(by_id.len(), 1);
+        assert_eq!(by_id[0].address(), "skill:custom-story");
+        assert_eq!(by_id[0].insert_text(), "/skill:custom-story ");
+
+        let by_localized_name = matches_skill(&skills, "Video production workflow");
+        assert_eq!(by_localized_name.len(), 1);
+        assert_eq!(by_localized_name[0].address(), "skill:workflow");
+
+        let by_raw_display_name = matches_skill(&skills, "Custom story helper");
+        assert_eq!(by_raw_display_name.len(), 1);
+        assert_eq!(by_raw_display_name[0].address(), "skill:custom-story");
+
+        let by_raw_builtin_name = matches_skill(&skills, "Workflow fallback");
+        assert_eq!(by_raw_builtin_name.len(), 1);
+        assert_eq!(by_raw_builtin_name[0].address(), "skill:workflow");
+
+        let by_description = matches_skill(&skills, "continuity checks");
+        assert_eq!(by_description.len(), 1);
+        assert_eq!(by_description[0].address(), "skill:custom-story");
+
+        assert!(matches_skill(&skills, "Entity XML protocol").is_empty());
+        drop(_english);
+        let _chinese = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+        let by_localized_chinese_name = matches_skill(&skills, "视频制作工作流");
+        assert_eq!(by_localized_chinese_name.len(), 1);
+        assert_eq!(by_localized_chinese_name[0].address(), "skill:workflow");
+    }
+
+    #[test]
+    fn skill_candidates_do_not_consume_slash_refinement() {
+        let candidate = MentionCandidate::from_skill(&skill_entry(
+            "workflow",
+            "Workflow fallback",
+            "Fallback description",
+            "builtin://workflow/SKILL.md",
+        ));
+        let mut state = MentionState::default();
+        state.refresh(vec![candidate], 0..1);
+        assert!(refinement_acceptance(&state, "/", false).is_none());
+        assert!(refinement_acceptance(&state, "#", false).is_none());
     }
 
     #[test]
