@@ -5,6 +5,7 @@ use project_model::{
     complete, complete_in_scope, generate_scoped_id, parse_source, plan_reference_repair_in,
     plan_rename_in, resolve, resolve_in_scope, update_snapshot,
 };
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -85,6 +86,90 @@ fn codes(snapshot: &SemanticSnapshot, path: &str) -> Vec<&'static str> {
         .iter()
         .map(|diagnostic| diagnostic.code().as_str())
         .collect()
+}
+
+fn diagnostics_summary(snapshot: &SemanticSnapshot, paths: &[&str]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for path in paths {
+        for diagnostic in snapshot.diagnostics(path) {
+            let related = diagnostic
+                .related()
+                .iter()
+                .map(|location| {
+                    format!(
+                        "{}:{:?}:{}",
+                        location.path().unwrap_or(""),
+                        location.range(),
+                        location.revision()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            lines.push(format!(
+                "{path} {} {} {:?} rev={} field={:?} expected={:?} related=[{related}]",
+                diagnostic.code().as_str(),
+                diagnostic.severity().as_str(),
+                diagnostic.range(),
+                diagnostic.revision(),
+                diagnostic.field(),
+                diagnostic.expected()
+            ));
+        }
+    }
+    lines
+}
+
+fn usage_summary(
+    snapshot: &SemanticSnapshot,
+    scopes: &[SymbolScope],
+    paths: &[&str],
+) -> Vec<String> {
+    let mut query_targets = BTreeSet::new();
+    for path in paths {
+        for target in snapshot.file_reference_targets(path) {
+            query_targets.insert(target.address_text());
+        }
+    }
+    let mut lines = Vec::new();
+    for scope in scopes {
+        for address in &query_targets {
+            let Ok(target) = Target::parse(address) else {
+                continue;
+            };
+            for usage in snapshot.references_in(scope, &target) {
+                lines.push(format!(
+                    "{} {} {:?} {} scope={} target={} origin={:?} role={:?}",
+                    usage.path(),
+                    usage.resolved_address(),
+                    usage.range(),
+                    usage.revision(),
+                    usage.scope(),
+                    usage.target().as_str(),
+                    usage.origin(),
+                    usage.role()
+                ));
+            }
+        }
+    }
+    lines.sort();
+    lines.dedup();
+    lines
+}
+
+fn assert_matches_scratch(
+    incremental: &SemanticSnapshot,
+    scratch: &SemanticSnapshot,
+    paths: &[&str],
+    scopes: &[SymbolScope],
+) {
+    assert_eq!(
+        diagnostics_summary(incremental, paths),
+        diagnostics_summary(scratch, paths)
+    );
+    assert_eq!(
+        usage_summary(incremental, scopes, paths),
+        usage_summary(scratch, scopes, paths)
+    );
 }
 
 #[test]
@@ -655,4 +740,244 @@ fn global_rename_rewrites_all_scopes_and_refuses_local_id_collisions() {
     .expect_err("a local id blocks global reference repair");
     assert_eq!(repair_error.code(), DiagnosticCode::DUPLICATE_ID);
     let _ = canvas_a;
+}
+
+#[test]
+fn incremental_shadowing_tracks_local_definition_add_and_remove() {
+    let main = scope_canvas("main");
+    let entity = entity_xml("linxiao");
+    let probe = node_xml("probe", "@{linxiao}");
+    let local = node_xml("linxiao", "local node");
+    let paths = [
+        "entities/linxiao.xml",
+        "canvases/main/nodes/probe.xml",
+        "canvases/main/nodes/linxiao.xml",
+    ];
+    let scopes = [SymbolScope::Global, main.clone()];
+    let initial = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("entities/linxiao.xml", &entity))
+            .with_file(file_delta("canvases/main/nodes/probe.xml", &probe)),
+    );
+    assert!(initial.diagnostics("canvases/main/nodes/probe.xml").is_empty());
+    assert_eq!(
+        resolve_in_scope(&initial, &main, &target("linxiao"))
+            .expect("the global entity resolves")
+            .category(),
+        SymbolCategory::Entity
+    );
+    let added = update_snapshot(
+        Some(&initial),
+        SemanticUpdate::new().with_file(file_delta(
+            "canvases/main/nodes/linxiao.xml",
+            &local,
+        )),
+    );
+    let added_scratch = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("entities/linxiao.xml", &entity))
+            .with_file(file_delta("canvases/main/nodes/probe.xml", &probe))
+            .with_file(file_delta("canvases/main/nodes/linxiao.xml", &local)),
+    );
+    assert_matches_scratch(&added, &added_scratch, &paths, &scopes);
+    let local_resolved = resolve_in_scope(&added, &main, &target("linxiao"))
+        .expect("the local node shadows the entity");
+    assert_eq!(local_resolved.category(), SymbolCategory::GenerationNode);
+    let warning = added
+        .diagnostics("canvases/main/nodes/probe.xml")
+        .iter()
+        .find(|diagnostic| diagnostic.code().as_str() == "project_model.ref.shadowed")
+        .expect("the shadowing reference warns");
+    assert_eq!(warning.severity(), Severity::Warning);
+    assert_eq!(
+        warning
+            .related()
+            .iter()
+            .find_map(|location| location.path()),
+        Some("entities/linxiao.xml")
+    );
+    let removed = update_snapshot(
+        Some(&added),
+        SemanticUpdate::new().remove_file("canvases/main/nodes/linxiao.xml"),
+    );
+    let removed_scratch = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("entities/linxiao.xml", &entity))
+            .with_file(file_delta("canvases/main/nodes/probe.xml", &probe)),
+    );
+    assert_matches_scratch(&removed, &removed_scratch, &paths, &scopes);
+    assert!(removed
+        .diagnostics("canvases/main/nodes/probe.xml")
+        .is_empty());
+    assert_eq!(
+        resolve_in_scope(&removed, &main, &target("linxiao"))
+            .expect("the entity resolves again")
+            .category(),
+        SymbolCategory::Entity
+    );
+    let global_references = removed.references_in(&SymbolScope::Global, &target("linxiao"));
+    assert_eq!(global_references.len(), 1);
+    assert_eq!(
+        global_references[0].path(),
+        "canvases/main/nodes/probe.xml"
+    );
+}
+
+#[test]
+fn incremental_scope_violation_tracks_other_scope_definition_add_and_remove() {
+    let paths = ["docs/notes.md", "canvases/a/nodes/shot01.xml"];
+    let scopes = [scope_canvas("a")];
+    let initial = update_snapshot(
+        None,
+        SemanticUpdate::new().with_file(doc_delta(
+            "docs/notes.md",
+            "notes",
+            "@{shot01}",
+        )),
+    );
+    assert!(codes(&initial, "docs/notes.md").contains(&"project_model.ref.root_missing"));
+    let added = update_snapshot(
+        Some(&initial),
+        SemanticUpdate::new().with_file(file_delta(
+            "canvases/a/nodes/shot01.xml",
+            &node_xml("shot01", "a"),
+        )),
+    );
+    let added_scratch = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(doc_delta("docs/notes.md", "notes", "@{shot01}"))
+            .with_file(file_delta(
+                "canvases/a/nodes/shot01.xml",
+                &node_xml("shot01", "a"),
+            )),
+    );
+    assert_matches_scratch(&added, &added_scratch, &paths, &scopes);
+    let violation = added
+        .diagnostics("docs/notes.md")
+        .iter()
+        .find(|diagnostic| diagnostic.code().as_str() == "project_model.ref.scope_violation")
+        .expect("the doc reports a scope violation");
+    assert_eq!(
+        violation
+            .related()
+            .iter()
+            .find_map(|location| location.path()),
+        Some("canvases/a/nodes/shot01.xml")
+    );
+    let removed = update_snapshot(
+        Some(&added),
+        SemanticUpdate::new().remove_file("canvases/a/nodes/shot01.xml"),
+    );
+    let removed_scratch = update_snapshot(
+        None,
+        SemanticUpdate::new().with_file(doc_delta(
+            "docs/notes.md",
+            "notes",
+            "@{shot01}",
+        )),
+    );
+    assert_matches_scratch(&removed, &removed_scratch, &paths, &scopes);
+    assert!(codes(&removed, "docs/notes.md").contains(&"project_model.ref.root_missing"));
+    assert!(!codes(&removed, "docs/notes.md")
+        .contains(&"project_model.ref.scope_violation"));
+}
+
+#[test]
+fn incremental_outputs_attach_only_to_their_canvas_scope() {
+    let scope_a = scope_canvas("a");
+    let scope_b = scope_canvas("b");
+    let paths = [
+        "canvases/a/nodes/shot02.xml",
+        "canvases/a/nodes/consumer.xml",
+        "canvases/a/results/shot02.json",
+        "canvases/b/results/shot02.json",
+    ];
+    let scopes = [scope_a.clone(), scope_b.clone()];
+    let node = node_xml("shot02", "a shot");
+    let consumer = node_xml("consumer", "@{shot02#output}");
+    let output_a = r#"{"version":2,"node":"shot02","src":"media/outputs/a.png"}"#;
+    let output_b = r#"{"version":2,"node":"shot02","src":"media/outputs/b.png"}"#;
+    let initial = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("canvases/a/nodes/shot02.xml", &node))
+            .with_file(file_delta("canvases/a/nodes/consumer.xml", &consumer)),
+    );
+    assert!(initial
+        .output_media_in(&NodeKey::new(scope_a.clone(), id("shot02")))
+        .is_none());
+    let attached = update_snapshot(
+        Some(&initial),
+        SemanticUpdate::new().with_file(file_delta(
+            "canvases/a/results/shot02.json",
+            output_a,
+        )),
+    );
+    let attached_scratch = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("canvases/a/nodes/shot02.xml", &node))
+            .with_file(file_delta("canvases/a/nodes/consumer.xml", &consumer))
+            .with_file(file_delta(
+                "canvases/a/results/shot02.json",
+                output_a,
+            )),
+    );
+    assert_matches_scratch(&attached, &attached_scratch, &paths, &scopes);
+    assert_eq!(
+        attached
+            .output_media_in(&NodeKey::new(scope_a.clone(), id("shot02")))
+            .map(|(path, _)| path),
+        Some("media/outputs/a.png")
+    );
+    let resolved_a = resolve_in_scope(&attached, &scope_a, &target("shot02#output"))
+        .expect("the canvas a output resolves");
+    assert_eq!(
+        resolved_a.media().map(|media| media.path()),
+        Some("media/outputs/a.png")
+    );
+    let isolated = update_snapshot(
+        Some(&attached),
+        SemanticUpdate::new().with_file(file_delta(
+            "canvases/b/results/shot02.json",
+            output_b,
+        )),
+    );
+    let isolated_scratch = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("canvases/a/nodes/shot02.xml", &node))
+            .with_file(file_delta("canvases/a/nodes/consumer.xml", &consumer))
+            .with_file(file_delta(
+                "canvases/a/results/shot02.json",
+                output_a,
+            ))
+            .with_file(file_delta(
+                "canvases/b/results/shot02.json",
+                output_b,
+            )),
+    );
+    assert_matches_scratch(&isolated, &isolated_scratch, &paths, &scopes);
+    assert_eq!(
+        isolated
+            .output_media_in(&NodeKey::new(scope_a.clone(), id("shot02")))
+            .map(|(path, _)| path),
+        Some("media/outputs/a.png")
+    );
+    let resolved_a = resolve_in_scope(&isolated, &scope_a, &target("shot02#output"))
+        .expect("canvas a keeps its output");
+    assert_eq!(
+        resolved_a.media().map(|media| media.path()),
+        Some("media/outputs/a.png")
+    );
+    assert_eq!(
+        isolated
+            .output_media_in(&NodeKey::new(scope_b, id("shot02")))
+            .map(|(path, _)| path),
+        Some("media/outputs/b.png")
+    );
 }
