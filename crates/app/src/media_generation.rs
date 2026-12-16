@@ -711,6 +711,8 @@ struct StoredSemanticCandidate {
     size: u64,
     #[serde(default)]
     hash: String,
+    #[serde(default)]
+    adopted: bool,
     created_at_milliseconds: i64,
     expires_at_milliseconds: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -727,7 +729,7 @@ struct StoredSemanticCandidate {
 
 impl StoredSemanticCandidate {
     fn is_expired(&self, now_milliseconds: i64) -> bool {
-        self.expires_at_milliseconds <= now_milliseconds
+        !self.adopted && self.expires_at_milliseconds <= now_milliseconds
     }
 
     fn take(&self, record: &SemanticTaskRecord, project: &ProjectId) -> Option<CandidateTake> {
@@ -744,7 +746,10 @@ impl StoredSemanticCandidate {
         let is_text = matches!(&preview, CandidateTakePreview::Text { .. });
         let mut take =
             CandidateTake::new(id, project.clone(), node, preview, created_at_milliseconds)
-                .with_trash_expiry(self.expires_at_milliseconds);
+                .with_adopted(self.adopted);
+        if !self.adopted {
+            take = take.with_trash_expiry(self.expires_at_milliseconds);
+        }
         if !is_text {
             take = take.with_media_path(self.path.clone());
         }
@@ -1079,9 +1084,31 @@ async fn reconcile_semantic_candidates(
         if candidate.text_path.is_some() {
             candidate.text_path = Some(candidate.path.clone());
         }
-        candidate.expires_at_milliseconds = stored.entry.expires_at().timestamp_millis();
+        if !candidate.adopted {
+            candidate.expires_at_milliseconds = stored.entry.expires_at().timestamp_millis();
+        }
     }
     Ok(())
+}
+
+fn semantic_candidate_name_is_valid(
+    file_name: &str,
+    canonical: &str,
+    index: u32,
+    extension: &str,
+) -> bool {
+    let suffix = format!("-{canonical}-{index}.{extension}");
+    file_name
+        .strip_suffix(&suffix)
+        .is_some_and(|node_prefix| SymbolId::parse(node_prefix).is_ok())
+}
+
+fn semantic_output_name_is_valid(file_name: &str, hash: &str, extension: &str) -> bool {
+    let prefix = hash.get(..12).unwrap_or(hash);
+    let suffix = format!("-{prefix}.{extension}");
+    file_name
+        .strip_suffix(&suffix)
+        .is_some_and(|node_prefix| SymbolId::parse(node_prefix).is_ok())
 }
 
 fn validate_semantic_record(
@@ -1116,25 +1143,47 @@ fn validate_semantic_record(
         } else {
             extension_for_mime(&candidate.mime_type)
         };
-        let suffix = format!("-{canonical}-{}.{}", candidate.index, extension);
         let file_name = candidate
             .path
             .rsplit('/')
             .next()
             .filter(|name| !name.is_empty())
             .ok_or_else(|| app_error("app.task_not_resumable"))?;
-        let Some(node_prefix) = file_name.strip_suffix(&suffix) else {
-            return Err(app_error("app.task_not_resumable"));
-        };
-        SymbolId::parse(node_prefix).map_err(|_| app_error("app.task_not_resumable"))?;
-        if candidate.path.starts_with(SEMANTIC_CANDIDATES_DIRECTORY) {
+        let candidate_name_valid =
+            semantic_candidate_name_is_valid(file_name, &canonical, candidate.index, extension);
+        let media_output_name_valid =
+            semantic_output_name_is_valid(file_name, &candidate.hash, extension);
+        let text_output_name_valid = candidate.text_path.is_some()
+            && file_name
+                .strip_suffix(".md")
+                .is_some_and(|node| SymbolId::parse(node).is_ok());
+        if candidate.adopted && candidate.path.starts_with(SEMANTIC_OUTPUTS_DIRECTORY) {
+            let expected =
+                WorkspacePath::parse(&format!("{SEMANTIC_OUTPUTS_DIRECTORY}/{file_name}"))?;
+            if candidate.path != expected.as_str()
+                || candidate.text_path.is_some()
+                || !media_output_name_valid
+            {
+                return Err(app_error("app.task_not_resumable"));
+            }
+        } else if candidate.adopted && candidate.path.starts_with("results/") {
+            let expected = WorkspacePath::parse(&format!("results/{file_name}"))?;
+            if candidate.path != expected.as_str() || !text_output_name_valid {
+                return Err(app_error("app.task_not_resumable"));
+            }
+        } else if candidate.path.starts_with(SEMANTIC_CANDIDATES_DIRECTORY) {
             let expected =
                 WorkspacePath::parse(&format!("{SEMANTIC_CANDIDATES_DIRECTORY}/{file_name}"))?;
-            if candidate.path != expected.as_str() {
+            if candidate.path != expected.as_str() || !candidate_name_valid {
                 return Err(app_error("app.task_not_resumable"));
             }
         } else if candidate.path.starts_with(".openflow/trash/files/") {
             if semantic_trash_id(&WorkspacePath::parse(&candidate.path)?).is_none() {
+                return Err(app_error("app.task_not_resumable"));
+            }
+            let adopted_output_valid =
+                candidate.adopted && (media_output_name_valid || text_output_name_valid);
+            if !candidate_name_valid && !adopted_output_valid {
                 return Err(app_error("app.task_not_resumable"));
             }
         } else {
@@ -1621,6 +1670,7 @@ impl SemanticTaskStore {
                         media_type: asset.kind,
                         size: digest.size(),
                         hash: digest.blake3().to_owned(),
+                        adopted: false,
                         created_at_milliseconds,
                         expires_at_milliseconds: semantic_candidate_expiry(created_at_milliseconds),
                         cost_total: None,
@@ -1701,6 +1751,7 @@ impl SemanticTaskStore {
             media_type: MediaType::Image,
             size: digest.size(),
             hash: digest.blake3().to_owned(),
+            adopted: false,
             created_at_milliseconds,
             expires_at_milliseconds: semantic_candidate_expiry(created_at_milliseconds),
             cost_total,
@@ -3614,7 +3665,40 @@ impl AppHandle {
             task_id,
             loaded.clone(),
         )?;
-        log_semantic_terminal(store.mark_adopted(&cancel).await);
+        let adopted_output = new_output
+            .clone()
+            .unwrap_or_else(|| result_markdown.clone());
+        log_semantic_terminal(
+            store
+                .mark_adopted(index, &adopted_output, &cancel)
+                .await,
+        );
+        if let Ok(current) = self.semantic_project()
+            && current.epoch() == request.epoch()
+        {
+            let version = current.snapshot().version();
+            let candidates = match self
+                .semantic_candidate_takes_inner(request.node().clone(), CancellationToken::new())
+                .await
+            {
+                Ok(candidates) => candidates,
+                Err(error) => {
+                    logging::warn!(
+                        error.code = %error.code(),
+                        "app.semantic_task_record_skipped"
+                    );
+                    store.candidates().await
+                }
+            };
+            let mut app_state = self.state();
+            app_state.emit(AppEvent::SemanticCandidatesChanged {
+                project: project.clone(),
+                epoch: request.epoch().session(),
+                version,
+                node: request.node().clone(),
+                candidates,
+            });
+        }
         if let Ok(updated_snapshot) = self.semantic_snapshot() {
             let mut affected = crate::semantic::collect_affected_nodes(
                 Some(&previous_snapshot),
@@ -4261,13 +4345,33 @@ async fn current_revision(
 }
 
 impl SemanticTaskStore {
-    async fn mark_adopted(&self, cancel: &CancellationToken) -> Result<(), AppError> {
+    async fn mark_adopted(
+        &self,
+        index: u32,
+        adopted_path: &WorkspacePath,
+        cancel: &CancellationToken,
+    ) -> Result<(), AppError> {
         let mut state = self.inner.lock().await;
-        if matches!(state.record.state, SemanticTaskState::Adopted) {
+        if matches!(state.record.state, SemanticTaskState::Adopted)
+            && state.record.candidates.iter().any(|candidate| {
+                candidate.index == index
+                    && candidate.adopted
+                    && candidate.path == adopted_path.as_str()
+            })
+        {
             return Ok(());
         }
         state.record.state = SemanticTaskState::Adopted;
         state.record.error_code = None;
+        for candidate in &mut state.record.candidates {
+            if candidate.index == index {
+                candidate.adopted = true;
+                candidate.path = adopted_path.as_str().to_owned();
+                if candidate.text_path.is_some() {
+                    candidate.text_path = Some(candidate.path.clone());
+                }
+            }
+        }
         self.persist_locked(&mut state, cancel).await
     }
 }

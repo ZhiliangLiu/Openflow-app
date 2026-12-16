@@ -1906,10 +1906,11 @@ pub struct CandidateTake {
     created_at_milliseconds: u64,
     cost: Option<CandidateCost>,
     trash_expires_at_milliseconds: Option<i64>,
+    adopted: bool,
 }
 
 impl CandidateTake {
-    pub(crate) fn new(
+    pub fn new(
         id: CandidateTakeId,
         project: ProjectId,
         node: SymbolId,
@@ -1925,21 +1926,32 @@ impl CandidateTake {
             created_at_milliseconds,
             cost: None,
             trash_expires_at_milliseconds: None,
+            adopted: false,
         }
     }
 
-    pub(crate) fn with_media_path(mut self, path: impl Into<String>) -> Self {
+    pub fn with_media_path(mut self, path: impl Into<String>) -> Self {
         self.media_path = Some(path.into());
         self
     }
 
-    pub(crate) fn with_cost(mut self, cost: CandidateCost) -> Self {
+    pub fn with_cost(mut self, cost: CandidateCost) -> Self {
         self.cost = Some(cost);
         self
     }
 
-    pub(crate) fn with_trash_expiry(mut self, expires_at_milliseconds: i64) -> Self {
-        self.trash_expires_at_milliseconds = Some(expires_at_milliseconds);
+    pub fn with_trash_expiry(mut self, expires_at_milliseconds: i64) -> Self {
+        if !self.adopted {
+            self.trash_expires_at_milliseconds = Some(expires_at_milliseconds);
+        }
+        self
+    }
+
+    pub fn with_adopted(mut self, adopted: bool) -> Self {
+        self.adopted = adopted;
+        if adopted {
+            self.trash_expires_at_milliseconds = None;
+        }
         self
     }
 
@@ -1972,7 +1984,15 @@ impl CandidateTake {
     }
 
     pub fn trash_expires_at_milliseconds(&self) -> Option<i64> {
-        self.trash_expires_at_milliseconds
+        if self.adopted {
+            None
+        } else {
+            self.trash_expires_at_milliseconds
+        }
+    }
+
+    pub fn is_adopted(&self) -> bool {
+        self.adopted
     }
 }
 

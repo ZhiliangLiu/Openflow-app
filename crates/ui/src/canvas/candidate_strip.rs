@@ -165,6 +165,11 @@ pub fn candidate_time(take: &app::CandidateTake, now: i64) -> SharedString {
     ))
 }
 
+pub fn candidate_trash_days(take: &app::CandidateTake, now: i64) -> Option<i64> {
+    take.trash_expires_at_milliseconds()
+        .map(|expires| remaining_days(expires, now))
+}
+
 fn candidate_spec_label(preview: &app::CandidateTakePreview) -> SharedString {
     match preview {
         app::CandidateTakePreview::Media {
@@ -373,6 +378,7 @@ fn compare_pair_indices(
 fn candidate_metadata(
     cost: Option<SharedString>,
     days: Option<i64>,
+    adopted: bool,
     theme: &AppTheme,
     cx: &App,
 ) -> AnyElement {
@@ -381,6 +387,12 @@ fn candidate_metadata(
         .items_center()
         .flex_wrap()
         .gap(theme.style.space.control_gap)
+        .when(adopted, |row| {
+            row.child(StatusBadge::new(
+                StatusTone::Success,
+                t!("node.run_bar.outcome.adopted"),
+            ))
+        })
         .when_some(cost, |row, cost| {
             row.child(
                 typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
@@ -731,7 +743,7 @@ impl CandidateStrip {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.adopting {
+        if self.adopting || take.is_adopted() {
             return;
         }
         let handle = self.app_state.read(cx).handle().clone();
@@ -1100,7 +1112,9 @@ impl CandidateStrip {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(take) = self.candidates.get(index).cloned() {
+        if let Some(take) = self.candidates.get(index).cloned()
+            && !take.is_adopted()
+        {
             self.selected = index;
             self.pending_confirmation = None;
             self.execute_candidate_action(
@@ -1269,6 +1283,7 @@ impl CandidateStrip {
         let strip_weak = cx.weak_entity();
         let node_str = self.node.as_str().to_owned();
         let take_id = take.id().to_string();
+        let adopted = take.is_adopted();
         h_flex()
             .min_w_0()
             .items_center()
@@ -1286,7 +1301,7 @@ impl CandidateStrip {
                             self.node.as_str(),
                             take.id()
                         )),
-                        !self.adopting,
+                        !self.adopting && !adopted,
                         ComponentSize::Small,
                         cx,
                     )
@@ -1304,7 +1319,7 @@ impl CandidateStrip {
                         self.node.as_str(),
                         take.id()
                     )),
-                    !self.adopting,
+                    !self.adopting && !adopted,
                     ComponentSize::Small,
                     cx,
                 )
@@ -1483,9 +1498,8 @@ impl Render for CandidateStrip {
             .enumerate()
             .map(|(index, take)| {
                 let cost = candidate_cost(take);
-                let days = take
-                    .trash_expires_at_milliseconds()
-                    .map(|expires| remaining_days(expires, now));
+                let adopted = take.is_adopted();
+                let days = candidate_trash_days(take, now);
                 let time = candidate_time(take, now);
                 let media = candidate_media_source(take.preview(), take.media_path());
                 let presentation = thumbnail_requests
@@ -1499,7 +1513,7 @@ impl Render for CandidateStrip {
                         cx.stop_propagation();
                         this.preview_clicked(index, window, cx);
                     });
-                    let has_metadata = cost.is_some() || days.is_some();
+                    let has_metadata = cost.is_some() || days.is_some() || adopted;
                     v_flex()
                         .w_full()
                         .min_w_0()
@@ -1546,7 +1560,7 @@ impl Render for CandidateStrip {
                                 ),
                         )
                         .when(has_metadata, |card| {
-                            card.child(candidate_metadata(cost, days, &theme, cx))
+                            card.child(candidate_metadata(cost, days, adopted, &theme, cx))
                         })
                         .child(self.candidate_action_bar(
                             index,
@@ -1596,7 +1610,7 @@ impl Render for CandidateStrip {
                                 .items_center()
                                 .justify_between()
                                 .gap(theme.style.space.control_gap)
-                                .child(candidate_metadata(cost, days, &theme, cx))
+                                .child(candidate_metadata(cost, days, adopted, &theme, cx))
                                 .child(self.candidate_action_bar(
                                     index,
                                     take,
@@ -1946,8 +1960,9 @@ pub(crate) fn entity_save_targets(
 mod tests {
     use super::*;
     use ::core::prelude::v1::test;
-    use app::{CandidateTakeId, CandidateTakePreview, MediaType, SymbolId, TaskId};
-    use gpui_kit::test::TestWindowExt as _;
+    use app::{CandidateTakeId, CandidateTakePreview, MediaType, ProjectId, SymbolId, TaskId};
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use rust_i18n::t;
     use gpui_kit::{Context, IntoElement, Render, Role, TestAppContext, Window, div, px};
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
@@ -2040,6 +2055,95 @@ mod tests {
             window.render_frame(cx);
             let preview_id = format!("candidate-preview-{}-{}", node.as_str(), text_take);
             assert!(window.try_find(preview_id).is_none());
+        });
+    }
+
+    struct MetadataHost {
+        take: app::CandidateTake,
+        now: i64,
+    }
+
+    impl Render for MetadataHost {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = cx.global::<AppTheme>().clone();
+            div().size(px(320.)).child(candidate_metadata(
+                candidate_cost(&self.take),
+                candidate_trash_days(&self.take, self.now),
+                self.take.is_adopted(),
+                &theme,
+                cx,
+            ))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn adopted_candidate_hides_trash_countdown_shows_badge_and_previews_output_path(
+        cx: &mut TestAppContext,
+    ) {
+        install_test_theme(cx);
+        let node = SymbolId::parse("shot").expect("node");
+        let task = TaskId::new();
+        let project = ProjectId::new();
+        let now = 1_700_000_000_000;
+        let expiry = now + 3 * DAY_MILLISECONDS;
+        let pending_take = app::CandidateTake::new(
+            CandidateTakeId::new(task.clone(), 0),
+            project.clone(),
+            node.clone(),
+            CandidateTakePreview::media(MediaType::Image, "image/png", 2048),
+            0,
+        )
+        .with_media_path(".openflow/trash/files/trash-id/shot.png")
+        .with_trash_expiry(expiry);
+        assert!(!pending_take.is_adopted());
+        assert_eq!(pending_take.trash_expires_at_milliseconds(), Some(expiry));
+        assert_eq!(candidate_trash_days(&pending_take, now), Some(3));
+
+        let adopted_take = app::CandidateTake::new(
+            CandidateTakeId::new(task, 1),
+            project,
+            node,
+            CandidateTakePreview::media(MediaType::Image, "image/png", 2048),
+            0,
+        )
+        .with_media_path("media/outputs/shot-0123456789ab.png")
+        .with_trash_expiry(expiry)
+        .with_adopted(true);
+        assert!(adopted_take.is_adopted());
+        assert_eq!(adopted_take.trash_expires_at_milliseconds(), None);
+        assert_eq!(candidate_trash_days(&adopted_take, now), None);
+        let media = candidate_media_source(adopted_take.preview(), adopted_take.media_path())
+            .expect("adopted media source");
+        assert_eq!(media.asset_type, app::AssetType::Image);
+        match media.source {
+            MediaSource::ProjectFile(path) => {
+                assert_eq!(path.as_str(), "media/outputs/shot-0123456789ab.png");
+            }
+            other => panic!("expected project file, got {other:?}"),
+        }
+        let preview_item = preview_media_item(adopted_take.node(), &adopted_take, now)
+            .expect("adopted preview item");
+        assert!(matches!(
+            preview_item.source(),
+            MediaSource::ProjectFile(path) if path.as_str() == "media/outputs/shot-0123456789ab.png"
+        ));
+
+        let (_, window) = cx.add_window_view(|_, _| MetadataHost {
+            take: adopted_take,
+            now,
+        });
+        window.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let adopted_label = t!("node.run_bar.outcome.adopted").into_owned();
+            assert!(window.try_find_by_label(&adopted_label).is_some());
+            let trash_days_label =
+                t!("node.candidate.trash_days", days = crate::format::integer(3)).into_owned();
+            assert!(window.try_find_by_label(&trash_days_label).is_none());
         });
     }
 
