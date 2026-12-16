@@ -249,6 +249,24 @@ fn remember_width(state: &Entity<PanelWidth>, width: Pixels, cx: &mut App) {
     }
 }
 
+fn live_panel_width(size: Pixels, range: &Range<Pixels>) -> Option<Pixels> {
+    (*size > px(0.) && *size >= range.start && *size <= range.end).then_some(*size)
+}
+
+fn overlay_hairline(axis: Axis, side: Side, style: PanelOverlayStyle) -> Div {
+    let line = match axis {
+        Axis::Horizontal => div().top_0().bottom_0().w(style.border_width),
+        Axis::Vertical => div().left_0().right_0().h(style.border_width),
+    };
+    let line = match (axis, side.is_left()) {
+        (Axis::Horizontal, true) => line.right_0(),
+        (Axis::Horizontal, false) => line.left_0(),
+        (Axis::Vertical, true) => line.bottom_0(),
+        (Axis::Vertical, false) => line.top_0(),
+    };
+    line.absolute().bg(style.border_color)
+}
+
 fn transition_slot(
     axis: Axis,
     panel: &mut SplitPanel,
@@ -290,28 +308,16 @@ fn transition_slot(
         Axis::Vertical => outer.h(slot_extent(motion.full_width, motion.progress)),
     };
     let outer = match (axis, panel.side.is_left()) {
-        (Axis::Horizontal, true) => outer
-            .justify_end()
-            .pr(gap)
-            .border_r(overlay_style.border_width)
-            .border_color(overlay_style.border_color),
-        (Axis::Horizontal, false) => outer
-            .justify_start()
-            .pl(gap)
-            .border_l(overlay_style.border_width)
-            .border_color(overlay_style.border_color),
-        (Axis::Vertical, true) => outer
-            .justify_end()
-            .pb(gap)
-            .border_b(overlay_style.border_width)
-            .border_color(overlay_style.border_color),
-        (Axis::Vertical, false) => outer
-            .justify_start()
-            .pt(gap)
-            .border_t(overlay_style.border_width)
-            .border_color(overlay_style.border_color),
+        (Axis::Horizontal, true) => outer.justify_end().pr(gap),
+        (Axis::Horizontal, false) => outer.justify_start().pl(gap),
+        (Axis::Vertical, true) => outer.justify_end().pb(gap),
+        (Axis::Vertical, false) => outer.justify_start().pt(gap),
     };
-    Some(outer.child(inner))
+    Some(
+        outer
+            .child(inner)
+            .child(overlay_hairline(axis, panel.side, overlay_style)),
+    )
 }
 
 impl RenderOnce for AppSplit {
@@ -403,7 +409,7 @@ impl RenderOnce for AppSplit {
             let live = kit_indices[index]
                 .and_then(|kit_index| live_sizes.get(kit_index))
                 .copied()
-                .filter(|size| *size >= panel.range.start && *size <= panel.range.end);
+                .and_then(|size| live_panel_width(size, &panel.range));
             let full_width = match current {
                 PanelTransition::SettledVisible => {
                     let next = live.or(target).unwrap_or(remembered);
@@ -732,8 +738,8 @@ mod tests {
 
     use super::{
         AppSplit, PanelFit, PanelTransition, PersistHandler, SplitPanel, divider_index, fit_panels,
-        overlay_present, panel_motion_spec, panel_transition, reset_target, schedule_persist,
-        slot_extent,
+        live_panel_width, overlay_present, panel_motion_spec, panel_transition, reset_target,
+        schedule_persist, slot_extent,
     };
 
     fn side(default: f32, min: f32, max: f32, priority: u8, collapsed: bool) -> PanelFit {
@@ -888,6 +894,17 @@ mod tests {
             previous = extent;
         }
         assert_eq!(slot_extent(px(8.), 0.5), px(4.));
+    }
+
+    #[test]
+    fn a_hidden_panel_slot_width_is_not_taken_as_a_live_width() {
+        assert_eq!(live_panel_width(px(0.), &(px(0.)..px(400.))), None);
+        assert_eq!(
+            live_panel_width(px(120.), &(px(100.)..px(400.))),
+            Some(px(120.))
+        );
+        assert_eq!(live_panel_width(px(88.), &(px(100.)..px(400.))), None);
+        assert_eq!(live_panel_width(px(500.), &(px(100.)..px(400.))), None);
     }
 
     #[test]
