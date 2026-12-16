@@ -1,0 +1,50 @@
+[
+  {
+    "id": "known-file",
+    "prompt": "编辑已知文件 fixture/node-01.md 中指定的文本片段，并保持其余内容不变。",
+    "kind": "edit",
+    "mutationTargets": 1,
+    "expectedChanged": true,
+    "note": "Checks whether a known source path avoids discovery reads and reaches the first valid commit quickly."
+  },
+  {
+    "id": "single-target",
+    "prompt": "把 @{lantern/lit} 指向的变体显示名改为「点亮·夜」，并保持其 ID 和其他字段不变。",
+    "kind": "edit",
+    "mutationTargets": 1,
+    "expectedChanged": true,
+    "note": "Checks resolution and editing through one explicit @ target."
+  },
+  {
+    "id": "insert-prefix-13",
+    "prompt": "在 13 个生成节点 fixture/nodes/node-01.md 至 fixture/nodes/node-13.md 的提示词开头统一插入前缀「镜头：」，其余内容保持不变。",
+    "kind": "edit",
+    "mutationTargets": 13,
+    "expectedChanged": true,
+    "note": "Checks repeated multi-file edits with one shared prefix and whether the model falls back to shell writes."
+  },
+  {
+    "id": "rename-22",
+    "prompt": "将 22 个单变体的 ID 从 fixture/variant-01 至 fixture/variant-22 依次改为 fixture/renamed-01 至 fixture/renamed-22，并更新全部引用。",
+    "kind": "edit",
+    "mutationTargets": 22,
+    "expectedChanged": true,
+    "note": "Checks repeated semantic renames and read/query reuse across many targets."
+  },
+  {
+    "id": "ambiguous",
+    "prompt": "把「纸灯」变体的 ID 改为 warm；如果目标名称存在歧义，先确认唯一目标再修改。",
+    "kind": "edit",
+    "mutationTargets": 1,
+    "expectedChanged": true,
+    "note": "Checks whether ambiguity produces a failed edit, a missing result or a safe disambiguation."
+  },
+  {
+    "id": "concurrent",
+    "prompt": "两个编辑同时基于同一 revision 修改同一文件，解决 revision 冲突并保留双方修改。",
+    "kind": "edit",
+    "mutationTargets": 1,
+    "expectedChanged": true,
+    "note": "Checks conflict handling and the revision_conflict failure code without mistaking retries for new progress."
+  }
+]

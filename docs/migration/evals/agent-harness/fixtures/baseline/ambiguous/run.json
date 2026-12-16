@@ -1,0 +1,12 @@
+{
+  "task": "ambiguous",
+  "variant": "baseline",
+  "model": "fixture-model",
+  "permissions": "workspace-write",
+  "history": "fresh",
+  "status": "failed",
+  "changed": false,
+  "correct": false,
+  "startedAt": "2026-01-01T00:00:00.000Z",
+  "finishedAt": "2026-01-01T00:00:00.600Z"
+}
