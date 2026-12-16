@@ -948,7 +948,7 @@ impl Tool for SemanticWriteTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "write",
-            "Write a semantic source file using an observed revision or an absence claim. During a legacy migration, sourcePath copies a read-only legacy file into media/imports/ instead of taking content.",
+            "Write or fully replace a semantic source file. For an existing file, read it first and pass the observed revision as expectedRevision; a semantic_query revision alone is not accepted for write. Pass expectedRevision=null to create a new file; if the path already exists, the call returns a conflict. During a legacy migration, sourcePath copies a read-only legacy file into media/imports/ instead of taking content.",
             json!({
                 "type": "object",
                 "properties": {
