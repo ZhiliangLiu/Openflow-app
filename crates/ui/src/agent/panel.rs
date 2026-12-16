@@ -4850,7 +4850,7 @@ impl Render for TranscriptViewportView {
                 .tooltip(jump_label.clone())
                 .accessibility_label(jump_label.clone())
                 .rounded(theme.style.radius.full)
-                .border_1()
+                .border(theme.style.border.width)
                 .border_color(theme.colors.border.default)
                 .bg(theme.colors.surface.raised)
                 .text_color(theme.colors.text.primary)
