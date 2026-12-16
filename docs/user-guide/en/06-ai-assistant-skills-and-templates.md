@@ -63,6 +63,14 @@ In addition to thinking and tool rows, multi-step turns render inline **Plan che
 
 ![Assistant Transcript with Expanded Chain of Thought, Tool Calls, Command Output, Plan Checklist, and Sub-Agent](../assets/screenshots/en/assistant-thinking-tools.png)
 
+### Edit Routing and Verification
+
+When you name an exact target for a mechanical edit—renaming an ID, correcting one line, or replacing text you supplied—the Assistant edits directly instead of loading the full production workflow. It reuses the target card and content already in the conversation, asks only for missing details, and issues independent lookups together in one turn. It still reads the matching protocol skill before writing project files.
+
+Project reads and edits use the Assistant's workspace tools. `grep` matches literal text and accepts either a single file or a directory. Project writes keep the normal permission and project transaction handling; shell commands are reserved for analysis, builds, or tooling that the task genuinely needs. A unique inline replacement uses the single-span edit action, and a file whose exact version was already verified in the same run does not need another read. Whole-line changes and changes across files use an `Apply patch` file patch, which follows the active execution permission mode.
+
+After writing, the Assistant checks tool receipts, any notice that diagnostics were omitted, and the targets it meant to change. A clean diagnostics result confirms that the project structure parses, not that the creative result is correct; review content changes before accepting them.
+
 ### Composer: `@` Mentions, `/` Skills, Context Chips, and Attachments
 
 The composer (`Continue… @ to mention nodes or files, / for skills`) supports rich structured context and grows with your message up to eight lines; longer text scrolls inside the input and a vertical scrollbar appears.
