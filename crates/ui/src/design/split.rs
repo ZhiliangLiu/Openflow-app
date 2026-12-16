@@ -172,6 +172,7 @@ impl Styled for AppSplit {
 struct PanelWidth {
     remembered: Pixels,
     default: Pixels,
+    previous: PanelTransition,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -243,17 +244,22 @@ fn slot_extent(extent: Pixels, progress: f32) -> Pixels {
     px(f32::from(extent) * progress.clamp(0., 1.))
 }
 
-fn remember_width(
+fn update_panel_memory(
     state: &Entity<PanelWidth>,
-    current: Pixels,
-    width: Pixels,
+    remembered: Pixels,
+    previous: PanelTransition,
+    next_remembered: Pixels,
+    next_previous: PanelTransition,
     window: &mut Window,
     cx: &mut App,
 ) {
-    if current != width {
+    if remembered != next_remembered || previous != next_previous {
         let state = state.clone();
         window.defer(cx, move |_, cx| {
-            state.update(cx, |memory, _| memory.remembered = width);
+            state.update(cx, |memory, _| {
+                memory.remembered = next_remembered;
+                memory.previous = next_previous;
+            });
         });
     }
 }
@@ -367,6 +373,7 @@ impl RenderOnce for AppSplit {
         }
         let mut width_states = Vec::with_capacity(panels.len());
         let mut remembered_widths = Vec::with_capacity(panels.len());
+        let mut previous_transitions = Vec::with_capacity(panels.len());
         let mut fits = Vec::with_capacity(panels.len());
         for panel in &panels {
             let default_width = panel.width();
@@ -376,9 +383,10 @@ impl RenderOnce for AppSplit {
                 |_, _| PanelWidth {
                     remembered: default_width,
                     default: default_width,
+                    previous: PanelTransition::SettledVisible,
                 },
             );
-            let remembered = {
+            let (remembered, previous) = {
                 let memory = *state.read(cx);
                 if memory.default != default_width {
                     let deferred = state.clone();
@@ -388,13 +396,14 @@ impl RenderOnce for AppSplit {
                             memory.remembered = default_width;
                         });
                     });
-                    default_width
+                    (default_width, memory.previous)
                 } else {
-                    memory.remembered
+                    (memory.remembered, memory.previous)
                 }
             };
             fits.push(panel.fit(remembered));
             remembered_widths.push(remembered);
+            previous_transitions.push(previous);
             width_states.push(state);
         }
         let widths = fit_panels(f32::from(available), f32::from(center_min), &fits);
@@ -403,6 +412,7 @@ impl RenderOnce for AppSplit {
         let reduce_motion = cx.reduce_motion();
         let mut motions = Vec::with_capacity(panels.len());
         let mut transitions = Vec::with_capacity(panels.len());
+        let mut rebuild_kit_state = false;
         for (index, panel) in panels.iter().enumerate() {
             let target = widths.get(index).copied().flatten().map(px);
             let target_visible = target.is_some();
@@ -420,33 +430,49 @@ impl RenderOnce for AppSplit {
             let current = panel_transition(target_visible, progress);
             let width_state = &width_states[index];
             let remembered = remembered_widths[index];
-            let live = kit_indices[index]
-                .and_then(|kit_index| live_sizes.get(kit_index))
-                .copied()
-                .and_then(|size| live_panel_width(size, &panel.range));
+            let previous = previous_transitions[index];
+            let live = if previous == PanelTransition::SettledVisible {
+                kit_indices[index]
+                    .and_then(|kit_index| live_sizes.get(kit_index))
+                    .copied()
+                    .and_then(|size| live_panel_width(size, &panel.range))
+            } else {
+                None
+            };
             let full_width = match current {
-                PanelTransition::SettledVisible => {
-                    let next = live.or(target).unwrap_or(remembered);
-                    remember_width(width_state, remembered, next, window, cx);
-                    next
-                }
-                PanelTransition::Entering => {
-                    let next = target.unwrap_or(remembered);
-                    remember_width(width_state, remembered, next, window, cx);
-                    next
-                }
-                PanelTransition::Exiting => {
-                    let next = live.unwrap_or(remembered);
-                    remember_width(width_state, remembered, next, window, cx);
-                    next
-                }
+                PanelTransition::SettledVisible => live.or(target).unwrap_or(remembered),
+                PanelTransition::Entering => target.unwrap_or(remembered),
+                PanelTransition::Exiting => live.unwrap_or(remembered),
                 PanelTransition::SettledHidden => remembered,
             };
+            let next_remembered = match current {
+                PanelTransition::SettledHidden => remembered,
+                PanelTransition::SettledVisible
+                | PanelTransition::Entering
+                | PanelTransition::Exiting => full_width,
+            };
+            if current == PanelTransition::SettledVisible
+                && previous != PanelTransition::SettledVisible
+            {
+                rebuild_kit_state = true;
+            }
+            update_panel_memory(
+                width_state,
+                remembered,
+                previous,
+                next_remembered,
+                current,
+                window,
+                cx,
+            );
             transitions.push(current);
             motions.push(PanelMotion {
                 progress,
                 full_width,
             });
+        }
+        if rebuild_kit_state {
+            self.state.update(cx, |state, _| state.clear());
         }
         let persist = self.persist.clone();
         let style = self.style;
@@ -454,11 +480,7 @@ impl RenderOnce for AppSplit {
         let mut kit_panels: Vec<ResizablePanel> = Vec::with_capacity(panels.len() + 1);
         for &index in &leading {
             defaults.push(panels[index].default.map(f32::from));
-            let width = settled_width(
-                transitions[index],
-                widths.get(index).copied().flatten().map(px),
-                motions[index].full_width,
-            );
+            let width = settled_width(transitions[index], motions[index].full_width);
             let mut kit = kit_panel(&mut panels[index], width);
             kit = match (axis, width.is_some()) {
                 (Axis::Horizontal, true) => kit.pr(panel_gap),
@@ -475,11 +497,7 @@ impl RenderOnce for AppSplit {
         );
         for &index in &trailing {
             defaults.push(panels[index].default.map(f32::from));
-            let width = settled_width(
-                transitions[index],
-                widths.get(index).copied().flatten().map(px),
-                motions[index].full_width,
-            );
+            let width = settled_width(transitions[index], motions[index].full_width);
             let mut kit = kit_panel(&mut panels[index], width);
             kit = match (axis, width.is_some()) {
                 (Axis::Horizontal, true) => kit.pl(panel_gap),
@@ -529,13 +547,9 @@ impl RenderOnce for AppSplit {
     }
 }
 
-fn settled_width(
-    transition: PanelTransition,
-    target: Option<Pixels>,
-    full_width: Pixels,
-) -> Option<Pixels> {
+fn settled_width(transition: PanelTransition, full_width: Pixels) -> Option<Pixels> {
     match transition {
-        PanelTransition::SettledVisible => Some(target.unwrap_or(full_width)),
+        PanelTransition::SettledVisible => Some(full_width),
         PanelTransition::SettledHidden | PanelTransition::Entering | PanelTransition::Exiting => {
             None
         }
@@ -737,7 +751,7 @@ impl Element for SplitObserver {
 mod tests {
     extern crate gpui_kit as gpui;
 
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::time::Duration;
 
@@ -745,8 +759,8 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Axis, Bounds, Context, Entity, InteractiveElement as _, IntoElement,
-        ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div,
-        point, px, size,
+        ParentElement as _, Pixels, Render, Styled as _, TestAppContext, VisualTestContext,
+        Window, div, point, px, size,
     };
     use theme::{MotionTokens, ThemePreference, ThemeRegistry};
 
@@ -1236,6 +1250,566 @@ mod tests {
             px(260.)
         );
         assert_eq!(bounds(window, "split-test-main").size.width, px(540.));
+    }
+
+    struct SidebarReopenHarness {
+        state: Entity<ResizableState>,
+        left_visible: bool,
+        right_visible: bool,
+        persist: Option<Rc<PersistHandler>>,
+    }
+
+    impl Render for SidebarReopenHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let split = AppSplit::horizontal("sidebar-reopen-test", &self.state)
+                .available(px(1000.))
+                .main(
+                    px(200.),
+                    div()
+                        .size_full()
+                        .debug_selector(|| "sidebar-reopen-main".into()),
+                )
+                .panel(
+                    SplitPanel::new("sidebar-reopen-left")
+                        .side(Side::Left)
+                        .default(px(260.))
+                        .range(px(200.)..px(420.))
+                        .collapsed(!self.left_visible)
+                        .child(
+                            div()
+                                .size_full()
+                                .debug_selector(|| "sidebar-reopen-left-content".into()),
+                        ),
+                )
+                .panel(
+                    SplitPanel::new("sidebar-reopen-right")
+                        .side(Side::Right)
+                        .default(px(260.))
+                        .range(px(200.)..px(420.))
+                        .collapsed(!self.right_visible)
+                        .child(
+                            div()
+                                .size_full()
+                                .debug_selector(|| "sidebar-reopen-right-content".into()),
+                        ),
+                );
+            let split = match self.persist.clone() {
+                Some(persist) => split.on_persist(move |widths, cx| persist(widths, cx)),
+                None => split,
+            };
+            div()
+                .size_full()
+                .debug_selector(|| "sidebar-reopen-root".into())
+                .child(split)
+        }
+    }
+
+    fn sidebar_bounds_width(window: &mut VisualTestContext, selector: &'static str) -> Pixels {
+        window
+            .debug_bounds(selector)
+            .expect("sidebar element is mounted")
+            .size
+            .width
+    }
+
+    fn sidebar_state_width(
+        window: &mut VisualTestContext,
+        state: &Entity<ResizableState>,
+        index: usize,
+    ) -> Pixels {
+        window.update(|_, cx| {
+            state
+                .read(cx)
+                .sizes()
+                .get(index)
+                .copied()
+                .expect("sidebar layout slot is measured")
+        })
+    }
+
+    #[gpui_kit::test]
+    fn animated_reopen_restores_remembered_sidebar_widths_on_the_handoff_frame(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+            cx.set_reduce_motion(false);
+        });
+        let state = cx.update(|cx| cx.new(|_| ResizableState::default()));
+        let (view, window) = cx.add_window_view({
+            let state = state.clone();
+            move |_, _| SidebarReopenHarness {
+                state,
+                left_visible: true,
+                right_visible: true,
+                persist: None,
+            }
+        });
+        window.update(|window, cx| {
+            window.resize(size(px(1000.), px(600.)));
+            window.bounds_changed(cx);
+            window.activate_window();
+            window.render_frame(cx);
+            window.render_frame(cx);
+        });
+        window.run_until_parked();
+        let motion = MotionTokens::default();
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-left-content"),
+            px(260.)
+        );
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-main"),
+            px(480.)
+        );
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-right-content"),
+            px(260.)
+        );
+        assert_eq!(sidebar_state_width(window, &state, 0), px(260.));
+        assert_eq!(sidebar_state_width(window, &state, 1), px(480.));
+        assert_eq!(sidebar_state_width(window, &state, 2), px(260.));
+
+        window.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.resize_panel(0, px(320.), window, cx);
+            });
+            view.update(cx, |_, cx| cx.notify());
+            window.render_frame(cx);
+        });
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-left-content"),
+            px(320.)
+        );
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-main"),
+            px(420.)
+        );
+        assert_eq!(sidebar_state_width(window, &state, 0), px(320.));
+
+        window.update(|_, cx| {
+            state.update(cx, |state, _| state.clear());
+            view.update(cx, |view, cx| {
+                view.left_visible = false;
+                cx.notify();
+            });
+        });
+        render_frame(window);
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-left-content"),
+            px(320.)
+        );
+        window
+            .background_executor
+            .advance_clock(motion.normal + Duration::from_millis(1));
+        render_frame(window);
+        assert!(window.debug_bounds("sidebar-reopen-left-content").is_none());
+
+        window.update(|_, cx| {
+            state.update(cx, |state, _| state.clear());
+            view.update(cx, |view, cx| {
+                view.left_visible = true;
+                cx.notify();
+            });
+        });
+        render_frame(window);
+        window
+            .background_executor
+            .advance_clock(motion.emphasis / 2);
+        render_frame(window);
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-left-content"),
+            px(320.)
+        );
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-main"),
+            px(740.)
+        );
+        window.background_executor.advance_clock(motion.emphasis);
+        render_frame(window);
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-left-content"),
+            px(320.)
+        );
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-main"),
+            px(420.)
+        );
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-right-content"),
+            px(260.)
+        );
+        assert_eq!(sidebar_state_width(window, &state, 0), px(320.));
+        assert_eq!(sidebar_state_width(window, &state, 1), px(420.));
+        assert_eq!(sidebar_state_width(window, &state, 2), px(260.));
+        render_frame(window);
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-left-content"),
+            px(320.)
+        );
+        assert_eq!(sidebar_state_width(window, &state, 0), px(320.));
+        assert_eq!(sidebar_state_width(window, &state, 1), px(420.));
+        assert_eq!(sidebar_state_width(window, &state, 2), px(260.));
+
+        window.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.resize_panel(0, px(380.), window, cx);
+            });
+            view.update(cx, |_, cx| cx.notify());
+            window.render_frame(cx);
+        });
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-left-content"),
+            px(380.)
+        );
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-main"),
+            px(360.)
+        );
+        assert_eq!(sidebar_state_width(window, &state, 0), px(380.));
+
+        window.update(|_, cx| {
+            state.update(cx, |state, _| state.clear());
+            view.update(cx, |view, cx| {
+                view.left_visible = false;
+                cx.notify();
+            });
+        });
+        render_frame(window);
+        window
+            .background_executor
+            .advance_clock(motion.normal + Duration::from_millis(1));
+        render_frame(window);
+        assert!(window.debug_bounds("sidebar-reopen-left-content").is_none());
+        window.update(|_, cx| {
+            state.update(cx, |state, _| state.clear());
+            view.update(cx, |view, cx| {
+                view.left_visible = true;
+                cx.notify();
+            });
+        });
+        render_frame(window);
+        window
+            .background_executor
+            .advance_clock(motion.emphasis + Duration::from_millis(1));
+        render_frame(window);
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-left-content"),
+            px(380.)
+        );
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-main"),
+            px(360.)
+        );
+        assert_eq!(sidebar_state_width(window, &state, 0), px(380.));
+        assert_eq!(sidebar_state_width(window, &state, 1), px(360.));
+        assert_eq!(sidebar_state_width(window, &state, 2), px(260.));
+        render_frame(window);
+        assert_eq!(sidebar_state_width(window, &state, 0), px(380.));
+
+        window.update(|_, cx| {
+            state.update(cx, |state, _| state.clear());
+            view.update(cx, |view, cx| {
+                view.right_visible = false;
+                cx.notify();
+            });
+        });
+        render_frame(window);
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-right-content"),
+            px(260.)
+        );
+        window
+            .background_executor
+            .advance_clock(motion.normal + Duration::from_millis(1));
+        render_frame(window);
+        assert!(
+            window
+                .debug_bounds("sidebar-reopen-right-content")
+                .is_none()
+        );
+        window.update(|_, cx| {
+            state.update(cx, |state, _| state.clear());
+            view.update(cx, |view, cx| {
+                view.right_visible = true;
+                cx.notify();
+            });
+        });
+        render_frame(window);
+        window
+            .background_executor
+            .advance_clock(motion.emphasis + Duration::from_millis(1));
+        render_frame(window);
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-left-content"),
+            px(380.)
+        );
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-main"),
+            px(360.)
+        );
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-right-content"),
+            px(260.)
+        );
+        assert_eq!(sidebar_state_width(window, &state, 0), px(380.));
+        assert_eq!(sidebar_state_width(window, &state, 1), px(360.));
+        assert_eq!(sidebar_state_width(window, &state, 2), px(260.));
+        render_frame(window);
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-right-content"),
+            px(260.)
+        );
+        assert_eq!(sidebar_state_width(window, &state, 0), px(380.));
+        assert_eq!(sidebar_state_width(window, &state, 1), px(360.));
+        assert_eq!(sidebar_state_width(window, &state, 2), px(260.));
+    }
+
+    #[gpui_kit::test]
+    fn reduced_motion_reopen_restores_remembered_sidebar_widths_after_reset(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+            cx.set_reduce_motion(true);
+        });
+        let state = cx.update(|cx| cx.new(|_| ResizableState::default()));
+        let (view, window) = cx.add_window_view({
+            let state = state.clone();
+            move |_, _| SidebarReopenHarness {
+                state,
+                left_visible: true,
+                right_visible: true,
+                persist: None,
+            }
+        });
+        window.update(|window, cx| {
+            window.resize(size(px(1000.), px(600.)));
+            window.bounds_changed(cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+        });
+        window.run_until_parked();
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-left-content"),
+            px(260.)
+        );
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-right-content"),
+            px(260.)
+        );
+
+        window.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.resize_panel(0, px(320.), window, cx);
+            });
+            view.update(cx, |_, cx| cx.notify());
+            window.render_frame(cx);
+        });
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-left-content"),
+            px(320.)
+        );
+        assert_eq!(sidebar_state_width(window, &state, 0), px(320.));
+
+        window.update(|_, cx| {
+            state.update(cx, |state, _| state.clear());
+            view.update(cx, |view, cx| {
+                view.left_visible = false;
+                cx.notify();
+            });
+        });
+        render_frame(window);
+        assert!(window.debug_bounds("sidebar-reopen-left-content").is_none());
+        window.update(|_, cx| {
+            state.update(cx, |state, _| state.clear());
+            view.update(cx, |view, cx| {
+                view.left_visible = true;
+                cx.notify();
+            });
+        });
+        render_frame(window);
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-left-content"),
+            px(320.)
+        );
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-main"),
+            px(420.)
+        );
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-right-content"),
+            px(260.)
+        );
+        assert_eq!(sidebar_state_width(window, &state, 0), px(320.));
+        assert_eq!(sidebar_state_width(window, &state, 1), px(420.));
+        assert_eq!(sidebar_state_width(window, &state, 2), px(260.));
+        render_frame(window);
+        assert_eq!(sidebar_state_width(window, &state, 0), px(320.));
+
+        window.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.resize_panel(0, px(380.), window, cx);
+            });
+            view.update(cx, |_, cx| cx.notify());
+            window.render_frame(cx);
+        });
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-left-content"),
+            px(380.)
+        );
+        window.update(|_, cx| {
+            state.update(cx, |state, _| state.clear());
+            view.update(cx, |view, cx| {
+                view.left_visible = false;
+                cx.notify();
+            });
+        });
+        render_frame(window);
+        window.update(|_, cx| {
+            state.update(cx, |state, _| state.clear());
+            view.update(cx, |view, cx| {
+                view.left_visible = true;
+                cx.notify();
+            });
+        });
+        render_frame(window);
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-left-content"),
+            px(380.)
+        );
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-main"),
+            px(360.)
+        );
+        assert_eq!(sidebar_state_width(window, &state, 0), px(380.));
+        render_frame(window);
+        assert_eq!(sidebar_state_width(window, &state, 0), px(380.));
+
+        window.update(|_, cx| {
+            state.update(cx, |state, _| state.clear());
+            view.update(cx, |view, cx| {
+                view.right_visible = false;
+                cx.notify();
+            });
+        });
+        render_frame(window);
+        assert!(
+            window
+                .debug_bounds("sidebar-reopen-right-content")
+                .is_none()
+        );
+        window.update(|_, cx| {
+            state.update(cx, |state, _| state.clear());
+            view.update(cx, |view, cx| {
+                view.right_visible = true;
+                cx.notify();
+            });
+        });
+        render_frame(window);
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-left-content"),
+            px(380.)
+        );
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-main"),
+            px(360.)
+        );
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-right-content"),
+            px(260.)
+        );
+        assert_eq!(sidebar_state_width(window, &state, 0), px(380.));
+        assert_eq!(sidebar_state_width(window, &state, 1), px(360.));
+        assert_eq!(sidebar_state_width(window, &state, 2), px(260.));
+        render_frame(window);
+        assert_eq!(sidebar_state_width(window, &state, 2), px(260.));
+    }
+
+    #[gpui_kit::test]
+    fn collapse_and_reopen_preserves_a_pending_dragged_width_for_persistence(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+            cx.set_reduce_motion(true);
+        });
+        let persisted = Rc::new(RefCell::new(Vec::<Vec<Pixels>>::new()));
+        let persist: Rc<PersistHandler> = {
+            let persisted = persisted.clone();
+            Rc::new(move |widths, _| persisted.borrow_mut().push(widths.to_vec()))
+        };
+        let state = cx.update(|cx| cx.new(|_| ResizableState::default()));
+        let (view, window) = cx.add_window_view({
+            let state = state.clone();
+            let persist = persist.clone();
+            move |_, _| SidebarReopenHarness {
+                state,
+                left_visible: true,
+                right_visible: false,
+                persist: Some(persist),
+            }
+        });
+        window.update(|window, cx| {
+            window.resize(size(px(1000.), px(600.)));
+            window.bounds_changed(cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.resize_panel(0, px(320.), window, cx);
+            });
+            view.update(cx, |_, cx| cx.notify());
+            window.render_frame(cx);
+        });
+        window.update(|_, cx| {
+            schedule_persist(
+                state.clone(),
+                persist.clone(),
+                Duration::from_millis(500),
+                cx,
+            );
+        });
+        window.update(|_, cx| {
+            state.update(cx, |state, _| state.clear());
+            view.update(cx, |view, cx| {
+                view.left_visible = false;
+                cx.notify();
+            });
+        });
+        render_frame(window);
+        window.update(|_, cx| {
+            state.update(cx, |state, _| state.clear());
+            view.update(cx, |view, cx| {
+                view.left_visible = true;
+                cx.notify();
+            });
+        });
+        render_frame(window);
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-left-content"),
+            px(320.)
+        );
+        window.background_executor.advance_clock(Duration::from_millis(600));
+        window.run_until_parked();
+        let snapshots = persisted.borrow();
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0][0], px(320.));
+        assert_eq!(snapshots[0][1], px(680.));
     }
 
     #[gpui_kit::test]
