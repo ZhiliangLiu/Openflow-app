@@ -1,4 +1,6 @@
-use crate::contracts::{Diagnostic, DiagnosticCode, Severity, SymbolCategory, SymbolId};
+use crate::contracts::{
+    Diagnostic, DiagnosticCode, NodeKey, Severity, SymbolCategory, SymbolId, SymbolScope,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -27,14 +29,18 @@ impl Freshness {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DependencyGraph {
-    forward: BTreeMap<SymbolId, BTreeSet<SymbolId>>,
-    reverse: BTreeMap<SymbolId, BTreeSet<SymbolId>>,
+    forward: BTreeMap<NodeKey, BTreeSet<NodeKey>>,
+    reverse: BTreeMap<NodeKey, BTreeSet<NodeKey>>,
     file_forward: BTreeMap<String, BTreeSet<String>>,
     file_reverse: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl DependencyGraph {
     pub fn add_edge(&mut self, from: SymbolId, to: SymbolId) {
+        self.add_edge_in(NodeKey::global(from), NodeKey::global(to));
+    }
+
+    pub fn add_edge_in(&mut self, from: NodeKey, to: NodeKey) {
         self.forward
             .entry(from.clone())
             .or_default()
@@ -60,6 +66,13 @@ impl DependencyGraph {
     }
 
     pub fn dependencies(&self, node: &SymbolId) -> Vec<&SymbolId> {
+        self.dependencies_in(&NodeKey::global(node.clone()))
+            .into_iter()
+            .map(NodeKey::id)
+            .collect()
+    }
+
+    pub fn dependencies_in(&self, node: &NodeKey) -> Vec<&NodeKey> {
         self.forward
             .get(node)
             .map(|set| set.iter().collect())
@@ -67,6 +80,13 @@ impl DependencyGraph {
     }
 
     pub fn dependents(&self, node: &SymbolId) -> Vec<&SymbolId> {
+        self.dependents_in(&NodeKey::global(node.clone()))
+            .into_iter()
+            .map(NodeKey::id)
+            .collect()
+    }
+
+    pub fn dependents_in(&self, node: &NodeKey) -> Vec<&NodeKey> {
         self.reverse
             .get(node)
             .map(|set| set.iter().collect())
@@ -102,6 +122,18 @@ impl DependencyGraph {
     }
 
     pub fn strongly_connected(&self) -> Vec<Vec<SymbolId>> {
+        self.strongly_connected_in()
+            .into_iter()
+            .map(|component| {
+                component
+                    .into_iter()
+                    .map(|node| node.id().clone())
+                    .collect()
+            })
+            .collect()
+    }
+
+    pub fn strongly_connected_in(&self) -> Vec<Vec<NodeKey>> {
         let nodes = self
             .forward
             .keys()
@@ -122,6 +154,31 @@ impl DependencyGraph {
         targets: &[SymbolId],
         eligible: &BTreeSet<SymbolId>,
     ) -> Result<Vec<Vec<SymbolId>>, Vec<SymbolId>> {
+        let target_keys = targets
+            .iter()
+            .cloned()
+            .map(NodeKey::global)
+            .collect::<Vec<_>>();
+        let eligible_keys = eligible
+            .iter()
+            .cloned()
+            .map(NodeKey::global)
+            .collect::<BTreeSet<_>>();
+        self.topological_layers_in(&target_keys, &eligible_keys)
+            .map(|layers| {
+                layers
+                    .into_iter()
+                    .map(|layer| layer.into_iter().map(|node| node.id().clone()).collect())
+                    .collect()
+            })
+            .map_err(|cycle| cycle.into_iter().map(|node| node.id().clone()).collect())
+    }
+
+    pub fn topological_layers_in(
+        &self,
+        targets: &[NodeKey],
+        eligible: &BTreeSet<NodeKey>,
+    ) -> Result<Vec<Vec<NodeKey>>, Vec<NodeKey>> {
         let mut reachable = BTreeSet::new();
         let mut queue = targets.to_vec();
         while let Some(node) = queue.pop() {
@@ -132,8 +189,8 @@ impl DependencyGraph {
                 queue.extend(dependencies.iter().cloned());
             }
         }
-        let mut pending = BTreeMap::<SymbolId, BTreeSet<SymbolId>>::new();
-        let mut dependents = BTreeMap::<SymbolId, BTreeSet<SymbolId>>::new();
+        let mut pending = BTreeMap::<NodeKey, BTreeSet<NodeKey>>::new();
+        let mut dependents = BTreeMap::<NodeKey, BTreeSet<NodeKey>>::new();
         for node in &reachable {
             let dependencies = self
                 .forward
@@ -189,11 +246,11 @@ impl DependencyGraph {
 
 struct TarjanState {
     index: usize,
-    indices: BTreeMap<SymbolId, usize>,
-    low_links: BTreeMap<SymbolId, usize>,
-    stack: Vec<SymbolId>,
-    on_stack: BTreeSet<SymbolId>,
-    components: Vec<Vec<SymbolId>>,
+    indices: BTreeMap<NodeKey, usize>,
+    low_links: BTreeMap<NodeKey, usize>,
+    stack: Vec<NodeKey>,
+    on_stack: BTreeSet<NodeKey>,
+    components: Vec<Vec<NodeKey>>,
 }
 
 impl TarjanState {
@@ -208,8 +265,8 @@ impl TarjanState {
         }
     }
 
-    fn strong_connect(&mut self, root: &SymbolId, graph: &DependencyGraph) {
-        let mut call_stack: Vec<(SymbolId, Vec<SymbolId>, usize)> = Vec::new();
+    fn strong_connect(&mut self, root: &NodeKey, graph: &DependencyGraph) {
+        let mut call_stack: Vec<(NodeKey, Vec<NodeKey>, usize)> = Vec::new();
         let mut entry = self.enter(root, graph);
         entry.2 = 0;
         call_stack.push(entry);
@@ -263,9 +320,9 @@ impl TarjanState {
 
     fn enter(
         &mut self,
-        node: &SymbolId,
+        node: &NodeKey,
         graph: &DependencyGraph,
-    ) -> (SymbolId, Vec<SymbolId>, usize) {
+    ) -> (NodeKey, Vec<NodeKey>, usize) {
         let index = self.index;
         self.index += 1;
         self.indices.insert(node.clone(), index);
@@ -339,8 +396,16 @@ pub fn plan_run(
     snapshot: &crate::contracts::SemanticSnapshot,
     targets: &[SymbolId],
 ) -> Result<RunLayers, Diagnostic> {
+    plan_run_in(snapshot, &SymbolScope::Global, targets)
+}
+
+pub fn plan_run_in(
+    snapshot: &crate::contracts::SemanticSnapshot,
+    scope: &SymbolScope,
+    targets: &[SymbolId],
+) -> Result<RunLayers, Diagnostic> {
     for target in targets {
-        if snapshot.row(target.as_str()).is_none() {
+        if snapshot.row_in_scope(scope, target.as_str()).is_none() {
             return Err(Diagnostic::new(
                 DiagnosticCode::new("project_model.ref.root_missing"),
                 Severity::Error,
@@ -354,13 +419,17 @@ pub fn plan_run(
     let mut skipped = Vec::new();
     let mut reused = Vec::new();
     let mut eligible = BTreeSet::new();
-    let mut queue = targets.to_vec();
+    let mut queue = targets
+        .iter()
+        .cloned()
+        .map(|id| NodeKey::new(scope.clone(), id))
+        .collect::<Vec<_>>();
     let mut visited = BTreeSet::new();
     while let Some(node) = queue.pop() {
         if !visited.insert(node.clone()) {
             continue;
         }
-        let Some(row) = snapshot.row(node.as_str()) else {
+        let Some(row) = snapshot.row_by_key(&node) else {
             continue;
         };
         if row.category != SymbolCategory::GenerationNode {
@@ -370,21 +439,29 @@ pub fn plan_run(
             return Err(diagnostic);
         }
         if row.generation_locked() {
-            skipped.push(SkippedNode::new(node.clone(), SkipReason::Locked));
+            skipped.push(SkippedNode::new(node.id().clone(), SkipReason::Locked));
             continue;
         }
-        if snapshot.freshness(&node) == Some(Freshness::Fresh) {
-            reused.push(node.clone());
+        if snapshot.freshness_in(&node) == Some(Freshness::Fresh) {
+            reused.push(node.id().clone());
             continue;
         }
         eligible.insert(node.clone());
-        for dependency in snapshot.dependencies(&node) {
+        for dependency in snapshot.dependencies_in(&node) {
             queue.push(dependency.clone());
         }
     }
+    let target_keys = targets
+        .iter()
+        .cloned()
+        .map(|id| NodeKey::new(scope.clone(), id))
+        .collect::<Vec<_>>();
     let layers = snapshot
-        .graph_layers(targets, &eligible)
-        .map_err(|cycle| dependency_cycle_diagnostic(snapshot, &cycle))?;
+        .graph_layers(&target_keys, &eligible)
+        .map_err(|cycle| dependency_cycle_diagnostic(snapshot, &cycle))?
+        .into_iter()
+        .map(|layer| layer.into_iter().map(|node| node.id().clone()).collect())
+        .collect();
     reused.sort();
     reused.dedup();
     Ok(RunLayers {
@@ -396,11 +473,11 @@ pub fn plan_run(
 
 fn dependency_cycle_diagnostic(
     snapshot: &crate::contracts::SemanticSnapshot,
-    nodes: &[SymbolId],
+    nodes: &[NodeKey],
 ) -> Diagnostic {
     let first = nodes.first();
     let (definition, revision) = first
-        .and_then(|node| snapshot.row(node.as_str()))
+        .and_then(|node| snapshot.row_by_key(node))
         .map(|row| (row.definition.clone(), row.revision.clone()))
         .unwrap_or((0..0, String::new()));
     let mut diagnostic = Diagnostic::new(
@@ -411,7 +488,7 @@ fn dependency_cycle_diagnostic(
     )
     .with_expected("an acyclic dependency graph");
     for node in nodes {
-        if let Some(row) = snapshot.row(node.as_str()) {
+        if let Some(row) = snapshot.row_by_key(node) {
             diagnostic = diagnostic.with_related(crate::contracts::RelatedLocation::in_file(
                 row.file.clone(),
                 row.definition.clone(),

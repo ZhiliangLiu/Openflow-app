@@ -5,3 +5,4 @@ mod formats;
 mod manifest;
 mod protocol_skills;
 mod reference_language;
+mod scopes;
