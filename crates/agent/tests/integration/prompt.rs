@@ -57,12 +57,19 @@ fn skill(name: &str, display_name: &str, location: &str, disabled: bool) -> Skil
 #[tokio::test]
 async fn default_system_prompt_snapshot() {
     let tools = vec![
-        stub_tool("read", "读取工作区文件", &["修改文件前先读取完整上下文。"]),
-        stub_tool("write", "读取工作区文件", &[]),
+        stub_tool(
+            "read",
+            "Read workspace files",
+            &["Read the full context before changing files."],
+        ),
+        stub_tool("write", "Read workspace files", &[]),
         stub_tool(
             "apply_patch",
-            "按补丁修改工作区文件",
-            &["修改文件前先读取完整上下文。", "优先使用精确补丁。"],
+            "Modify workspace files with a patch",
+            &[
+                "Read the full context before changing files.",
+                "Prefer exact patches.",
+            ],
         ),
     ];
     let prompt = build_system_prompt(
@@ -121,7 +128,11 @@ async fn skills_with_read_skill_system_prompt_snapshot() {
         default_environment(),
         FIXED_NOW_MS,
         false,
-        &[stub_tool("read_skill", "读取技能正文与参考资料", &[])],
+        &[stub_tool(
+            "read_skill",
+            "Read skill instructions and references",
+            &[],
+        )],
         false,
         false,
         None,
@@ -137,7 +148,7 @@ async fn skills_with_read_skill_system_prompt_snapshot() {
         default_environment(),
         FIXED_NOW_MS,
         false,
-        &[stub_tool("read", "读取文件", &[])],
+        &[stub_tool("read", "Read files", &[])],
         false,
         false,
         None,
@@ -145,7 +156,7 @@ async fn skills_with_read_skill_system_prompt_snapshot() {
     .await
     .expect("skills without reader");
     assert!(!without_reader.contains("<available_skills>"));
-    assert!(!without_reader.contains("## 主动使用技能"));
+    assert!(!without_reader.contains("## Using Skills Proactively"));
 }
 
 #[tokio::test]
@@ -155,7 +166,11 @@ async fn plan_mode_system_prompt_snapshot() {
         default_environment(),
         FIXED_NOW_MS,
         true,
-        &[stub_tool("exit_plan_mode", "提交计划供用户评审", &[])],
+        &[stub_tool(
+            "exit_plan_mode",
+            "Submit a plan for user review",
+            &[],
+        )],
         false,
         false,
         None,
@@ -172,7 +187,7 @@ async fn scheduled_task_system_prompt_snapshot() {
         default_environment(),
         FIXED_NOW_MS,
         false,
-        &[stub_tool("read", "读取文件", &[])],
+        &[stub_tool("read", "Read files", &[])],
         true,
         false,
         None,
@@ -189,7 +204,11 @@ async fn subagent_mode_system_prompt_snapshot() {
         default_environment(),
         FIXED_NOW_MS,
         false,
-        &[stub_tool("report", "向父 Agent 上报进展或结论", &[])],
+        &[stub_tool(
+            "report",
+            "Report progress or conclusions to the parent Agent",
+            &[],
+        )],
         false,
         true,
         None,
@@ -219,7 +238,7 @@ async fn prompt_resources_override_host_environment_snapshot() {
         environment,
         FIXED_NOW_MS,
         false,
-        &[stub_tool("read", "读取文件", &[])],
+        &[stub_tool("read", "Read files", &[])],
         false,
         false,
         None,
@@ -248,7 +267,7 @@ async fn custom_and_empty_system_prompt_snapshot() {
         host_custom,
         FIXED_NOW_MS,
         false,
-        &[stub_tool("echo", "回显文本", &[])],
+        &[stub_tool("echo", "Echo text", &[])],
         false,
         false,
         None,
@@ -296,7 +315,7 @@ async fn instructions_append_order_snapshot() {
         default_environment(),
         FIXED_NOW_MS,
         true,
-        &[stub_tool("read_skill", "读取技能", &[])],
+        &[stub_tool("read_skill", "Read skills", &[])],
         true,
         true,
         Some("Project cheat sheet summary"),

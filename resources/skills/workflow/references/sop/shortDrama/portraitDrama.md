@@ -117,25 +117,25 @@ This category does not use: the evidence chain and version matrix of script and 
 
 The example only demonstrates usage; it is not a template, and project content is written according to reality.
 
-- Requirement: "想做个复仇爽剧，女主被赶出家门，后来回来打脸。" ("Want to make a revenge power-fantasy drama: the heroine is kicked out of the family home and later comes back to slap them in the face.")
+- Requirement: "Want to make a revenge power-fantasy drama: the heroine is kicked out of the family home and later comes back to slap them in the face."
 - Values: 90 seconds, 60 episodes; selected model's per-generation limit counted as 15 seconds → 6 clips per episode, with the end-of-episode shot as a separate clip.
-- One sentence: the end-of-episode question in episode 1 is "遗嘱上那个签名是谁签的？" ("Who signed that signature on the will?")
+- One sentence: the end-of-episode question in episode 1 is "Who signed that signature on the will?"
 
 | Time | Segment | Image and sound |
 |---|---|---|
-| 0–3 s | Opening | 灵堂门口，继母把女主的行李箱踢出门槛："这个家没你的位置。" (At the funeral hall entrance, the stepmother kicks the heroine's suitcase over the threshold: "There is no place for you in this family.") |
-| 3–12 s | Triple hook | 身份翻：她亮出律所工牌，她是这桩遗产案的代理律师；动机翻：她不是来闹，是来查父亲的死因；关系翻：继母身边站着的是她前未婚夫 (identity flip: she shows her law firm badge — she is the lawyer on this inheritance case; motive flip: she is not here to make a scene but to investigate her father's death; relationship flip: standing beside the stepmother is her ex-fiancé) |
-| 12–45 s | Escalation | 继母当众宣读遗嘱，全部财产归继子；她当场质疑笔迹（第一次用错办法），被众人推出灵堂，手腕被门框划破 (the stepmother reads the will aloud, leaving all property to the stepson; she questions the handwriting on the spot (first wrong approach), is pushed out of the hall, and cuts her wrist on the door frame) |
-| 45–75 s | Peak | 她回到灵堂，在父亲遗像前拿出一支旧录音笔——公开，还是私下拿去要挟继母？她按下播放键 (she returns to the hall, takes an old voice recorder from in front of her father's portrait — make it public, or use it privately to blackmail the stepmother? She presses play) |
-| 75–90 s | Cut-off | 录音里父亲说"遗嘱我还没签"，切在继母脸色变的那一下 (on the recording her father says "I haven't signed the will yet"; cut on the moment the stepmother's expression changes) |
+| 0–3 s | Opening | At the funeral hall entrance, the stepmother kicks the heroine's suitcase over the threshold: "There is no place for you in this family." |
+| 3–12 s | Triple hook | Identity flip: she shows her law firm badge — she is the lawyer on this inheritance case; motive flip: she is not here to make a scene but to investigate her father's death; relationship flip: standing beside the stepmother is her ex-fiancé |
+| 12–45 s | Escalation | The stepmother reads the will aloud, leaving all property to the stepson; she questions the handwriting on the spot (her first wrong approach), is pushed out of the hall, and cuts her wrist on the door frame |
+| 45–75 s | Peak | She returns to the hall, takes an old voice recorder from in front of her father's portrait — make it public, or use it privately to blackmail the stepmother? She presses play |
+| 75–90 s | Cut-off | On the recording her father says "I haven't signed the will yet"; cut on the moment the stepmother's expression changes |
 
 The opening of the first prompt (Seedance, excerpt):
 
 ```text
-【场景背景】傍晚灵堂门口，继母把女主的行李箱踢出门槛。这一条要交付：她被赶出门，却亮出律所工牌。
-【拍摄模式】3 镜。0.0 秒开始，4.0 秒、9.5 秒处硬切，总长 15 秒。
-【开场状态】镜头 1：女主站在门槛外，画面右三分之一，左手握着行李箱拉杆；继母站在门槛内，画面左三分之一，右脚已贴着箱子侧面。所有主体已就位，之后不再有人入画。
-【动作时间轴】镜头 1 —（0.0–4.0 秒）机位与构图锁定。0.5 秒 继母右脚一蹬，箱子滑出门槛；0.8 秒 继母："这个家没你的位置。"；2.6 秒 箱子撞上女主小腿停住，她低头看了一眼，没有后退。4.0 秒硬切，切在她抬眼的那一帧。
+【Scene background】Evening at the funeral hall entrance; the stepmother kicks the heroine's suitcase over the threshold. This clip must deliver: she is thrown out, yet she reveals her law firm badge.
+【Shooting mode】3 shots. Starts at 0.0 s, hard cuts at 4.0 s and 9.5 s, total length 15 s.
+【Opening state】Shot 1: the heroine stands outside the threshold in the right third of the frame, her left hand on the suitcase handle; the stepmother stands inside the threshold in the left third, her right foot already against the side of the suitcase. All subjects are in position; no one else enters frame afterwards.
+【Action timeline】Shot 1 — (0.0–4.0 s) Camera position and composition locked. 0.5 s The stepmother shoves with her right foot and the suitcase slides over the threshold; 0.8 s The stepmother: "There is no place for you in this family."; 2.6 s The suitcase hits the heroine's shin and stops; she looks down once and does not step back. 4.0 s Hard cut on the frame where she looks up.
 ```
 
 The easiest mistake: writing the opening as a wide shot of the funeral hall or funeral setup. The first second must be the action of kicking the suitcase.

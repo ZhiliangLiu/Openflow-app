@@ -714,7 +714,7 @@ async fn text_attachment_inlines_utf8_strips_bom_and_omits_body_from_footnote() 
     assert!(!inlined.contains('\u{feff}'));
     let footnote = texts
         .iter()
-        .find(|text| text.contains("附件："))
+        .find(|text| text.contains("Attachments:"))
         .expect("expected attachment footnote");
     assert!(!footnote.contains("hello from file"));
 }
@@ -1570,7 +1570,7 @@ async fn video_attachment_and_mention_project_to_video_block_or_anthropic_fallba
     assert!(
         anthropic_texts
             .iter()
-            .any(|text| text.contains("不支持直接输入视频"))
+            .any(|text| text.contains("does not support direct video input"))
     );
 }
 
@@ -1905,9 +1905,9 @@ async fn pruned_tool_results_reach_the_model_as_skeletons() {
             assert_eq!(id, "call-1");
             assert!(!failed);
             assert!(images.is_empty());
-            assert!(text.contains("工具输出已裁剪"));
+            assert!(text.contains("Tool output pruned"));
             assert!(text.contains("exec_command completed"));
-            assert!(text.contains("完整内容保存在会话记录中"));
+            assert!(text.contains("preserved in the session record"));
         }
         other => panic!("unexpected tool blocks: {other:?}"),
     }
@@ -2119,7 +2119,7 @@ async fn old_tool_outputs_are_pruned_before_compaction() {
     assert_eq!(requests.len(), 1, "pruning must replace compaction here");
     let dump = format!("{:?}", requests[0].messages);
     assert!(!dump.contains("OLD_TOOL_SECRET"), "request kept the old output");
-    assert!(dump.contains("工具输出已裁剪"));
+    assert!(dump.contains("Tool output pruned"));
     assert!(dump.contains("exec_command"));
 
     let stored = String::from_utf8(sessions.bytes(&test_workspace(), &seeded_file)).unwrap();

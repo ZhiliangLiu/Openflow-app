@@ -1304,6 +1304,209 @@ async fn semantic_edit_rejects_unknown_revision_and_keeps_bytes() {
     app.shutdown().await.expect("shutdown");
 }
 
+async fn seed_file(handle: &AppHandle, path: &str, content: &str) {
+    let epoch = handle.project_epoch().expect("epoch");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
+                workspace_path(path),
+                content.as_bytes().to_vec(),
+                None,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("seed file");
+}
+
+#[tokio::test]
+async fn semantic_query_revision_allows_edit_without_read() {
+    let temp = tempfile::tempdir().expect("temp");
+    let original = entity("hero", "Hero");
+    let observed = revision(original.as_bytes());
+    let expected = original.replacen("name=\"Hero\"", "name=\"Heroine\"", 1);
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response("call-query", "semantic_query", json!({"search": "hero"})),
+        sse_tool_call_response(
+            "call-edit",
+            "edit",
+            json!({
+                "path": "entities/hero.xml",
+                "oldText": "name=\"Hero\"",
+                "newText": "name=\"Heroine\"",
+                "expectedRevision": observed.as_str()
+            }),
+        ),
+        sse_text_response("done"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    let directory = create_semantic_project(&handle, &temp, "query-baseline").await;
+    seed_file(&handle, "entities/hero.xml", &original).await;
+
+    run_agent(&handle, selection).await;
+
+    let recorded = server.recorded_requests();
+    assert!(recorded[1].contains("entities/hero.xml"));
+    assert!(recorded[1].contains(observed.as_str()));
+    assert!(!recorded[2].contains("semantic_edit.read_required"));
+    assert_eq!(
+        std::fs::read_to_string(directory.join("entities/hero.xml")).expect("entity"),
+        expected
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn semantic_edit_query_baseline_rejects_stale_and_unknown_paths() {
+    let temp = tempfile::tempdir().expect("temp");
+    let original = entity("hero", "Hero");
+    let observed = revision(original.as_bytes());
+    let edited = original.replacen("name=\"Hero\"", "name=\"Heroine\"", 1);
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response("call-query", "semantic_query", json!({"search": "hero"})),
+        sse_tool_call_response(
+            "call-edit",
+            "edit",
+            json!({
+                "path": "entities/hero.xml",
+                "oldText": "name=\"Hero\"",
+                "newText": "name=\"Heroine\"",
+                "expectedRevision": observed.as_str()
+            }),
+        ),
+        sse_tool_call_response(
+            "call-stale",
+            "edit",
+            json!({
+                "path": "entities/hero.xml",
+                "oldText": "name=\"Heroine\"",
+                "newText": "name=\"Hero\"",
+                "expectedRevision": observed.as_str()
+            }),
+        ),
+        sse_tool_call_response(
+            "call-other-path",
+            "edit",
+            json!({
+                "path": "entities/other.xml",
+                "oldText": "Hero",
+                "newText": "Other",
+                "expectedRevision": observed.as_str()
+            }),
+        ),
+        sse_text_response("done"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    let directory = create_semantic_project(&handle, &temp, "query-baseline-stale").await;
+    seed_file(&handle, "entities/hero.xml", &original).await;
+
+    run_agent(&handle, selection).await;
+
+    let recorded = server.recorded_requests();
+    assert!(!recorded[2].contains("semantic_edit"));
+    assert!(recorded[3].contains("semantic_edit.revision_changed"));
+    assert!(recorded[4].contains("semantic_edit.read_required"));
+    assert_eq!(
+        std::fs::read_to_string(directory.join("entities/hero.xml")).expect("entity"),
+        edited
+    );
+    assert!(!directory.join("entities/other.xml").exists());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn semantic_query_revision_does_not_cross_runs() {
+    let temp = tempfile::tempdir().expect("temp");
+    let original = entity("hero", "Hero");
+    let observed = revision(original.as_bytes());
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response("call-query", "semantic_query", json!({"search": "hero"})),
+        sse_text_response("done"),
+        sse_tool_call_response(
+            "call-edit",
+            "edit",
+            json!({
+                "path": "entities/hero.xml",
+                "oldText": "Hero",
+                "newText": "Other",
+                "expectedRevision": observed.as_str()
+            }),
+        ),
+        sse_text_response("done"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    let directory = create_semantic_project(&handle, &temp, "query-baseline-run").await;
+    seed_file(&handle, "entities/hero.xml", &original).await;
+
+    run_agent(&handle, selection.clone()).await;
+    run_agent(&handle, selection).await;
+
+    let recorded = server.recorded_requests();
+    assert!(recorded[3].contains("semantic_edit.read_required"));
+    assert_eq!(
+        std::fs::read_to_string(directory.join("entities/hero.xml")).expect("entity"),
+        original
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn read_tool_result_reaches_the_provider_once_with_range_header() {
+    let temp = tempfile::tempdir().expect("temp");
+    let content = "alpha\nReadOnce_7f3a\nomega\n";
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response("call-read", "read", json!({"path": "notes.txt"})),
+        sse_text_response("done"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    create_semantic_project(&handle, &temp, "read-once").await;
+    seed_file(&handle, "notes.txt", content).await;
+
+    run_agent(&handle, selection).await;
+
+    let recorded = server.recorded_requests();
+    let result_request = &recorded[1];
+    assert_eq!(result_request.matches("ReadOnce_7f3a").count(), 1);
+    assert!(result_request.contains("path: notes.txt"));
+    assert!(result_request.contains("lines: 1-3 of 3"));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn grep_matches_literal_text_in_files_and_hints_at_regex_misuse() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response("call-grep-file", "grep", json!({"pattern": "a|b", "path": "notes.txt"})),
+        sse_tool_call_response("call-grep-regex", "grep", json!({"pattern": "alpha.*beta", "path": "notes.txt"})),
+        sse_tool_call_response("call-grep-tree", "grep", json!({"pattern": "a|b", "path": "."})),
+        sse_tool_call_response(
+            "call-find-file",
+            "find",
+            json!({"pattern": "draft", "path": "draft-unique.txt"}),
+        ),
+        sse_text_response("done"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    create_semantic_project(&handle, &temp, "grep-literal").await;
+    seed_file(&handle, "notes.txt", "alpha a|b beta\n").await;
+    seed_file(&handle, "draft-unique.txt", "plain\n").await;
+
+    run_agent(&handle, selection).await;
+
+    let recorded = server.recorded_requests();
+    assert!(recorded[1].contains("notes.txt:1:alpha a|b beta"));
+    assert!(recorded[2].contains("literal text, not regular expressions"));
+    assert!(recorded[3].contains("notes.txt:1:alpha a|b beta"));
+    assert!(recorded[4].contains("draft-unique.txt"));
+    assert!(!recorded[4].contains("tool arguments are invalid"));
+    app.shutdown().await.expect("shutdown");
+}
+
 #[tokio::test]
 async fn undo_groups_published_writes_by_user_turn() {
     let temp = tempfile::tempdir().expect("temp");

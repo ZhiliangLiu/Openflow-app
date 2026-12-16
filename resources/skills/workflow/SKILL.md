@@ -1,6 +1,6 @@
 ---
 name: workflow
-description: 'Turn an idea, novel, script, or assignment into a video, from the brief to delivery. Use this workflow whenever the user asks to start or continue a video, short drama, comic drama, animation, or film, even if all they have is a rough idea: "make a short film", "turn this novel into a series", "pick up this storyboard", "帮我做个短片", "把这篇小说拍成漫剧", "接着做这一集". Read the skill before planning the next production step. Pure conversation and skill maintenance do not start production.'
+description: 'Turn an idea, novel, script, or assignment into a video, from the brief to delivery. Use this workflow whenever the user asks to start or continue a video, short drama, comic drama, animation, or film, even if all they have is a rough idea: "make a short film", "turn this novel into a series", "pick up this storyboard", "make me a short film", "turn this novel into a comic drama", "continue this episode". Read the skill before planning the next production step. Pure conversation and skill maintenance do not start production.'
 metadata:
   version: "4.3.0"
   displayName: Video production workflow
@@ -30,13 +30,13 @@ Read [SOP routing](references/sopRouting.md) first to distinguish production fro
 | Finalizing a script, asset table, storyboard, or prompt | [Saving finalized work](references/methods/canvasAndDelivery.md#6-saving-finalized-work) |
 | Preparing to generate, checking status, or accepting output | [Canvas and delivery](references/methods/canvasAndDelivery.md) for authorization, status checks, and delivery evidence. Start generation only after explicit authorization because it consumes compute. |
 
-When the user says "接下来呢" ("what's next") or "继续" ("continue"), write the next document directly, without asking them to reorder stages or choose how to batch drafting. A full-episode storyboard goes in its own round before the first video prompt, even when the user asks to see clip 1 first.
+When the user says "what's next" or "continue", write the next document directly, without asking them to reorder stages or choose how to batch drafting. A full-episode storyboard goes in its own round before the first video prompt, even when the user asks to see clip 1 first.
 
 ## Basis and precedence
 
 Follow the user's current instruction, then host instructions and other applicable installed skills, then this workflow's SOP and methods, then general practice. The selected SOP supplies the category's values when its method differs. Use SOP numbers as starting values. Use the current model interface or documentation when it gives different time-sensitive limits. Take orientation, ratio, and resolution from project preferences.
 
-Search online only when the user explicitly asks, for example "帮我搜一下" ("search it for me"). If there is no result, say once that nothing was found and proceed with the starting value. Avoid repeated searches, including to verify model limits supplied by the SOP.
+Search online only when the user explicitly asks, for example "search it for me". If there is no result, say once that nothing was found and proceed with the starting value. Avoid repeated searches, including to verify model limits supplied by the SOP.
 
 When work costs money or someone else must accept it and the client's standard is unclear, offer two concrete options and ask before proceeding.
 

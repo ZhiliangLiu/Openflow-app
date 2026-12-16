@@ -1,0 +1,12 @@
+{
+  "task": "failure-metrics",
+  "variant": "baseline",
+  "model": "fixture-model",
+  "permissions": "workspace-write",
+  "history": "fresh",
+  "status": "completed",
+  "changed": true,
+  "correct": false,
+  "startedAt": "2026-01-01T00:00:00.000Z",
+  "finishedAt": "2026-01-01T00:00:03.000Z"
+}

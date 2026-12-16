@@ -26,60 +26,60 @@ For continuous shots over 15s or multi-segment long takes, read [long-video-chai
 
 ## Worked example: one shot in both formats
 
-The same five-second shot — a woman reads a letter under a doorway awning in the rain, then looks up, no dialogue — written completely in each format. Replace the identifiers and reference numbers with the project's real ones.
+The same five-second shot — a woman reads a letter under a doorway awning in the rain, then looks up, no dialogue — written completely in each format. Replace the identifiers and reference numbers with the project's real ones. The prompts below are English equivalents; when the project content language is Chinese, write the model-facing text in Chinese with the labels and fixed sentences required by the matching rule file.
 
 ### Seedance
 
 ```text
-【场景背景】雨夜，小周站在单元楼门口的雨棚下拆信。这一条要交付：她读完信末，抬头看向画外。
+【Scene background】Rainy night; Xiao Zhou stands under the awning at the entrance of the apartment building, opening a letter. This clip must deliver: she finishes reading the letter and looks up off-screen.
 
-【激活参考】本段共 2 个参考：{{ref 1}} 小周、{{ref 2}} 单元楼门口。图片与视频参考只控制身份、几何与外观，不控制构图、裁切、机位高度与角度。
-{{ref 1}}——小周参考：只提供脸、发型、体型与深灰外套；机位与动作由提示词给出。
-{{ref 2}}——单元楼门口参考：只提供雨棚、门框、台阶与路灯位置；机位角度不继承——场景图只提供"这个地方"，不提供相机。
+【Active references】This segment has 2 references: {{ref 1}} Xiao Zhou, {{ref 2}} the apartment building entrance. Image and video references control only identity, geometry and appearance; they do not control composition, cropping, camera height or angle.
+{{ref 1}} — Xiao Zhou reference: provides only the face, hairstyle, build and dark gray coat; camera position and action come from the prompt.
+{{ref 2}} — Apartment building entrance reference: provides only the awning, door frame, steps and streetlight positions; the camera angle is not inherited — the scene image provides only "this place", not the camera.
 
-【拍摄模式】1 镜。0.0 秒开始，总长 5 秒。
+【Shooting mode】1 shot. Starts at 0.0 s, total length 5 s.
 
-【空间地理】前景是画面下缘的三级台阶，中景是小周，后景是关闭的单元门与墙面。门框在画面左侧，雨棚从画面上缘压下来。小周站在雨棚内侧偏右，面对画面左侧，没有走位。相机在雨棚外侧偏右，正对小周。路灯在小周左后方，影子落在她的右脚边。
+【Spatial geography】Foreground: the three steps at the lower edge of the frame. Midground: Xiao Zhou. Background: the closed apartment door and the wall. The door frame is on the left of the frame, and the awning presses down from the upper edge. Xiao Zhou stands inside the awning, slightly right of center, facing the left of the frame, with no blocking. The camera is outside the awning, slightly right, facing Xiao Zhou. The streetlight is behind her left shoulder, and her shadow falls beside her right foot.
 
-【开场状态】镜头 1：小周在画面中央偏右，身体朝画面左侧，双手拿着一封已经拆开的信，拇指压着信封口。所有主体已就位，之后不再有人入画。
+【Opening state】Shot 1: Xiao Zhou is slightly right of the center of the frame, body facing the left of the frame, both hands holding an opened letter, thumb pressing the envelope flap. All subjects are in position; no one else enters frame afterwards.
 
-【光学镜头】镜头锁：约 29° 对角视角，相机距小周 2 米，胸口以上，背景门框轻微化开。镜头检查：29° 保持，无漂移。
+【Optical lens】Lens lock: about 29° diagonal field of view, camera 2 meters from Xiao Zhou, chest-up, the door frame in the background slightly softened. Lens check: 29° held, no drift.
 
-【运镜】机位固定。
+【Camera movement】Camera fixed.
 
-【动作时间轴】
-镜头 1 —（0.0–5.0 秒）机位与构图锁定。0.6 秒 小周用右手抽出信纸；1.8 秒 信纸展开到胸口高度，她的视线从上往下扫；3.4 秒 她读到信末，拇指停住；4.2 秒 她抬头看向画面左前方的画外，雨滴从雨棚边缘落下。
+【Action timeline】
+Shot 1 — (0.0–5.0 s) Camera position and composition locked. 0.6 s Xiao Zhou pulls out the letter paper with her right hand; 1.8 s The letter is unfolded at chest height and her gaze scans from top to bottom; 3.4 s She reaches the end of the letter and her thumb stops; 4.2 s She looks up toward the off-screen front left of the frame, and raindrops fall from the edge of the awning.
 
-【光照】主光源：小周左后方的钠灯路灯，约 2200K。方向：从左后方斜照，脸的右侧受光、左侧进阴影，雨棚下方压暗。相机在暗侧。背景：单元门与墙面只剩轮廓。曝光优先：按信纸的亮面曝光，允许信纸边缘过曝一点。允许的高光：信纸边缘、雨棚下沿的一线反光、小周眼中一点。明暗约 3:1。
+【Lighting】Key light: the sodium streetlight behind Xiao Zhou's left shoulder, about 2200K. Direction: rakes in from back left; the right side of her face is lit and the left side falls into shadow; the area under the awning is darkened. The camera is on the dark side. Background: the apartment door and wall are reduced to silhouettes. Exposure priority: expose for the bright side of the letter paper, allowing the edge of the paper to overexpose slightly. Allowed highlights: the edge of the letter paper, a line of reflection along the lower edge of the awning, and a point of light in Xiao Zhou's eye. Light-to-dark ratio about 3:1.
 
-【物理】信纸偏薄，抽出时边缘轻颤，展开后中间有一道折痕；雨滴打在雨棚上溅起细小水花，落在外套肩头是干的。手指捏住信纸时纸面微微凹陷。
+【Physics】The letter paper is thin; its edge trembles slightly as it is pulled out, and a crease runs down the middle when unfolded; raindrops strike the awning and raise fine splashes, while the shoulders of her coat stay dry. The paper dimples slightly under her fingers.
 
-【音频】底噪：雨落在雨棚上的连续中频，远处车流低频。0.6 秒 信纸摩擦；3.4 秒 拇指压住纸面的轻响；4.2 秒 雨声不变。远近：雨棚近距离，车流远距离。除现场同期声外没有音乐，也没有台词；结尾保持雨声。
+【Audio】Room tone: the continuous mid-frequency of rain on the awning, low-frequency distant traffic. 0.6 s Letter paper friction; 3.4 s The soft sound of a thumb pressing the paper; 4.2 s The rain stays unchanged. Distance: the awning close, traffic far away. No music and no dialogue beyond on-location sync sound; keep the rain to the end.
 
-【正向锁定】小周始终在画面中央偏右 · 门框始终在画面左侧 · 路灯始终在小周左后方 · 相机始终在雨棚外侧偏右 · 信只有一封 · 画面里只有小周一个人 · 外套肩头始终是干的 · 雨滴只从雨棚边缘落下 · 信纸始终是白色 · 机位全程固定 · 抬头方向始终是画面左前方 · 光照方向前后一致。
+【Positive locks】Xiao Zhou always slightly right of the center of the frame · The door frame always on the left of the frame · The streetlight always behind Xiao Zhou's left shoulder · The camera always outside the awning, slightly right · There is only one letter · Xiao Zhou is the only person in the frame · The shoulders of her coat stay dry · Raindrops fall only from the edge of the awning · The letter paper stays white · The camera is fixed throughout · The look-up direction is always the front left of the frame · The light direction stays consistent.
 
-总时长约 5 秒。镜头数 1。剪切数 0。
+Total duration about 5 s. Shot count 1. Cut count 0.
 ```
 
 ### MiniMax H3
 
 ```text
 subject_definitions:
-<Subject 1> 小周，from <Picture 1>, preserve 脸型、黑色短发、体型比例和深灰外套。
-<Subject 2> 单元楼门口，from <Picture 2>, preserve 雨棚、门框、三级台阶和路灯位置；不提供机位角度和构图。
+<Subject 1> Xiao Zhou, from <Picture 1>, preserve face shape, short black hair, body proportions and the dark gray coat.
+<Subject 2> The apartment building entrance, from <Picture 2>, preserve the awning, door frame, three steps and streetlight positions; do not provide camera angle or composition.
 
 summary:
-reference generation: 同一个角色在同一个门口，单一固定镜头，只有雨声，没有台词。
+reference generation: the same character at the same entrance, a single fixed shot, rain sound only, no dialogue.
 
 retention_analysis:
-<Subject 1>: fully_preserved — 脸、发型、体型和深灰外套在每一帧都保持不变。
-<Subject 2>: weak_reference — 只保留雨棚、门框、台阶和路灯的位置；机位高度、角度和构图以 detailed_description 为准。
+<Subject 1>: fully_preserved — the face, hairstyle, build and dark gray coat stay unchanged in every frame.
+<Subject 2>: weak_reference — only the positions of the awning, door frame, steps and streetlight are kept; camera height, angle and composition follow detailed_description.
 
 detailed_description:
-[Shot 1] Static Shot，固定机位，平视，约 29° 对角视角，相机在小周正前方 2 米、略偏雨棚外侧，胸口以上中近景。小周站在雨棚内侧、画面中央偏右，躯干朝画面左侧，双手在胸口高度拿着一封拆开的信。门框在画面左侧，雨棚边缘横过画面上缘，台阶在画面下缘；路灯在她左后方，从左后方照亮她的右侧脸。她身后是关闭的单元门，雨从雨棚边缘落下。0.6 秒 她用右手抽出信纸；1.8 秒 她把信展开到胸口高度，视线从上往下扫；3.4 秒 拇指停在信纸下端；4.2 秒 她抬眼看向画面左前方的画外。她的嘴唇始终闭合，没有台词。全镜不推近、不拉远、不摇移，脸与外套始终与 <Subject 1> 一致。
+[Shot 1] Static Shot, fixed camera, eye level, about 29° diagonal field of view, camera 2 meters directly in front of Xiao Zhou and slightly outside the awning, chest-up medium close-up. Xiao Zhou stands inside the awning, slightly right of the center of the frame, torso facing the left of the frame, both hands holding an opened letter at chest height. The door frame is on the left of the frame, the edge of the awning crosses the upper edge of the frame, and the steps are at the lower edge; the streetlight is behind her left shoulder and lights the right side of her face from back left. Behind her is the closed apartment door, and rain falls from the edge of the awning. 0.6 s She pulls out the letter paper with her right hand; 1.8 s She unfolds the letter at chest height and her gaze scans from top to bottom; 3.4 s Her thumb stops at the lower edge of the paper; 4.2 s She looks up toward the off-screen front left of the frame. Her lips stay closed throughout, with no dialogue. The camera does not push in, pull out or pan for the whole shot, and the face and coat always match <Subject 1>.
 
 overall_soundscape:
-雨点打在雨棚上的近距离连续中频，远处车流的低频，0.6 秒信纸摩擦声，3.4 秒拇指压住纸面的轻响。没有台词，也没有其他脚步声。
+The close, continuous mid-frequency of raindrops on the awning, the low frequency of distant traffic, letter paper friction at 0.6 s, and the soft press of a thumb on paper at 3.4 s. No dialogue and no other footsteps.
 
 non_diegetic_music:
 N/A

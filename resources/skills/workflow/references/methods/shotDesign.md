@@ -105,7 +105,7 @@ The six focal-length bands are a menu of purposes, not a scale from which to tak
 - **Wide angle must come with camera distance**; without distance, the camera will not move closer and the space will not expand.
 - Use only one angle convention per draft (write diagonal angle of view consistently), or delete the degrees and keep only the result.
 
-Always rewrite self-contradictory or empty lens words as "viewpoint + distance + result": `广角特写` (wide-angle close-up, the face is bent), `长焦全景` (telephoto full shot, the model picks one), `超广角拍脸` (ultra-wide on a face), `一颗镜头从全景推到特写` (one lens pushes from full shot to close-up, an in-shot zoom), bare `大全景` and `建立镜头` (extreme long shot, establishing shot — the frame becomes empty and people are pushed away). Writing only "no wide angle" is not an instruction; you must also give the viewpoint you want.
+Always rewrite self-contradictory or empty lens words as "viewpoint + distance + result": "wide-angle close-up" (the face is bent), "telephoto full shot" (the model picks one), "ultra-wide on a face", "one lens pushes from full shot to close-up" (an in-shot zoom), bare "extreme long shot" and "establishing shot" (the frame becomes empty and people are pushed away). Writing only "no wide angle" is not an instruction; you must also give the viewpoint you want.
 
 ## 8. Scale
 

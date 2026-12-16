@@ -5,7 +5,7 @@ use crate::contracts::{
 };
 use crate::session::SessionDocument;
 
-pub(crate) const PLAN_INSTRUCTIONS: &str = "计划模式已开启。先了解用户的目标，可以读取资料、检查画布并提问。此阶段仅做探索和方案设计，不修改工作区、画布、素材或设置，不启动生成，也不委派这些操作。方案完整后单独调用 exit_plan_mode，用 Markdown 提交计划供用户评审。用户批准后才执行，要求继续规划时根据反馈修订。";
+pub(crate) const PLAN_INSTRUCTIONS: &str = "Plan mode is on. First understand the user's goal; you may read materials, inspect the canvas, and ask questions. At this stage, do only exploration and plan design: do not modify the workspace, canvas, materials, or settings, do not start generation, and do not delegate these operations. When the plan is complete, call exit_plan_mode separately to submit a Markdown plan for user review. Execute only after the user approves; if the user asks to continue planning, revise according to their feedback.";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -247,7 +247,7 @@ pub(crate) fn begin_goal_round(
     let first_round = first_round.unwrap_or(next.rounds);
     save_goal(document, Some(&next), timestamp)?;
     let instructions = format!(
-        "当前目标（第 {}/{} 轮）：{}\n依据当前对话、工作区现状和已完成的工作继续推进。目标不扩大已有的权限与操作范围。\n完成并核实交付后调用 updateGoal 标记 completed；同一障碍连续三轮阻止推进时标记 blocked 并写明原因。尚有可做的工作时继续推进。\n本轮目标引用：{{\"id\":\"{}\",\"revision\":{}}}",
+        "Current goal (round {}/{}): {}\nContinue based on the current conversation, workspace state, and completed work. The goal does not expand existing permissions or scope of operations.\nAfter completing and verifying delivery, call updateGoal to mark it completed; if the same blocker prevents progress for three consecutive rounds, mark it blocked and write the reason. Continue while there is work that can be done.\nGoal reference for this round: {{\"id\":\"{}\",\"revision\":{}}}",
         next.rounds, next.max_rounds, next.objective, next.id, next.revision
     );
     Ok(Some(GoalRoundStart {

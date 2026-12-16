@@ -37,7 +37,7 @@ metadata:
 
 For chaining strategy over 15s or across multiple clips, read [long-video-chaining](../../long-video-chaining/SKILL.md).
 
-1. Never hand-write `{{ref 1}}`, `Image 1`, or `图1` inside `<prompt>`. Always write semantic references: `@{node-id}`, `@{entity-id}`, or `@{entity/variant}`.
+1. Never hand-write model-native markers such as `{{ref 1}}` or `Image 1` (or localized variants of them) inside `<prompt>`. Always write semantic references: `@{node-id}`, `@{entity-id}`, or `@{entity/variant}`.
 2. The compiler renders model-native reference markers automatically and numbers them 1-based in attachment order: `Image N` for image models and `{{ref N}}` for video models. Audio references are attached without a text marker.
 3. When an upstream image, video, or audio generation node or an entity is part of the narrative, write its reference inline in `<prompt>`, for example `Same face as @{su-bai-village}, now older with white hair`. Do not duplicate that narrative reference in `<inputs>` and do not add `#output` to inline prompt references.
 4. Entity references keep their name and description followed by the reference marker when a visual slot binds, for example `@{linxiao}` compiles to `Lin Xiao: ... Image 1` for an image model.
@@ -106,7 +106,7 @@ For chaining strategy over 15s or across multiple clips, read [long-video-chaini
 - Omitting `<params />` or `<prompt>`.
 - Setting `provider` without `model` (or vice versa).
 - Adding `<markers>` to `<text-gen>` or `<image-gen>`.
-- Hand-writing `{{ref 1}}`, `Image 1`, or `图1` in `<prompt>` instead of semantic `@{...}` references.
+- Hand-writing model-native markers such as `{{ref 1}}` or `Image 1` (or localized variants of them) in `<prompt>` instead of semantic `@{...}` references.
 - Duplicating a narrative prompt reference in `<inputs>` or appending `#output` to it.
 - Writing unescaped `&` or `<` inside `<prompt>`.
 - Mixing `first-frame`/`last-frame` with `reference-image`/`reference-video`/`audio-reference` on a model that declares those role groups mutually exclusive.

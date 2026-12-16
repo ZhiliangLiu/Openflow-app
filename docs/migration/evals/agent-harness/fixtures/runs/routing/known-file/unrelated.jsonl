@@ -1,0 +1,4 @@
+{"format":"openflow-session","version":1,"id":"sess-unrelated-root","timestamp":"2025-12-31T22:00:00.000Z","cwd":"fixture-workspace"}
+{"id":"unrelated-user","timestamp":"2025-12-31T22:00:01.000Z","item":{"role":"user","content":"USER_PROMPT_SECRET"}}
+{"id":"unrelated-asst","timestamp":"2025-12-31T22:00:02.000Z","item":{"role":"assistant","content":[{"type":"toolCall","id":"unrelated-read","name":"read","arguments":{"path":"fixture/nodes/old.xml","limit":2000}}],"provider":"fixture","model":"fixture-model","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0},"stopReason":"toolUse"}}
+{"id":"unrelated-res","timestamp":"2025-12-31T22:00:03.000Z","item":{"role":"toolResult","toolCallId":"unrelated-read","toolName":"read","content":[{"type":"text","text":"old"}],"isError":false,"details":{"path":"fixture/nodes/old.xml","revision":"rev-old"}}}

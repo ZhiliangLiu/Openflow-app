@@ -118,7 +118,7 @@ This category does not use: story and dramaturgy, or the main track and group sc
 
 The example only demonstrates usage; it is not a template, and project content is written according to reality; numbers are filled from user-provided or measured data, with sources noted.
 
-- Requirement: "想做个视频辟谣'喝骨头汤补钙'。" ("Want to make a video debunking 'drinking bone broth supplements calcium'.")
+- Requirement: "Want to make a video debunking 'drinking bone broth supplements calcium'."
 - Values: dismantle one misconception, explain to zero-background viewers, one set of comparison experiments (calcium content of the same pot of broth vs. a glass of milk, using public measurement data), 90 seconds.
 - One sentence: the audience can retell "white broth does not mean more calcium; the calcium is locked in the bone and cannot get out".
 
@@ -134,6 +134,6 @@ Explanatory chain table (S1 output):
 | Boundary | Adding vinegar and simmering longer dissolves a bit more, but still far less than a glass of milk; the protein and fat in the broth are not zero either |
 | Conclusion sentence | White broth is fat, not calcium |
 
-0–9 second image: a pot of milky white bone broth next to a glass of milk, subtitle "哪个钙多？" ("Which has more calcium?"); the crystal illustration at 45–63 seconds is generated, with "示意" ("illustration") marked in the corner.
+0–9 second image: a pot of milky white bone broth next to a glass of milk, subtitle "Which has more calcium?"; the crystal illustration at 45–63 seconds is generated, with "illustration" marked in the corner.
 
 The easiest mistake: writing "studies show bone broth has almost no calcium" without a source. Every number must point to a checkable measurement.
