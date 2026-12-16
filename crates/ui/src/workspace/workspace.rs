@@ -3314,6 +3314,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 .selected_index(self.tabs.active_index())
                 .min_h(layout.workspace_tab_strip_height)
                 .px(layout.workspace_tab_strip_padding_x)
+                .gap(layout.workspace_tab_strip_gap)
                 .flex_shrink_0()
                 .bg(theme.colors.surface.panel)
                 .prefix(
@@ -6405,6 +6406,7 @@ mod tests {
         assert!(source.contains(".with_size(ControlSize::Small)"));
         assert!(source.contains(".min_h(layout.workspace_tab_strip_height)"));
         assert!(source.contains(".px(layout.workspace_tab_strip_padding_x)"));
+        assert!(source.contains(".gap(layout.workspace_tab_strip_gap)"));
         let helper = concat!("workspace_tab_", "title(");
         assert!(!source.contains(helper));
         let legacy = concat!("tab_", "style(");

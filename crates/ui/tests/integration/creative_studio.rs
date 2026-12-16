@@ -8,7 +8,7 @@ use app::{
     NewSemanticProject, NodeId, Point, Protocol, ProviderConfig, ReferenceView, SemanticCanvasEdit,
     SymbolId, TextProviderChange, ViewPatch, WorkspacePath,
 };
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AppContext as _, Entity, SharedString, TestAppContext, px, size};
 use project_model::{
     BudgetPolicy, MatrixAxis, MatrixShootSpec, ProjectBudgetLedger, RecipeNodeTemplate,

@@ -210,7 +210,7 @@ impl RenderOnce for TaskCenterButton {
             .accessibility_label(description.clone())
             .tooltip(description)
             .h(compact)
-            .when(self.icon_only, |button| button.w(compact).px_0())
+            .when(self.icon_only, |button| button.min_w(compact).px_0())
             .when(!self.icon_only, |button| button.label(label))
             .when_some(self.focus_handle.as_ref(), |button, focus| {
                 button.track_focus(focus)
@@ -1250,10 +1250,9 @@ mod tests {
         let button = window.update(|window, _| window.find("task-button"));
         assert_eq!(button.role(), Some(Role::Button));
         assert_eq!(button.label(), Some("Tasks · Needs attention"));
-        assert_eq!(
-            button.bounds().size.height,
-            theme().style.layout.workspace_status_bar_height
-        );
+        let compact = theme().style.layout.workspace_status_bar_height;
+        assert_eq!(button.bounds().size.height, compact);
+        assert!(button.bounds().size.width > compact);
         assert!(button.visible());
     }
 

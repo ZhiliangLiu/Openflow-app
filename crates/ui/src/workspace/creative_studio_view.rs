@@ -3475,6 +3475,7 @@ mod tests {
     };
     use crate::design::SurfaceVariant;
     use crate::design::media::frame::{MediaSource, MediaState};
+    use crate::workspace::creative_studio::CreativeStudioDrawer;
 
     #[test]
     fn studio_thumbnails_only_load_valid_project_paths() {

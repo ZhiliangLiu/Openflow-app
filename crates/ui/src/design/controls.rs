@@ -1933,7 +1933,7 @@ impl RenderOnce for SelectTrigger {
             .or_else(|| label.clone())
             .or_else(|| placeholder.clone())
             .unwrap_or_else(|| SharedString::from("Select"));
-        let text = label.or(placeholder).unwrap_or_default();
+        let text = label.or(placeholder);
         let height = scaled(metrics.input_height, cx);
         let padding_x = scaled(metrics.input_padding_x, cx);
         let gap = scaled(metrics.gap, cx);
@@ -1961,15 +1961,16 @@ impl RenderOnce for SelectTrigger {
         } else {
             theme.colors.text.primary
         };
-        let content = h_flex()
+        let mut content = h_flex()
             .w_full()
             .min_w_0()
             .items_center()
             .gap(gap)
             .when_some(icon, |row, icon| {
                 row.child(icon.with_size(Size::Size(icon_size)).flex_shrink_0())
-            })
-            .child(
+            });
+        if let Some(text) = text {
+            content = content.child(
                 typography(
                     div().flex_1().min_w_0().truncate(),
                     TypographyRole::Control,
@@ -1978,18 +1979,19 @@ impl RenderOnce for SelectTrigger {
                 )
                 .text_color(label_color)
                 .child(text),
-            )
-            .child(
-                Icon::new(concept(Concept::Collapse))
-                    .with_size(Size::Size(icon_size))
-                    .flex_shrink_0()
-                    .rotate(radians(angle))
-                    .text_color(if disabled {
-                        theme.colors.text.muted
-                    } else {
-                        theme.colors.text.secondary
-                    }),
             );
+        }
+        let content = content.child(
+            Icon::new(concept(Concept::Collapse))
+                .with_size(Size::Size(icon_size))
+                .flex_shrink_0()
+                .rotate(radians(angle))
+                .text_color(if disabled {
+                    theme.colors.text.muted
+                } else {
+                    theme.colors.text.secondary
+                }),
+        );
         let button = base
             .disabled(disabled)
             .selected(selected || open)
@@ -2354,6 +2356,34 @@ mod tests {
                     .accessibility_label("Choose style"),
             )
         }
+    }
+
+    struct IconOnlySelectTriggerHost;
+
+    impl Render for IconOnlySelectTriggerHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().child(
+                SelectTrigger::new("select-trigger-icon-only")
+                    .icon(gpui_kit::component::Icon::new(
+                        gpui_kit::component::IconName::Plus,
+                    ))
+                    .accessibility_label("Choose icon"),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn icon_only_select_trigger_keeps_its_height_and_accessible_label(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(install_theme);
+        let (_, window) = cx.add_window_view(|_, _| IconOnlySelectTriggerHost);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let trigger = window.find_by_label("Choose icon");
+            assert_eq!(trigger.role(), Some(Role::Button));
+            assert_eq!(trigger.bounds().size.height, px(32.));
+        });
     }
 
     #[gpui_kit::test]
