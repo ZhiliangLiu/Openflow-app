@@ -73,16 +73,19 @@ Entities support multiple **variants** so a single character or location can car
 - Openflow adds the variant before `</entity>` with a unique ID and selects it after saving. The dialog stays open with an error when the name is empty, already used, or contains control characters, so you can correct it and retry.
 - References can target either the entity as a whole (`@{lin}`) or a specific variant (`@{lin/raincoat}`).
 
-### Primary and Ordered Media Bindings
+### Cover, Primary, and Ordered Media Bindings
 
 Each variant holds an ordered list of bound media files (such as portraits, turnaround sheets, establishing shots, or voice clips):
 
-- The primary image is marked `Primary` and is used when a reference resolves `#image` without naming a specific media item.
+- The first media item in a variant is its primary image. In the `default` variant it is marked `Cover`; in other variants it is marked `Primary`. References that resolve `#image` without naming a specific media item use it.
+- Library entity cards use the `default` variant's first media as their thumbnail. When the `default` variant has no media, the card falls back to the first media item from any other variant of the entity.
 - Single-click a media thumbnail to open a preview showing the image at its natural size, scaled down only when it exceeds the window; `Cmd/Ctrl`-click or `Shift`-click selects items for ordering without opening the preview.
-- Click `Add image` in the `Media` section and choose one or more `PNG`, `JPEG`, `WebP`, `AVIF`, or `GIF` files. Openflow copies them into `media/imports/` and binds them to the selected variant in one undoable edit; the first image becomes `Primary` when the variant had no media. If any selected file uses another format, the whole selection is rejected with an error that names the file.
-- Select one or more items in the `Media` section to open `Media actions`: `Set as primary image`, `Move up`, `Move down`, `Replace`, `Copy path`, or `Deselect`.
-- Each media card's `...` menu also offers `Rename` and `Copy reference`. You can also double-click a media card's name to rename it inline: press `Enter` or click elsewhere to save, or press `Esc` to cancel. `Rename` changes only the display name; the media ID and all existing references remain intact, and an empty name reverts without saving.
+- Click `Add image` in the `Media` section and choose one or more `PNG`, `JPEG`, `WebP`, `AVIF`, or `GIF` files. Openflow copies them into `media/imports/` and binds them to the selected variant in one undoable edit; the first image becomes the cover in the `default` variant (or the primary image in other variants) when the variant had no media. If any selected file uses another format, the whole selection is rejected with an error that names the file.
+- Select one or more items in the `Media` section to open `Media actions`: `Set as cover` (in the `default` variant) or `Set as primary` (in other variants), `Move up`, `Move down`, `Delete`, `Replace`, `Copy path`, or `Deselect`.
+- Non-primary media cards show a one-click `Set as cover` (in the `default` variant) or `Set as primary` (in other variants) button; the same action is also available in each card's `...` menu and in the multi-select bar.
+- Each media card's `...` menu also offers `Rename`, `Copy reference`, and `Delete`. You can also double-click a media card's name to rename it inline: press `Enter` or click elsewhere to save, or press `Esc` to cancel. `Rename` changes only the display name; the media ID and all existing references remain intact, and an empty name reverts without saving.
 - `Copy reference` copies the canonical `@{entity/variant/media}` address used by `@` mentions and prompts to the clipboard.
+- Delete a media entry from the trash button on its card, from `Delete` in its `...` menu, or from `Delete` in the multi-select bar to remove several entries at once. Openflow removes the matching `<media>` entry from the entity XML. If the underlying file is no longer referenced anywhere in the project (including other variants, other entities, the manifest cover, generation inputs, and version history), Openflow moves it to project `Trash` for 7 days; a file that is still referenced elsewhere stays on disk. A missing underlying file does not block removing the entry. The XML edit and any file moves happen in one atomic transaction: the `Undo` action in the confirmation Toast restores both the XML entry and any trashed files, and moved files can also be restored from `Trash`.
 - If a bound media file is missing on disk (`The media file is missing.`), the Inspector offers `Restore from trash` (if still within the 7-day Trash window) or `Replace` to bind a new file.
 
 ## Inspector Editing, ID Rename, and Conflict Resolution

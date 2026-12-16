@@ -584,6 +584,9 @@ workspace.inspector.delete_variant:
 workspace.inspector.description_placeholder:
   en: 'Describe this variant'
   zh-CN: '描述这个变体'
+workspace.inspector.cover_media:
+  en: 'Cover'
+  zh-CN: '封面'
 workspace.inspector.primary_media:
   en: 'Primary'
   zh-CN: '主图'
@@ -687,8 +690,26 @@ workspace.inspector.media_move_down:
   en: 'Move down'
   zh-CN: '下移'
 workspace.inspector.set_primary_media:
-  en: 'Set as primary image'
+  en: 'Set as primary'
   zh-CN: '设为主图'
+workspace.inspector.set_cover_media:
+  en: 'Set as cover'
+  zh-CN: '设为封面'
+workspace.inspector.media_delete:
+  en: 'Delete'
+  zh-CN: '删除'
+workspace.inspector.media_deleted_trashed:
+  en: 'Deleted %{count} media; files moved to Trash; Undo to restore.'
+  zh-CN: '已删除 %{count} 个媒体；文件已移入回收站；可撤销恢复。'
+workspace.inspector.media_deleted_retained:
+  en: 'Deleted %{count} media; files kept because they are still referenced; Undo to restore.'
+  zh-CN: '已删除 %{count} 个媒体；文件仍被引用，已保留；可撤销恢复。'
+workspace.inspector.media_deleted_mixed:
+  en: 'Deleted %{count} media; moved %{trashed} files to Trash and kept %{retained} still referenced; Undo to restore.'
+  zh-CN: '已删除 %{count} 个媒体；%{trashed} 个文件已移入回收站，%{retained} 个仍被引用而保留；可撤销恢复。'
+workspace.inspector.media_deleted_no_files:
+  en: 'Deleted %{count} media; no files were moved; Undo to restore.'
+  zh-CN: '已删除 %{count} 个媒体；未移动文件；可撤销恢复。'
 workspace.inspector.media_order_unavailable:
   en: 'The media order could not be updated.'
   zh-CN: '无法更新媒体顺序。'

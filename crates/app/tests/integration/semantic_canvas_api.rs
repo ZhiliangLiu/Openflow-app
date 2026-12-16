@@ -940,3 +940,152 @@ async fn imported_media_mounts_as_one_undo_step() {
             .any(|node| matches!(node.data(), CanvasNodeData::Media(_)))
     );
 }
+
+#[tokio::test]
+async fn delete_entity_media_moves_unreferenced_files_to_trash_and_undoes_both() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let _canvas = create_project(&handle, &temp).await;
+    let entity_xml = r#"<entity id="linxiao" kind="character" name="Lin Xiao">
+  <variant id="default" name="Default">
+    <desc>Short hair</desc>
+    <media id="primary" src="media/imports/portrait.png" name="Portrait" />
+  </variant>
+</entity>
+"#;
+    let media = b"portrait-bytes".to_vec();
+    write_bytes(&handle, "media/imports/portrait.png", media.clone()).await;
+    write(&handle, "entities/linxiao.xml", entity_xml).await;
+    refresh(&handle).await;
+    let source_path = path("entities/linxiao.xml");
+    let media_path = path("media/imports/portrait.png");
+    let revision = handle
+        .semantic_source_revision(&source_path)
+        .expect("revision handle")
+        .expect("source revision");
+    let epoch = handle.project_epoch().expect("epoch");
+    let receipt = handle
+        .delete_entity_media(
+            epoch,
+            SymbolId::parse("linxiao").expect("entity"),
+            SymbolId::parse("default").expect("variant"),
+            vec![SymbolId::parse("primary").expect("media")],
+            revision,
+        )
+        .await
+        .expect("delete entity media");
+    assert_eq!(receipt.trashed_files(), std::slice::from_ref(&media_path));
+    assert!(receipt.retained_files().is_empty());
+    assert!(receipt.receipt().can_undo());
+    let project_directory = temp.path().join("semantic-canvas");
+    assert!(!project_directory.join("media/imports/portrait.png").exists());
+    let updated = read(&handle, "entities/linxiao.xml").await;
+    assert!(!updated.contains("<media"));
+    assert!(updated.contains("<desc>Short hair</desc>"));
+    handle
+        .undo_project()
+        .await
+        .expect("undo")
+        .expect("undo step");
+    assert_eq!(read(&handle, "entities/linxiao.xml").await, entity_xml);
+    assert_eq!(
+        std::fs::read(project_directory.join("media/imports/portrait.png"))
+            .expect("restored media"),
+        media
+    );
+}
+
+#[tokio::test]
+async fn delete_entity_media_retains_files_referenced_elsewhere() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let _canvas = create_project(&handle, &temp).await;
+    let media = b"shared-bytes".to_vec();
+    write_bytes(&handle, "media/imports/shared.png", media).await;
+    write(
+        &handle,
+        "entities/linxiao.xml",
+        r#"<entity id="linxiao" kind="character" name="Lin Xiao">
+  <variant id="default" name="Default">
+    <desc>Base</desc>
+    <media id="primary" src="media/imports/shared.png" name="Shared" />
+  </variant>
+  <variant id="alt" name="Alt">
+    <desc>Alt</desc>
+    <media id="other" src="media/imports/shared.png" name="Shared alt" />
+  </variant>
+</entity>
+"#,
+    )
+    .await;
+    refresh(&handle).await;
+    let source_path = path("entities/linxiao.xml");
+    let media_path = path("media/imports/shared.png");
+    let revision = handle
+        .semantic_source_revision(&source_path)
+        .expect("revision handle")
+        .expect("source revision");
+    let epoch = handle.project_epoch().expect("epoch");
+    let receipt = handle
+        .delete_entity_media(
+            epoch,
+            SymbolId::parse("linxiao").expect("entity"),
+            SymbolId::parse("default").expect("variant"),
+            vec![SymbolId::parse("primary").expect("media")],
+            revision,
+        )
+        .await
+        .expect("delete entity media");
+    assert!(receipt.trashed_files().is_empty());
+    assert_eq!(receipt.retained_files(), std::slice::from_ref(&media_path));
+    assert!(
+        temp.path()
+            .join("semantic-canvas")
+            .join("media/imports/shared.png")
+            .is_file()
+    );
+    let updated = read(&handle, "entities/linxiao.xml").await;
+    assert!(!updated.contains("id=\"primary\""));
+    assert!(updated.contains("id=\"other\""));
+}
+
+#[tokio::test]
+async fn delete_entity_media_removes_missing_file_binding_cleanly() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let _canvas = create_project(&handle, &temp).await;
+    write(
+        &handle,
+        "entities/linxiao.xml",
+        r#"<entity id="linxiao" kind="character" name="Lin Xiao">
+  <variant id="default" name="Default">
+    <desc>Base</desc>
+    <media id="missing" src="media/imports/missing.png" name="Missing" />
+  </variant>
+</entity>
+"#,
+    )
+    .await;
+    refresh(&handle).await;
+    let source_path = path("entities/linxiao.xml");
+    let revision = handle
+        .semantic_source_revision(&source_path)
+        .expect("revision handle")
+        .expect("source revision");
+    let epoch = handle.project_epoch().expect("epoch");
+    let receipt = handle
+        .delete_entity_media(
+            epoch,
+            SymbolId::parse("linxiao").expect("entity"),
+            SymbolId::parse("default").expect("variant"),
+            vec![SymbolId::parse("missing").expect("media")],
+            revision,
+        )
+        .await
+        .expect("delete missing media binding");
+    assert!(receipt.trashed_files().is_empty());
+    assert!(receipt.retained_files().is_empty());
+    let updated = read(&handle, "entities/linxiao.xml").await;
+    assert!(!updated.contains("<media"));
+    assert!(updated.contains("<desc>Base</desc>"));
+}
