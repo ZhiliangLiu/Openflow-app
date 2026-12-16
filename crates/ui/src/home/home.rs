@@ -1651,8 +1651,8 @@ impl HomeView {
             WindowClass::Compact => layout.grid_gutter_compact,
             WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => layout.grid_gutter,
         };
-        let min_height =
-            style.size_metrics(Size::Medium).button_height * 2. + style.space.panel_padding;
+        let min_height = style.size_metrics(Size::Medium).button_height * 2.
+            + style.space.control_gap;
         let templates: [QuickStartTemplate; 4] = [
             (
                 "home-quick-blank",
@@ -1731,31 +1731,44 @@ impl HomeView {
                                 .w_full()
                                 .min_w_0()
                                 .min_h(min_height)
-                                .gap(style.space.control_gap)
                                 .child(
-                                    Icon::new(icon)
-                                        .with_size(style.size_metrics(Size::Medium).icon)
-                                        .text_color(theme.category(category)),
-                                )
-                                .child(
-                                    typography(
-                                        div().w_full().min_w_0().truncate(),
-                                        TypographyRole::Control,
-                                        size,
-                                        cx,
-                                    )
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(title),
-                                )
-                                .child(
-                                    typography(
-                                        div().w_full().min_w_0().truncate(),
-                                        TypographyRole::Caption,
-                                        size,
-                                        cx,
-                                    )
-                                    .text_color(theme.colors.text.secondary)
-                                    .child(t!(description_key).into_owned()),
+                                    h_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap(style.space.control_gap)
+                                        .child(
+                                            Icon::new(icon)
+                                                .with_size(style.size_metrics(Size::Medium).icon)
+                                                .text_color(theme.category(category))
+                                                .flex_shrink_0(),
+                                        )
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap(style.space.field_detail_gap)
+                                                .child(
+                                                    typography(
+                                                        div().w_full().min_w_0().truncate(),
+                                                        TypographyRole::Control,
+                                                        size,
+                                                        cx,
+                                                    )
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .child(title),
+                                                )
+                                                .child(
+                                                    typography(
+                                                        div().w_full().min_w_0().truncate(),
+                                                        TypographyRole::Caption,
+                                                        size,
+                                                        cx,
+                                                    )
+                                                    .text_color(theme.colors.text.secondary)
+                                                    .child(t!(description_key).into_owned()),
+                                                ),
+                                        ),
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, window, cx| match prompt_key {
