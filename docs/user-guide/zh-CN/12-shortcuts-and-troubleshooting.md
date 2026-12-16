@@ -54,6 +54,7 @@
 | `Alt+Shift+F` | 排列整张画布；选中两个或更多节点时排列当前选区（macOS 为 `Option+Shift+F`） |
 | `Cmd/Ctrl+K` | 对已框选的未锁定节点唤出内联 AI 修改指令栏 |
 | `Cmd/Ctrl+C` / `Cmd/Ctrl+V` | 复制 / 粘贴所选节点 |
+| `Cmd/Ctrl+A` | 全选当前画布节点 |
 | `Cmd/Ctrl+Z` | 撤销画布操作 |
 | `Cmd/Ctrl+Shift+Z` 或 `Ctrl+Y` | 重做画布操作 |
 | `Delete` / `Backspace` | 删除所选节点或连线 |

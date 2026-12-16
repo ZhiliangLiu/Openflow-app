@@ -65,7 +65,7 @@ Single-clicking a card selects it and, for `Reference` and `Previz` cards and po
 
 - `Reference`: the entity, document, or generation node behind the card, with its usual editing fields.
 - `Media`: an always-visible editable display name in the header (press `Enter` or leave the field to save, `Escape` to cancel, and leave it empty to restore the default file name), a preview thumbnail (click it to open the same preview dialog as a double-click), with any generated prompt next to it, followed by file name, project-relative path with `Copy path`, media type, format (MIME type), file size, image or video dimensions, video or audio duration, the generation source, and a `Show in file manager` action for a readable file. Generated media shows `Generated` with the provider, model, parameters, and generation time; other media shows `Imported`. Missing metadata rows are omitted, and a missing or unreadable file shows a warning instead of failing.
-- `Previz`: the scene name, source path, and status, together with the `Scene editing is not available yet.` notice.
+- `Previz`: the scene name and source path, together with the `Scene editing is not available yet.` notice.
 
 Every Inspector mode has `Locate on Canvas` in its sticky header. It switches the center panel to the canvas when needed, pans smoothly to the card, selects and raises it, and focuses the canvas. Inspecting a variant locates the entity card when only the entity root is mounted. When the object is not on the active canvas, a brief message appears and the view stays where it is.
 - `Note` and `Group`: selection only.
@@ -74,7 +74,7 @@ The leading edge of every Inspector header has `Back` and `Forward` history butt
 
 ## Canvas Node Types
 
-Press `Tab` or click `Add node` to open the node creation menu, or drag any entity, document, or node from the `Library` tab onto the canvas. On an empty canvas, the centered empty-state panel offers the same `Add node` action. The creation menu includes a `Media` submenu with `Image node`, `Video node`, `Audio node`, and `Import media file…` alongside the generation node entries.
+Press `Tab`, click `Add node`, or choose `Add node` from the empty-canvas context menu to open the node creation menu, or drag any entity, document, or node from the `Library` tab onto the canvas. On an empty canvas, the centered empty-state panel offers the same `Add node` action. The creation menu includes a `Media` submenu with `Image node`, `Video node`, `Audio node`, and `Import media file…` alongside the generation node entries.
 
 Dropping image files from your OS onto the canvas opens `Image drop actions`, letting you create either a `Media node` or `New entity from image`; dropping video or audio files imports them directly as plain media nodes. `Import media file…` opens a file picker for image, video, and audio files and creates plain media nodes in one step.
 
@@ -169,7 +169,7 @@ Use the entity's own variants instead when the look is used across multiple canv
 
 Selecting a generation node opens the focused **Generation recipe** editor in the right-panel `Inspector`. The sticky header holds `Back` and `Forward`, the editable `Name`, the generation kind tag, the freshness badge, `Locate on Canvas`, and `Send to Assistant`. The scrollable body keeps the prompt and model selection first; identity and advanced controls stay collapsed under **Identity & Advanced**. When the node was created from an entity in this session, or its prompt references an entity or variant, a `For: <entity name>` link appears above the prompt; clicking it opens that entity (or variant) in the Inspector and adds the current node to history.
 
-- **`Prompt`**: Comes first and stays comfortably sized (about eight lines, scrollable). It supports live `@` autocomplete for project entities, variants, nodes, documents, and `#selectors` (including `#t=`, `#f=`, `#at=` frame templates for videos). The helper row shows `@ reference · ⌘↵ save`, together with the `AI help` action immediately before `Save recipe` and `Preview compile`; see [AI Prompt Help](#ai-prompt-help). `Save recipe` writes pending edits immediately, and `Preview compile` compiles without spending credits. Clicking a reference chip opens the reference details editor; `Cmd`-click on macOS or `Ctrl`-click elsewhere, as named in the chip's hover tooltip, opens the referenced entity or variant in the Inspector through history while preserving the caret and chip selection.
+- **`Prompt`**: Comes first and stays comfortably sized (about eight lines, scrollable). It supports live `@` autocomplete for project entities, variants, nodes, documents, and `#selectors` (including `#t=`, `#f=`, `#at=` frame templates for videos). The hint line shows `@ reference · ⌘↵ save` on macOS and `@ reference · Ctrl+↵ save` elsewhere. Below it, an action row holds `AI help` immediately before `Save recipe` (`Cmd/Ctrl+Enter`; highlighted in the accent color when the recipe has unsaved changes) and `Preview compile`; see [AI Prompt Help](#ai-prompt-help). `Save recipe` writes pending edits immediately, and `Preview compile` compiles without spending credits. Clicking a reference chip opens the reference details editor; `Cmd`-click on macOS or `Ctrl`-click elsewhere, as named in the chip's hover tooltip, opens the referenced entity or variant in the Inspector through history while preserving the caret and chip selection.
 - **`Provider` and `Model`**: Two cascading dropdowns list only the configured providers and models for this node's kind (image, video, audio, or text). Choosing a provider immediately selects its first available model, and changing the model reloads **Model parameters** right away. A provider or model ID stored in the recipe but missing from the configured list stays selectable and is marked `(unavailable)` instead of being dropped. Providers contributed by plugins appear after the plugin is installed and its media provider is added in **Settings > Media models**. Audio results from plugin providers are WAV only; Openflow does not transcode audio.
 - **`Inputs` panel**: A focused visual editor for the node's `<inputs>` bindings. Its header shows a compact model input capability strip read from the active model schema (for example `First frame · Last frame`, `Reference image ≤ 9 (excludes First frame / Last frame)`), plus an inline warning banner whenever active bindings violate model role support, per-role limits or mutual-exclusion rules. Each binding renders as a compact card with a thumbnail (resolved image/entity primary image) or a typed placeholder icon (video / pending upstream / sequence), a role badge, the target display name, a `Locate`/jump button, and a remove `×` button. Media targets resolve their display name from the active canvas first and fall back to the file name; when the display name differs from the file name, the row shows `Name · file name`. For video targets, an inline frame switcher offers one-click switches between `Last frame (#last)`, `First frame (#first)`, `Specific time (#t=)` with a compact inline time field (for example `13.5s` or `2500ms`), `Specific frame (#f=)` with an inline integer field (for example `24`), and `Sequence only (no frame)`; switching back from `Sequence` to `Last frame` restores `role="first-frame"` with `<base>#last`. The `+ Add input` dropdown binds roles such as `first-frame`, `last-frame`, `reference-image`, `reference-video`, and `sequence` to project generation nodes, entities/variants, media, and plain media nodes on the active canvas, filtered by role and media type. Canvas media candidates show a thumbnail with their display name and file name, and bind to their canonical `@{media:...}` address.
 - **`Model parameters`**: A disclosure, expanded by default when the model schema has fields, generated dynamically from the selected model's schema with `required` markers, `default` values, allowed enums (`one of`), numeric `range`, and character limits (`up to N characters`). Unsupported fields appear as `Not accepted by this model` with a one-click `Remove incompatible parameters` fix. When the schema is unavailable, existing parameters are shown as compact key/value rows.
@@ -255,7 +255,11 @@ When any generation node is queued or actively generating, Openflow shows that s
 
 ## Context Menu, Clipboard, and Inline AI Prompt (`Cmd/Ctrl+K`)
 
-Right-click empty canvas space to access canvas-level actions (adding nodes, pasting, `Arrange canvas`, and viewport helpers):
+Right-click empty canvas space to open the canvas-level context menu:
+
+- `Add node` opens the creation submenu with `Media`, the generation node types, and `New entity`.
+- `Paste` (`Cmd/Ctrl+V`), `Select All` (`Cmd/Ctrl+A`), `Undo` (`Cmd/Ctrl+Z`), and `Redo` (`Cmd/Ctrl+Shift+Z` / `Ctrl+Y`) act on the canvas and are disabled when unavailable.
+- `Fit view`, `Reset zoom`, and `Snap to grid` adjust the viewport and snapping; `Arrange canvas` (`Alt+Shift+F`) arranges the canvas or the current selection.
 
 ![Canvas Background Context Menu](../assets/screenshots/en/canvas-context-menu.png)
 
@@ -277,6 +281,7 @@ When an installed plugin declares node actions for the selected node's media typ
 ### Clipboard and Undo/Redo
 
 - `Cmd/Ctrl+C` and `Cmd/Ctrl+V`: Copy and paste selected canvas cards.
+- `Cmd/Ctrl+A`: Select all cards on the current canvas.
 - `Cmd/Ctrl+Z` and `Cmd/Ctrl+Shift+Z` (or `Ctrl+Y`): Undo and redo canvas edits.
 
 ### Canvas Inline AI Prompt (`Cmd/Ctrl+K`)
@@ -292,6 +297,6 @@ Select one or more canvas nodes and press `Cmd/Ctrl+K` (while focus is on the Wo
 
 ## Creating Generation Nodes and Saving Entity References
 
-From the canvas toolbar, pressing `Tab`, or right-clicking empty canvas space, you can create plain media nodes from the `Media` submenu (`Image node`, `Video node`, `Audio node`, or `Import media file…`) or directly create **Image**, **Video**, **Text**, or **Audio** (Speech TTS, Music, or Sound Effect) generation nodes. New generation nodes inherit project default models by default and commit both the node file and canvas card in a single undoable transaction. Empty media placeholders commit in one undoable transaction as well.
+From the canvas toolbar, pressing `Tab`, or the `Add node` submenu of the empty-canvas context menu, you can create plain media nodes from the `Media` submenu (`Image node`, `Video node`, `Audio node`, or `Import media file…`) or directly create **Image**, **Video**, **Text**, or **Audio** (Speech TTS, Music, or Sound Effect) generation nodes. New generation nodes inherit project default models by default and commit both the node file and canvas card in a single undoable transaction. Empty media placeholders commit in one undoable transaction as well.
 
 To save a generated image as an entity reference asset, explicitly choose **Save to entity...** or **Adopt and save** on a candidate take or adopted output, choosing either **Add to media list** or **Set as primary image**. Regular adoption and automatic cascades never modify entity assets.

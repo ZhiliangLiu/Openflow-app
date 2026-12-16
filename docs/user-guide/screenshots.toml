@@ -133,7 +133,7 @@ shows = "Trash 抽屉：overlay 只显示一层 `Trash` 标题；条目计数/�
 id = "semantic-library"
 route = "semantic-library"
 chapter = "03-semantic-library-and-entities.md"
-shows = "Library 左面板：按实测宽度 2–3 列的虚拟化网格、搜索框、单行换行的筛选 chips、New entity / Import image、固定高度卡片与奇数行 spacer（不拉伸）。"
+shows = "Library 左面板：16px 内边距、按实测宽度 2–3 列的虚拟化网格、搜索框、分类筛选下拉框、New 与 Import image、固定高度卡片与奇数行 spacer（不拉伸）。"
 
 [[screenshot]]
 id = "semantic-inspector"
@@ -151,7 +151,7 @@ shows = "Workspace 右面板 Inspector（媒体/实体参考视图）：展示�
 id = "semantic-scene-inspector"
 route = "semantic-scene-inspector"
 chapter = "03-semantic-library-and-entities.md"
-shows = "Workspace 右面板 Inspector（场景检查器视图）：展示场景名称、源路径、状态与暂不可编辑提示。"
+shows = "Workspace 右面板 Inspector（场景检查器视图）：展示场景名称、源路径与暂不可编辑提示。"
 
 [[screenshot]]
 id = "semantic-canvas"
@@ -163,7 +163,7 @@ shows = "Semantic Canvas：无全宽画布 header；左上浮动 Add node 工具
 id = "canvas-add-node-menu"
 overlay = "canvas-add-node-menu"
 chapter = "04-canvas-and-generation.md"
-shows = "Add node 菜单：内容自适应宽度；实体/Reference/Media/Note/Group/Previz 卡与 Text/Image/Video/Audio 生成节点；安全动作在前。"
+shows = "工具栏打开的 Add node 菜单：内容自适应宽度；Media 子菜单、Image/Video/Text/Audio 生成节点与 New entity 子菜单；图标列对齐。"
 
 [[screenshot]]
 id = "semantic-generation"
@@ -175,7 +175,7 @@ shows = "选中生成节点的画布：Inspector 中的 generation recipe（type
 id = "canvas-context-menu"
 overlay = "canvas-context-menu"
 chapter = "04-canvas-and-generation.md"
-shows = "画布右键菜单：内容自适应；Copy address / Arrange / Group 等安全动作在前，Remove 使用 danger 并在最后；无悬挂分隔线。"
+shows = "空白画布右键菜单：Add node 子菜单、Paste / Select All / Undo / Redo（按可用态禁用）、Fit view / Reset zoom / Snap to grid 与 Arrange canvas；图标列对齐。与工具栏 Add node 菜单触发路径和坐标不同。"
 
 [[screenshot]]
 id = "canvas-node-context-menu"

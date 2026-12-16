@@ -449,7 +449,7 @@ Replaces: the text segmented control and accent color text buttons in `settings/
 | Item | Content |
 | --- | --- |
 | Purpose | Every DropdownMenu / ContextMenu item |
-| API | `AppMenuItem::new(label).icon(IconName).action(Box<dyn Action>).shortcut_from(FocusHandle).checked(bool).danger().disabled(bool).accessibility_label(…).content(render).on_select(…)`; `AppMenu::new().item(…).separator().build(menu: PopupMenu) -> PopupMenu` |
+| API | `AppMenuItem::new(label).icon(IconName).action(Box<dyn Action>).shortcut_from(FocusHandle).checked(bool).danger().disabled(bool).accessibility_label(…).content(render).on_select(…)`; `AppMenu::new().item(…).separator().submenu(label, submenu).submenu_with_concept(Concept, label, submenu).build_in(menu, window, cx) -> PopupMenu` |
 | Rules | `AppMenu` counts at build time whether any item has an icon and decides whether the whole group reserves an icon column; shortcuts use the `Shortcut` role, right-aligned; dangerous items `status.danger` |
 | Replaces | `design.rs:78` `menu_item`, `:82` `danger_menu_item`, `:86` `check_menu_item`, `:98` `menu_action_item`, `:116` `menu_row`, `canvas/panel.rs:1705` `canvas_menu_item`, the items in `workspace/file_tree.rs:903` `file_row_menu`, tab menu items in `workspace/tabs.rs` |
 
