@@ -4,7 +4,7 @@ Openflow integrates a project-aware **AI assistant** directly into the Workspace
 
 ## The Assistant Panel
 
-Open the `Assistant` tab in the Workspace right panel (`Cmd/Ctrl+J` toggles the panel). On an empty session, starter suggestions help you begin immediately (`Write the opening shot for the current scene`, `Break this scene into a shot list`, `Check the story for plot holes`).
+Open the `Assistant` tab in the Workspace right panel (`Cmd/Ctrl+J` toggles the panel). On an empty session, starter suggestions help you begin immediately (`Write the opening shot for the current scene`, `Break this scene into a shot list`, `Check the story for plot holes`). Replies follow the language and script you use in your message or specify as your preference; creative deliverables use the project's content language unless you request another language.
 
 ![Assistant conversation in the right panel](../assets/screenshots/en/assistant-panel.png)
 
@@ -62,6 +62,12 @@ A batched skill read shows `Read skills` with up to three names and a `+N` count
 In addition to thinking and tool rows, multi-step turns render inline **Plan checklists** (the plan title, every step with a completed, in-progress, or pending status icon, and a segmented progress bar) and clickable **Sub-agent** delegation cards directly inside the transcript stream:
 
 ![Assistant Transcript with Expanded Chain of Thought, Tool Calls, Command Output, Plan Checklist, and Sub-Agent](../assets/screenshots/en/assistant-thinking-tools.png)
+
+### Edit Routing and Verification
+
+For a small, clear edit—correcting a line, adjusting a field, or replacing text you supplied—the Assistant usually edits directly without loading the full production workflow, reuses context already in the conversation, and asks only for missing details. Symbolic ID renames use the project's rename action so references stay linked, and the matching protocol skill still applies to project edits.
+
+Unique inline changes use the single-span edit action, including separate inline changes across files; complete-line changes across files can use an `Apply patch` file patch. Project writes follow the normal approval and undo flow, and shell commands are used only when the task needs analysis or tooling. Text search matches literal content and can target a single file or directory. After writing, the Assistant checks tool results, omitted diagnostics, and whether the intended targets changed. A clean diagnostics result does not by itself prove that the structure or content is correct, so review the changes before accepting them.
 
 ### Composer: `@` Mentions, `/` Skills, Context Chips, and Attachments
 
