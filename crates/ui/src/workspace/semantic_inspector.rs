@@ -4224,42 +4224,46 @@ impl SemanticInspector {
                 .placeholder(t!("workspace.inspector.variant_name").into_owned())
         });
         let submit_inspector = inspector.clone();
-        let input_subscription = cx.subscribe_in(
-            &input,
-            window,
-            move |state, _, event, window, cx| match event {
-                InputEvent::PressEnter { .. } => {
-                    if state.submitting {
-                        return;
+        let state = cx.new(|cx| {
+            let input_subscription = cx.subscribe_in(
+                &input,
+                window,
+                move |state, _, event, window, cx| match event {
+                    InputEvent::PressEnter { .. } => {
+                        if state.submitting {
+                            return;
+                        }
+                        let name = state.input.read(cx).value().trim().to_owned();
+                        if name.is_empty() {
+                            return;
+                        }
+                        let Some(inspector) = submit_inspector.upgrade() else {
+                            return;
+                        };
+                        let dialog_state = cx.entity();
+                        window.defer(cx, move |window, cx| {
+                            inspector.update(cx, |inspector, cx| {
+                                inspector.add_variant(name, dialog_state, window, cx);
+                            });
+                        });
                     }
-                    let name = state.input.read(cx).value().trim().to_owned();
-                    if name.is_empty() {
-                        return;
+                    InputEvent::Change => {
+                        window.refresh();
+                        cx.notify();
                     }
-                    let Some(inspector) = submit_inspector.upgrade() else {
-                        return;
-                    };
-                    let dialog_state = cx.entity();
-                    inspector.update(cx, |inspector, cx| {
-                        inspector.add_variant(name, dialog_state, window, cx);
-                    });
-                }
-                InputEvent::Change => {
-                    window.refresh();
-                    cx.notify();
-                }
-                _ => {}
-            },
-        );
-        let state = cx.new(|_| AddVariantState {
-            input,
-            entity_kind,
-            has_current_description,
-            error: None,
-            rejection_generation: 0,
-            submitting: false,
-            copy_current_description: has_current_description,
-            _input_subscription: input_subscription,
+                    _ => {}
+                },
+            );
+            AddVariantState {
+                input,
+                entity_kind,
+                has_current_description,
+                error: None,
+                rejection_generation: 0,
+                submitting: false,
+                copy_current_description: has_current_description,
+                _input_subscription: input_subscription,
+            }
         });
         let focus = state.clone();
         window.on_next_frame(move |window, cx| {
