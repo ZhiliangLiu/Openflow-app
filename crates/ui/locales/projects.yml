@@ -174,8 +174,8 @@ projects.delete.title:
   en: 'Delete “%{name}”?'
   zh-CN: '删除“%{name}”？'
 projects.delete.body:
-  en: 'Openflow will remove this project from its list. Its folder can stay on disk or move to the system Trash (Recycle Bin on Windows).'
-  zh-CN: 'Openflow 会将此项目从列表中移除。项目文件夹可以保留在磁盘上，也可以移到系统回收站。'
+  en: 'Remove this project from the list. Its folder can stay on disk or move to the system Trash (Recycle Bin on Windows).'
+  zh-CN: '从此列表移除该项目，文件夹可保留在磁盘上或移到系统回收站。'
 projects.delete.keep_hint:
   en: 'Unchecked: only the list entry is removed. The folder and all files stay on disk.'
   zh-CN: '不勾选：仅移除列表记录，项目文件夹及其所有文件会保留在磁盘上。'
@@ -224,6 +224,9 @@ projects.new.picker_error:
 projects.rename.invalid_name:
   en: 'Use a single-line name without control characters.'
   zh-CN: '请输入单行名称，且不要使用控制字符。'
+projects.rename.unchanged:
+  en: 'Enter a different name to save.'
+  zh-CN: '输入与原名称不同的名称后即可保存。'
 projects.rename.name:
   en: 'Project name'
   zh-CN: '项目名称'
@@ -300,8 +303,8 @@ projects.new.frame_rate:
   en: 'Frame rate'
   zh-CN: '帧率'
 projects.new.frame_rate_invalid:
-  en: 'Use a positive frame rate.'
-  zh-CN: '帧率需要是正整数。'
+  en: 'Use a positive frame rate in fps.'
+  zh-CN: '帧率需要是正整数（fps）。'
 projects.new.language:
   en: 'Content language'
   zh-CN: '内容语言'
@@ -311,6 +314,27 @@ projects.new.language_placeholder:
 projects.new.language_hint:
   en: 'The language names and prompts are written in.'
   zh-CN: '名称和提示词使用的语言。'
+projects.new.language_hint_with_code:
+  en: 'Used for names and prompts (%{code}).'
+  zh-CN: '名称和提示词使用的语言（%{code}）。'
+projects.new.language_custom_hint:
+  en: 'Enter a BCP 47 tag such as en or zh-CN.'
+  zh-CN: '请输入 BCP 47 语言标签，例如 en 或 zh-CN。'
+projects.new.language_custom:
+  en: 'Custom…'
+  zh-CN: '自定义…'
+projects.new.language_option_zh_cn:
+  en: '简体中文'
+  zh-CN: '简体中文'
+projects.new.language_option_en:
+  en: 'English'
+  zh-CN: 'English'
+projects.new.language_option_ja:
+  en: '日本語'
+  zh-CN: '日本語'
+projects.new.language_option_ko:
+  en: '한국어'
+  zh-CN: '한국어'
 projects.new.language_invalid:
   en: 'Use a BCP 47 language tag such as en or zh-CN.'
   zh-CN: '请使用 BCP 47 语言标签，例如 en 或 zh-CN。'
@@ -357,11 +381,11 @@ projects.legacy.title:
   en: 'Legacy project'
   zh-CN: '旧版项目'
 projects.legacy.body:
-  en: 'This folder uses the old project format and contains %{canvases} legacy canvas document(s). Openflow does not open or convert it in place. A new project can be created beside it and filled by the built-in migration guide, while the original folder stays read-only.'
-  zh-CN: '这个文件夹使用旧版项目格式，包含 %{canvases} 个旧版画布文档。Openflow 不会原地打开或转换它。可以在旁边新建项目，由内置迁移指南填入内容，原文件夹保持只读。'
+  en: '“%{folder}” uses the old project format and contains %{canvases} legacy canvas document(s). Openflow does not open or convert it in place. A new project can be created beside it and filled by the built-in migration guide, while the original folder stays read-only.'
+  zh-CN: '“%{folder}”使用旧版项目格式，包含 %{canvases} 个旧版画布文档。Openflow 不会原地打开或转换它。可以在旁边新建项目，由内置迁移指南填入内容，原文件夹保持只读。'
 projects.legacy.body_incomplete:
-  en: 'This folder may use the old project format, but the scan stopped before every entry was checked, so some canvases may not be listed. Openflow does not open or convert it in place. A new project can be created beside it and filled by the built-in migration guide, which reads the whole source, while the original folder stays read-only.'
-  zh-CN: '这个文件夹可能使用旧版项目格式，但扫描在检查完全部条目之前就停止了，因此有些画布可能没有列出。Openflow 不会原地打开或转换它。可以在旁边新建项目，由内置迁移指南读取完整源目录并填入内容，原文件夹保持只读。'
+  en: '“%{folder}” may use the old project format, but the scan stopped before every entry was checked, so some canvases may not be listed. Openflow does not open or convert it in place. A new project can be created beside it and filled by the built-in migration guide, which reads the whole source, while the original folder stays read-only.'
+  zh-CN: '“%{folder}”可能使用旧版项目格式，但扫描在检查完全部条目之前就停止了，因此有些画布可能没有列出。Openflow 不会原地打开或转换它。可以在旁边新建项目，由内置迁移指南读取完整源目录并填入内容，原文件夹保持只读。'
 projects.legacy.start:
   en: 'Migrate with AI…'
   zh-CN: '用 AI 迁移…'
@@ -372,11 +396,26 @@ projects.legacy.result_title:
   en: 'Migration result'
   zh-CN: '迁移结果'
 projects.legacy.result_clean:
-  en: 'The new project has no blocking diagnostics and every media reference resolves. Review the assistant report, then finish the migration to create a checkpoint.'
-  zh-CN: '新项目没有阻断性诊断，所有媒体引用都可以解析。检查助手报告后完成迁移并创建检查点。'
+  en: 'The new project has no blocking diagnostics and every media reference resolves. Review the summary, then finish the migration to create a checkpoint.'
+  zh-CN: '新项目没有阻断性诊断，所有媒体引用都可以解析。检查摘要后完成迁移并创建检查点。'
 projects.legacy.result_incomplete:
   en: 'The new project still has %{diagnostics} blocking diagnostic(s) and %{media} unresolved media reference(s). Keep editing until the checks pass.'
   zh-CN: '新项目仍有 %{diagnostics} 条阻断性诊断和 %{media} 个未解析的媒体引用。请继续修改，直到检查通过。'
+projects.legacy.result_complete:
+  en: 'Migration complete'
+  zh-CN: '迁移完成'
+projects.legacy.result_needs_review:
+  en: 'Needs attention'
+  zh-CN: '待处理'
+projects.legacy.result_new_project:
+  en: 'New project'
+  zh-CN: '新项目'
+projects.legacy.raw_report:
+  en: 'View migration report (original)'
+  zh-CN: '查看迁移报告（原文）'
+projects.legacy.source_from:
+  en: 'from'
+  zh-CN: '来自'
 projects.legacy.result_omissions:
   en: 'The new project has no blocking diagnostics, but %{omissions} item(s) need your review before the migration is complete. Finishing confirms that you reviewed them.'
   zh-CN: '新项目没有阻断性诊断，但有 %{omissions} 项需要在完成迁移前由你检查。完成迁移即表示你已确认这些项目。'

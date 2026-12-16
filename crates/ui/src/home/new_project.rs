@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::{InputState, TextareaState};
-use gpui_kit::component::label::Label;
 use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -17,9 +18,9 @@ use crate::design::dialog::{
 use crate::design::toast::Toast;
 use crate::design::{
     Disclosure, Field, FieldRow, InlineAlert, InputField, SegmentedControl, SegmentedItem,
-    SelectField, StatusTone, TextareaField, action_button, typography,
+    SelectField, StatusTone, Surface, SurfaceVariant, TextareaField, action_button, typography,
 };
-use crate::settings::{SettingsChoice, choice_select};
+use crate::settings::{SettingsChoice, choice_select, is_select_confirm};
 use crate::shell::root::{Navigate, Route};
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 
@@ -125,6 +126,15 @@ impl CreationPresets {
         )
         .ok()
     }
+}
+
+const LANGUAGE_CHOICES: [&str; 4] = ["zh-CN", "en", "ja", "ko"];
+
+fn language_choice_index(language: &str) -> usize {
+    LANGUAGE_CHOICES
+        .iter()
+        .position(|code| *code == language)
+        .unwrap_or(LANGUAGE_CHOICES.len())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -407,11 +417,18 @@ pub(crate) fn show_legacy_migration_dialog(
 ) {
     let handle = app_state.read(cx).handle().clone();
     let source = inspection.directory().to_path_buf();
+    let folder = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| source.display().to_string());
     let body = if inspection.scan_incomplete() {
-        t!("projects.legacy.body_incomplete").into_owned()
+        t!("projects.legacy.body_incomplete", folder = folder).into_owned()
     } else {
         t!(
             "projects.legacy.body",
+            folder = folder,
             canvases = crate::format::integer(inspection.canvas_count() as i64)
         )
         .into_owned()
@@ -528,129 +545,45 @@ pub(crate) fn show_legacy_migration_result_dialog(
     } else {
         t!("projects.legacy.result_clean").into_owned()
     };
+    let project_name = outcome.project().name().to_owned();
+    let directory = outcome.project().directory().display().to_string();
+    let status_key = if clean && !has_omissions {
+        "projects.legacy.result_complete"
+    } else {
+        "projects.legacy.result_needs_review"
+    };
+    let status_label: SharedString = t!(status_key).into_owned().into();
+    let status_tone = if clean && !has_omissions {
+        StatusTone::Success
+    } else {
+        StatusTone::Warning
+    };
     let adoptions = outcome.adoptions().to_vec();
     let report = outcome.report().map(report_excerpt).unwrap_or_default();
+    let content = cx.new(|_| MigrationResultContent {
+        project_name,
+        directory,
+        status_label,
+        status_tone,
+        diagnostics,
+        unresolved_media,
+        omissions,
+        adoptions,
+        report,
+        report_expanded: false,
+    });
     let finish_outcome = outcome.clone();
     let confirm_omissions = has_omissions;
-    let caption_size = cx.global::<AppTheme>().style.default_size;
-    window.open_app_dialog(cx, move |_, cx| {
+    window.open_app_dialog(cx, move |_, _cx| {
         let handle = handle.clone();
-        let report = report.clone();
-        let adoptions = adoptions.clone();
+        let content = content.clone();
         let finish_outcome = finish_outcome.clone();
         AppDialog::new("project-legacy-migration-result")
             .variant(DialogVariant::Confirm)
             .size(DialogSize::Medium)
             .title(t!("projects.legacy.result_title"))
             .subtitle(body.clone())
-            .child(v_flex().gap_2().when(!report.is_empty(), |dialog| {
-                dialog.child(typography(
-                    Label::new(report.clone()),
-                    TypographyRole::Caption,
-                    caption_size,
-                    cx,
-                ))
-            }))
-            .child(v_flex().gap_1().when(!diagnostics.is_empty(), |section| {
-                section
-                    .child(typography(
-                        Label::new(t!("projects.legacy.issues_title").into_owned())
-                            .id("migration-issues-title"),
-                        TypographyRole::Caption,
-                        caption_size,
-                        cx,
-                    ))
-                    .children(diagnostics.iter().map(|diagnostic| {
-                        typography(
-                            Label::new(migration_issue_line(diagnostic)).id(SharedString::from(
-                                format!(
-                                    "migration-issue-{}-{}",
-                                    diagnostic.path(),
-                                    diagnostic.code()
-                                ),
-                            )),
-                            TypographyRole::Caption,
-                            caption_size,
-                            cx,
-                        )
-                    }))
-            }))
-            .child(
-                v_flex()
-                    .gap_1()
-                    .when(!unresolved_media.is_empty(), |section| {
-                        section
-                            .child(typography(
-                                Label::new(t!("projects.legacy.media_title").into_owned())
-                                    .id("migration-media-title"),
-                                TypographyRole::Caption,
-                                caption_size,
-                                cx,
-                            ))
-                            .children(unresolved_media.iter().map(|media| {
-                                typography(
-                                    Label::new(media.clone())
-                                        .id(SharedString::from(format!("migration-media-{media}"))),
-                                    TypographyRole::Caption,
-                                    caption_size,
-                                    cx,
-                                )
-                            }))
-                    }),
-            )
-            .child(v_flex().gap_1().when(has_omissions, |section| {
-                section
-                    .child(typography(
-                        Label::new(t!("projects.legacy.omissions_title").into_owned())
-                            .id("migration-omissions-title"),
-                        TypographyRole::Caption,
-                        caption_size,
-                        cx,
-                    ))
-                    .children(omissions.iter().map(|omission| {
-                        typography(
-                            Label::new(migration_issue_line(omission)).id(SharedString::from(
-                                format!(
-                                    "migration-omission-{}-{}",
-                                    omission.path(),
-                                    omission.code()
-                                ),
-                            )),
-                            TypographyRole::Caption,
-                            caption_size,
-                            cx,
-                        )
-                    }))
-            }))
-            .child(v_flex().gap_1().when(!adoptions.is_empty(), |section| {
-                section
-                    .child(typography(
-                        Label::new(t!("projects.legacy.adoptions_title").into_owned())
-                            .id("migration-adoptions-title"),
-                        TypographyRole::Caption,
-                        caption_size,
-                        cx,
-                    ))
-                    .children(adoptions.iter().map(|adoption| {
-                        typography(
-                            Label::new(
-                                t!(
-                                    "projects.legacy.adoption_line",
-                                    node = adoption.node(),
-                                    source = adoption.source()
-                                )
-                                .into_owned(),
-                            )
-                            .id(SharedString::from(format!(
-                                "migration-adoption-{}",
-                                adoption.node()
-                            ))),
-                            TypographyRole::Caption,
-                            caption_size,
-                            cx,
-                        )
-                    }))
-            }))
+            .child(content)
             .actions(
                 DialogActions::new()
                     .cancel(t!("projects.legacy.keep_editing"))
@@ -679,6 +612,295 @@ pub(crate) fn show_legacy_migration_result_dialog(
     });
 }
 
+struct MigrationResultContent {
+    project_name: String,
+    directory: String,
+    status_label: SharedString,
+    status_tone: StatusTone,
+    diagnostics: Vec<app::LegacyMigrationDiagnostic>,
+    unresolved_media: Vec<String>,
+    omissions: Vec<app::LegacyMigrationDiagnostic>,
+    adoptions: Vec<app::LegacyMigrationAdoption>,
+    report: String,
+    report_expanded: bool,
+}
+
+impl Render for MigrationResultContent {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let style = &theme.style;
+        let size = style.default_size;
+        let section_gap = style.space.control_gap;
+        let item_gap = style.space.field_detail_gap;
+        let status_icon = if self.status_tone == StatusTone::Success {
+            IconName::CircleCheck
+        } else {
+            IconName::TriangleAlert
+        };
+        let status_color = self.status_tone.color(&theme);
+        let project_path = crate::format::middle_ellipsis(&self.directory, 46);
+        let project_path_tooltip = self.directory.clone();
+        let report_for_disclosure = self.report.clone();
+        let header = h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap(style.space.control_gap)
+            .child(
+                Icon::new(status_icon)
+                    .with_size(Size::Size(style.size_metrics(size).icon))
+                    .text_color(status_color),
+            )
+            .child(
+                typography(div(), TypographyRole::PanelTitle, size, cx)
+                    .child(self.status_label.clone()),
+            );
+        let project_surface = Surface::new()
+            .variant(SurfaceVariant::Inset)
+            .padding(style.space.control_gap)
+            .w_full()
+            .min_w_0()
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(item_gap)
+                    .child(
+                        typography(div(), TypographyRole::FieldLabel, size, cx)
+                            .text_color(theme.colors.text.secondary)
+                            .child(t!("projects.legacy.result_new_project").into_owned()),
+                    )
+                    .child(
+                        typography(div(), TypographyRole::Control, size, cx)
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(self.project_name.clone()),
+                    )
+                    .child(
+                        div()
+                            .id("migration-project-path")
+                            .w_full()
+                            .min_w_0()
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(project_path_tooltip.clone()).build(window, cx)
+                            })
+                            .child(
+                                typography(
+                                    div().w_full().min_w_0().truncate(),
+                                    TypographyRole::Code,
+                                    size,
+                                    cx,
+                                )
+                                .text_color(theme.colors.text.secondary)
+                                .child(project_path),
+                            ),
+                    ),
+            );
+        let diagnostics_section =
+            (!self.diagnostics.is_empty()).then(|| {
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(item_gap)
+                    .child(
+                        typography(div(), TypographyRole::FieldLabel, size, cx)
+                            .id("migration-issues-title")
+                            .text_color(theme.colors.text.primary)
+                            .child(t!("projects.legacy.issues_title").into_owned()),
+                    )
+                    .children(self.diagnostics.iter().map(|diagnostic| {
+                        div()
+                            .id(SharedString::from(format!(
+                                "migration-issue-{}-{}",
+                                diagnostic.path(),
+                                diagnostic.code()
+                            )))
+                            .min_w_0()
+                            .child(
+                                typography(div(), TypographyRole::Caption, size, cx)
+                                    .text_color(theme.colors.text.secondary)
+                                    .child(migration_issue_line(diagnostic)),
+                            )
+                    }))
+            });
+        let media_section = (!self.unresolved_media.is_empty()).then(|| {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(item_gap)
+                .child(
+                    typography(div(), TypographyRole::FieldLabel, size, cx)
+                        .id("migration-media-title")
+                        .text_color(theme.colors.text.primary)
+                        .child(t!("projects.legacy.media_title").into_owned()),
+                )
+                .children(self.unresolved_media.iter().map(|media| {
+                    div()
+                        .id(SharedString::from(format!("migration-media-{media}")))
+                        .min_w_0()
+                        .child(
+                            typography(div(), TypographyRole::Code, size, cx)
+                                .text_color(theme.colors.text.secondary)
+                                .child(media.clone()),
+                        )
+                }))
+        });
+        let omissions_section = (!self.omissions.is_empty()).then(|| {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(item_gap)
+                .child(
+                    typography(div(), TypographyRole::FieldLabel, size, cx)
+                        .id("migration-omissions-title")
+                        .text_color(theme.colors.text.primary)
+                        .child(t!("projects.legacy.omissions_title").into_owned()),
+                )
+                .children(self.omissions.iter().map(|omission| {
+                    div()
+                        .id(SharedString::from(format!(
+                            "migration-omission-{}-{}",
+                            omission.path(),
+                            omission.code()
+                        )))
+                        .min_w_0()
+                        .child(
+                            typography(div(), TypographyRole::Caption, size, cx)
+                                .text_color(theme.colors.text.secondary)
+                                .child(migration_issue_line(omission)),
+                        )
+                }))
+        });
+        let adoptions_section = (!self.adoptions.is_empty()).then(|| {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(item_gap)
+                .child(
+                    typography(div(), TypographyRole::FieldLabel, size, cx)
+                        .id("migration-adoptions-title")
+                        .text_color(theme.colors.text.primary)
+                        .child(t!("projects.legacy.adoptions_title").into_owned()),
+                )
+                .child(
+                    Surface::new()
+                        .variant(SurfaceVariant::Inset)
+                        .padding(style.space.control_gap)
+                        .w_full()
+                        .min_w_0()
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap(section_gap)
+                                .children(self.adoptions.iter().map(|adoption| {
+                                    let source = adoption.source().to_owned();
+                                    let source_tooltip = source.clone();
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "migration-adoption-{}",
+                                            adoption.node()
+                                        )))
+                                        .w_full()
+                                        .min_w_0()
+                                        .child(
+                                            v_flex()
+                                                .w_full()
+                                                .min_w_0()
+                                                .gap(item_gap)
+                                                .child(
+                                                    typography(
+                                                        div(),
+                                                        TypographyRole::Control,
+                                                        size,
+                                                        cx,
+                                                    )
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .child(adoption.node().to_owned()),
+                                                )
+                                                .child(
+                                                    h_flex()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .items_center()
+                                                        .gap(item_gap)
+                                                        .child(
+                                                            typography(
+                                                                div(),
+                                                                TypographyRole::Caption,
+                                                                size,
+                                                                cx,
+                                                            )
+                                                            .flex_shrink_0()
+                                                            .text_color(theme.colors.text.muted)
+                                                            .child(t!("projects.legacy.source_from").into_owned()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id(SharedString::from(format!(
+                                                                    "migration-adoption-path-{}",
+                                                                    adoption.node()
+                                                                )))
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .tooltip(move |window, cx| {
+                                                                    Tooltip::new(
+                                                                        source_tooltip.clone(),
+                                                                    )
+                                                                    .build(window, cx)
+                                                                })
+                                                                .child(
+                                                                    typography(
+                                                                        div().w_full().min_w_0().truncate(),
+                                                                        TypographyRole::Code,
+                                                                        size,
+                                                                        cx,
+                                                                    )
+                                                                    .text_color(theme.colors.text.secondary)
+                                                                    .child(source),
+                                                                ),
+                                                        ),
+                                                ),
+                                        )
+                                })),
+                        ),
+                )
+        });
+        let report_disclosure = if report_for_disclosure.is_empty() {
+            None
+        } else {
+            Some(
+                Disclosure::new("migration-report")
+                    .expanded(self.report_expanded)
+                    .summary(
+                        typography(div(), TypographyRole::Caption, size, cx)
+                            .text_color(theme.colors.text.secondary)
+                            .child(t!("projects.legacy.raw_report").into_owned()),
+                    )
+                    .on_change(cx.listener(|this, expanded, _, cx| {
+                        this.report_expanded = *expanded;
+                        cx.notify();
+                    }))
+                    .child(
+                        typography(div().whitespace_normal(), TypographyRole::Caption, size, cx)
+                            .text_color(theme.colors.text.muted)
+                            .child(report_for_disclosure),
+                    ),
+            )
+        };
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(style.space.section_gap)
+            .child(header)
+            .child(project_surface)
+            .children(diagnostics_section)
+            .children(media_section)
+            .children(omissions_section)
+            .children(adoptions_section)
+            .children(report_disclosure)
+    }
+}
+
 fn migration_issue_line(diagnostic: &app::LegacyMigrationDiagnostic) -> SharedString {
     let message = crate::i18n::localize_code(diagnostic.code(), &serde_json::Map::new());
     if diagnostic.path().is_empty() {
@@ -691,7 +913,7 @@ fn migration_issue_line(diagnostic: &app::LegacyMigrationDiagnostic) -> SharedSt
 fn report_excerpt(report: &str) -> String {
     let mut excerpt = String::new();
     for character in report.chars() {
-        if excerpt.len().saturating_add(character.len_utf8()) > 600 {
+        if excerpt.len().saturating_add(character.len_utf8()) > 2000 {
             excerpt.push('…');
             break;
         }
@@ -840,6 +1062,8 @@ pub struct NewProjectDialog {
     path: Entity<InputState>,
     prompt: Entity<TextareaState>,
     language: Entity<InputState>,
+    language_select: Entity<SelectState<Vec<SettingsChoice<Option<String>>>>>,
+    language_custom: bool,
     aspect_ratio: String,
     resolution: String,
     fps: u32,
@@ -907,6 +1131,29 @@ impl NewProjectDialog {
                 .default_value(presets.language.clone())
                 .placeholder(t!("projects.new.language_placeholder").into_owned())
         });
+        let language_choices = vec![
+            SettingsChoice::new(
+                t!("projects.new.language_option_zh_cn"),
+                Some("zh-CN".to_owned()),
+            ),
+            SettingsChoice::new(
+                t!("projects.new.language_option_en"),
+                Some("en".to_owned()),
+            ),
+            SettingsChoice::new(
+                t!("projects.new.language_option_ja"),
+                Some("ja".to_owned()),
+            ),
+            SettingsChoice::new(
+                t!("projects.new.language_option_ko"),
+                Some("ko".to_owned()),
+            ),
+            SettingsChoice::new(t!("projects.new.language_custom"), None),
+        ];
+        let language_selected = language_choice_index(&presets.language);
+        let language_custom = language_selected >= LANGUAGE_CHOICES.len();
+        let language_select: Entity<SelectState<Vec<SettingsChoice<Option<String>>>>> =
+            choice_select(language_choices, Some(language_selected), window, cx);
         if let Some(prompt_text) = initial_prompt.filter(|text| !text.trim().is_empty()) {
             prompt.update(cx, |input, cx| input.set_value(prompt_text, window, cx));
         }
@@ -931,6 +1178,33 @@ impl NewProjectDialog {
         ] {
             input_subscriptions.push(subscription);
         }
+        input_subscriptions.push(cx.subscribe_in(
+            &language_select,
+            window,
+            |this,
+             _,
+             event: &SelectEvent<Vec<SettingsChoice<Option<String>>>>,
+             window,
+             cx| {
+                let Some(value) = is_select_confirm(event) else {
+                    return;
+                };
+                match value {
+                    Some(code) => {
+                        this.language_custom = false;
+                        this.language.update(cx, |input, cx| {
+                            input.set_value(code.clone(), window, cx);
+                        });
+                    }
+                    None => {
+                        this.language_custom = true;
+                    }
+                }
+                this.validation_error = None;
+                window.refresh();
+                cx.notify();
+            },
+        ));
         let model_pairs = app::ModelTask::ALL
             .iter()
             .map(|task| {
@@ -991,6 +1265,8 @@ impl NewProjectDialog {
             path,
             prompt,
             language,
+            language_select,
+            language_custom,
             aspect_ratio: presets.aspect_ratio,
             resolution: presets.resolution,
             fps: presets.fps,
@@ -1578,9 +1854,9 @@ impl Render for NewProjectDialog {
         let frame_rate = SegmentedControl::new("new-project-frame-rate", self.fps)
             .full_width(true)
             .with_size(size)
-            .item(SegmentedItem::text(24, "24"))
-            .item(SegmentedItem::text(30, "30"))
-            .item(SegmentedItem::text(60, "60"))
+            .item(SegmentedItem::text(24, crate::format::frame_rate(24.0)))
+            .item(SegmentedItem::text(30, crate::format::frame_rate(30.0)))
+            .item(SegmentedItem::text(60, crate::format::frame_rate(60.0)))
             .on_change(cx.listener(|this, value: &u32, window, cx| {
                 this.fps = *value;
                 this.validation_error = None;
@@ -1590,14 +1866,37 @@ impl Render for NewProjectDialog {
         let creative_row_one = FieldRow::new()
             .child(Field::new(t!("projects.new.aspect_ratio")).child(aspect_ratio))
             .child(Field::new(t!("projects.new.resolution")).child(resolution));
+        let language_invalid = self.language_custom
+            && self
+                .draft(cx)
+                .validate()
+                .contains(&CreationIssue::Language);
+        let language_code = self.language.read(cx).value().trim().to_owned();
+        let language_description = if self.language_custom {
+            t!("projects.new.language_custom_hint").into_owned()
+        } else {
+            t!("projects.new.language_hint_with_code", code = language_code).into_owned()
+        };
+        let language_error: Option<SharedString> = language_invalid
+            .then(|| t!("projects.new.language_invalid").into_owned().into());
+        let language_control: AnyElement = if self.language_custom {
+            InputField::new(&self.language)
+                .invalid(language_invalid)
+                .disabled(!enabled)
+                .aria_label(t!("projects.new.language").into_owned())
+                .w_full()
+                .into_any_element()
+        } else {
+            SelectField::new(&self.language_select)
+                .accessibility_label(t!("projects.new.language").into_owned())
+                .disabled(!enabled)
+                .w_full()
+                .into_any_element()
+        };
         let language_field = Field::new(t!("projects.new.language"))
-            .description(t!("projects.new.language_hint"))
-            .child(
-                InputField::new(&self.language)
-                    .disabled(!enabled)
-                    .aria_label(t!("projects.new.language").into_owned())
-                    .w_full(),
-            );
+            .description(language_description)
+            .error(language_error)
+            .child(language_control);
         let creative_row_two = FieldRow::new()
             .child(Field::new(t!("projects.new.frame_rate")).child(frame_rate))
             .child(language_field);
@@ -1654,7 +1953,8 @@ impl Render for NewProjectDialog {
             .w_full()
             .min_w_0()
             .gap(theme.style.space.section_gap)
-            .child(FieldRow::new().child(name_field).child(description_field))
+            .child(name_field)
+            .child(description_field)
             .child(folder_field)
             .child(creative_field)
             .child(models_field)
@@ -1704,7 +2004,7 @@ mod tests {
 
     use super::{
         CreationDraft, CreationPresets, NewProjectDialog, ProjectOpenFailure, SubmissionAction,
-        open_project_request, show_new_project_dialog, submission_action,
+        language_choice_index, open_project_request, show_new_project_dialog, submission_action,
     };
     use crate::state::AppState;
 
@@ -1830,6 +2130,15 @@ mod tests {
             .expect("list projects");
         assert!(projects.is_empty());
         runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[test]
+    fn language_choices_include_common_languages_and_custom_fallback() {
+        assert_eq!(language_choice_index("zh-CN"), 0);
+        assert_eq!(language_choice_index("en"), 1);
+        assert_eq!(language_choice_index("ja"), 2);
+        assert_eq!(language_choice_index("ko"), 3);
+        assert_eq!(language_choice_index("fr"), 4);
     }
 
     #[test]
