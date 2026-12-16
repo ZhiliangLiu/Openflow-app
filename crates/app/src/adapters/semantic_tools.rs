@@ -1508,7 +1508,7 @@ impl Tool for SemanticQueryTool {
         )
         .with_access(ToolAccess::ReadOnly)
         .with_execution_mode(ExecutionMode::Parallel)
-        .with_guideline("semantic_query 返回的 file 与 revision 是同一文件当前基线，可直接用于 edit 的唯一子串替换，不要为了拿 revision 再读全文；整文件替换仍需 read 后 write。address 可直接用作 @{...} 引用，members 是直属子符号。")
+        .with_guideline("The file and revision returned by semantic_query are the current baseline for that file and can be passed directly to edit for a unique substring replacement; do not read the whole file again just to get a revision. Replacing a whole file still requires read followed by write. address can be used directly as an @{...} reference, and members are immediate child symbols.")
     }
 
     fn execute(

@@ -1042,7 +1042,9 @@ async fn local_team_entry_receives_member_instructions() {
             .find(|request| {
                 request.messages.iter().any(|message| {
                     message.blocks.iter().any(|block| match block {
-                        providers::MessageBlock::Text(text) => text.contains("## 团队成员职责"),
+                        providers::MessageBlock::Text(text) => {
+                            text.contains("## Team Member Responsibilities")
+                        }
                         _ => false,
                     })
                 })
@@ -1060,7 +1062,7 @@ async fn local_team_entry_receives_member_instructions() {
             .join("\n");
         assert!(prompt.contains("分镜创作团队"));
         assert!(prompt.contains("导演"));
-        assert!(prompt.contains("不能扩大宿主权限"));
+        assert!(prompt.contains("cannot expand host permissions"));
         assert!(prompt.contains("make a board"));
     }
     let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
