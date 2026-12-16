@@ -4,11 +4,11 @@ Module: ui
 
 ## Background
 
-The legacy Connectors settings page and `docs/user-guide/{en,zh-CN}/10-models-connectors-and-plugins.md` describe an **A2A teams** section where **Connect team…** links a remote Agent-to-Agent team. The host already stores remote teams (`a2a.remote_teams` in `settings.json`), validates their card URLs and tokens, and can import them from legacy settings. The UI wave 2 audit found that the settings page only rendered a reload button in the empty state and reused the `connectors.a2a.connect` label on existing team enable buttons.
+The legacy Connectors settings page and `docs/user-guide/{en,zh-CN}/10-models-connectors-and-plugins.md` describe an **A2A teams** section where **Connect team…** links a remote Agent-to-Agent team. The host already stores remote teams (`a2a.remote_teams` in `settings.json`), validates their card URLs and tokens, and can import them from legacy settings. The UI wave 2 audit (finding A6-02) found that the settings page only rendered a reload button in the empty state and reused the `connectors.a2a.connect` label on existing team enable buttons.
 
 ## Current gap
 
-`crates/app/src/contracts.rs::ConnectorSettingsCommand` exposes only `RemoveRemoteTeam` and `SetRemoteTeamEnabled`. `ConnectorSettingsAction::UpsertRemoteTeam` in `crates/app/src/adapters/connector_settings.rs` is internal and used only by legacy import, and `ConnectorOperation::A2aCard` probes an already configured team by name. `AppHandle` has no operation that fetches an agent card from a user-supplied URL (`crates/connectors/src/a2a.rs::A2aClient::connect` is not exposed through a host command) or upserts a new `A2aTeamRecord`. The Connectors page therefore shows an honest empty state and existing teams can only be enabled or disabled.
+`crates/app/src/contracts.rs::ConnectorSettingsCommand` exposes only `RemoveRemoteTeam` and `SetRemoteTeamEnabled`. `ConnectorSettingsAction::UpsertRemoteTeam` in `crates/app/src/adapters/connector_settings.rs` is internal and used only by legacy import, and `ConnectorOperation::A2aCard` probes an already configured team by name. `AppHandle` has no operation that fetches an agent card from a user-supplied URL (`crates/connectors/src/a2a.rs::A2aClient::connect` is not exposed through a host command) or upserts a new `A2aTeamRecord`. The Connectors page therefore shows an honest empty state without a connect entry, and existing teams can only be enabled or disabled.
 
 ## Impact
 
