@@ -8,7 +8,7 @@ use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::{AnyElement, App, Context, ElementId, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div, rems};
+use gpui_kit::{AnyElement, App, Context, ElementId, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, deferred, div, rems};
 use project_model::{SemanticSnapshot, SymbolId, completion_context};
 use rich_text::{EditorEvent, RichTextEditor, SourceHighlight, SourceHighlightTone};
 use rust_i18n::t;
@@ -29,10 +29,11 @@ use crate::design::mention_picker::{
     reference_addresses, reference_catalog_for, reopen_closed_chip_for_refinement,
     with_description_only,
 };
+use crate::design::reference_details::AttachedOverlay;
 use crate::design::toast::Toast;
 use crate::design::{
-    ActionState, IconButton, InlineAlert, MultiStateButton, StatusTone, Surface, SurfaceVariant,
-    action_button_sized, apply_mention, diagnostic_key, text_scale, typography,
+    ActionState, IconButton, InlineAlert, MultiStateButton, ReferenceAnchor, StatusTone, Surface,
+    SurfaceVariant, action_button_sized, apply_mention, diagnostic_key, text_scale, typography,
 };
 use crate::i18n::localize_error;
 use crate::state::preferences::{AGENT_DEFAULT_MODEL_KEY, agent_model_key};
@@ -739,6 +740,17 @@ impl PromptHelpBar {
             _app_state_observation: app_state_observation,
         };
         bar.refresh_references(cx);
+        if let Some(input) = bar.input.clone() {
+            let caret_bounds = input.read(cx).tracked_caret_bounds();
+            let weak = cx.weak_entity();
+            caret_bounds.on_change(move |cx| {
+                if let Some(bar) = weak.upgrade()
+                    && bar.read(cx).mention.is_active()
+                {
+                    cx.notify(bar.entity_id());
+                }
+            });
+        }
         bar
     }
 
@@ -2530,31 +2542,58 @@ impl Render for PromptHelpBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
-        let picker = self.mention.is_active().then(|| {
-            let bar = cx.weak_entity();
-            let drill_bar = cx.weak_entity();
-            let back_bar = cx.weak_entity();
-            MentionPicker::new("prompt-help-mention", &self.mention)
-                .on_pick(move |index, window, cx| {
-                    if let Some(bar) = bar.upgrade() {
-                        bar.update(cx, |bar, cx| {
-                            bar.accept_selected_mention(Some(index), window, cx);
-                        });
-                    }
-                })
-                .on_drill(move |index, window, cx| {
-                    if let Some(bar) = drill_bar.upgrade() {
-                        bar.update(cx, |bar, cx| {
-                            bar.drill_mention(Some(index), window, cx);
-                        });
-                    }
-                })
-                .on_back(move |window, cx| {
-                    if let Some(bar) = back_bar.upgrade() {
-                        bar.update(cx, |bar, cx| bar.step_back_mention(window, cx));
-                    }
-                })
-        });
+        let picker = self
+            .mention
+            .is_active()
+            .then(|| {
+                let bar = cx.weak_entity();
+                let drill_bar = cx.weak_entity();
+                let back_bar = cx.weak_entity();
+                MentionPicker::new("prompt-help-mention", &self.mention)
+                    .on_pick(move |index, window, cx| {
+                        if let Some(bar) = bar.upgrade() {
+                            bar.update(cx, |bar, cx| {
+                                bar.accept_selected_mention(Some(index), window, cx);
+                            });
+                        }
+                    })
+                    .on_drill(move |index, window, cx| {
+                        if let Some(bar) = drill_bar.upgrade() {
+                            bar.update(cx, |bar, cx| {
+                                bar.drill_mention(Some(index), window, cx);
+                            });
+                        }
+                    })
+                    .on_back(move |window, cx| {
+                        if let Some(bar) = back_bar.upgrade() {
+                            bar.update(cx, |bar, cx| bar.step_back_mention(window, cx));
+                        }
+                    })
+            })
+            .and_then(|picker| {
+                let input = self.input.as_ref()?;
+                Some(
+                    deferred(
+                        AttachedOverlay::new(
+                            ReferenceAnchor::tracking(input.read(cx).tracked_caret_bounds()),
+                            None,
+                            theme.style.space.panel_padding,
+                            theme.style.space.control_gap,
+                        )
+                        .child(
+                            div()
+                                .id("prompt-help-mention-overlay")
+                                .test_support()
+                                .w(theme.style.layout.popover_width)
+                                .max_w(theme.style.layout.popover_width)
+                                .min_w_0()
+                                .occlude()
+                                .child(picker),
+                        ),
+                    )
+                    .into_any_element(),
+                )
+            });
         let pending_mentions = render_pending_mention_tray(
             "prompt-help",
             &self.pending_mentions,
@@ -3091,6 +3130,8 @@ pub(crate) fn render_prompt_proposal_card(
 mod tests {
     use super::*;
     use crate::design::mention_picker::MentionCandidate;
+    use gpui_kit::AppContext as _;
+    use gpui_kit::test::TestWindowExt as _;
 
     #[test]
     fn word_diff_reports_inserts_deletes_and_replacements() {
@@ -3177,5 +3218,129 @@ mod tests {
         assert!(!proposal_actionable(app::PromptProposalStatus::Accepted));
         assert!(!proposal_actionable(app::PromptProposalStatus::Discarded));
         assert!(!proposal_actionable(app::PromptProposalStatus::Superseded));
+    }
+
+    const HELP_ENTITY: &str = r#"<entity id="hero" kind="character" name="Hero">
+  <variant id="default" name="Base">
+    <desc>Base description</desc>
+  </variant>
+</entity>
+"#;
+
+    struct PromptHelpProject {
+        runtime: tokio::runtime::Runtime,
+        harness: app::test_support::TestAppHarness,
+        state: gpui_kit::Entity<AppState>,
+        _directory: tempfile::TempDir,
+    }
+
+    fn start_prompt_help_project(cx: &mut gpui_kit::TestAppContext) -> PromptHelpProject {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        crate::state::runtime::install(runtime.handle().clone());
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(handle.create_semantic_project(
+                app::NewSemanticProject::new(directory.path().to_path_buf(), "Prompt help")
+                    .with_creative_defaults(app::CreativeDefaults::default()),
+            ))
+            .expect("project created");
+        let path = app::WorkspacePath::parse("entities/hero.xml").expect("entity path");
+        runtime
+            .block_on(handle.write_project_file(&path, HELP_ENTITY, None))
+            .expect("entity written");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        PromptHelpProject {
+            runtime,
+            harness,
+            state,
+            _directory: directory,
+        }
+    }
+
+    #[gpui_kit::test]
+    fn mention_picker_mounts_in_an_attached_overlay_and_picks_a_reference(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_prompt_help_project(cx);
+        let node = SymbolId::parse("hero").expect("node symbol");
+        let (bar, window) = cx.add_window_view(|window, cx| {
+            PromptHelpBar::new(
+                project.state.clone(),
+                None,
+                node,
+                "Hero".to_owned(),
+                "paint a doorway".to_owned(),
+                None,
+                window,
+                cx,
+            )
+        });
+        let input = window.update(|_, cx| {
+            bar.read(cx)
+                .input
+                .clone()
+                .expect("prompt help editor")
+        });
+        window.update(|window, cx| {
+            input.update(cx, |editor, cx| {
+                editor.focus(window, cx);
+                editor
+                    .set_source_text("@", window, cx)
+                    .expect("mention trigger");
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(bar.read(cx).mention.is_active());
+            assert!(window.try_find("prompt-help-mention-overlay").is_some());
+        });
+        let address = window.update(|_, cx| {
+            bar.read(cx)
+                .mention
+                .selected()
+                .expect("selected candidate")
+                .address()
+                .to_owned()
+        });
+        let row = ElementId::Name(SharedString::from(format!(
+            "prompt-help-mention-{address}"
+        )));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click(row, cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!bar.read(cx).mention.is_active());
+            assert_eq!(
+                input.read(cx).source_text(),
+                format!("@{{{address}}}")
+            );
+            assert!(window.try_find("prompt-help-mention-overlay").is_none());
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
     }
 }

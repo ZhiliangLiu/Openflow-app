@@ -33,6 +33,7 @@ use crate::canvas::nodes::semantic::{
 use crate::agent::prompt_help::{PromptHelpBar, PromptHelpBarEvent, diff_change_summary, render_prompt_proposal_actions};
 use crate::canvas::run_bar::RunBar;
 use crate::design::dialog::AppDialogWindowExt;
+use crate::design::reference_details::AttachedOverlay;
 
 use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
@@ -9934,45 +9935,70 @@ impl SemanticInspector {
             .as_ref()
             .and_then(|bar| render_prompt_proposal_actions(bar, cx));
         let showing_diff = self.proposal_diff_visible && self.proposal_diff_editor.is_some();
-        let picker = (!showing_diff && self.prompt_mention.is_active()).then(|| {
-            let panel = cx.weak_entity();
-            let drill_panel = cx.weak_entity();
-            let back_panel = cx.weak_entity();
-            MentionPicker::new("generation-prompt-mention", &self.prompt_mention)
-                .on_pick(move |index, window, cx| {
-                    if let Some(panel) = panel.upgrade() {
-                        let acceptance = panel.update(cx, |inspector, _cx| {
-                            inspector.prompt_mention.select(index);
-                            inspector.prompt_mention.acceptance()
-                        });
-                        if let Some(acceptance) = acceptance {
+        let picker = (!showing_diff && self.prompt_mention.is_active())
+            .then(|| {
+                let panel = cx.weak_entity();
+                let drill_panel = cx.weak_entity();
+                let back_panel = cx.weak_entity();
+                MentionPicker::new("generation-prompt-mention", &self.prompt_mention)
+                    .on_pick(move |index, window, cx| {
+                        if let Some(panel) = panel.upgrade() {
+                            let acceptance = panel.update(cx, |inspector, _cx| {
+                                inspector.prompt_mention.select(index);
+                                inspector.prompt_mention.acceptance()
+                            });
+                            if let Some(acceptance) = acceptance {
+                                panel.update(cx, |inspector, cx| {
+                                    inspector.apply_prompt_mention(acceptance, window, cx);
+                                });
+                            }
+                        }
+                    })
+                    .on_drill(move |index, window, cx| {
+                        if let Some(panel) = drill_panel.upgrade() {
                             panel.update(cx, |inspector, cx| {
-                                inspector.apply_prompt_mention(acceptance, window, cx);
+                                if let Some(acceptance) =
+                                    inspector.prompt_mention.refinement_at(index, '/')
+                                {
+                                    inspector.apply_prompt_mention(acceptance, window, cx);
+                                }
                             });
                         }
-                    }
-                })
-                .on_drill(move |index, window, cx| {
-                    if let Some(panel) = drill_panel.upgrade() {
-                        panel.update(cx, |inspector, cx| {
-                            if let Some(acceptance) =
-                                inspector.prompt_mention.refinement_at(index, '/')
-                            {
-                                inspector.apply_prompt_mention(acceptance, window, cx);
-                            }
-                        });
-                    }
-                })
-                .on_back(move |window, cx| {
-                    if let Some(panel) = back_panel.upgrade() {
-                        panel.update(cx, |inspector, cx| {
-                            if let Some(acceptance) = inspector.prompt_mention.step_back() {
-                                inspector.apply_prompt_mention(acceptance, window, cx);
-                            }
-                        });
-                    }
-                })
-        });
+                    })
+                    .on_back(move |window, cx| {
+                        if let Some(panel) = back_panel.upgrade() {
+                            panel.update(cx, |inspector, cx| {
+                                if let Some(acceptance) = inspector.prompt_mention.step_back() {
+                                    inspector.apply_prompt_mention(acceptance, window, cx);
+                                }
+                            });
+                        }
+                    })
+            })
+            .and_then(|picker| {
+                let editor = self.prompt_editor.as_ref()?;
+                Some(
+                    deferred(
+                        AttachedOverlay::new(
+                            ReferenceAnchor::tracking(editor.read(cx).tracked_caret_bounds()),
+                            None,
+                            theme.style.space.panel_padding,
+                            theme.style.space.control_gap,
+                        )
+                        .child(
+                            div()
+                                .id("generation-prompt-mention-overlay")
+                                .test_support()
+                                .w(theme.style.layout.popover_width)
+                                .max_w(theme.style.layout.popover_width)
+                                .min_w_0()
+                                .occlude()
+                                .child(picker),
+                        ),
+                    )
+                    .into_any_element(),
+                )
+            });
         let prompt_focused = if showing_diff {
             self.proposal_diff_editor
                 .as_ref()
@@ -16321,6 +16347,49 @@ summary: First episode
                 "the name input should sit on a second header row at {width}"
             );
         }
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn generation_prompt_mention_picker_mounts_in_an_attached_overlay(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("shot", window, cx));
+            window.draw(cx).clear(cx);
+        });
+        let editor = window.update(|_, cx| {
+            inspector
+                .read(cx)
+                .prompt_editor
+                .clone()
+                .expect("generation prompt editor")
+        });
+        window.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.focus(window, cx);
+                editor
+                    .set_source_text("@", window, cx)
+                    .expect("mention trigger");
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(inspector.read(cx).prompt_mention.is_active());
+            assert!(
+                window
+                    .try_find("generation-prompt-mention-overlay")
+                    .is_some()
+            );
+        });
         project
             .runtime
             .block_on(project.harness.shutdown())
