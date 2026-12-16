@@ -1750,7 +1750,7 @@ mod tests {
         scheduled_after_layer, scheduled_for_run,
     };
     use crate::design::StatusTone;
-    use app::{RunDisposition, SymbolId};
+    use app::{NodeKey, RunDisposition, SymbolId};
     use gpui_kit::SharedString;
     use project_model::{Diagnostic, DiagnosticCode, Severity};
 
@@ -1770,7 +1770,10 @@ mod tests {
         let first = SymbolId::parse("first").expect("first symbol");
         let second = SymbolId::parse("second").expect("second symbol");
         let unrelated = SymbolId::parse("unrelated").expect("unrelated symbol");
-        let layers = vec![vec![first.clone()], vec![second.clone()]];
+        let layers = vec![
+            vec![NodeKey::global(first.clone())],
+            vec![NodeKey::global(second.clone())],
+        ];
         assert!(scheduled_for_run(&layers, &first));
         assert!(scheduled_for_run(&layers, &second));
         assert!(!scheduled_for_run(&layers, &unrelated));
@@ -1782,7 +1785,13 @@ mod tests {
         let first = SymbolId::parse("first").expect("first symbol");
         let second = SymbolId::parse("second").expect("second symbol");
         let third = SymbolId::parse("third").expect("third symbol");
-        let layers = vec![vec![first.clone()], vec![second.clone(), third.clone()]];
+        let layers = vec![
+            vec![NodeKey::global(first.clone())],
+            vec![
+                NodeKey::global(second.clone()),
+                NodeKey::global(third.clone()),
+            ],
+        ];
         assert_eq!(scheduled_after_layer(&layers, 0), vec![second, third]);
         assert!(scheduled_after_layer(&layers, 1).is_empty());
         assert!(scheduled_after_layer(&layers, usize::MAX).is_empty());

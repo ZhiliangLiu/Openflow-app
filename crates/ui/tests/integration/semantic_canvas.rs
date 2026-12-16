@@ -188,7 +188,7 @@ fn write(handle: &AppHandle, runtime: &tokio::runtime::Runtime, path: &str, text
 fn seed(handle: &AppHandle, runtime: &tokio::runtime::Runtime) {
     write(handle, runtime, "entities/linxiao.xml", ENTITY_XML);
     write(handle, runtime, "entities/inn.xml", LOCATION_XML);
-    write(handle, runtime, "nodes/shot.xml", VIDEO_XML);
+    write(handle, runtime, "canvases/main/nodes/shot.xml", VIDEO_XML);
     runtime
         .block_on(handle.refresh_semantic_snapshot())
         .expect("snapshot refreshed");
@@ -261,8 +261,8 @@ fn seed_rail_canvas(
 ) {
     write(handle, runtime, "entities/linxiao.xml", entity_xml);
     write(handle, runtime, "docs/script.md", SCRIPT_DOC);
-    write(handle, runtime, "nodes/rail-top.xml", RAIL_TOP_NODE);
-    write(handle, runtime, "nodes/rail-bottom.xml", RAIL_BOTTOM_NODE);
+    write(handle, runtime, "canvases/main/nodes/rail-top.xml", RAIL_TOP_NODE);
+    write(handle, runtime, "canvases/main/nodes/rail-bottom.xml", RAIL_BOTTOM_NODE);
     replace_canvas(handle, runtime, path, &rail_canvas_document());
 }
 
@@ -275,7 +275,7 @@ fn rail_cards_are_absent_from_saved_bytes_and_cannot_be_deleted(cx: &mut TestApp
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
-    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     seed_rail_canvas(&handle, &runtime, &path, RAIL_ENTITY_XML);
     let original_bytes = runtime
         .block_on(handle.read_project_file(&path))
@@ -376,8 +376,8 @@ fn reference_rail_derives_global_objects_in_first_use_order_with_lines() {
     create_project(&handle, &runtime, directory.path());
     write(&handle, &runtime, "entities/linxiao.xml", RAIL_ENTITY_XML);
     write(&handle, &runtime, "docs/script.md", SCRIPT_DOC);
-    write(&handle, &runtime, "nodes/rail-top.xml", RAIL_TOP_NODE);
-    write(&handle, &runtime, "nodes/rail-bottom.xml", RAIL_BOTTOM_NODE);
+    write(&handle, &runtime, "canvases/main/nodes/rail-top.xml", RAIL_TOP_NODE);
+    write(&handle, &runtime, "canvases/main/nodes/rail-bottom.xml", RAIL_BOTTOM_NODE);
     runtime
         .block_on(handle.refresh_semantic_snapshot())
         .expect("snapshot refreshed");
@@ -463,8 +463,8 @@ fn reference_rail_skips_a_global_object_with_a_stored_card() {
     create_project(&handle, &runtime, directory.path());
     write(&handle, &runtime, "entities/linxiao.xml", ENTITY_XML);
     write(&handle, &runtime, "docs/script.md", SCRIPT_DOC);
-    write(&handle, &runtime, "nodes/rail-top.xml", RAIL_TOP_NODE);
-    write(&handle, &runtime, "nodes/rail-bottom.xml", RAIL_BOTTOM_NODE);
+    write(&handle, &runtime, "canvases/main/nodes/rail-top.xml", RAIL_TOP_NODE);
+    write(&handle, &runtime, "canvases/main/nodes/rail-bottom.xml", RAIL_BOTTOM_NODE);
     runtime
         .block_on(handle.refresh_semantic_snapshot())
         .expect("snapshot refreshed");
@@ -585,7 +585,7 @@ fn projection_keeps_each_variant_binding_as_its_own_line() {
     write(
         &handle,
         &runtime,
-        "nodes/poster.xml",
+        "canvases/main/nodes/poster.xml",
         r#"<image-gen id="poster" name="Poster">
   <params model="image-preview" provider="studio" />
   <inputs>
@@ -770,7 +770,7 @@ fn projection_links_raw_media_nodes_by_path() {
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
     write(&handle, &runtime, "entities/linxiao.xml", ENTITY_XML);
-    write(&handle, &runtime, "nodes/look.xml", MEDIA_PROMPT_XML);
+    write(&handle, &runtime, "canvases/main/nodes/look.xml", MEDIA_PROMPT_XML);
     runtime
         .block_on(handle.refresh_semantic_snapshot())
         .expect("snapshot refreshed");
@@ -967,7 +967,7 @@ fn canvas_actions_mount_and_unmount_through_the_project_transaction() {
     create_project(&handle, &runtime, directory.path());
     seed(&handle, &runtime);
 
-    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     let actions = SemanticCanvasActions::new(handle.clone(), path.clone());
     let entries = vec![
         MountEntry::new("linxiao").expect("first"),
@@ -1043,14 +1043,14 @@ fn prompt_drop_appends_through_one_text_patch() {
     create_project(&handle, &runtime, directory.path());
     seed(&handle, &runtime);
 
-    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     let actions = SemanticCanvasActions::new(handle.clone(), path);
     let preview = runtime
-        .block_on(actions.append_prompt_reference("nodes/shot.xml", "inn"))
+        .block_on(actions.append_prompt_reference("canvases/main/nodes/shot.xml", "inn"))
         .expect("prompt appended");
     assert_eq!(preview.reference(), "@{inn}");
 
-    let shot_path = WorkspacePath::parse("nodes/shot.xml").expect("node path");
+    let shot_path = WorkspacePath::parse("canvases/main/nodes/shot.xml").expect("node path");
     let bytes = runtime
         .block_on(handle.read_project_file(&shot_path))
         .expect("node read");
@@ -1072,7 +1072,7 @@ fn the_semantic_panel_hosts_the_run_bar_and_candidate_strip(cx: &mut TestAppCont
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
     seed(&handle, &runtime);
-    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     let bytes = canvas_with_mounts().to_bytes().expect("canvas bytes");
     let text = String::from_utf8(bytes).expect("canvas text");
     let revision = handle
@@ -1151,7 +1151,7 @@ fn rail_cards_focus_before_stored_cards_and_enter_opens_the_inspector(cx: &mut T
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
-    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     seed_rail_canvas(&handle, &runtime, &path, RAIL_ENTITY_XML);
     let view = runtime
         .block_on(handle.open_semantic_canvas(&path))
@@ -1237,7 +1237,7 @@ fn dropping_a_document_section_on_empty_canvas_creates_a_text_node_with_a_prompt
     runtime
         .block_on(handle.refresh_semantic_snapshot())
         .expect("snapshot refreshed");
-    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     let view = runtime
         .block_on(handle.open_semantic_canvas(&path))
         .expect("canvas view");
@@ -1288,7 +1288,7 @@ fn dropping_a_document_section_on_empty_canvas_creates_a_text_node_with_a_prompt
         }
     }
     let created_id = created.expect("text generation node created and mounted");
-    let node_path = WorkspacePath::parse(&format!("nodes/{created_id}.xml")).expect("node path");
+    let node_path = WorkspacePath::parse(&format!("canvases/main/nodes/{created_id}.xml")).expect("node path");
     let node_bytes = runtime
         .block_on(handle.read_project_file(&node_path))
         .expect("node read");
@@ -1319,7 +1319,7 @@ fn dropping_an_entity_on_empty_canvas_creates_a_bound_image_node_in_one_undo_ste
     runtime
         .block_on(handle.refresh_semantic_snapshot())
         .expect("snapshot refreshed");
-    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     let view = runtime
         .block_on(handle.open_semantic_canvas(&path))
         .expect("canvas view");
@@ -1382,7 +1382,7 @@ fn dropping_an_entity_on_empty_canvas_creates_a_bound_image_node_in_one_undo_ste
         CanvasNodeData::Reference(view) if view.target() == created_id
     ));
     let node_path =
-        WorkspacePath::parse(&format!("nodes/{created_id}.xml")).expect("node path");
+        WorkspacePath::parse(&format!("canvases/main/nodes/{created_id}.xml")).expect("node path");
     let node_bytes = runtime
         .block_on(handle.read_project_file(&node_path))
         .expect("node read");
@@ -1421,7 +1421,7 @@ fn dropping_images_on_the_empty_canvas_places_media_nodes(cx: &mut TestAppContex
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
     install_test_theme(cx);
-    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     let viewport = app::Viewport::new(12.0, 34.0, 1.5).expect("viewport");
     runtime
         .block_on(handle.set_semantic_canvas_viewport(path.clone(), viewport))
@@ -1479,7 +1479,7 @@ fn dropping_unsupported_files_on_the_canvas_writes_nothing(cx: &mut TestAppConte
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
     install_test_theme(cx);
-    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     let before = runtime
         .block_on(handle.read_project_file(&path))
         .expect("canvas read");
@@ -1525,7 +1525,7 @@ fn inspector_title_drag_creates_image_node_at_world_drop_point(cx: &mut TestAppC
         .block_on(handle.refresh_semantic_snapshot())
         .expect("snapshot refreshed");
     install_test_theme(cx);
-    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     let viewport = app::Viewport::new(12.0, 34.0, 1.5).expect("viewport");
     runtime
         .block_on(handle.set_semantic_canvas_viewport(path.clone(), viewport))
@@ -1590,7 +1590,7 @@ fn inspector_title_drag_creates_image_node_at_world_drop_point(cx: &mut TestAppC
         "expected y {expected_y}, got {}",
         position.y()
     );
-    let node_path = WorkspacePath::parse(&format!("nodes/{created_id}.xml")).expect("node path");
+    let node_path = WorkspacePath::parse(&format!("canvases/main/nodes/{created_id}.xml")).expect("node path");
     let node_bytes = runtime
         .block_on(handle.read_project_file(&node_path))
         .expect("node read");
@@ -1607,7 +1607,7 @@ fn multi_selection_mounts_in_a_row_as_one_undo_step() {
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
     seed(&handle, &runtime);
-    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     let actions = SemanticCanvasActions::new(handle.clone(), path.clone());
     let entries = vec![
         MountEntry::new("linxiao").expect("first"),
@@ -1647,7 +1647,7 @@ fn moving_nodes_commits_one_undo_step() {
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
     seed(&handle, &runtime);
-    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     replace_canvas(&handle, &runtime, &path, &canvas_with_mounts());
     let actions = SemanticCanvasActions::new(handle.clone(), path.clone());
     let patches = vec![
@@ -1718,7 +1718,7 @@ fn moves_after_an_edit_use_the_returned_revision_without_a_reload() {
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
     seed(&handle, &runtime);
-    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     replace_canvas(&handle, &runtime, &path, &canvas_with_mounts());
     let actions = SemanticCanvasActions::new(handle.clone(), path.clone());
     let revision = handle
@@ -1766,7 +1766,7 @@ fn moving_nodes_with_a_stale_revision_reports_a_conflict_instead_of_overwriting(
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
     seed(&handle, &runtime);
-    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     replace_canvas(&handle, &runtime, &path, &canvas_with_mounts());
     let stale = handle
         .semantic_source_revision(&path)
@@ -1830,7 +1830,7 @@ fn the_panel_restores_the_saved_viewport(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
     seed(&handle, &runtime);
-    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     replace_canvas(&handle, &runtime, &path, &canvas_with_mounts());
     let viewport = app::Viewport::new(12.0, 34.0, 1.5).expect("viewport");
     runtime
@@ -1889,7 +1889,7 @@ fn plugin_actions_expose_resolved_labels_and_destinations() {
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
-    write(&handle, &runtime, "nodes/caption.xml", IMAGE_XML);
+    write(&handle, &runtime, "canvases/main/nodes/caption.xml", IMAGE_XML);
     runtime
         .block_on(handle.refresh_semantic_snapshot())
         .expect("snapshot refreshed");
@@ -1943,11 +1943,11 @@ fn plugin_action_with_destinations_asks_before_invoking(cx: &mut TestAppContext)
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
-    write(&handle, &runtime, "nodes/caption.xml", IMAGE_XML);
+    write(&handle, &runtime, "canvases/main/nodes/caption.xml", IMAGE_XML);
     runtime
         .block_on(handle.refresh_semantic_snapshot())
         .expect("snapshot refreshed");
-    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     replace_canvas(&handle, &runtime, &path, &canvas_with_caption());
     runtime
         .block_on(harness.install_plugin_fixture("example.captions"))

@@ -1358,7 +1358,7 @@ async fn prepare_semantic_sample(handle: &AppHandle, directory: &Path) -> Result
         .await?;
     handle
         .write_project_file(
-            &WorkspacePath::parse("nodes/shot01.xml")?,
+            &WorkspacePath::parse("canvases/main/nodes/shot01.xml")?,
             SEMANTIC_SAMPLE_GENERATION,
             None,
         )
@@ -1410,12 +1410,12 @@ async fn prepare_semantic_sample(handle: &AppHandle, directory: &Path) -> Result
 async fn prepare_semantic_canvas_sample(handle: &AppHandle) -> Result<(), AppError> {
     handle
         .write_project_file(
-            &WorkspacePath::parse("nodes/shot.xml")?,
+            &WorkspacePath::parse("canvases/main/nodes/shot.xml")?,
             SEMANTIC_CANVAS_NODE,
             None,
         )
         .await?;
-    let canvas_path = WorkspacePath::parse("canvases/main.json")?;
+    let canvas_path = WorkspacePath::parse("canvases/main/canvas.json")?;
     let revision = handle.semantic_source_revision(&canvas_path)?;
     handle
         .write_project_file(&canvas_path, SEMANTIC_CANVAS_DOCUMENT, revision)
@@ -1804,7 +1804,7 @@ fn open_overlay(
         PointerGesture::None => {
             let opened = cx.update_window(window_handle, |_, window, cx| {
                 shell.update(cx, |shell, cx| {
-                    shell.snapshot_open_overlay(overlay, Some("canvases/main.json"), window, cx)
+                    shell.snapshot_open_overlay(overlay, Some("canvases/main/canvas.json"), window, cx)
                 })
             });
             opened
@@ -2051,7 +2051,7 @@ fn open_snapshot_canvas(
     shell: &Entity<AppShell>,
     cx: &mut HeadlessAppContext,
 ) {
-    let Ok(path) = WorkspacePath::parse("canvases/main.json") else {
+    let Ok(path) = WorkspacePath::parse("canvases/main/canvas.json") else {
         return;
     };
     let path = ui::workspace::WorkspaceTabTarget::Canvas(path);
@@ -2339,7 +2339,7 @@ fn capture_route_inner(
                         });
                     }
                     FixtureState::SemanticCanvas => {
-                        if let Ok(path) = WorkspacePath::parse("canvases/main.json") {
+                        if let Ok(path) = WorkspacePath::parse("canvases/main/canvas.json") {
                             workspace.update(cx, |workspace, cx| {
                                 workspace.open_target(
                                     WorkspaceTabTarget::Canvas(path),

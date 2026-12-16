@@ -4827,7 +4827,7 @@ mod tests {
             .expect("snapshot refreshed");
         runtime
             .block_on(handle.update_local_project_state(|local_state| {
-                local_state.set_last_canvas(Some("canvases/main.json"));
+                local_state.set_last_canvas(Some("canvases/main/canvas.json"));
                 Ok(())
             }))
             .expect("persisted canvas");
@@ -4857,7 +4857,7 @@ mod tests {
                 view.add_to_canvas(vec![path("media/imports/photo.png")], window, cx);
             });
         });
-        let canvas_path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+        let canvas_path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
         let mut mounted = false;
         for _ in 0..200 {
             runtime.block_on(async {

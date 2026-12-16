@@ -329,7 +329,7 @@ async fn prepare_project(
             .source(error)
             .build()
     })?;
-    let canvas_path = WorkspacePath::parse("canvases/main.json")?;
+    let canvas_path = WorkspacePath::parse("canvases/main/canvas.json")?;
     let canvas_revision = handle.semantic_source_revision(&canvas_path)?;
     handle
         .write_project_file(&canvas_path, &canvas_text, canvas_revision)
@@ -338,7 +338,7 @@ async fn prepare_project(
         .open_semantic_project(ProjectLocation::new(directory.to_path_buf()))
         .await?;
     handle.refresh_semantic_snapshot().await?;
-    let path = WorkspacePath::parse("canvases/main.json")?;
+    let path = WorkspacePath::parse("canvases/main/canvas.json")?;
     let zoom = resolve_zoom(nodes, requested_zoom, spread);
     let viewport = Viewport::new(0.0, 0.0, zoom)?;
     handle

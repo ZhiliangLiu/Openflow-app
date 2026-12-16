@@ -420,13 +420,13 @@ mod tests {
     #[test]
     fn renaming_a_path_rekeys_open_and_closed_tabs() {
         let mut tabs = TabStripModel::new();
-        tabs.open_pinned(canvas_target("canvases/main.json"));
+        tabs.open_pinned(canvas_target("canvases/main/canvas.json"));
         tabs.open_pinned(target("docs/notes.md"));
         tabs.close(&target("docs/notes.md"));
-        tabs.rekey_paths("canvases/main.json", "canvases/story.json");
+        tabs.rekey_paths("canvases/main/canvas.json", "canvases/story/canvas.json");
         assert!(matches!(
             tabs.active_target(),
-            Some(WorkspaceTabTarget::Canvas(path)) if path.as_str() == "canvases/story.json"
+            Some(WorkspaceTabTarget::Canvas(path)) if path.as_str() == "canvases/story/canvas.json"
         ));
         assert!(
             tabs.reopen_closed()

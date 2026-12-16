@@ -77,7 +77,7 @@ fn v2_projection_draws_sequence_edges_as_dashed_ordering_links() {
     write(
         &handle,
         &runtime,
-        "nodes/shot_a.xml",
+        "canvases/main/nodes/shot_a.xml",
         r#"<video-gen id="shot_a" name="First">
   <params model="video-preview" provider="studio" duration="5" />
   <prompt>First.</prompt>
@@ -87,7 +87,7 @@ fn v2_projection_draws_sequence_edges_as_dashed_ordering_links() {
     write(
         &handle,
         &runtime,
-        "nodes/shot_b.xml",
+        "canvases/main/nodes/shot_b.xml",
         r#"<video-gen id="shot_b" name="Second">
   <params model="video-preview" provider="studio" duration="5" />
   <inputs>
@@ -142,7 +142,7 @@ fn v2_projection_draws_a_structured_input_dependency() {
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
     write(&handle, &runtime, "entities/inn.xml", LOCATION_XML);
-    write(&handle, &runtime, "nodes/poster.xml", IMAGE_XML);
+    write(&handle, &runtime, "canvases/main/nodes/poster.xml", IMAGE_XML);
     runtime
         .block_on(handle.refresh_semantic_snapshot())
         .expect("snapshot refreshed");

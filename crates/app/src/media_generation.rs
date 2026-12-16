@@ -4508,6 +4508,7 @@ impl AppHandle {
         let (workspace, semantic) = self.semantic_workspace()?;
         let snapshot = semantic.snapshot();
         let row = snapshot
+            .core()
             .row_in_scope(node.scope(), node.id().as_str())
             .ok_or_else(|| app_error("app.not_found"))?;
         if row.generation_kind().is_none() {

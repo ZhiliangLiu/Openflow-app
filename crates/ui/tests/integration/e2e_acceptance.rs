@@ -54,7 +54,7 @@ fn real_app_semantic_canvas_edits_persist_through_ui_surface() {
     runtime
         .block_on(handle.refresh_semantic_snapshot())
         .expect("snapshot refreshed");
-    let canvas_path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let canvas_path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     let view = runtime
         .block_on(handle.open_semantic_canvas(&canvas_path))
         .expect("canvas");

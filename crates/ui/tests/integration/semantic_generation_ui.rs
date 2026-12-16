@@ -7,7 +7,7 @@ use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TestAppHarness, 
 use app::{
     AppHandle, CanvasDocumentV2, CanvasNode, CanvasNodeData, CreativeDefaults, ModelConfig,
     NewSemanticProject, NodeId, Point, Protocol, ProviderConfig, ReferenceView, SemanticCanvasEdit,
-    SymbolId, TextProviderChange, ViewPatch, WorkspacePath,
+    NodeKey, SymbolId, SymbolScope, TextProviderChange, ViewPatch, WorkspacePath,
 };
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, px, size};
@@ -88,6 +88,13 @@ fn refresh(handle: &AppHandle, runtime: &tokio::runtime::Runtime) {
     runtime
         .block_on(handle.refresh_semantic_snapshot())
         .expect("snapshot refreshed");
+}
+
+fn canvas_node(id: &str) -> NodeKey {
+    NodeKey::new(
+        SymbolScope::Canvas(SymbolId::parse("main").expect("canvas")),
+        SymbolId::parse(id).expect("node"),
+    )
 }
 
 fn app_state(handle: &AppHandle, cx: &mut TestAppContext) -> Entity<AppState> {
@@ -187,7 +194,7 @@ fn write_text_node(handle: &AppHandle, runtime: &tokio::runtime::Runtime) {
     write_file(
         handle,
         runtime,
-        "nodes/line.xml",
+        "canvases/main/nodes/line.xml",
         r#"<text-gen id="line" name="Line">
   <params provider="local-test" model="test-model" />
   <prompt>write a line</prompt>
@@ -235,8 +242,8 @@ fn a_mounted_generation_node_reports_its_card_state_from_the_snapshot(cx: &mut T
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
-    write_file(&handle, &runtime, "nodes/shot01.xml", IMAGE_NODE);
-    write_file(&handle, &runtime, "nodes/shot02.xml", LOCKED_NODE);
+    write_file(&handle, &runtime, "canvases/main/nodes/shot01.xml", IMAGE_NODE);
+    write_file(&handle, &runtime, "canvases/main/nodes/shot02.xml", LOCKED_NODE);
     refresh(&handle, &runtime);
     install_test_theme(cx);
     let state = app_state(&handle, cx);
@@ -368,7 +375,7 @@ fn switching_generation_nodes_rebuilds_the_schema_values_for_the_new_recipe(
     write_file(
         &handle,
         &runtime,
-        "nodes/first.xml",
+        "canvases/main/nodes/first.xml",
         r#"<text-gen id="first" name="First">
   <params provider="local-test" model="test-model" vision="false" />
   <prompt>first</prompt>
@@ -378,7 +385,7 @@ fn switching_generation_nodes_rebuilds_the_schema_values_for_the_new_recipe(
     write_file(
         &handle,
         &runtime,
-        "nodes/second.xml",
+        "canvases/main/nodes/second.xml",
         r#"<text-gen id="second" name="Second">
   <params provider="local-test" model="test-model" vision="true" />
   <prompt>second</prompt>
@@ -430,8 +437,8 @@ fn ai_help_action_opens_the_prompt_help_bar_and_disables_on_locked_nodes(
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
     install_text_provider(&harness, &runtime, 0);
-    write_file(&handle, &runtime, "nodes/shot01.xml", IMAGE_NODE);
-    write_file(&handle, &runtime, "nodes/shot02.xml", LOCKED_NODE);
+    write_file(&handle, &runtime, "canvases/main/nodes/shot01.xml", IMAGE_NODE);
+    write_file(&handle, &runtime, "canvases/main/nodes/shot02.xml", LOCKED_NODE);
     refresh(&handle, &runtime);
     install_test_theme(cx);
     let state = app_state(&handle, cx);
@@ -467,7 +474,7 @@ fn the_inspector_builds_the_generation_form_from_the_node_recipe(cx: &mut TestAp
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
-    write_file(&handle, &runtime, "nodes/shot01.xml", IMAGE_NODE);
+    write_file(&handle, &runtime, "canvases/main/nodes/shot01.xml", IMAGE_NODE);
     refresh(&handle, &runtime);
     install_test_theme(cx);
     let state = app_state(&handle, cx);
@@ -503,7 +510,7 @@ fn candidate_strip_shows_preview_trash_days_and_adopts_then_undoes(cx: &mut Test
     create_project(&handle, &runtime, directory.path());
     write_text_node(&handle, &runtime);
     refresh(&handle, &runtime);
-    let node = SymbolId::parse("line").expect("node");
+    let node = canvas_node("line");
     let takes = runtime
         .block_on(handle.semantic_generation_execute_text_for_test(
             node.clone(),
@@ -554,7 +561,7 @@ fn candidate_strip_shows_preview_trash_days_and_adopts_then_undoes(cx: &mut Test
             strip.last_adopted().is_some()
         })
     });
-    let result = WorkspacePath::parse("results/line.md").expect("result path");
+    let result = WorkspacePath::parse("canvases/main/results/line.md").expect("result path");
     assert!(
         runtime.block_on(handle.read_project_file(&result)).is_ok(),
         "adoption writes the output record"
@@ -583,7 +590,7 @@ fn run_bar_plans_and_runs_an_automatic_cascade_with_a_fake_provider(cx: &mut Tes
     install_test_theme(cx);
     let state = app_state(&handle, cx);
     let (bar, window) = cx.add_window_view(|_, cx| RunBar::new(state, cx));
-    let node = SymbolId::parse("line").expect("node");
+    let node = canvas_node("line");
     window.update(|_, cx| {
         bar.update(cx, |bar, cx| {
             bar.set_targets(vec![node.clone()], cx);
@@ -612,7 +619,7 @@ fn run_bar_plans_and_runs_an_automatic_cascade_with_a_fake_provider(cx: &mut Tes
             ));
         })
     });
-    let result = WorkspacePath::parse("results/line.md").expect("result path");
+    let result = WorkspacePath::parse("canvases/main/results/line.md").expect("result path");
     assert!(
         runtime.block_on(handle.read_project_file(&result)).is_ok(),
         "the cascade adopts the generated text"
@@ -623,7 +630,7 @@ fn run_bar_plans_and_runs_an_automatic_cascade_with_a_fake_provider(cx: &mut Tes
         "the fake provider receives exactly one request"
     );
     window.update(|_, cx| {
-        let other = SymbolId::parse("other").expect("other node");
+        let other = canvas_node("other");
         bar.update(cx, |bar, cx| {
             bar.set_targets(vec![node.clone()], cx);
             assert_eq!(bar.phase(), RunBarPhase::Finished);
@@ -674,7 +681,7 @@ fn run_bar_step_with_gate_waits_after_the_layer_and_continues(cx: &mut TestAppCo
     let node = SymbolId::parse("line").expect("node");
     window.update(|_, cx| {
         bar.update(cx, |bar, cx| {
-            bar.set_targets(vec![node.clone()], cx);
+            bar.set_targets(vec![canvas_node("line")], cx);
             bar.plan(cx);
         });
     });
@@ -734,7 +741,7 @@ fn candidate_strip_reports_running_when_opened_during_an_active_generation(
         });
     });
     let (strip, window) = cx.add_window_view(|_, cx| {
-        CandidateStrip::new(state.clone(), node.clone(), cx)
+        CandidateStrip::new(state.clone(), canvas_node("line"), cx)
     });
     window.update(|_, cx| {
         assert!(state.read(cx).node_is_starting_generation(&node));
@@ -763,8 +770,8 @@ fn run_bar_marks_locked_nodes_as_skipped_without_submitting(cx: &mut TestAppCont
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
-    write_file(&handle, &runtime, "nodes/shot01.xml", IMAGE_NODE);
-    write_file(&handle, &runtime, "nodes/shot02.xml", LOCKED_NODE);
+    write_file(&handle, &runtime, "canvases/main/nodes/shot01.xml", IMAGE_NODE);
+    write_file(&handle, &runtime, "canvases/main/nodes/shot02.xml", LOCKED_NODE);
     refresh(&handle, &runtime);
     install_test_theme(cx);
     let state = app_state(&handle, cx);
@@ -772,10 +779,7 @@ fn run_bar_marks_locked_nodes_as_skipped_without_submitting(cx: &mut TestAppCont
     window.update(|_, cx| {
         bar.update(cx, |bar, cx| {
             bar.set_targets(
-                vec![
-                    SymbolId::parse("shot01").expect("node"),
-                    SymbolId::parse("shot02").expect("node"),
-                ],
+                vec![canvas_node("shot01"), canvas_node("shot02")],
                 cx,
             );
             bar.plan(cx);
@@ -828,10 +832,10 @@ fn a_real_workspace_tab_mounts_inputs_runs_and_adopts_one_revision(cx: &mut Test
     std::fs::create_dir_all(&media_directory).expect("media directory");
     std::fs::write(media_directory.join("portrait.png"), b"portrait").expect("portrait");
     write_file(&handle, &runtime, "entities/linxiao.xml", REGRESSION_ENTITY);
-    write_file(&handle, &runtime, "nodes/poster.xml", REGRESSION_POSTER);
+    write_file(&handle, &runtime, "canvases/main/nodes/poster.xml", REGRESSION_POSTER);
     write_text_node(&handle, &runtime);
     refresh(&handle, &runtime);
-    let canvas_path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let canvas_path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     let view = runtime
         .block_on(handle.open_semantic_canvas(&canvas_path))
         .expect("canvas view");
@@ -930,7 +934,7 @@ fn a_real_workspace_tab_mounts_inputs_runs_and_adopts_one_revision(cx: &mut Test
         bar.update(cx, |bar, cx| bar.start_automatic(cx));
     });
     advance_to(&runtime, window, &bar, RunBarPhase::Finished);
-    let result = WorkspacePath::parse("results/line.md").expect("result path");
+    let result = WorkspacePath::parse("canvases/main/results/line.md").expect("result path");
     assert!(
         runtime.block_on(handle.read_project_file(&result)).is_ok(),
         "the workspace tab adopts the generated output"

@@ -117,7 +117,7 @@ fn prepare_project(
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, runtime, directory.path());
     write_file(&handle, runtime, "entities/linxiao.xml", LINXIAO);
-    write_file(&handle, runtime, "nodes/shot01.xml", SHOT);
+    write_file(&handle, runtime, "canvases/main/nodes/shot01.xml", SHOT);
     write_file(&handle, runtime, "docs/script.md", SCRIPT);
     refresh(&handle, runtime);
     install_test_theme(cx);
@@ -243,7 +243,7 @@ fn jumping_to_a_generation_node_centers_the_open_canvas(cx: &mut TestAppContext)
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();
     let (state, _directory) = prepare_project(cx, &runtime, &harness);
-    let canvas_path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let canvas_path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     let view = runtime
         .block_on(handle.open_semantic_canvas(&canvas_path))
         .expect("canvas view");

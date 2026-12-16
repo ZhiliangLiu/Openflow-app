@@ -159,7 +159,7 @@ pub fn build_dense_semantic_fixture(
             let xml = format!(
                 "<image-gen id=\"g{index}\" name=\"Shot {index}\">\n  <params model=\"poster-preview\" provider=\"studio\" />\n  <inputs>\n{references}  </inputs>\n  <prompt>benchmark shot {index}</prompt>\n</image-gen>\n"
             );
-            files.push((format!("nodes/g{index}.xml"), xml));
+            files.push((format!("canvases/main/nodes/g{index}.xml"), xml));
             lines = lines.saturating_add(targets.len());
             format!("g{index}")
         } else {

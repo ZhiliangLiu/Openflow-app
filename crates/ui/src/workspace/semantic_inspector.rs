@@ -15970,7 +15970,7 @@ summary: First episode
         runtime
             .block_on(handle.write_project_file(&path, HERO_ENTITY, None))
             .expect("entity written");
-        let shot_path = app::WorkspacePath::parse("nodes/shot.xml").expect("shot path");
+        let shot_path = app::WorkspacePath::parse("canvases/main/nodes/shot.xml").expect("shot path");
         runtime
             .block_on(handle.write_project_file(&shot_path, HERO_SHOT, None))
             .expect("shot written");
@@ -16029,7 +16029,7 @@ summary: First episode
     }
 
     fn add_preview_text_node(project: &InspectorProject, cx: &mut gpui_kit::TestAppContext) {
-        let path = WorkspacePath::parse("nodes/line.xml").expect("line path");
+        let path = WorkspacePath::parse("canvases/main/nodes/line.xml").expect("line path");
         let source = r#"<text-gen id="line" name="Line">
   <params provider="local-test" model="test-model" />
   <prompt>write a line</prompt>
@@ -16476,19 +16476,19 @@ summary: First episode
         );
         write_inspector_source(
             &project,
-            "nodes/choice.xml",
+            "canvases/main/nodes/choice.xml",
             "<image-gen id=\"choice\" name=\"Choice\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>@{other} then @{hero}</prompt>\n</image-gen>\n",
             cx,
         );
         write_inspector_source(
             &project,
-            "nodes/variant-choice.xml",
+            "canvases/main/nodes/variant-choice.xml",
             "<image-gen id=\"variant-choice\" name=\"Variant choice\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>@{other/alt}</prompt>\n</image-gen>\n",
             cx,
         );
         write_inspector_source(
             &project,
-            "nodes/plain.xml",
+            "canvases/main/nodes/plain.xml",
             "<image-gen id=\"plain\" name=\"Plain\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>plain prompt</prompt>\n</image-gen>\n",
             cx,
         );
@@ -17310,13 +17310,13 @@ summary: First episode
         let project = start_inspector_project(cx);
         write_inspector_source(
             &project,
-            "nodes/clip.xml",
+            "canvases/main/nodes/clip.xml",
             "<video-gen id=\"clip\" name=\"Clip\">\n  <params provider=\"studio\" model=\"video-preview\" duration=\"5\" />\n  <prompt>clip</prompt>\n</video-gen>\n",
             cx,
         );
         write_inspector_source(
             &project,
-            "results/clip.json",
+            "canvases/main/results/clip.json",
             r#"{"version":2,"node":"clip","src":"media/outputs/clip.mp4"}"#,
             cx,
         );
@@ -17393,7 +17393,7 @@ summary: First episode
                 None,
             ))
             .expect("entity written");
-        let node_path = WorkspacePath::parse("nodes/painting.xml").expect("node path");
+        let node_path = WorkspacePath::parse("canvases/main/nodes/painting.xml").expect("node path");
         project
             .runtime
             .block_on(handle.write_project_file(
@@ -17402,7 +17402,7 @@ summary: First episode
                 None,
             ))
             .expect("node written");
-        let result_path = WorkspacePath::parse("results/painting.json").expect("result path");
+        let result_path = WorkspacePath::parse("canvases/main/results/painting.json").expect("result path");
         project
             .runtime
             .block_on(handle.write_project_file(
@@ -17663,19 +17663,19 @@ summary: First episode
         let project = start_inspector_project(cx);
         write_inspector_source(
             &project,
-            "nodes/prev-a.xml",
+            "canvases/main/nodes/prev-a.xml",
             "<video-gen id=\"prev-a\" name=\"Previous A\">\n  <params provider=\"studio\" model=\"video-preview\" duration=\"5\" />\n  <prompt>previous a</prompt>\n</video-gen>\n",
             cx,
         );
         write_inspector_source(
             &project,
-            "nodes/prev-b.xml",
+            "canvases/main/nodes/prev-b.xml",
             "<video-gen id=\"prev-b\" name=\"Previous B\">\n  <params provider=\"studio\" model=\"video-preview\" duration=\"5\" />\n  <prompt>previous b</prompt>\n</video-gen>\n",
             cx,
         );
         write_inspector_source(
             &project,
-            "nodes/clipgen.xml",
+            "canvases/main/nodes/clipgen.xml",
             "<video-gen id=\"clipgen\" name=\"Clipgen\">\n  <params provider=\"studio\" model=\"video-preview\" duration=\"5\" />\n  <inputs>\n    <ref role=\"reference-video\" target=\"prev-a\" />\n    <ref role=\"sequence\" target=\"prev-b\" />\n  </inputs>\n  <prompt>animate</prompt>\n</video-gen>\n",
             cx,
         );
@@ -18361,7 +18361,7 @@ summary: First episode
         let bytes = crate::bench_fixtures::generated_png(5, 320, 200);
         write_media_fixture(&project, "media/outputs/painting.png", bytes.as_ref());
         let handle = project.harness.handle();
-        let node_path = app::WorkspacePath::parse("nodes/painting.xml").expect("node path");
+        let node_path = app::WorkspacePath::parse("canvases/main/nodes/painting.xml").expect("node path");
         project
             .runtime
             .block_on(handle.write_project_file(
@@ -18370,7 +18370,7 @@ summary: First episode
                 None,
             ))
             .expect("node written");
-        let result_path = app::WorkspacePath::parse("results/painting.json").expect("result path");
+        let result_path = app::WorkspacePath::parse("canvases/main/results/painting.json").expect("result path");
         project
             .runtime
             .block_on(handle.write_project_file(
@@ -18678,7 +18678,7 @@ summary: First episode
                     if prompt_text.contains("draft line in rain")
             )
         });
-        let line_path = WorkspacePath::parse("nodes/line.xml").expect("line path");
+        let line_path = WorkspacePath::parse("canvases/main/nodes/line.xml").expect("line path");
         let bytes = project
             .runtime
             .block_on(project.harness.handle().read_project_file(&line_path))
@@ -19069,7 +19069,7 @@ summary: First episode
         let source = format!(
             "<text-gen id=\"line\" name=\"Line\">\n  <params provider=\"local-test\" model=\"test-model\" />\n  <prompt>{prompt}</prompt>\n</text-gen>\n"
         );
-        write_inspector_source(&project, "nodes/line.xml", &source, cx);
+        write_inspector_source(&project, "canvases/main/nodes/line.xml", &source, cx);
         let (inspector, window) = cx.add_window_view(|window, cx| {
             SemanticInspector::new(project.state.clone(), window, cx)
         });
@@ -19128,7 +19128,7 @@ summary: First episode
             cx.update(crate::design::media::playback::test_support::install);
         write_inspector_source(
             &project,
-            "nodes/clipgen.xml",
+            "canvases/main/nodes/clipgen.xml",
             "<video-gen id=\"clipgen\" name=\"Clipgen\">\n  <params provider=\"studio\" model=\"video-preview\" duration=\"5\" />\n  <inputs>\n    <ref role=\"reference-video\" target=\"media:imports/clip.mp4\" />\n  </inputs>\n  <prompt>animate</prompt>\n</video-gen>\n",
             cx,
         );

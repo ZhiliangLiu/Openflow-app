@@ -5889,11 +5889,10 @@ fn canvas_creation_target(existing: &[String]) -> Option<(app::WorkspacePath, St
         } else {
             format!("canvas-{index}")
         };
-        let file = format!("{id}.json");
-        if existing.iter().any(|name| name == &file) {
+        if existing.iter().any(|name| name == &id) {
             continue;
         }
-        if let Ok(path) = app::WorkspacePath::parse(&format!("canvases/{file}")) {
+        if let Ok(path) = app::WorkspacePath::parse(&format!("canvases/{id}/canvas.json")) {
             return Some((path, id));
         }
     }
@@ -6664,12 +6663,12 @@ mod tests {
     #[test]
     fn canvas_creation_target_picks_the_first_free_canvas_name() {
         let (path, id) = super::canvas_creation_target(&[]).expect("first canvas");
-        assert_eq!(path.as_str(), "canvases/canvas.json");
+        assert_eq!(path.as_str(), "canvases/canvas/canvas.json");
         assert_eq!(id, "canvas");
         let (path, id) =
-            super::canvas_creation_target(&["canvas.json".to_owned(), "canvas-2.json".to_owned()])
+            super::canvas_creation_target(&["canvas".to_owned(), "canvas-2".to_owned()])
                 .expect("next canvas");
-        assert_eq!(path.as_str(), "canvases/canvas-3.json");
+        assert_eq!(path.as_str(), "canvases/canvas-3/canvas.json");
         assert_eq!(id, "canvas-3");
     }
 
@@ -7199,8 +7198,8 @@ mod tests {
             let prefs = cx.new(|cx| UiPreferences::new(handle, None, cx));
             WorkspaceShell::new(app_state, prefs, window, cx)
         });
-        let canvas_a = app::WorkspacePath::parse("canvases/main.json").expect("canvas path");
-        let canvas_b = app::WorkspacePath::parse("canvases/story.json").expect("canvas path");
+        let canvas_a = app::WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
+        let canvas_b = app::WorkspacePath::parse("canvases/story/canvas.json").expect("canvas path");
         let document_c = app::WorkspacePath::parse("docs/script.md").expect("document path");
         window.update(|window, cx| {
             shell.update(cx, |shell, cx| {
@@ -7263,7 +7262,7 @@ mod tests {
         window.update(|_, cx| {
             shell.update(cx, |shell, cx| {
                 shell.show_search = true;
-                let canvas = app::WorkspacePath::parse("canvases/main.json").expect("canvas path");
+                let canvas = app::WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
                 shell.canvas_path = Some(canvas);
                 shell.set_mode(CenterMode::Canvas, cx);
                 assert!(!shell.show_search);
@@ -7272,7 +7271,7 @@ mod tests {
                         .tabs()
                         .active_target()
                         .map(|target| target.path().as_str()),
-                    Some("canvases/main.json")
+                    Some("canvases/main/canvas.json")
                 );
             });
         });

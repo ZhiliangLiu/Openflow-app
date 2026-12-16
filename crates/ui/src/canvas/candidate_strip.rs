@@ -2084,7 +2084,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         install_test_theme(cx);
-        let node = SymbolId::parse("shot").expect("node");
+        let node = app::NodeKey::global(SymbolId::parse("shot").expect("node"));
         let task = TaskId::new();
         let project = ProjectId::new();
         let now = 1_700_000_000_000;
@@ -2124,7 +2124,7 @@ mod tests {
             }
             other => panic!("expected project file, got {other:?}"),
         }
-        let preview_item = preview_media_item(adopted_take.node(), &adopted_take, now)
+        let preview_item = preview_media_item(adopted_take.node().id(), &adopted_take, now)
             .expect("adopted preview item");
         assert!(matches!(
             preview_item.source(),

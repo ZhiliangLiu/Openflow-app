@@ -45,7 +45,7 @@ fn project_fixture(
     }
     let canvas_bytes = canvas.to_bytes().expect("canvas bytes");
     let canvas_text = String::from_utf8(canvas_bytes).expect("canvas text");
-    write_project_file(&handle, runtime, "canvases/main.json", &canvas_text);
+    write_project_file(&handle, runtime, "canvases/main/canvas.json", &canvas_text);
     runtime
         .block_on(handle.refresh_semantic_snapshot())
         .expect("snapshot refreshed");

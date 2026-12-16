@@ -9433,7 +9433,7 @@ mod tests {
             cx.new(|cx| {
                 SemanticCanvasPanel::build(
                     state,
-                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path"),
                     document,
                     None,
                     cx,
@@ -9443,7 +9443,7 @@ mod tests {
         panel.update(cx, |panel, cx| {
             panel.notice = Some("Saved".into());
             panel.pending_prompt = Some(PendingPromptDrop {
-                file: "nodes/shot.xml".to_owned(),
+                file: "canvases/main/nodes/shot.xml".to_owned(),
                 address: "hero".to_owned(),
                 preview: preview_prompt_drop("a rainy inn", "hero").expect("preview"),
             });
@@ -9605,7 +9605,7 @@ mod tests {
             cx.new(|cx| {
                 SemanticCanvasPanel::build(
                     state,
-                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path"),
                     empty,
                     None,
                     cx,
@@ -9756,7 +9756,7 @@ mod tests {
             cx.new(|cx| {
                 SemanticCanvasPanel::build(
                     state,
-                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path"),
                     empty,
                     None,
                     cx,
@@ -9816,7 +9816,7 @@ mod tests {
             cx.new(|cx| {
                 SemanticCanvasPanel::build(
                     state,
-                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path"),
                     empty,
                     None,
                     cx,
@@ -9921,7 +9921,7 @@ mod tests {
             cx.new(|cx| {
                 SemanticCanvasPanel::build(
                     state.clone(),
-                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path"),
                     empty,
                     None,
                     cx,
@@ -10009,7 +10009,7 @@ mod tests {
                 ),
             )
             .expect("project created");
-        let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+        let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
         let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
             .expect("canvas")
             .with_nodes(vec![
@@ -10139,7 +10139,7 @@ mod tests {
                 ),
             )
             .expect("project created");
-        let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+        let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
         let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
             .expect("canvas")
             .with_nodes(vec![CanvasNode::new(
@@ -10227,7 +10227,7 @@ mod tests {
                 ),
             )
             .expect("project created");
-        let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+        let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
         let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
             .expect("canvas")
             .with_nodes(vec![CanvasNode::new(
@@ -10352,7 +10352,7 @@ mod tests {
                 ),
             )
             .expect("project created");
-        let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+        let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
         let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
             .expect("canvas")
             .with_nodes(vec![CanvasNode::new(
@@ -10585,7 +10585,7 @@ mod tests {
         runtime
             .block_on(handle.refresh_semantic_snapshot())
             .expect("snapshot refreshed");
-        let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+        let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
         let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
             .expect("canvas")
             .with_nodes(vec![
@@ -10779,7 +10779,7 @@ mod tests {
             cx.new(|cx| {
                 SemanticCanvasPanel::build(
                     state,
-                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path"),
                     document,
                     None,
                     cx,
@@ -10997,7 +10997,7 @@ mod tests {
             cx.new(|cx| {
                 SemanticCanvasPanel::build(
                     state,
-                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path"),
                     document,
                     None,
                     cx,
@@ -11169,7 +11169,7 @@ mod tests {
             cx.new(|cx| {
                 SemanticCanvasPanel::build(
                     state,
-                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path"),
                     document,
                     None,
                     cx,
@@ -11337,7 +11337,7 @@ mod tests {
             cx.new(|cx| {
                 SemanticCanvasPanel::build(
                     state,
-                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path"),
                     document,
                     None,
                     cx,
@@ -11580,7 +11580,7 @@ mod tests {
             cx.new(|cx| {
                 SemanticCanvasPanel::build(
                     state,
-                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path"),
                     document,
                     None,
                     cx,
@@ -11681,7 +11681,7 @@ mod tests {
             cx.new(|cx| {
                 SemanticCanvasPanel::build(
                     state,
-                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path"),
                     document,
                     None,
                     cx,
@@ -11755,7 +11755,7 @@ mod tests {
                 cx,
             );
         });
-        let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+        let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
         let view = runtime
             .block_on(handle.open_semantic_canvas(&path))
             .expect("canvas view");
@@ -11808,12 +11808,12 @@ mod tests {
             .expect("project created");
         runtime
             .block_on(handle.write_project_file(
-                &WorkspacePath::parse("nodes/shot.xml").expect("node path"),
+                &WorkspacePath::parse("canvases/main/nodes/shot.xml").expect("node path"),
                 "<video-gen id=\"shot\" name=\"街景\">\n  <params model=\"image-preview\" provider=\"studio\" />\n  <prompt>雨夜街道。</prompt>\n</video-gen>\n",
                 None,
             ))
             .expect("node written");
-        let canvas_path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+        let canvas_path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
         let canvas = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
             .expect("canvas")
             .with_nodes(vec![CanvasNode::new(
@@ -12071,7 +12071,7 @@ mod tests {
             cx.new(|cx| {
                 SemanticCanvasPanel::build(
                     state,
-                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path"),
                     document,
                     None,
                     cx,

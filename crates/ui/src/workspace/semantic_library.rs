@@ -3036,7 +3036,7 @@ mod tests {
             )
             .expect("project created");
         write_file(&handle, &runtime, "entities/hero.xml", ENTITY_XML);
-        write_file(&handle, &runtime, "nodes/shot.xml", SHOT_XML);
+        write_file(&handle, &runtime, "canvases/main/nodes/shot.xml", SHOT_XML);
         runtime
             .block_on(handle.refresh_semantic_snapshot())
             .expect("snapshot refreshed");

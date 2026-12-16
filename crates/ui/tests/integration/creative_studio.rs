@@ -217,7 +217,7 @@ fn creative_drawers_load_selected_node_candidates_and_script_context(cx: &mut Te
         "media/imports/linxiao.png",
         "linxiao placeholder",
     );
-    write_file(&handle, &runtime, "nodes/poster.xml", POSTER_XML);
+    write_file(&handle, &runtime, "canvases/main/nodes/poster.xml", POSTER_XML);
     write_file(
         &handle,
         &runtime,
@@ -225,7 +225,7 @@ fn creative_drawers_load_selected_node_candidates_and_script_context(cx: &mut Te
         "---\nid: ep01\nkind: script\nname: EP01\n---\n\n# Shot 1 {#shot-1}\nEstablish the rainy doorway.\n",
     );
     refresh(&handle, &runtime);
-    let canvas_path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let canvas_path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     let actions = SemanticCanvasActions::new(handle.clone(), canvas_path.clone());
     runtime
         .block_on(actions.bind_role(
@@ -379,9 +379,12 @@ fn lightbox_waits_for_app_confirmation_before_marking_a_take_adopted(cx: &mut Te
     install_text_provider(&harness, &runtime);
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
-    write_file(&handle, &runtime, "nodes/line.xml", TEXT_NODE_XML);
+    write_file(&handle, &runtime, "canvases/main/nodes/line.xml", TEXT_NODE_XML);
     refresh(&handle, &runtime);
-    let node = SymbolId::parse("line").expect("node");
+    let node = app::NodeKey::new(
+        app::SymbolScope::Canvas(SymbolId::parse("main").expect("canvas")),
+        SymbolId::parse("line").expect("node"),
+    );
     let takes = runtime
         .block_on(handle.semantic_generation_execute_text_for_test(
             node,
@@ -393,7 +396,7 @@ fn lightbox_waits_for_app_confirmation_before_marking_a_take_adopted(cx: &mut Te
         .expect("candidate takes");
     assert_eq!(takes.len(), 1);
     install_test_theme(cx);
-    let canvas_path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let canvas_path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     let (shell, window) = open_shell(&handle, &runtime, cx, &canvas_path);
     window.update(|window, cx| {
         shell.update(cx, |shell, cx| {
@@ -518,7 +521,7 @@ fn recipe_parameters_gate_instantiation_and_nodes_mount_at_draft_coordinates(
         .block_on(handle.save_subgraph_recipe(recipe))
         .expect("recipe saved");
     install_test_theme(cx);
-    let canvas_path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let canvas_path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     let (shell, window) = open_shell(&handle, &runtime, cx, &canvas_path);
     wait_until(&runtime, window, "workspace canvas", |window| {
         window.update(|_, cx| shell.read(cx).has_semantic_canvas())
@@ -588,7 +591,7 @@ fn recipe_parameters_gate_instantiation_and_nodes_mount_at_draft_coordinates(
     xs.sort_by(|left, right| left.partial_cmp(right).expect("ordered"));
     assert!((xs[0] - 0.0).abs() < 0.01);
     assert!((xs[1] - 360.0).abs() < 0.01);
-    let keyframe = WorkspacePath::parse("nodes/r_cine_1_keyframe.xml").expect("keyframe path");
+    let keyframe = WorkspacePath::parse("canvases/main/nodes/r_cine_1_keyframe.xml").expect("keyframe path");
     assert!(
         runtime
             .block_on(handle.read_project_file(&keyframe))
@@ -606,7 +609,7 @@ fn creative_studio_matrix_footer_tracks_selection_and_budget_blocking(cx: &mut T
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
     install_test_theme(cx);
-    let canvas_path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let canvas_path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     let (shell, window) = open_shell(&handle, &runtime, cx, &canvas_path);
     let spec = MatrixShootSpec {
         target_node: "poster".into(),

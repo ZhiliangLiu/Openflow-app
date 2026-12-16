@@ -414,7 +414,7 @@ fn opening_a_project_falls_back_when_the_last_canvas_is_invalid(cx: &mut TestApp
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
-    let broken = WorkspacePath::parse("canvases/broken.json").expect("broken path");
+    let broken = WorkspacePath::parse("canvases/broken/canvas.json").expect("broken path");
     runtime
         .block_on(handle.write_project_file(&broken, r#"{"openflowCanvas":true,"nodes":[]}"#, None))
         .expect("broken canvas written");
@@ -445,10 +445,10 @@ fn opening_a_project_falls_back_when_the_last_canvas_is_invalid(cx: &mut TestApp
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         });
     }
-    assert_eq!(restored.as_deref(), Some("canvases/main.json"));
+    assert_eq!(restored.as_deref(), Some("canvases/main/canvas.json"));
     assert_eq!(
         window.update(|_, cx| shell.read(cx).last_canvas().map(str::to_owned)),
-        Some("canvases/main.json".to_owned())
+        Some("canvases/main/canvas.json".to_owned())
     );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
@@ -460,7 +460,7 @@ fn opening_a_canvas_marks_it_active_for_the_asset_library(cx: &mut TestAppContex
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
-    let story = WorkspacePath::parse("canvases/story.json").expect("story path");
+    let story = WorkspacePath::parse("canvases/story/canvas.json").expect("story path");
     runtime
         .block_on(handle.create_semantic_canvas(
             SemanticCanvasCreation::new(story.clone(), "story", "Story"),
@@ -469,7 +469,7 @@ fn opening_a_canvas_marks_it_active_for_the_asset_library(cx: &mut TestAppContex
         .expect("story canvas");
     runtime
         .block_on(handle.update_local_project_state(|local| {
-            local.set_last_canvas(Some("canvases/main.json"));
+            local.set_last_canvas(Some("canvases/main/canvas.json"));
             Ok(())
         }))
         .expect("local state saved");
@@ -487,7 +487,7 @@ fn opening_a_canvas_marks_it_active_for_the_asset_library(cx: &mut TestAppContex
                 .semantic_canvas_panel()
                 .map(|panel| panel.read(cx).path().as_str().to_owned())
         });
-        if path.as_deref() == Some("canvases/main.json") {
+        if path.as_deref() == Some("canvases/main/canvas.json") {
             restored = true;
             break;
         }
@@ -510,7 +510,7 @@ fn opening_a_canvas_marks_it_active_for_the_asset_library(cx: &mut TestAppContex
                 .semantic_canvas_panel()
                 .map(|panel| panel.read(cx).path().as_str().to_owned())
         });
-        if path.as_deref() == Some("canvases/story.json") {
+        if path.as_deref() == Some("canvases/story/canvas.json") {
             opened = true;
             break;
         }
@@ -537,7 +537,7 @@ fn activating_a_canvas_node_opens_the_inspector(cx: &mut TestAppContext) {
     let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), None, cx)));
     let (shell, window) =
         cx.add_window_view(|window, cx| WorkspaceShell::new(state, prefs, window, cx));
-    let canvas_path = app::WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let canvas_path = app::WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     window.update(|window, cx| {
         window.resize(size(px(1280.), px(800.)));
         window.bounds_changed(cx);

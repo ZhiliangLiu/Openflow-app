@@ -1910,7 +1910,7 @@ mod tests {
 
     #[test]
     fn file_entries_open_like_the_file_tree() {
-        let canvas = app::WorkspacePath::parse("canvases/main.json").expect("valid workspace path");
+        let canvas = app::WorkspacePath::parse("canvases/main/canvas.json").expect("valid workspace path");
         let document = app::WorkspacePath::parse("notes.md").expect("valid workspace path");
         let image = app::WorkspacePath::parse("assets/cover.png").expect("valid workspace path");
 
@@ -1926,7 +1926,7 @@ mod tests {
                 ))
                 .collect::<Vec<_>>(),
             vec![
-                ("main.json".to_owned(), Some("canvases".to_owned())),
+                ("canvas.json".to_owned(), Some("canvases/main".to_owned())),
                 ("notes.md".to_owned(), None),
                 ("cover.png".to_owned(), Some("assets".to_owned())),
             ]
