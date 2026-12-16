@@ -721,6 +721,7 @@ impl AgentPanel {
                         this.refresh_questions(cx);
                         this.composer.update(cx, |composer, cx| {
                             composer.set_templates(Vec::new(), cx);
+                            composer.set_skills(Vec::new(), cx);
                             composer.set_stopping(false, cx);
                             composer.clear_pending_mentions(cx);
                         });
@@ -2179,6 +2180,9 @@ impl AgentPanel {
                 }
                 match result {
                     Ok(skills) => {
+                        panel
+                            .composer
+                            .update(cx, |composer, cx| composer.set_skills(skills.clone(), cx));
                         panel
                             .transcript
                             .update(cx, |model, cx| model.set_skills(skills, cx));

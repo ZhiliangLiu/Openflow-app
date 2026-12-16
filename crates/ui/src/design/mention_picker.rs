@@ -31,7 +31,10 @@ use super::scroll_region::contain_vertical_scroll;
 use super::{
     IconButton, Row, StatusTone, action_button_sized, shortcut_keycap, typography,
 };
-use crate::builtin_names::{builtin_template_description, builtin_template_name};
+use crate::builtin_names::{
+    builtin_skill_description, builtin_skill_name, builtin_template_description,
+    builtin_template_name,
+};
 
 pub const MENTION_LIMIT: usize = 200;
 
@@ -76,6 +79,10 @@ pub enum MentionCandidateKind {
         id: String,
         kind: app::TemplateKind,
         scope: app::TemplateScope,
+    },
+    Skill {
+        name: String,
+        builtin: bool,
     },
     CanvasOutput {
         reference: app::MentionCandidateRef,
@@ -309,6 +316,35 @@ impl MentionCandidate {
                 id,
                 kind: entry.kind(),
                 scope: entry.scope(),
+            },
+            child_count: 0,
+            has_selectors: false,
+            parent_label: None,
+            is_selector: false,
+            match_ranges: Vec::new(),
+            pinyin_only: false,
+        }
+    }
+
+    pub fn from_skill(entry: &app::SkillEntry) -> Self {
+        let builtin = entry.location.starts_with("builtin://");
+        let (label, preview) = if builtin {
+            (
+                builtin_skill_name(&entry.name, &entry.display_name),
+                builtin_skill_description(&entry.name, &entry.description),
+            )
+        } else {
+            (entry.display_name.clone(), entry.description.clone())
+        };
+        Self {
+            label,
+            address: format!("skill:{}", entry.name),
+            insert_text: format!("/skill:{} ", entry.name),
+            preview,
+            category: SymbolCategory::Document,
+            kind: MentionCandidateKind::Skill {
+                name: entry.name.clone(),
+                builtin,
             },
             child_count: 0,
             has_selectors: false,
@@ -1556,6 +1592,7 @@ fn candidate_concept(kind: &MentionCandidateKind) -> Concept {
             _ => Concept::Folder,
         },
         MentionCandidateKind::Template { .. } => Concept::Document,
+        MentionCandidateKind::Skill { .. } => Concept::Plugins,
         MentionCandidateKind::CanvasOutput { .. } | MentionCandidateKind::CanvasFile { .. } => {
             Concept::Canvas
         }
@@ -1570,6 +1607,7 @@ fn candidate_kind_label(kind: &MentionCandidateKind) -> String {
         MentionCandidateKind::Symbol(category) => category_name(*category),
         MentionCandidateKind::Category { .. } => t!("agent.mention.group.scopes").into_owned(),
         MentionCandidateKind::Template { .. } => t!("agent.mention.group.templates").into_owned(),
+        MentionCandidateKind::Skill { .. } => t!("agent.mention.scope.skills").into_owned(),
         MentionCandidateKind::CanvasOutput { .. } | MentionCandidateKind::CanvasFile { .. } => {
             t!("agent.mention.group.canvas").into_owned()
         }
@@ -1587,6 +1625,7 @@ fn candidate_group_label(kind: &MentionCandidateKind) -> String {
         MentionCandidateKind::Symbol(_) => t!("agent.mention.group.symbols").into_owned(),
         MentionCandidateKind::Category { .. } => t!("agent.mention.group.scopes").into_owned(),
         MentionCandidateKind::Template { .. } => t!("agent.mention.group.templates").into_owned(),
+        MentionCandidateKind::Skill { .. } => t!("agent.mention.scope.skills").into_owned(),
         MentionCandidateKind::CanvasOutput { .. } | MentionCandidateKind::CanvasFile { .. } => {
             t!("agent.mention.group.canvas").into_owned()
         }
@@ -1616,6 +1655,13 @@ fn candidate_badge(kind: &MentionCandidateKind) -> Option<String> {
                 app::TemplateScope::Project => t!("file_tree.template.scope.project").into_owned(),
             };
             Some(format!("{kind} · {scope}"))
+        }
+        MentionCandidateKind::Skill { builtin, .. } => {
+            if *builtin {
+                Some(t!("agent.tool.read_skill.builtin").into_owned())
+            } else {
+                None
+            }
         }
         MentionCandidateKind::CanvasImage { .. } => {
             Some(t!("doc.mention.group.this_canvas").into_owned())
@@ -1756,7 +1802,10 @@ fn picker_candidate_row(
     let metadata = candidate
         .parent_label()
         .map(str::to_owned)
-        .unwrap_or_else(|| candidate.address().to_owned());
+        .unwrap_or_else(|| match candidate.kind() {
+            MentionCandidateKind::Skill { name, .. } => format!("/skill:{name}"),
+            _ => candidate.address().to_owned(),
+        });
     let drill = if candidate.child_count() > 0 {
         on_drill.as_ref().map(|handler| {
             let handler = handler.clone();

@@ -966,7 +966,7 @@ fn smart_selection_arranges_selected_nodes_and_resizes_the_parent_group() {
 }
 
 #[test]
-fn smart_layout_separates_fan_out_hub_and_wraps_long_sequence_chain() {
+fn smart_layout_places_fan_out_hubs_in_left_rail_and_keeps_sequence_left_to_right() {
     let mut nodes = vec![node("hub-character", 0.0, 0.0), node("hub-style", 0.0, 120.0)];
     let mut measured_items = vec![("hub-character", 200.0, 100.0), ("hub-style", 200.0, 100.0)];
     let mut lines = Vec::new();
@@ -1037,16 +1037,284 @@ fn smart_layout_separates_fan_out_hub_and_wraps_long_sequence_chain() {
             assert!(!first.overlaps(*second));
         }
     }
-    let hub_bottom = positions[&id("hub-character")].y() + 100.0;
-    let first_shot_top = positions[&id("shot-01")].y();
-    assert!(hub_bottom < first_shot_top);
-    let mut unique_rows = shot_names
+    let rectangle = |name: &str| {
+        let position = positions[&id(name)];
+        let node_size = sizes[&id(name)];
+        Rectangle {
+            left: position.x(),
+            top: position.y(),
+            width: node_size.width(),
+            height: node_size.height(),
+        }
+    };
+    let hub_character = rectangle("hub-character");
+    let hub_style = rectangle("hub-style");
+    let first_shot = rectangle("shot-01");
+    assert!(hub_character.right() < first_shot.left);
+    assert!(hub_style.right() < first_shot.left);
+    assert!((hub_character.right() - hub_style.right()).abs() < 1.0);
+    assert!(hub_character.bottom() <= hub_style.top);
+    for pair in shot_names.windows(2) {
+        let left = rectangle(&pair[0]);
+        let right = rectangle(&pair[1]);
+        assert!(left.right() < right.left);
+        assert!((left.top - right.top).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn smart_layout_places_global_hubs_in_vertical_left_rail() {
+    let document = parse_document(json!({
+        "openflowCanvas": true,
+        "version": 2,
+        "id": "layout",
+        "name": "Layout",
+        "nodes": [
+            node("hub-character", 0.0, 0.0),
+            node("hub-style", 0.0, 0.0),
+            node("a1", 0.0, 0.0),
+            node("a2", 0.0, 0.0),
+            node("b1", 0.0, 0.0),
+            node("b2", 0.0, 0.0)
+        ]
+    }));
+    let mut lines = Vec::new();
+    for hub in ["hub-character", "hub-style"] {
+        for target in ["a1", "a2", "b1", "b2"] {
+            lines.push(ProjectionLine::new(
+                id(hub),
+                id(target),
+                ProjectionPurpose::StructuralInput,
+            ));
+        }
+    }
+    lines.push(ProjectionLine::new(
+        id("a1"),
+        id("a2"),
+        ProjectionPurpose::StructuralInput,
+    ));
+    lines.push(ProjectionLine::new(
+        id("b1"),
+        id("b2"),
+        ProjectionPurpose::StructuralInput,
+    ));
+    let measured_vec = measured(&[
+        ("hub-character", 200.0, 100.0),
+        ("hub-style", 160.0, 100.0),
+        ("a1", 200.0, 120.0),
+        ("a2", 200.0, 120.0),
+        ("b1", 200.0, 120.0),
+        ("b2", 200.0, 120.0),
+    ]);
+    let hints = [
+        (
+            id("hub-character"),
+            NodeLayoutHint::new(SemanticNodeRole::Character),
+        ),
+        (
+            id("hub-style"),
+            NodeLayoutHint::new(SemanticNodeRole::Style),
+        ),
+    ];
+    let arrangement = document
+        .arrangement_input(ArrangeScope::All, &measured_vec, Some(size(1600.0, 900.0)), &lines)
+        .unwrap()
+        .with_node_hints(&hints)
+        .compute()
+        .unwrap();
+    let positions = arrangement_points(&arrangement);
+    let sizes: HashMap<_, _> = measured_vec.into_iter().collect();
+    let rectangle = |name: &str| {
+        let position = positions[&id(name)];
+        let node_size = sizes[&id(name)];
+        Rectangle {
+            left: position.x(),
+            top: position.y(),
+            width: node_size.width(),
+            height: node_size.height(),
+        }
+    };
+    let names = ["hub-character", "hub-style", "a1", "a2", "b1", "b2"];
+    for (index, first_name) in names.iter().enumerate() {
+        let first = rectangle(first_name);
+        for second_name in &names[index + 1..] {
+            assert!(
+                !first.overlaps(rectangle(second_name)),
+                "{first_name} overlaps {second_name}"
+            );
+        }
+    }
+    let hub_character = rectangle("hub-character");
+    let hub_style = rectangle("hub-style");
+    assert!((hub_character.right() - hub_style.right()).abs() < 1.0);
+    assert!(hub_character.bottom() <= hub_style.top);
+    let hub_right = hub_character.right().max(hub_style.right());
+    let a_left = rectangle("a1").left.min(rectangle("a2").left);
+    let b_left = rectangle("b1").left.min(rectangle("b2").left);
+    assert!(a_left > hub_right);
+    assert!(b_left > hub_right);
+}
+
+#[test]
+fn smart_layout_keeps_hub_only_targets_and_isolated_nodes_clear_of_global_hubs() {
+    let document = parse_document(json!({
+        "openflowCanvas": true,
+        "version": 2,
+        "id": "layout",
+        "name": "Layout",
+        "nodes": [
+            node("hub", 0.0, 0.0),
+            node("a1", 0.0, 0.0),
+            node("a2", 0.0, 0.0),
+            node("b1", 0.0, 0.0),
+            node("b2", 0.0, 0.0),
+            node("h1", 0.0, 0.0),
+            node("h2", 0.0, 0.0),
+            node("iso", 0.0, 0.0)
+        ]
+    }));
+    let mut lines = Vec::new();
+    for target in ["a1", "a2", "b1", "b2", "h1", "h2"] {
+        lines.push(ProjectionLine::new(
+            id("hub"),
+            id(target),
+            ProjectionPurpose::StructuralInput,
+        ));
+    }
+    lines.push(ProjectionLine::new(
+        id("a1"),
+        id("a2"),
+        ProjectionPurpose::StructuralInput,
+    ));
+    lines.push(ProjectionLine::new(
+        id("b1"),
+        id("b2"),
+        ProjectionPurpose::StructuralInput,
+    ));
+    let measured_vec = measured(&[
+        ("hub", 200.0, 1200.0),
+        ("a1", 200.0, 120.0),
+        ("a2", 200.0, 120.0),
+        ("b1", 200.0, 120.0),
+        ("b2", 200.0, 120.0),
+        ("h1", 160.0, 100.0),
+        ("h2", 160.0, 100.0),
+        ("iso", 120.0, 80.0),
+    ]);
+    let arrangement = document
+        .arrangement_input(ArrangeScope::All, &measured_vec, Some(size(4000.0, 2000.0)), &lines)
+        .unwrap()
+        .compute()
+        .unwrap();
+    let positions = arrangement_points(&arrangement);
+    let sizes: HashMap<_, _> = measured_vec.into_iter().collect();
+    let rectangle = |name: &str| {
+        let position = positions[&id(name)];
+        let node_size = sizes[&id(name)];
+        Rectangle {
+            left: position.x(),
+            top: position.y(),
+            width: node_size.width(),
+            height: node_size.height(),
+        }
+    };
+    let names = ["hub", "a1", "a2", "b1", "b2", "h1", "h2", "iso"];
+    for (index, first_name) in names.iter().enumerate() {
+        let first = rectangle(first_name);
+        for second_name in &names[index + 1..] {
+            assert!(
+                !first.overlaps(rectangle(second_name)),
+                "{first_name} overlaps {second_name}"
+            );
+        }
+    }
+    let hub = rectangle("hub");
+    for name in ["a1", "a2", "b1", "b2", "h1", "h2"] {
+        assert!(rectangle(name).left > hub.right(), "{name} overlaps hub rail");
+    }
+    assert!(rectangle("iso").top >= hub.bottom());
+}
+
+#[test]
+fn smart_layout_centers_short_local_hub_rail_against_tall_flow_body() {
+    let document = parse_document(json!({
+        "openflowCanvas": true,
+        "version": 2,
+        "id": "layout",
+        "name": "Layout",
+        "nodes": [
+            node("hub", 0.0, 0.0),
+            node("t1", 0.0, 0.0),
+            node("t2", 0.0, 0.0),
+            node("t3", 0.0, 0.0),
+            node("t4", 0.0, 0.0)
+        ]
+    }));
+    let mut lines = Vec::new();
+    for target in ["t1", "t2", "t3", "t4"] {
+        lines.push(ProjectionLine::new(
+            id("hub"),
+            id(target),
+            ProjectionPurpose::StructuralInput,
+        ));
+    }
+    for (source, target) in [("t1", "t2"), ("t1", "t3"), ("t2", "t4"), ("t3", "t4")] {
+        lines.push(ProjectionLine::new(
+            id(source),
+            id(target),
+            ProjectionPurpose::StructuralInput,
+        ));
+    }
+    let measured_vec = measured(&[
+        ("hub", 200.0, 100.0),
+        ("t1", 200.0, 100.0),
+        ("t2", 200.0, 800.0),
+        ("t3", 200.0, 800.0),
+        ("t4", 200.0, 100.0),
+    ]);
+    let arrangement = document
+        .arrangement_input(ArrangeScope::All, &measured_vec, Some(size(1600.0, 900.0)), &lines)
+        .unwrap()
+        .compute()
+        .unwrap();
+    let positions = arrangement_points(&arrangement);
+    let sizes: HashMap<_, _> = measured_vec.into_iter().collect();
+    let rectangle = |name: &str| {
+        let position = positions[&id(name)];
+        let node_size = sizes[&id(name)];
+        Rectangle {
+            left: position.x(),
+            top: position.y(),
+            width: node_size.width(),
+            height: node_size.height(),
+        }
+    };
+    let names = ["hub", "t1", "t2", "t3", "t4"];
+    for (index, first_name) in names.iter().enumerate() {
+        let first = rectangle(first_name);
+        for second_name in &names[index + 1..] {
+            assert!(
+                !first.overlaps(rectangle(second_name)),
+                "{first_name} overlaps {second_name}"
+            );
+        }
+    }
+    let hub = rectangle("hub");
+    let flow_top = ["t1", "t2", "t3", "t4"]
         .iter()
-        .map(|name| positions[&id(name)].y().round() as i64)
-        .collect::<Vec<_>>();
-    unique_rows.sort();
-    unique_rows.dedup();
-    assert!(unique_rows.len() >= 2);
+        .map(|name| rectangle(name).top)
+        .fold(f64::INFINITY, f64::min);
+    let flow_bottom = ["t1", "t2", "t3", "t4"]
+        .iter()
+        .map(|name| rectangle(name).bottom())
+        .fold(f64::NEG_INFINITY, f64::max);
+    let flow_left = ["t1", "t2", "t3", "t4"]
+        .iter()
+        .map(|name| rectangle(name).left)
+        .fold(f64::INFINITY, f64::min);
+    assert!(hub.top > flow_top);
+    assert!(hub.bottom() < flow_bottom);
+    assert!(hub.right() < flow_left);
 }
 
 #[test]

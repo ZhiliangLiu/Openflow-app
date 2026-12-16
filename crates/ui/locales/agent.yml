@@ -467,6 +467,9 @@ agent.tool.stderr:
 agent.tool.diff:
   en: 'Diff'
   zh-CN: '差异'
+agent.tool.command:
+  en: 'Command'
+  zh-CN: '命令'
 agent.tool.exit_status:
   en: 'Exit status: %{status}'
   zh-CN: '退出状态：%{status}'
@@ -608,6 +611,9 @@ agent.mention.group.canvas:
 agent.mention.group.assets:
   en: 'Assets'
   zh-CN: '素材'
+agent.mention.scope.skills:
+  en: 'Skills'
+  zh-CN: '技能'
 agent.mention.scope_hint.templates:
   en: 'Browse drafting and fragment templates'
   zh-CN: '浏览起草模板与片段模板'

@@ -15,6 +15,7 @@ pub(crate) enum SectionLabel {
     Stdout,
     Stderr,
     Diff,
+    Command,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,7 +180,12 @@ fn section_label(label: SectionLabel) -> String {
         SectionLabel::Stdout => t!("agent.tool.stdout").to_string(),
         SectionLabel::Stderr => t!("agent.tool.stderr").to_string(),
         SectionLabel::Diff => t!("agent.tool.diff").to_string(),
+        SectionLabel::Command => t!("agent.tool.command").to_string(),
     }
+}
+
+pub(crate) fn single_line_summary(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub(crate) fn fence_for(content: &str) -> String {
@@ -342,11 +348,20 @@ fn command_presentation(tool: &ToolCallView) -> ToolPresentation {
         }
         _ => command_line(&tool.arguments),
     };
-    presentation.target = Some(command);
+    let summary = single_line_summary(&command);
+    presentation.target = (!summary.is_empty()).then_some(summary);
+    if matches!(tool.name.as_str(), "exec_command" | "shell") && !command.trim().is_empty() {
+        presentation.sections.push(ToolSection::new(
+            SectionLabel::Command,
+            CodeLanguage::Text,
+            command,
+        ));
+    }
     let Some(result) = tool.result.as_deref() else {
         return presentation;
     };
     let (status, stdout, stderr) = split_command_result(result);
+    let has_stream_output = !stdout.is_empty() || !stderr.is_empty();
     presentation.exit_status = status;
     if !stdout.is_empty() {
         presentation.sections.push(ToolSection::new(
@@ -362,7 +377,7 @@ fn command_presentation(tool: &ToolCallView) -> ToolPresentation {
             stderr,
         ));
     }
-    if presentation.sections.is_empty()
+    if !has_stream_output
         && presentation.exit_status.is_none()
         && !result.trim().is_empty()
     {
@@ -665,8 +680,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        CodeLanguage, PatchChange, format_tool, json_display, markdown_preview, parse_patch,
-        split_command_result, truncate_preview,
+        CodeLanguage, PatchChange, SectionLabel, format_tool, json_display, markdown_preview,
+        parse_patch, single_line_summary, split_command_result, truncate_preview,
     };
 
     fn catalog() -> Vec<SkillEntry> {
@@ -848,12 +863,60 @@ mod tests {
             &[],
         );
         assert_eq!(presentation.exit_status.as_deref(), Some("2"));
-        assert_eq!(presentation.sections.len(), 2);
-        assert_eq!(presentation.sections[0].label, super::SectionLabel::Stdout);
-        assert_eq!(presentation.sections[0].content, "hello");
-        assert_eq!(presentation.sections[1].content, "boom");
+        assert_eq!(presentation.sections.len(), 3);
+        assert_eq!(presentation.sections[0].label, SectionLabel::Command);
+        assert_eq!(presentation.sections[0].content, "echo hello");
+        assert_eq!(presentation.sections[1].label, SectionLabel::Stdout);
+        assert_eq!(presentation.sections[1].content, "hello");
+        assert_eq!(presentation.sections[2].content, "boom");
         let markdown = presentation.body_markdown(false);
         assert!(markdown.contains("```text"));
+    }
+
+    #[test]
+    fn single_line_summary_collapses_whitespace_and_trims_edges() {
+        assert_eq!(
+            single_line_summary(" \r\n\tfirst   line\nsecond\tpart  \r\n"),
+            "first line second part"
+        );
+        assert_eq!(single_line_summary("\r\n\t  \n"), "");
+        assert_eq!(single_line_summary(""), "");
+        assert_eq!(
+            single_line_summary("python3 -c \"\n\tprint(1)\n\""),
+            "python3 -c \" print(1) \""
+        );
+    }
+
+    #[test]
+    fn multiline_commands_keep_a_single_line_target_and_full_command_section() {
+        let command = "python3 -c \"\nfor i in [1, 5, 8]:\n    print(i)\n\"";
+        for name in ["exec_command", "shell"] {
+            let presentation = format_tool(&tool(name, json!({"cmd": command}), None), &[]);
+            let target = presentation.target.as_deref().unwrap_or_default();
+            assert!(!target.contains('\n'));
+            assert!(!target.contains('\r'));
+            assert_eq!(target, single_line_summary(command));
+            assert_eq!(presentation.sections.len(), 1);
+            assert_eq!(presentation.sections[0].label, SectionLabel::Command);
+            assert_eq!(presentation.sections[0].language, CodeLanguage::Text);
+            assert_eq!(presentation.sections[0].content, command);
+            let markdown = presentation.body_markdown(false);
+            assert!(markdown.contains(command));
+        }
+    }
+
+    #[test]
+    fn empty_command_omits_the_target_and_command_section() {
+        for name in ["exec_command", "shell"] {
+            let presentation = format_tool(&tool(name, json!({"cmd": " \r\n\t "}), None), &[]);
+            assert_eq!(presentation.target, None);
+            assert!(
+                presentation
+                    .sections
+                    .iter()
+                    .all(|section| section.label != SectionLabel::Command)
+            );
+        }
     }
 
     #[test]
@@ -865,6 +928,43 @@ mod tests {
         let presentation = format_tool(&tool("ls", json!({"path": "docs"}), Some("one\ntwo")), &[]);
         assert_eq!(presentation.target.as_deref(), Some("ls docs"));
         assert_eq!(presentation.sections[0].content, "one\ntwo");
+    }
+
+    #[test]
+    fn command_target_trims_whitespace_and_crlf_while_section_keeps_full_command() {
+        let command = "  echo hello  \r\n";
+        let presentation = format_tool(&tool("exec_command", json!({"cmd": command}), None), &[]);
+        assert_eq!(presentation.target.as_deref(), Some("echo hello"));
+        assert_eq!(presentation.sections.len(), 1);
+        assert_eq!(presentation.sections[0].label, SectionLabel::Command);
+        assert_eq!(presentation.sections[0].content, command);
+    }
+
+    #[test]
+    fn commands_without_markers_keep_command_and_output_sections() {
+        for name in ["exec_command", "shell"] {
+            let presentation = format_tool(
+                &tool(name, json!({"cmd": "echo hello"}), Some("one\ntwo")),
+                &[],
+            );
+            assert_eq!(presentation.sections.len(), 2);
+            assert_eq!(presentation.sections[0].label, SectionLabel::Command);
+            assert_eq!(presentation.sections[1].label, SectionLabel::Output);
+            assert_eq!(presentation.sections[1].content, "one\ntwo");
+        }
+    }
+
+    #[test]
+    fn failed_commands_keep_command_section_without_repeating_error_output() {
+        for name in ["exec_command", "shell"] {
+            let mut failed = tool(name, json!({"cmd": "boom"}), Some("boom"));
+            failed.status = ToolStatus::Error;
+            let presentation = format_tool(&failed, &[]);
+            assert_eq!(presentation.error.as_deref(), Some("boom"));
+            assert_eq!(presentation.sections.len(), 1);
+            assert_eq!(presentation.sections[0].label, SectionLabel::Command);
+            assert_eq!(presentation.sections[0].content, "boom");
+        }
     }
 
     #[test]
