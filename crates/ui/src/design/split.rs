@@ -1382,11 +1382,15 @@ mod tests {
             });
         });
         render_frame(window);
-        assert!(window.debug_bounds("sidebar-reopen-left-content").is_none());
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-left-content"),
+            px(320.)
+        );
         window
             .background_executor
             .advance_clock(motion.normal + Duration::from_millis(1));
         render_frame(window);
+        assert!(window.debug_bounds("sidebar-reopen-left-content").is_none());
 
         window.update(|_, cx| {
             state.update(cx, |state, _| state.clear());
@@ -1498,15 +1502,19 @@ mod tests {
             });
         });
         render_frame(window);
-        assert!(
-            window
-                .debug_bounds("sidebar-reopen-right-content")
-                .is_none()
+        assert_eq!(
+            sidebar_bounds_width(window, "sidebar-reopen-right-content"),
+            px(260.)
         );
         window
             .background_executor
             .advance_clock(motion.normal + Duration::from_millis(1));
         render_frame(window);
+        assert!(
+            window
+                .debug_bounds("sidebar-reopen-right-content")
+                .is_none()
+        );
         window.update(|_, cx| {
             state.update(cx, |state, _| state.clear());
             view.update(cx, |view, cx| {
