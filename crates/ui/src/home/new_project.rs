@@ -11,10 +11,10 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::design::icons::status;
 use crate::design::dialog::{
     AppDialog, AppDialogWindowExt, DialogActions, DialogSize, DialogVariant,
 };
+use crate::design::icons::status;
 use crate::design::toast::Toast;
 use crate::design::{
     Disclosure, Field, FieldRow, InlineAlert, InputField, SegmentedControl, SegmentedItem,
@@ -1990,6 +1990,7 @@ mod tests {
     use std::path::PathBuf;
 
     use app::test_support::TestAppHarness;
+    use gpui_kit::base::test_support::texts;
     use gpui_kit::component::{Root, WindowExt as _};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
@@ -2000,9 +2001,11 @@ mod tests {
     use app::{CreativeDefaults, NewSemanticProject};
 
     use super::{
-        CreationDraft, CreationPresets, NewProjectDialog, ProjectOpenFailure, SubmissionAction,
-        language_choice_index, open_project_request, show_new_project_dialog, submission_action,
+        CreationDraft, CreationPresets, MigrationResultContent, NewProjectDialog,
+        ProjectOpenFailure, SubmissionAction, language_choice_index, open_project_request,
+        show_new_project_dialog, submission_action,
     };
+    use crate::design::StatusTone;
     use crate::state::AppState;
 
     fn install_test_theme(cx: &mut TestAppContext) {
@@ -2127,6 +2130,44 @@ mod tests {
             .expect("list projects");
         assert!(projects.is_empty());
         runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn migration_result_renders_a_localized_summary_with_collapsed_report(cx: &mut TestAppContext) {
+        let _locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+        install_test_theme(cx);
+        let (_content, window) = cx.add_window_view(|_, _| MigrationResultContent {
+            project_name: "雨夜客栈".to_owned(),
+            directory: "/Projects/雨夜客栈".to_owned(),
+            status_label: rust_i18n::t!("projects.legacy.result_complete")
+                .into_owned()
+                .into(),
+            status_tone: StatusTone::Success,
+            diagnostics: Vec::new(),
+            unresolved_media: Vec::new(),
+            omissions: Vec::new(),
+            adoptions: vec![app::LegacyMigrationAdoption::new(
+                "opening".to_owned(),
+                "media/imports/opening.md".to_owned(),
+                app::LegacyMigrationOutput::Text,
+            )],
+            report: "Migrated 1 canvas.".to_owned(),
+            report_expanded: false,
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.try_find("migration-report").is_some());
+            assert!(window.try_find("migration-project-path").is_some());
+            let visible = texts(window)
+                .into_iter()
+                .filter(|text| text.visible())
+                .map(|text| text.text().to_owned())
+                .collect::<Vec<_>>();
+            assert!(visible.iter().any(|text| text.contains("迁移完成")));
+            assert!(visible.iter().any(|text| text.contains("雨夜客栈")));
+            assert!(visible.iter().any(|text| text.contains("采纳的输出")));
+            assert!(visible.iter().any(|text| text.contains("查看迁移报告（原文）")));
+        });
     }
 
     #[test]
