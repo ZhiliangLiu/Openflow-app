@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use app::{AppHandle, AssetType};
+use app::{AppHandle, AssetPath, AssetType, WorkspacePath};
 use gpui::{
     App, AppContext as _, Context, ElementId, Pixels, RenderImage, Size, Subscription, Task,
     Window, px,
@@ -158,9 +158,31 @@ impl ThumbnailPresentation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum RevisionSource {
+    Asset(AssetPath),
+    ProjectFile(WorkspacePath),
+    LocalFile(PathBuf),
+    Encoded(Arc<[u8]>),
+    Placeholder,
+}
+
+impl RevisionSource {
+    fn new(source: &MediaSource) -> Self {
+        match source {
+            MediaSource::Asset(path) => Self::Asset(path.clone()),
+            MediaSource::ProjectFile(path) => Self::ProjectFile(path.clone()),
+            MediaSource::LocalFile(path) => Self::LocalFile(path.clone()),
+            MediaSource::Encoded(bytes) => Self::Encoded(bytes.clone()),
+            MediaSource::Placeholder(_) => Self::Placeholder,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct RevisionKey {
     id: ElementId,
     revision: u64,
+    source: RevisionSource,
 }
 
 impl RevisionKey {
@@ -168,6 +190,7 @@ impl RevisionKey {
         Self {
             id: item.id().clone(),
             revision: item.revision_tag(),
+            source: RevisionSource::new(item.source()),
         }
     }
 }
@@ -380,17 +403,18 @@ impl ThumbnailCache {
     }
 
     fn prune_superseded(&mut self) {
-        let mut latest: HashMap<ElementId, u64> = HashMap::new();
+        let mut latest: HashMap<(ElementId, RevisionSource), u64> = HashMap::new();
         for request in self.visible.iter().chain(self.prefetch.iter()) {
             let revision = request.item.revision_tag();
+            let source = RevisionSource::new(request.item.source());
             latest
-                .entry(request.item.id().clone())
+                .entry((request.item.id().clone(), source))
                 .and_modify(|known| *known = (*known).max(revision))
                 .or_insert(revision);
         }
         let superseded = |key: &RevisionKey| {
             latest
-                .get(&key.id)
+                .get(&(key.id.clone(), key.source.clone()))
                 .is_some_and(|revision| *revision != key.revision)
         };
         self.states.retain(|key, _| !superseded(key));
@@ -797,6 +821,7 @@ impl ThumbnailCache {
 pub(crate) fn request_equals(left: &ThumbnailRequest, right: &ThumbnailRequest) -> bool {
     left.item.id() == right.item.id()
         && left.item.revision_tag() == right.item.revision_tag()
+        && left.item.source() == right.item.source()
         && left.frame.width == right.frame.width
         && left.frame.height == right.frame.height
         && left.scale.to_bits() == right.scale.to_bits()
@@ -1406,10 +1431,7 @@ mod tests {
 
     fn key(id: &str, revision: u64, rung: u32) -> CacheKey {
         CacheKey {
-            revision: RevisionKey {
-                id: ElementId::Name(id.into()),
-                revision,
-            },
+            revision: revision(id, revision),
             rung,
         }
     }
@@ -1448,6 +1470,7 @@ mod tests {
         RevisionKey {
             id: ElementId::Name(id.into()),
             revision,
+            source: RevisionSource::Encoded(Arc::from(vec![0_u8; 4])),
         }
     }
 
@@ -1679,5 +1702,59 @@ mod tests {
         new_revision.item = new_revision.item.revision(2);
         cache.visible = vec![new_revision];
         assert_eq!(cache.job_plan(MAX_JOBS).len(), 1);
+    }
+
+    #[test]
+    fn replacing_project_file_source_invalidates_cached_revision() {
+        let frame = Size {
+            width: px(100.),
+            height: px(100.),
+        };
+        let first_path = WorkspacePath::parse("media/imports/first.png").expect("first path");
+        let second_path = WorkspacePath::parse("media/imports/second.png").expect("second path");
+        let first = ThumbnailRequest::new(
+            MediaItem::new(
+                "semantic-input-thumb-root-0",
+                "first.png",
+                AssetType::Image,
+                MediaSource::ProjectFile(first_path),
+            ),
+            frame,
+            1.,
+            MediaFit::Cover,
+            DecodeTier::Thumbnail,
+        );
+        let second = ThumbnailRequest::new(
+            MediaItem::new(
+                "semantic-input-thumb-root-0",
+                "second.png",
+                AssetType::Image,
+                MediaSource::ProjectFile(second_path),
+            ),
+            frame,
+            1.,
+            MediaFit::Cover,
+            DecodeTier::Thumbnail,
+        );
+        assert_eq!(first.item.id(), second.item.id());
+        assert_eq!(first.item.revision_tag(), 0);
+        assert_eq!(second.item.revision_tag(), 0);
+        let first_revision = RevisionKey::new(&first.item);
+        let second_revision = RevisionKey::new(&second.item);
+        assert_ne!(first_revision, second_revision);
+        let mut cache = cache(1024);
+        cache.insert_for_test(
+            CacheKey {
+                revision: first_revision,
+                rung: 128,
+            },
+            4,
+        );
+        cache.visible = vec![first.clone()];
+        assert!(cache.matches_interest(&[first.clone()], &[]));
+        assert!(!cache.matches_interest(&[second.clone()], &[]));
+        assert!(cache.presentation(&first).image().is_some());
+        assert!(cache.presentation(&second).image().is_none());
+        assert!(cache.best_contained(&second.item).is_none());
     }
 }

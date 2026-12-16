@@ -56,7 +56,7 @@ use crate::design::{
     action_button_sized, apply_mention, apply_reference_edit, check_menu_item, completion_with_recency,
     format_diagnostic, format_diagnostic_error, link_button,
     mention_page_size, mention_refinement_marker, recent_mentions, record_recent_mention,
-    canvas_image_candidates, reference_addresses, reference_at_offset, reference_catalog_for,
+    canvas_image_candidates, reference_addresses, reference_at_offset, reference_catalog_for_canvas,
     reopen_closed_chip_for_refinement, typography, with_description_only,
 };
 use crate::settings::{SettingsChoice, choice_select, is_select_confirm};
@@ -1152,7 +1152,13 @@ impl SemanticInspector {
         let sources = reference_addresses(&display.source);
         let catalog = snapshot
             .as_ref()
-            .map(|snapshot| reference_catalog_for(snapshot.core(), &sources))
+            .map(|snapshot| {
+                reference_catalog_for_canvas(
+                    snapshot.core(),
+                    &sources,
+                    self.current_canvas.as_deref(),
+                )
+            })
             .unwrap_or_default();
         let project_id = snapshot
             .as_ref()
@@ -1826,6 +1832,7 @@ impl SemanticInspector {
             bar.update(cx, |bar, cx| bar.set_canvas(canvas, cx));
         }
         if self.prompt_editor.is_some() {
+            self.refresh_generation_references(cx);
             self.refresh_prompt_mention(cx);
             cx.notify();
         }
@@ -1876,6 +1883,7 @@ impl SemanticInspector {
             })
             .detach();
         }
+        self.refresh_generation_references(cx);
         cx.notify();
     }
 
@@ -8725,7 +8733,11 @@ impl SemanticInspector {
             .project()
             .and_then(|project| project.project_id().map(str::to_owned));
         let sources = reference_addresses(editor.read(cx).source_text());
-        let catalog = reference_catalog_for(snapshot.core(), &sources);
+        let catalog = reference_catalog_for_canvas(
+            snapshot.core(),
+            &sources,
+            self.current_canvas.as_deref(),
+        );
         editor.update(cx, |editor, cx| {
             editor.set_reference_project(project_id);
             editor.set_references(catalog, cx);
@@ -9506,7 +9518,10 @@ impl SemanticInspector {
             };
             let label = input_target_display_name(&self.canvas_media, snapshot, binding.target());
             if let Some(request) = semantic_thumbnail_request(
-                &format!("semantic-input-thumb-{}-{index}", row.root().as_str()),
+                &format!(
+                    "semantic-input-thumb-{}-{index}-{path}",
+                    row.root().as_str()
+                ),
                 &label,
                 &path,
                 INPUT_THUMBNAIL_WIDTH,
@@ -9523,7 +9538,7 @@ impl SemanticInspector {
                 };
                 if let Some(request) = semantic_thumbnail_request(
                     &format!(
-                        "semantic-preview-thumb-{}-{}",
+                        "semantic-preview-thumb-{}-{}-{path}",
                         row.root().as_str(),
                         slot.index
                     ),
@@ -9633,7 +9648,10 @@ impl SemanticInspector {
         };
         let thumbnail = match image_path.as_deref() {
             Some(path) => self.local_thumbnail(
-                format!("semantic-input-thumb-{}-{index}", row.root().as_str()),
+                format!(
+                    "semantic-input-thumb-{}-{index}-{path}",
+                    row.root().as_str()
+                ),
                 display_name.clone(),
                 path,
                 INPUT_THUMBNAIL_WIDTH,
@@ -10607,7 +10625,7 @@ impl SemanticInspector {
                                     let thumbnail = match slot.thumbnail_path.as_deref() {
                                         Some(path) => self.local_thumbnail(
                                             format!(
-                                                "semantic-preview-thumb-{}-{}",
+                                                "semantic-preview-thumb-{}-{}-{path}",
                                                 row.root().as_str(),
                                                 slot.index
                                             ),

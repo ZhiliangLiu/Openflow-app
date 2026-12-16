@@ -27,7 +27,7 @@ use crate::design::icons::{Concept, concept};
 use crate::design::mention_picker::{
     MentionCandidateKind, MentionPicker, MentionState, canvas_image_candidates,
     completion_with_recency, format_diagnostic_parts, mention_refinement_marker,
-    reference_addresses, reference_catalog_for, reopen_closed_chip_for_refinement,
+    reference_addresses, reference_catalog_for_canvas, reopen_closed_chip_for_refinement,
     with_description_only,
 };
 use crate::design::reference_details::AttachedOverlay;
@@ -1166,6 +1166,7 @@ impl PromptHelpBar {
             return;
         }
         self.canvas = canvas;
+        self.refresh_references(cx);
         self.refresh_mention(cx);
         cx.notify();
     }
@@ -1533,7 +1534,9 @@ impl PromptHelpBar {
         let sources = reference_addresses(input.read(cx).source_text());
         let catalog = snapshot
             .as_ref()
-            .map(|snapshot| reference_catalog_for(snapshot.core(), &sources))
+            .map(|snapshot| {
+                reference_catalog_for_canvas(snapshot.core(), &sources, self.canvas.as_deref())
+            })
             .unwrap_or_default();
         let project_id = snapshot
             .as_ref()
