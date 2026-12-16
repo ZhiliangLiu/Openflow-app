@@ -304,7 +304,6 @@ async fn video_frame_and_sequence_bindings_accept_pending_video_nodes() {
     .await;
     refresh(&handle).await;
     let shot_b = SymbolId::parse("shot_b").expect("node id");
-    let shot_a = SymbolId::parse("shot_a").expect("node id");
 
     handle
         .bind_semantic_generation_input(

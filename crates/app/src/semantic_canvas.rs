@@ -2341,7 +2341,7 @@ mod tests {
 
     #[tokio::test]
     async fn deleting_semantic_symbol_removes_file_and_canvas_cards_atomically_and_undoes() {
-        let (_harness, handle, canvas) = start_project().await;
+        let (_harness, handle, _canvas) = start_project().await;
         let shot_xml = "<video-gen id=\"shot\" name=\"街景\">\n  <params model=\"image-preview\" provider=\"studio\" />\n  <prompt>雨夜街道。</prompt>\n</video-gen>\n";
         let talk_xml = "<text-gen id=\"talk\" name=\"旁白\">\n  <params model=\"text-preview\" provider=\"studio\" />\n  <prompt>@{shot}</prompt>\n</text-gen>\n";
         write_new(&handle, "nodes/shot.xml", shot_xml).await;

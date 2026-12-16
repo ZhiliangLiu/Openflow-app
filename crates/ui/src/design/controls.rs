@@ -2040,7 +2040,7 @@ mod tests {
 
     use gpui_kit::component::input::InputState;
     use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-    use gpui_kit::component::{Root, Selectable as _, Size};
+    use gpui_kit::component::{Disableable as _, Root, Selectable as _, Size};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
         App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,

@@ -542,8 +542,8 @@ mod tests {
     use gpui_kit::prelude::FluentBuilder;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        App, Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-        TestAppContext, Window, div,
+        App, AppContext as _, Context, IntoElement, ParentElement as _, Render, SharedString,
+        Styled as _, TestAppContext, Window, div,
     };
     use theme::{AppTheme, ResolvedMode, StyleTheme, ThemePreference, ThemeRegistry};
 

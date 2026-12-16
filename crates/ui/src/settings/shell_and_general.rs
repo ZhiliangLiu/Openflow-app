@@ -3999,10 +3999,10 @@ mod tests {
             assert!(shell.read(cx).edge_color_invalid);
         });
         window.update(|window, cx| {
-            shell
-                .read(cx)
-                .edge_color_hex
-                .update(cx, |input, cx| input.set_value("#ff8800".to_owned(), window, cx));
+            let edge_color_hex = shell.read(cx).edge_color_hex.clone();
+            edge_color_hex.update(cx, |input, cx| {
+                input.set_value("#ff8800".to_owned(), window, cx)
+            });
         });
         wait_for_setting(
             &runtime,

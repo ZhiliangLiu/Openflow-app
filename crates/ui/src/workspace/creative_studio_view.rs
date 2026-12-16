@@ -4257,14 +4257,11 @@ mod tests {
         assert_eq!(drawers.len(), 8);
         assert_eq!(drawers.first().copied(), Some(CreativeStudioDrawer::RoughCutStrip));
         assert_eq!(drawers.last().copied(), Some(CreativeStudioDrawer::ScriptCanvasSync));
-        assert_eq!(
-            drawers
-                .iter()
-                .copied()
-                .collect::<std::collections::BTreeSet<_>>()
-                .len(),
-            8
-        );
+        let unique = drawers
+            .iter()
+            .filter(|drawer| drawers.iter().filter(|other| other == drawer).count() == 1)
+            .count();
+        assert_eq!(unique, 8);
     }
 
     #[test]

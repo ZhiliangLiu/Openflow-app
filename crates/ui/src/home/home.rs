@@ -3086,7 +3086,7 @@ mod tests {
         HomeView, MAX_ATTACHMENTS, PrevizHomeView, RevealStart, StartBlock, StartInput,
         activity_title, approval_activity_detail, attachment_rejection, checklist_visible,
         compact_recent_item_width, filter_activity, generation_freshness_has_output,
-        generation_milestone, generation_milestone_available, greeting_key, preview_size,
+        generation_milestone, greeting_key, preview_size,
         quick_start_columns, reveal_cancelled, reveal_start, start_block_reason,
         task_marks_generation_milestone, task_needs_attention,
     };

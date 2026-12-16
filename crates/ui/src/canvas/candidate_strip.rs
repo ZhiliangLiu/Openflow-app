@@ -1969,7 +1969,7 @@ mod tests {
     }
 
     impl Render for ThumbnailHost {
-        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let theme = cx.global::<AppTheme>().clone();
             let card_width = theme.style.layout.candidate_card_width;
             let frame_size = GeometrySize {

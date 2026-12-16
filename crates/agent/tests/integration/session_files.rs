@@ -87,14 +87,6 @@ impl FakeSessions {
         }
     }
 
-    fn revision(&self, workspace: &WorkspaceId, file: &str) -> u64 {
-        self.files
-            .lock()
-            .unwrap()
-            .get(&(workspace.as_str().to_owned(), file.to_owned()))
-            .map(|state| state.revision)
-            .unwrap_or(0)
-    }
 }
 
 impl SessionStore for FakeSessions {

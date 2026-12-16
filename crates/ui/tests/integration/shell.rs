@@ -536,7 +536,9 @@ fn previz_open_pose_studio_jumps_to_the_first_image_node_inspector(cx: &mut Test
     pump_until(&runtime, window, 400, |window| {
         route_is(&shell, window, Route::Workspace)
             && window.update(|_, cx| {
-                shell.read(cx).inspector_selection(cx).as_deref() == Some("poster")
+                shell.read(cx).workspace().is_some_and(|workspace| {
+                    workspace.read(cx).inspector_selection(cx).as_deref() == Some("poster")
+                })
             })
     });
     window.update(|window, cx| {
