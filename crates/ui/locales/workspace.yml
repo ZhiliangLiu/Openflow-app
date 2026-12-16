@@ -5,6 +5,9 @@ workspace.titlebar.share:
 workspace.titlebar.run:
   en: 'Run'
   zh-CN: '运行'
+workspace.titlebar.run_search_open:
+  en: 'Close workspace search first'
+  zh-CN: '请先关闭工作区全文搜索'
 workspace.titlebar.stop:
   en: 'Stop'
   zh-CN: '停止'

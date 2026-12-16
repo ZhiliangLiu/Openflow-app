@@ -1121,11 +1121,13 @@ impl Render for ProjectHistoryPanel {
         let saving_checkpoint = self.saving_checkpoint;
         let diff = self.diff.clone();
 
+        let mut expanded_run = false;
         let list_rows = rows
             .iter()
             .map(|row| match row {
                 HistoryRow::AutomaticRun { key, count, time } => {
                     let expanded = self.expanded_runs.contains(key);
+                    expanded_run = expanded;
                     history_run_row(
                         key,
                         *count,
@@ -1137,10 +1139,14 @@ impl Render for ProjectHistoryPanel {
                     )
                 }
                 HistoryRow::Entry(entry) => {
+                    let nested = expanded_run && entry.origin().is_automatic();
+                    if !entry.origin().is_automatic() {
+                        expanded_run = false;
+                    }
                     let commit = entry.commit().id().clone();
                     let selected =
                         matches!(&selected, Some(HistorySelection::Entry(id)) if id == &commit);
-                    history_entry_row(entry, selected, region_focused, cx)
+                    history_entry_row(entry, selected, nested, region_focused, cx)
                 }
             })
             .collect::<Vec<AnyElement>>();
@@ -1177,16 +1183,16 @@ impl Render for ProjectHistoryPanel {
             }))
             .child(
                 v_flex()
-                    .gap_1p5()
+                    .gap(theme.style.space.field_label_gap)
                     .child(
-                        typography(div(), TypographyRole::Caption, size, cx)
-                            .text_color(theme.colors.text.secondary)
+                        typography(div(), TypographyRole::FieldLabel, size, cx)
+                            .text_color(theme.colors.text.primary)
                             .child(t!("project_history.checkpoint.title")),
                     )
                     .child(
                         h_flex()
                             .items_center()
-                            .gap_2()
+                            .gap(theme.style.space.control_gap)
                             .child(
                                 div().flex_1().min_w_0().child(
                                     InputField::new(&self.checkpoint_title)
@@ -1199,6 +1205,7 @@ impl Render for ProjectHistoryPanel {
                             )
                             .child(
                                 action_button("project-history-checkpoint", checkpoint_enabled, cx)
+                                    .when(checkpoint_enabled, |button| button.primary())
                                     .icon(Icon::new(concept(Concept::Add)))
                                     .label(t!("project_history.checkpoint.action"))
                                     .tooltip(checkpoint_hint)
@@ -1226,11 +1233,11 @@ impl Render for ProjectHistoryPanel {
                     .child(
                         v_flex()
                             .w_full()
-                            .gap_3()
+                            .gap(theme.style.space.field_gap)
                             .child(
                                 v_flex()
                                     .w_full()
-                                    .gap_1()
+                                    .gap(theme.style.space.field_detail_gap)
                                     .child(
                                         h_flex()
                                             .w_full()
@@ -1240,11 +1247,11 @@ impl Render for ProjectHistoryPanel {
                                             .child(
                                                 typography(
                                                     div(),
-                                                    TypographyRole::Caption,
+                                                    TypographyRole::PanelTitle,
                                                     size,
                                                     cx,
                                                 )
-                                                .text_color(theme.colors.text.secondary)
+                                                .text_color(theme.colors.text.primary)
                                                 .child(t!("project_history.history.heading")),
                                             )
                                             .child(
@@ -1305,10 +1312,9 @@ impl Render for ProjectHistoryPanel {
                             .child(
                                 v_flex()
                                     .w_full()
-                                    .gap_2()
+                                    .gap(theme.style.space.control_gap)
                                     .child(
-                                        typography(div(), TypographyRole::Control, size, cx)
-                                            .font_weight(FontWeight::SEMIBOLD)
+                                        typography(div(), TypographyRole::PanelTitle, size, cx)
                                             .text_color(theme.colors.text.primary)
                                             .child(t!("project_history.history.preview_heading")),
                                     )
@@ -1387,7 +1393,7 @@ fn render_plan(plan: &RestorePlan, cx: &mut Context<ProjectHistoryPanel>) -> Any
     let blocked = conflicted > 0;
     v_flex()
         .w_full()
-        .gap_2()
+        .gap(theme.style.space.control_gap)
         .child(
             h_flex()
                 .w_full()
@@ -1500,7 +1506,7 @@ fn render_change_list(rows: Vec<AnyElement>, cx: &mut Context<ProjectHistoryPane
                 .px(theme.style.space.control_padding_x)
                 .py(theme.style.space.control_gap)
                 .child(
-                    typography(div(), TypographyRole::Caption, size, cx)
+                    typography(div(), TypographyRole::FieldLabel, size, cx)
                         .text_color(theme.colors.text.secondary)
                         .child(t!("project_history.history.files_heading")),
                 ),
@@ -1634,7 +1640,7 @@ fn history_run_row(
     .trailing(
         h_flex()
             .items_center()
-            .gap_1p5()
+            .gap(theme.style.space.control_gap)
             .child(
                 typography(div(), TypographyRole::Caption, size, cx)
                     .text_color(theme.colors.text.muted)
@@ -1651,6 +1657,7 @@ fn history_run_row(
 fn history_entry_row(
     entry: &HistoryEntry,
     selected: bool,
+    nested: bool,
     region_focused: bool,
     cx: &mut Context<ProjectHistoryPanel>,
 ) -> AnyElement {
@@ -1665,6 +1672,7 @@ fn history_entry_row(
     let head = entry.is_head();
     Row::new(row_id)
         .with_size(size)
+        .depth(if nested { 1 } else { 0 })
         .multiline()
         .leading(
             Icon::new(checkpoint_icon(entry.origin()))
@@ -1677,7 +1685,7 @@ fn history_entry_row(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .gap_0p5()
+                .gap(theme.style.space.field_detail_gap)
                 .child(
                     h_flex()
                         .w_full()
@@ -1797,7 +1805,7 @@ fn render_diff(diff: &DiffPreview, cx: &mut Context<ProjectHistoryPanel>) -> Any
             h_flex()
                 .w_full()
                 .min_w_0()
-                .gap_1()
+                .gap(theme.style.space.field_detail_gap)
                 .child(
                     typography(div(), TypographyRole::Code, size, cx)
                         .text_color(color)
@@ -1813,7 +1821,7 @@ fn render_diff(diff: &DiffPreview, cx: &mut Context<ProjectHistoryPanel>) -> Any
         .collect::<Vec<AnyElement>>();
     v_flex()
         .w_full()
-        .gap_0p5()
+        .gap(theme.style.space.field_detail_gap)
         .children(lines)
         .when(diff.truncated, |preview| {
             preview.child(
@@ -1920,6 +1928,16 @@ mod tests {
         let manual = commit_id('b');
         let entries = [(&single, true), (&manual, false)];
         assert_eq!(run_key_containing(entries, &single), None);
+    }
+
+    #[test]
+    fn history_rows_nest_automatic_run_children_and_unify_section_headings() {
+        let source = include_str!("project_history.rs");
+        assert!(source.contains(".depth(if nested { 1 } else { 0 })"));
+        assert!(source.contains(".when(checkpoint_enabled, |button| button.primary())"));
+        assert!(source.contains("TypographyRole::FieldLabel"));
+        let locales = include_str!("../../locales/project_history.yml");
+        assert!(locales.contains("project_history.checkpoint.placeholder:\n  en: 'e.g. Episode 1 storyboard final'\n  zh-CN: '例如：第一集分镜定稿'"));
     }
 
     #[test]

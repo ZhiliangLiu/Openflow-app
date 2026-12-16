@@ -39,7 +39,7 @@ In the tables below, `Cmd/Ctrl` means `Cmd` on macOS and `Ctrl` on Windows and L
 | `Cmd/Ctrl+Shift+T` | Reopen last closed workspace tab |
 | `F2` | Rename the selected file tree entry, the selected canvas plain media card, or the highlighted conversation history row |
 | `Cmd/Ctrl+Backspace` | Delete selected file tree entry |
-| `Esc` | Dismiss active overlay, inline prompt, or panel search |
+| `Esc` | Dismiss active overlay, inline prompt, or workspace search |
 
 ### Semantic Library
 

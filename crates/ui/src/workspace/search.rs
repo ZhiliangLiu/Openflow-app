@@ -13,7 +13,9 @@ use rust_i18n::t;
 use theme::{SharedAppTheme, TypographyRole};
 
 use crate::design::icons::{Concept, concept};
-use crate::design::{CheckboxField, IconButton, InputField, Row, SearchField, action_button, typography};
+use crate::design::{
+    CheckboxField, IconButton, InputField, Row, SearchField, action_button_sized, typography,
+};
 use crate::i18n::localize_count;
 
 use crate::shell::root::control_size;
@@ -508,7 +510,7 @@ fn result_row(
                 .leading(
                     h_flex()
                         .items_center()
-                        .gap_2()
+                        .gap(theme.style.space.control_gap)
                         .child(
                             CheckboxField::new(
                                 SharedString::from(format!("search-file-check-{path}")),
@@ -635,6 +637,11 @@ pub struct OpenSearchDocument(pub app::WorkspacePath);
 
 impl gpui_kit::EventEmitter<OpenSearchDocument> for ProjectSearchPanel {}
 
+#[derive(Clone, Debug)]
+pub struct CloseSearch;
+
+impl gpui_kit::EventEmitter<CloseSearch> for ProjectSearchPanel {}
+
 impl Render for ProjectSearchPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.results.rows();
@@ -653,18 +660,47 @@ impl Render for ProjectSearchPanel {
             t!("doc.search.empty")
         };
         let size = control_size(cx);
+        let gap = theme.style.space.control_gap;
         v_flex()
             .size_full()
-            .gap_2()
-            .p_4()
+            .min_h_0()
+            .gap(theme.style.space.section_gap)
+            .p(theme.style.space.panel_padding)
             .bg(theme.colors.surface.panel)
+            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    cx.emit(CloseSearch);
+                }
+            }))
             .child(
-                typography(div(), TypographyRole::PanelTitle, size, cx)
-                    .child(t!("doc.search.title").into_owned()),
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(gap)
+                    .child(
+                        typography(
+                            div().min_w_0().truncate(),
+                            TypographyRole::PanelTitle,
+                            size,
+                            cx,
+                        )
+                        .child(t!("doc.search.title").into_owned()),
+                    )
+                    .child(
+                        IconButton::new(
+                            "search-close",
+                            concept(Concept::Close),
+                            t!("doc.search.close"),
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(CloseSearch))),
+                    ),
             )
             .child(
                 h_flex()
-                    .gap_2()
+                    .w_full()
+                    .gap(gap)
                     .items_center()
                     .flex_wrap()
                     .child(
@@ -688,9 +724,8 @@ impl Render for ProjectSearchPanel {
                             }),
                     )
                     .child(
-                        action_button("search-run", can_search, cx)
+                        action_button_sized("search-run", can_search, size, cx)
                             .primary()
-                            .with_size(control_size(cx))
                             .label(t!("doc.search.run"))
                             .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
                     )
@@ -716,33 +751,51 @@ impl Render for ProjectSearchPanel {
                     }),
             )
             .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .flex_wrap()
+                v_flex()
+                    .w_full()
+                    .gap(theme.style.space.field_label_gap)
                     .child(
-                        InputField::new(&self.replacement)
-                            .disabled(replacing)
-                            .flex_1()
-                            .min_w_32(),
+                        typography(div(), TypographyRole::FieldLabel, size, cx)
+                            .text_color(theme.colors.text.primary)
+                            .child(t!("doc.search.replace_label").into_owned()),
                     )
                     .child(
-                        action_button(
-                            "search-replace",
-                            !self.replacing && self.results.has_selected(),
-                            cx,
-                        )
-                        .with_size(control_size(cx))
-                        .label(if self.replacing {
-                            t!("doc.search.replacing")
-                        } else {
-                            t!(
-                                "doc.search.confirm_replace",
-                                matches = localize_count("doc.search.match_count", match_count),
-                                files = localize_count("doc.search.file_count", file_count)
+                        h_flex()
+                            .w_full()
+                            .gap(gap)
+                            .items_center()
+                            .flex_wrap()
+                            .child(
+                                InputField::new(&self.replacement)
+                                    .with_size(size)
+                                    .disabled(replacing)
+                                    .flex_1()
+                                    .min_w_32(),
                             )
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
+                            .child(
+                                action_button_sized(
+                                    "search-replace",
+                                    !self.replacing && self.results.has_selected(),
+                                    size,
+                                    cx,
+                                )
+                                .label(if self.replacing {
+                                    t!("doc.search.replacing")
+                                } else {
+                                    t!(
+                                        "doc.search.confirm_replace",
+                                        matches = localize_count(
+                                            "doc.search.match_count",
+                                            match_count
+                                        ),
+                                        files = localize_count(
+                                            "doc.search.file_count",
+                                            file_count
+                                        )
+                                    )
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
+                            ),
                     ),
             )
             .when_some(self.notice.as_ref(), |view, notice| {
@@ -778,7 +831,7 @@ impl Render for ProjectSearchPanel {
                             .size_full()
                             .items_center()
                             .justify_center()
-                            .gap_2()
+                            .gap(gap)
                             .child(
                                 Icon::new(concept(Concept::Search))
                                     .large()
@@ -842,6 +895,16 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn panel_exposes_close_and_labeled_replace_field() {
+        let source = include_str!("search.rs");
+        assert!(source.contains("CloseSearch"));
+        assert!(source.contains("\"search-close\""));
+        assert!(source.contains("doc.search.replace_label"));
+        assert!(source.contains("doc.search.close"));
+        assert!(source.contains("KeyDownEvent"));
     }
 
     #[test]

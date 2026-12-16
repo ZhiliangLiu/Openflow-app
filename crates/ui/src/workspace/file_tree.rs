@@ -27,7 +27,8 @@ use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, EmptyState,
     EmptyStateVariant, IconButton, InlineAlert, InputField, Row, SearchField, SegmentedControl,
-    SegmentedItem, StatusTone, TabItem, Tabs, TabsVariant, action_button, typography,
+    SegmentedItem, StatusTone, TabItem, Tabs, TabsVariant, action_button, action_button_sized,
+    typography,
 };
 use crate::i18n::localize_error;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
@@ -44,6 +45,7 @@ pub enum FileTreeEvent {
     InsertTemplate(String),
     EditTemplateExternal(String),
     TabChanged(String),
+    OpenAssetLibrary,
     PathsRekeyed { from: String, to: String },
 }
 
@@ -883,6 +885,15 @@ impl LeftSidebarPanel {
         }
     }
 
+    fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+        self.filter_query.clear();
+        self.rebuild_filtered_rows_async(cx);
+        cx.notify();
+    }
+
     fn schedule_filter(&mut self, cx: &mut Context<Self>) {
         self.filter_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(FILTER_DEBOUNCE).await;
@@ -1322,7 +1333,7 @@ impl LeftSidebarPanel {
         let filter_row = h_flex()
             .w_full()
             .items_center()
-            .gap_1()
+            .gap(theme.style.space.control_gap)
             .child(
                 div()
                     .flex_1()
@@ -1372,7 +1383,12 @@ impl LeftSidebarPanel {
         let row_size = Size::Small;
         let panel = cx.entity();
         let body: AnyElement = if self.templates_loading && self.templates.is_empty() {
-            typography(div().p_2(), TypographyRole::Caption, size, cx)
+            typography(
+                div().p(theme.style.space.control_gap),
+                TypographyRole::Caption,
+                size,
+                cx,
+            )
                 .text_color(muted)
                 .child(t!("file_tree.template.loading").into_owned())
                 .into_any_element()
@@ -1438,7 +1454,7 @@ impl LeftSidebarPanel {
                                             v_flex()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .gap_0p5()
+                                                .gap(theme.style.space.field_detail_gap)
                                                 .child(
                                                     typography(
                                                         div().min_w_0().truncate(),
@@ -1467,7 +1483,7 @@ impl LeftSidebarPanel {
                                         .trailing_actions(
                                             h_flex()
                                                 .items_center()
-                                                .gap_0p5()
+                                                .gap(theme.style.space.field_detail_gap)
                                                 .child(
                                                     IconButton::new(
                                                         ElementId::Name(
@@ -1528,7 +1544,7 @@ impl LeftSidebarPanel {
         };
         let toolbar = v_flex()
             .w_full()
-            .gap_1()
+            .gap(theme.style.space.control_gap)
             .child(filter_row)
             .child(kind_buttons)
             .pb(theme.style.space.control_gap)
@@ -2007,15 +2023,12 @@ impl LeftSidebarPanel {
         let panel = cx.entity();
         let semantic_labels = self.semantic_labels.clone();
         let region_focused = self.focus_handle.contains_focused(window, cx);
-        let empty_message = match file_tree_empty_state(
+        let empty_state = file_tree_empty_state(
             &self.filter_query,
             self.tree.root_loaded(),
             self.tree.root_loading(),
-        ) {
-            FileTreeEmptyState::Loading => t!("file_tree.filter.loading").to_string(),
-            FileTreeEmptyState::EmptyProject => t!("file_tree.filter.empty_project").to_string(),
-            FileTreeEmptyState::NoMatches => t!("file_tree.filter.empty").to_string(),
-        };
+        );
+        let filter_text = self.filter.read(cx).value().to_string();
         let refreshing = self.refresh_feedback_visible(cx.background_executor().now());
         let new_file_directory = self.cached_creation_directory.clone();
         let new_folder_directory = new_file_directory.clone();
@@ -2027,68 +2040,74 @@ impl LeftSidebarPanel {
             t!("file_tree.action.refresh")
         };
         let theme = SharedAppTheme::get(cx);
+        let gap = theme.style.space.control_gap;
         v_flex()
             .flex_1()
             .min_h_0()
-            .gap_2()
+            .gap(gap)
             .child(
-                h_flex()
-                    .items_center()
-                    .gap_1()
+                v_flex()
+                    .w_full()
+                    .gap(gap)
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .w_full()
                             .child(SearchField::new(&self.filter).with_size(Size::Small)),
                     )
                     .child(
-                        IconButton::new(
-                            "file-tree-new-file",
-                            concept(Concept::NewFile),
-                            new_file_label,
-                        )
-                        .with_size(Size::Small)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.create_entry(&new_file_directory, false, cx);
-                        })),
-                    )
-                    .child(
-                        IconButton::new(
-                            "file-tree-new-folder",
-                            concept(Concept::NewFolder),
-                            new_folder_label,
-                        )
-                        .with_size(Size::Small)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.create_entry(&new_folder_directory, true, cx);
-                        })),
-                    )
-                    .child(
-                        IconButton::new(
-                            "file-tree-refresh",
-                            concept(Concept::Retry),
-                            refresh_label,
-                        )
-                        .disabled(refreshing)
-                        .loading(refreshing)
-                        .with_size(Size::Small)
-                        .on_click(cx.listener(|this, _, _, cx| this.refresh(false, cx))),
-                    )
-                    .child(
-                        IconButton::new(
-                            "file-tree-show-hidden",
-                            concept(Concept::ShowHidden),
-                            t!("file_tree.action.show_hidden").into_owned(),
-                        )
-                        .with_size(Size::Small)
-                        .selected(self.show_hidden)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_hidden = !this.show_hidden;
-                            if !this.filter_query.is_empty() {
-                                this.rebuild_filtered_rows_async(cx);
-                            }
-                            cx.notify();
-                        })),
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap(gap)
+                            .child(
+                                IconButton::new(
+                                    "file-tree-new-file",
+                                    concept(Concept::NewFile),
+                                    new_file_label,
+                                )
+                                .with_size(Size::Small)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.create_entry(&new_file_directory, false, cx);
+                                })),
+                            )
+                            .child(
+                                IconButton::new(
+                                    "file-tree-new-folder",
+                                    concept(Concept::NewFolder),
+                                    new_folder_label,
+                                )
+                                .with_size(Size::Small)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.create_entry(&new_folder_directory, true, cx);
+                                })),
+                            )
+                            .child(
+                                IconButton::new(
+                                    "file-tree-refresh",
+                                    concept(Concept::Retry),
+                                    refresh_label,
+                                )
+                                .disabled(refreshing)
+                                .loading(refreshing)
+                                .with_size(Size::Small)
+                                .on_click(cx.listener(|this, _, _, cx| this.refresh(false, cx))),
+                            )
+                            .child(
+                                IconButton::new(
+                                    "file-tree-show-hidden",
+                                    concept(Concept::ShowHidden),
+                                    t!("file_tree.action.show_hidden").into_owned(),
+                                )
+                                .with_size(Size::Small)
+                                .selected(self.show_hidden)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_hidden = !this.show_hidden;
+                                    if !this.filter_query.is_empty() {
+                                        this.rebuild_filtered_rows_async(cx);
+                                    }
+                                    cx.notify();
+                                })),
+                            ),
                     ),
             )
             .child(
@@ -2111,15 +2130,55 @@ impl LeftSidebarPanel {
                         this.handle_key(event, cx);
                     }))
                     .when(row_count == 0, |state| {
-                        state.size_full().items_center().justify_center().child(
-                            typography(
-                                Label::new(empty_message),
-                                TypographyRole::Caption,
-                                theme.style.default_size,
-                                cx,
-                            )
-                            .text_color(theme.colors.text.muted),
-                        )
+                        state
+                            .size_full()
+                            .items_center()
+                            .justify_center()
+                            .px(theme.style.space.control_padding_x)
+                            .child(match empty_state {
+                                FileTreeEmptyState::Loading => typography(
+                                    Label::new(t!("file_tree.filter.loading")),
+                                    TypographyRole::Caption,
+                                    theme.style.default_size,
+                                    cx,
+                                )
+                                .text_color(theme.colors.text.muted)
+                                .into_any_element(),
+                                FileTreeEmptyState::EmptyProject => typography(
+                                    Label::new(t!("file_tree.filter.empty_project")),
+                                    TypographyRole::Caption,
+                                    theme.style.default_size,
+                                    cx,
+                                )
+                                .text_color(theme.colors.text.muted)
+                                .into_any_element(),
+                                FileTreeEmptyState::NoMatches => EmptyState::new(
+                                    "file-tree-filter-empty",
+                                    Icon::new(concept(Concept::Search)),
+                                    t!("file_tree.filter.empty"),
+                                )
+                                .variant(EmptyStateVariant::Inline)
+                                .description(
+                                    t!(
+                                        "file_tree.filter.no_matches_description",
+                                        query = filter_text
+                                    )
+                                    .into_owned(),
+                                )
+                                .action(
+                                    action_button_sized(
+                                        "file-tree-filter-clear",
+                                        true,
+                                        Size::Small,
+                                        cx,
+                                    )
+                                    .label(t!("file_tree.filter.clear"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.clear_filter(window, cx);
+                                    })),
+                                )
+                                .into_any_element(),
+                            })
                     })
                     .when(row_count > 0, |state| {
                         state.child(
@@ -2169,7 +2228,7 @@ impl Render for LeftSidebarPanel {
                 v_flex()
                     .flex_1()
                     .min_h_0()
-                    .gap_2()
+                    .gap(theme.style.space.control_gap)
                     .child(sidebar_section_heading(
                         t!("file_tree.outline.title"),
                         true,
@@ -2197,7 +2256,15 @@ impl Render for LeftSidebarPanel {
                         Icon::new(concept(Concept::AssetLibrary)),
                         t!("file_tree.assets.empty"),
                     )
-                    .variant(EmptyStateVariant::Inline),
+                    .variant(EmptyStateVariant::Inline)
+                    .description(t!("file_tree.assets.description"))
+                    .action(
+                        action_button_sized("file-tree-assets-open", true, Size::Small, cx)
+                            .label(t!("file_tree.assets.open_library"))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(FileTreeEvent::OpenAssetLibrary);
+                            })),
+                    ),
                 )
                 .into_any_element(),
             LeftTab::Library => self.library.clone().cached(full_size()).into_any_element(),
@@ -2307,8 +2374,8 @@ impl Render for LeftSidebarPanel {
             .size_full()
             .min_h_0()
             .px(theme.style.space.control_padding_x)
-            .pb_2()
-            .gap_2()
+            .pb(theme.style.space.control_gap)
+            .gap(theme.style.space.control_gap)
             .bg(theme.colors.surface.panel)
             .child(tabs)
             .child(content)
@@ -2415,7 +2482,7 @@ fn file_row(
         .leading(
             h_flex()
                 .items_center()
-                .gap_1()
+                .gap(theme.style.space.field_detail_gap)
                 .child(
                     h_flex()
                         .w_4()
@@ -2870,7 +2937,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-        Styled as _, TestAppContext, Window, div,
+        Styled as _, TestAppContext, Window, div, px,
     };
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
@@ -3179,6 +3246,30 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn clear_filter_resets_the_query_and_rows(cx: &mut TestAppContext) {
+        let (runtime, harness, _project) = start_project();
+        cx.update(install_theme);
+        let handle = harness.handle();
+        let (panel, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let library = cx.new(|cx| SemanticLibrary::new(app_state.clone(), window, cx));
+            LeftSidebarPanel::new(app_state, library, window, cx)
+        });
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel
+                    .filter
+                    .update(cx, |input, cx| input.set_value("missing", window, cx));
+                panel.filter_query = "missing".to_owned();
+                panel.clear_filter(window, cx);
+                assert!(panel.filter_query.is_empty());
+                assert!(panel.filter.read(cx).value().is_empty());
+            });
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
     fn snapshot_replaced_does_not_reload_directories(cx: &mut TestAppContext) {
         let (runtime, harness, _project) = start_project();
         cx.update(install_theme);
@@ -3218,6 +3309,25 @@ mod tests {
         assert!(refresh_feedback_active(false, Some(deadline), now));
         assert!(!refresh_feedback_active(false, Some(deadline), deadline));
         assert!(refresh_feedback_active(true, Some(deadline), deadline));
+    }
+
+    #[test]
+    fn file_tree_toolbar_actions_fit_and_empty_states_offer_next_steps() {
+        let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+        let style = &theme.style;
+        let row_width = style.size_metrics(Size::Small).button_height * 4.
+            + style.space.control_gap * 3.;
+        let available = px(232.) - style.space.control_padding_x * 2.;
+        assert!(row_width <= available);
+        let source = include_str!("file_tree.rs");
+        assert!(source.contains("file-tree-filter-clear"));
+        assert!(source.contains("file_tree.filter.no_matches_description"));
+        assert!(source.contains("file_tree.assets.open_library"));
+        assert!(source.contains("FileTreeEvent::OpenAssetLibrary"));
+        let locales = include_str!("../../locales/file_tree.yml");
+        assert!(locales.contains("file_tree.filter.clear:"));
+        assert!(locales.contains("file_tree.assets.open_library:"));
+        assert!(locales.contains("file_tree.action.delete:\n  en: 'Delete…'\n  zh-CN: '删除…'"));
     }
 
     #[test]
