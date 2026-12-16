@@ -2634,9 +2634,12 @@ impl AssetLibraryView {
         h_flex()
             .w_full()
             .min_w_0()
+            .flex_wrap()
             .items_center()
             .gap(theme.style.space.section_gap)
-            .child(self.render_breadcrumb(cx))
+            .when(self.current != AssetPath::root(), |row| {
+                row.child(self.render_breadcrumb(cx))
+            })
             .when(!self.show_folders() || self.sidebar, |row| {
                 row.child(self.render_folders_menu(cx))
             })
@@ -2821,8 +2824,8 @@ impl AssetLibraryView {
                 view.set_view(*value, cx);
             }));
         let density_tooltip = SharedString::from(t!("assets.density.label").into_owned());
-        let density = action_button("assets-density", true, cx)
-            .ghost()
+        let density = SelectTrigger::new("assets-density")
+            .with_size(size)
             .icon(Icon::new(IconName::ChevronsUpDown))
             .label(density_label(self.density))
             .tooltip(density_tooltip)

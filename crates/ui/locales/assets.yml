@@ -51,8 +51,8 @@ assets.action.view_failures:
   en: 'View failures'
   zh-CN: '查看失败项'
 assets.filter.all:
-  en: 'All'
-  zh-CN: '全部'
+  en: 'All types'
+  zh-CN: '全部类型'
 assets.filter.image:
   en: 'Images'
   zh-CN: '图片'

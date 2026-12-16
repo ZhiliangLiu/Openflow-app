@@ -59,7 +59,7 @@ const DRAG_THRESHOLD: f32 = 4.;
 const VIEWER_CACHE_BYTES: usize = 192 << 20;
 const CHROME_TIMEOUT: Duration = Duration::new(2, 0);
 const OPACITY_EPSILON: f32 = 0.001;
-const TOP_BAR_CONTROL_SIZE: ControlSize = ControlSize::Small;
+const TOP_BAR_CONTROL_SIZE: ControlSize = ControlSize::Medium;
 
 type BoundsResolver = dyn Fn(&Window, &App) -> Option<Bounds<Pixels>>;
 type RestoreHook = dyn Fn(&mut Window, &mut App);

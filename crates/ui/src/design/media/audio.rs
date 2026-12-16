@@ -7,7 +7,7 @@ use std::time::Duration;
 use app::playback::{PlaybackError, PlaybackSnapshot, PlaybackStatus, SeekMode, SessionId};
 use gpui::base::motion::TransitionState;
 use gpui::component::button::ButtonVariants as _;
-use gpui::component::{Disableable as _, Sizable as _, h_flex};
+use gpui::component::{Disableable as _, Sizable as _, Size as ControlSize, h_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement,
@@ -21,7 +21,7 @@ use super::playback::{
     PlaybackAlert, PlaybackAlertTone, PlaybackKind, PlaybackRecovery, PlaybackRuntime,
     PlaybackSource, PlaybackState, rate_label, rate_step, seek_target,
 };
-use super::video::{TRANSPORT_CONTROL_SIZE, transport_timecode};
+use super::video::{MINI_PLAYER_CONTROL_SIZE, TRANSPORT_CONTROL_SIZE, transport_timecode};
 use super::waveform::Waveform;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
@@ -811,8 +811,9 @@ impl Render for MiniPlayer {
             .relative()
             .top(offset)
             .opacity(progress)
-            .h(theme.style.space.row_height)
+            .h(theme.style.layout.workspace_status_bar_height)
             .w_full()
+            .min_w_0()
             .items_center()
             .gap(theme.style.space.control_gap)
             .px(theme.style.space.control_padding_x)
@@ -827,11 +828,11 @@ impl Render for MiniPlayer {
                     play_label,
                 )
                 .disabled(!present)
-                .with_size(TRANSPORT_CONTROL_SIZE)
+                .with_size(MINI_PLAYER_CONTROL_SIZE)
                 .on_click(cx.listener(|this, _, _, cx| this.resume(cx))),
             )
             .child(
-                action_button("media-mini-player-name", present, cx)
+                action_button_sized("media-mini-player-name", present, ControlSize::Small, cx)
                     .ghost()
                     .label(label)
                     .tooltip(t!("media.player.return_to_source").into_owned())
@@ -857,7 +858,7 @@ impl Render for MiniPlayer {
                     t!("media.player.close_mini").into_owned(),
                 )
                 .disabled(!present)
-                .with_size(TRANSPORT_CONTROL_SIZE)
+                .with_size(MINI_PLAYER_CONTROL_SIZE)
                 .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
             .into_any_element()
