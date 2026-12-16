@@ -4,9 +4,9 @@ The Openflow Canvas is an infinite, pure-view visual workspace stored in `canvas
 
 ## Pure-View Canvas and Viewport Navigation
 
-Because `canvases/*.json` stores only visual layout, card placement, notes, groups, and viewport state, removing a card from the canvas (`Remove from canvas` or `Delete`/`Backspace`) only unmounts it from that canvas view—the underlying entity (`entities/*.xml`), generation node (`nodes/*.xml`), or document (`docs/*.md`) remains intact on disk.
+Because `canvases/*.json` stores only visual layout, card placement, notes, and viewport state, removing a card from the canvas (`Remove from canvas` or `Delete`/`Backspace`) only unmounts it from that canvas view—the underlying entity (`entities/*.xml`), generation node (`nodes/*.xml`), or document (`docs/*.md`) remains intact on disk.
 
-To delete a library-backed symbol instead, right-click its card and choose `Delete from library…`. The confirmation dialog names the symbol and shows its reference count and canvas card count; confirming permanently deletes the symbol file and removes its canvas cards, then shows an `Undo` toast.
+Removing a canvas card never deletes an entity or other library file. To permanently delete a generation node, right-click its card and choose `Delete from library…`. The confirmation dialog names the symbol and shows its reference count and canvas card count; confirming permanently deletes the symbol file and removes its canvas cards, then shows an `Undo` toast. Entities are deleted from the `Library` tab.
 
 ![Openflow Semantic Canvas](../assets/screenshots/en/semantic-canvas.png)
 
@@ -14,8 +14,8 @@ To delete a library-backed symbol instead, right-click its card and choose `Dele
 
 | Interaction | Behavior |
 | :--- | :--- |
-| Select / Marquee | Click a card to select it; `Reference` and `Previz` cards, and populated `Media` cards, also show their details in the `Inspector` (a closed right panel opens), while empty `Media` placeholders, `Note`, and `Group` cards only select. Drag across empty canvas space to marquee-select multiple cards (`N selected`). |
-| Stacking order | Clicking or dragging a card brings it to the front, above cards it overlaps, and it stays there when you deselect it. Moving a card saves that stacking order in the canvas file, and a card inside a group saves its place among that group's cards; selecting without moving only changes the current session. Group frames stay below their member cards. |
+| Select / Marquee | Click a card to select it; `Reference` and `Previz` cards, and populated `Media` cards, also show their details in the `Inspector` (a closed right panel opens), while empty `Media` placeholders and `Note` cards only select. Drag across empty canvas space to marquee-select multiple cards (`N selected`). |
+| Stacking order | Clicking or dragging a card brings it to the front, above cards it overlaps, and it stays there when you deselect it. Moving a card saves that stacking order in the canvas file; selecting without moving only changes the current session. |
 | Open a card preview | Double-click a card with a previewable image, video, or audio file, or choose `Preview` from its context menu, to open the preview dialog over the canvas. Double-click stays preview, not rename. |
 | Pan | Hold `Space` and drag, or use middle-mouse / trackpad pan to move across the infinite canvas. |
 | Zoom (`0.2x`–`8.0x`) | Scroll or pinch to zoom continuously from **0.2x** (macro overview) to **8.0x** (close inspection). |
@@ -38,7 +38,7 @@ Smart arrangement follows the projected `Input`, `Sequence`, and `Prompt` edges.
 
 `Arrange horizontally`, `Arrange vertically`, and `Arrange in grid` only order the selected cards along the chosen axis; they do not regroup them by type.
 
-Whole-canvas arrangement never moves cards that sit inside a `Group`; the group moves as one card and its internal relative positions stay intact. When the arranged selection sits inside a group, the group bounds resize to fit the arranged children. After arranging, the view fits the result automatically so the arranged cards stay in frame.
+After arranging, the view fits the result automatically so the arranged cards stay in frame.
 
 ### Card Detail Tiers and Preview
 
@@ -68,15 +68,15 @@ Single-clicking a card selects it and, for `Reference` and `Previz` cards and po
 - `Previz`: the scene name and source path, together with the `Scene editing is not available yet.` notice.
 
 Every Inspector mode has `Locate on Canvas` in its sticky header. It switches the center panel to the canvas when needed, pans smoothly to the card, selects and raises it, and focuses the canvas. Inspecting a variant locates the entity card when only the entity root is mounted. When the object is not on the active canvas, a brief message appears and the view stays where it is.
-- `Note` and `Group`: selection only.
+- `Note`: selection only.
 
 The leading edge of every Inspector header has `Back` and `Forward` history buttons before the kind icon and title. `Back` (`Cmd+[` on macOS, `Ctrl+[` elsewhere) and `Forward` (`Cmd+]` on macOS, `Ctrl+]` elsewhere) move between recently inspected objects, skip objects deleted from the project, and clear forward history when you open a different object. Hovering a button names its destination, for example `Back: Hero`. History is kept in memory for the current project and is cleared when the project changes or closes. Switching targets while the Inspector has unsaved description, prompt, or recipe edits saves or commits those edits before moving on; the shortcuts do not fire while a text editor or input is consuming the keys.
 
 ## Canvas Node Types
 
-Press `Tab`, click `Add node`, or choose `Add node` from the empty-canvas context menu to open the node creation menu, or drag any entity, document, or node from the `Library` tab onto the canvas. On an empty canvas, the centered empty-state panel offers the same `Add node` action. The creation menu includes a `Media` submenu with `Image node`, `Video node`, `Audio node`, and `Import media file…` alongside the generation node entries.
+Press `Tab`, click `Add node`, or choose `Add node` from the empty-canvas context menu to open the node creation menu, or drag any entity, document, or node from the `Library` tab onto the canvas. On an empty canvas, the centered empty-state panel offers the same `Add node` action. The creation menu includes a `Media` submenu with `Image node`, `Video node`, `Audio node`, and `Import media file…` alongside the generation node entries; create entities from the `Library` tab.
 
-Dropping image files from your OS onto the canvas opens `Image drop actions`, letting you create either a `Media node` or `New entity from image`; dropping video or audio files imports them directly as plain media nodes. `Import media file…` opens a file picker for image, video, and audio files and creates plain media nodes in one step.
+Dropping image, video, or audio files from your OS onto the canvas imports them directly as plain media nodes. `Import media file…` opens a file picker for image, video, and audio files and creates plain media nodes in one step.
 
 ![Canvas Add Node Menu](../assets/screenshots/en/canvas-add-node-menu.png)
 
@@ -85,7 +85,6 @@ Dropping image files from your OS onto the canvas opens `Image drop actions`, le
 | `Reference` | Mounts an existing project entity, document, or node onto the canvas without duplicating its source file. A reference card resolves only within its source project. |
 | `Media` | Plain `Image node`, `Video node`, and `Audio node` cards that reference one-off assets without creating entity variants. Empty placeholders show a zoom-scaled dashed drop area with a kind-specific prompt (`Drop or click to add image`, `Drop or click to add video`, or `Drop or click to add audio`) and a compact `Choose file…` chip; drop a matching file onto the card or click anywhere on the drop area to pick one. Populated image cards show their thumbnail with `Contain` framing, a subtle inner hairline border, no text overlay, and an aspect ratio adapted to the image. Populated video cards show a dark cinema-toned backdrop with a centered circular Play badge and a bottom-right format pill; populated audio cards use a compact horizontal `3.2:1` strip with a circular Play badge, a static waveform, and a right-aligned format tag. The card title uses the display name (label), falling back to the file name. Double-click, right-click `Preview`, or the inspector preview opens the preview dialog. The context menu also offers `Copy reference`, `Replace file…` or `Choose file…`, `Rename…`, and `Remove from canvas`; press `F2` with the card selected to rename inline. |
 | `Note` | Freeform canvas sticky note for director remarks, checklists, or section callouts. |
-| `Group` | Visual frame that groups related cards together (`Group` from the context menu). |
 | `Previz` | Scene/previz card mounted on the canvas for blocking and shot layout (full interactive scene editing on the card is not yet available). |
 | `Text generation` | Generates text (scripts, shot breakdowns, prompt expansions) using a configured text provider and model. |
 | `Image generation` | Generates still images (portraits, turnarounds, keyframes, concept art) from prompts and visual input slots. |
@@ -259,7 +258,7 @@ When any generation node is queued or actively generating, Openflow shows that s
 
 Right-click empty canvas space to open the canvas-level context menu:
 
-- `Add node` opens the creation submenu with `Media`, the generation node types, and `New entity`.
+- `Add node` opens the creation submenu with `Media` and the generation node types.
 - `Paste` (`Cmd/Ctrl+V`), `Select All` (`Cmd/Ctrl+A`), `Undo` (`Cmd/Ctrl+Z`), and `Redo` (`Cmd/Ctrl+Shift+Z` / `Ctrl+Y`) act on the canvas and are disabled when unavailable.
 - `Fit view`, `Reset zoom`, and `Snap to grid` adjust the viewport and snapping; `Arrange canvas` (`Alt+Shift+F`) arranges the canvas or the current selection.
 
@@ -269,9 +268,8 @@ Right-click any canvas card or multi-selection to open the **node context menu**
 
 - `Copy address`: Copies the `@{...}` semantic reference address(es) to your clipboard.
 - `Arrange`: Opens `Smart arrange`, `Arrange horizontally`, `Arrange vertically`, and `Arrange in grid` for the selected cards.
-- `Group`: Wraps the selection in a `Group` frame.
 - Plain media node actions: `Preview` (when populated), `Copy reference` (copies the canonical `@{media:...}` reference and shows a toast), `Replace file…` or `Choose file…`, `Rename…` (`F2` with the card selected), and `Remove from canvas`.
-- `Delete from library…`: For a single-selection entity or generation node card, separated from `Remove from canvas`. Opens a destructive confirmation showing the symbol's display name, reference count, and canvas card count; confirming calls permanent delete and offers an `Undo` toast.
+- `Delete from library…`: For a single-selection generation node card, separated from `Remove from canvas`. Opens a destructive confirmation showing the symbol's display name, reference count, and canvas card count; confirming calls permanent delete and offers an `Undo` toast. Entity cards do not delete the entity; use the `Library` tab to delete entities.
 - `Remove from canvas`: Unmounts the selected card(s) from the current canvas view.
 
 ![Canvas Node Context Menu](../assets/screenshots/en/canvas-node-context-menu.png)

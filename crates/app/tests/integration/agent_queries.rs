@@ -1,7 +1,7 @@
 use crate::common;
 
 use app::{
-    AutomationCommand, AutomationInput, AutomationSchedule, CanvasNode, CanvasNodeData, GroupContent,
+    AutomationCommand, AutomationInput, AutomationSchedule, CanvasNode, CanvasNodeData,
     MediaContent, MediaNodeKind, MentionCandidateRef, MentionQuery, MentionScope,
     NewSemanticProject, NoteContent, Point, PrevizContent, ProjectLocation, Protocol,
     ReferenceView, SemanticCanvasEdit, SettingsPatch, ViewPatch,
@@ -43,14 +43,6 @@ fn placeholder_node(id: &str, kind: MediaNodeKind, x: f64, y: f64) -> CanvasNode
     CanvasNode::new(
         app::NodeId::parse(id).expect("node id"),
         CanvasNodeData::Media(MediaContent::placeholder(kind)),
-        Point::new(x, y).expect("point"),
-    )
-}
-
-fn group_node(id: &str, x: f64, y: f64) -> CanvasNode {
-    CanvasNode::new(
-        app::NodeId::parse(id).expect("node id"),
-        CanvasNodeData::Group(GroupContent::new()),
         Point::new(x, y).expect("point"),
     )
 }
@@ -230,7 +222,6 @@ async fn every_canvas_node_kind_resolves_to_a_typed_mention() {
         media_node("archive", "media/archive.xyz", 200.0, 0.0),
         note_node("note", "hello", 300.0, 0.0),
         note_node("empty-note", "", 400.0, 0.0),
-        group_node("group", 500.0, 0.0),
         previz_node("previz", "scenes/intro/scene.json", 600.0, 0.0),
         canvas_node("stale-ref", "linxiao", 700.0, 0.0),
         placeholder_node("placeholder", MediaNodeKind::Video, 800.0, 0.0),
@@ -258,7 +249,6 @@ async fn every_canvas_node_kind_resolves_to_a_typed_mention() {
         ),
         ("note", "STRING", serde_json::json!("hello")),
         ("empty-note", "STRING", serde_json::json!("")),
-        ("group", "NODE", serde_json::Value::Null),
         (
             "previz",
             "FILE",

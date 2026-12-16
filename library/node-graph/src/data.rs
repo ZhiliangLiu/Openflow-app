@@ -23,7 +23,7 @@ use crate::spatial::SpatialIndex;
 use crate::spatial::marquee_selects;
 
 const REPLACE_BUDGET: Duration = Duration::from_millis(16);
-const GROUP_CONTENT_FALLBACK_HEIGHT: f32 = 32.0;
+const LAYERED_CONTENT_FALLBACK_HEIGHT: f32 = 32.0;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
@@ -1483,7 +1483,7 @@ impl GraphData {
                 record.node.position,
                 Size::new(
                     record.rect.size.width,
-                    record.rect.size.height.min(GROUP_CONTENT_FALLBACK_HEIGHT),
+                    record.rect.size.height.min(LAYERED_CONTENT_FALLBACK_HEIGHT),
                 ),
             ),
             None => record.rect,
@@ -2233,41 +2233,6 @@ mod tests {
     }
 
     #[test]
-    fn group_content_does_not_mark_its_members_or_an_occluding_body() {
-        let mut group = node("group", 0.0, 0.0, 1000.0, 500.0);
-        group.layer = -1;
-        group.content_size = Some(Size::new(1000.0, 30.0));
-        let first = node("first", 40.0, 80.0, 200.0, 150.0);
-        let second = node("second", 300.0, 80.0, 200.0, 150.0);
-        let data = GraphData::new(
-            vec![group.clone(), first.clone(), second.clone()],
-            Vec::new(),
-        );
-        assert!(!data.node_overlaps(&group.id));
-        assert!(!data.node_overlaps(&first.id));
-        assert!(!data.node_overlaps(&second.id));
-
-        let low = node("low", 100.0, 300.0, 200.0, 150.0);
-        let high = node("high", 150.0, 350.0, 200.0, 150.0);
-        let data = GraphData::new(vec![group.clone(), low.clone(), high.clone()], Vec::new());
-        assert!(data.node_overlaps(&low.id));
-        assert!(data.node_overlaps(&high.id));
-        assert!(!data.node_overlaps(&group.id));
-
-        let header = node("header", 0.0, 0.0, 200.0, 80.0);
-        let data = GraphData::new(vec![group.clone(), header.clone()], Vec::new());
-        assert!(data.node_overlaps(&group.id));
-        assert!(data.node_overlaps(&header.id));
-
-        let mut fallback_group = node("fallback", 0.0, 0.0, 1000.0, 500.0);
-        fallback_group.layer = -1;
-        let member = node("member", 40.0, 80.0, 200.0, 150.0);
-        let data = GraphData::new(vec![fallback_group.clone(), member.clone()], Vec::new());
-        assert!(!data.node_overlaps(&fallback_group.id));
-        assert!(!data.node_overlaps(&member.id));
-    }
-
-    #[test]
     fn unsized_node_has_no_ports_or_edge_geometry() {
         let mut a = node("a", 0.0, 0.0, 0.0, 0.0);
         a.size = None;
@@ -2316,17 +2281,17 @@ mod tests {
         a.ports = vec![port("out", PortSide::Right)];
         let mut b = node("b", 600.0, 0.0, 100.0, 60.0);
         b.ports = vec![port("in", PortSide::Left)];
-        let mut group = node("group", 300.0, 0.0, 100.0, 60.0);
-        group.layer = -1;
+        let mut background = node("background", 300.0, 0.0, 100.0, 60.0);
+        background.layer = -1;
         let graph_edge = edge("e", ("a", "out"), ("b", "in"));
         let edge_id = graph_edge.id.clone();
         let mut data = GraphData::new(
-            vec![a.clone(), b.clone(), group.clone()],
+            vec![a.clone(), b.clone(), background.clone()],
             vec![graph_edge.clone()],
         );
         let direct = data.edge_geometry(&edge_id).expect("direct geometry");
         assert_eq!(direct.points.len(), 4);
-        let mut card = group;
+        let mut card = background;
         card.layer = 0;
         data.replace(vec![a, b, card], vec![graph_edge]);
         let routed = data.edge_geometry(&edge_id).expect("routed geometry");

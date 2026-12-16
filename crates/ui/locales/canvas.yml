@@ -30,32 +30,8 @@ canvas.semantic.empty.title:
   en: 'Nothing mounted yet'
   zh-CN: '画布还是空的'
 canvas.semantic.empty.description:
-  en: 'Drag a Library card here or add an entity from the canvas menu.'
-  zh-CN: '把库中的卡片拖到这里，或从画布菜单新建实体。'
-canvas.semantic.new_entity:
-  en: 'New entity'
-  zh-CN: '新建实体'
-canvas.semantic.new_entity.placeholder:
-  en: 'Untitled entity'
-  zh-CN: '未命名实体'
-canvas.semantic.entity.character:
-  en: 'Character'
-  zh-CN: '人物'
-canvas.semantic.entity.location:
-  en: 'Location'
-  zh-CN: '地点'
-canvas.semantic.entity.prop:
-  en: 'Prop'
-  zh-CN: '道具'
-canvas.semantic.entity.style:
-  en: 'Style'
-  zh-CN: '风格'
-canvas.semantic.entity.voice:
-  en: 'Voice'
-  zh-CN: '声音'
-canvas.semantic.entity.other:
-  en: 'Other'
-  zh-CN: '其他'
+  en: 'Drag a Library card here to mount it on the canvas.'
+  zh-CN: '把库中的卡片拖到这里挂载到画布。'
 canvas.semantic.card.reference:
   en: 'Reference'
   zh-CN: '引用'
@@ -65,9 +41,6 @@ canvas.semantic.card.media:
 canvas.semantic.card.note:
   en: 'Note'
   zh-CN: '便签'
-canvas.semantic.card.group:
-  en: 'Group'
-  zh-CN: '分组'
 canvas.semantic.card.previz:
   en: 'Previz'
   zh-CN: '白模预演'
@@ -188,18 +161,6 @@ canvas.semantic.add_to_canvas:
 canvas.semantic.selection.count:
   en: '%{count} selected'
   zh-CN: '已选 %{count} 项'
-canvas.semantic.image_drop.media:
-  en: 'Media node'
-  zh-CN: '媒体节点'
-canvas.semantic.image_drop.entity:
-  en: 'New entity from image'
-  zh-CN: '从图像新建实体'
-canvas.semantic.image_drop.menu:
-  en: 'Image drop actions'
-  zh-CN: '图片拖放操作'
-canvas.semantic.image_drop.unsupported:
-  en: 'Only image files can be dropped on the canvas. Nothing was written.'
-  zh-CN: '只能把图片文件拖到画布上，未写入任何内容。'
 canvas.semantic.unmount.title:
   en: 'Remove %{count} nodes from the canvas?'
   zh-CN: '从画布移除 %{count} 个节点？'
@@ -245,9 +206,6 @@ canvas.semantic.node_menu.arrange_grid:
 canvas.semantic.arrange:
   en: 'Arrange canvas'
   zh-CN: '排列画布'
-canvas.semantic.node_menu.group:
-  en: 'Group'
-  zh-CN: '组合'
 canvas.semantic.scene_unavailable:
   en: 'Scene editing is not available yet.'
   zh-CN: '场景编辑暂不可用。'

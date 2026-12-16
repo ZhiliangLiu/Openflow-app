@@ -69,21 +69,7 @@ fn layout_preserves_rank_and_component_rules() {
         "nodes": [
             node("a", 0.0, 0.0),
             node("b", 200.0, 30.0),
-            node("c", 0.0, 300.0),
-            {
-                "id": "group",
-                "type": "group",
-                "position": {"x": 400, "y": 0},
-                "size": {"width": 220, "height": 160},
-                "data": {"name": "group"}
-            },
-            {
-                "id": "child",
-                "type": "note",
-                "parentNode": "group",
-                "position": {"x": 20, "y": 30},
-                "data": {"text": "child"}
-            }
+            node("c", 0.0, 300.0)
         ]
     }));
     let line = ProjectionLine::new(id("a"), id("b"), ProjectionPurpose::StructuralInput);
@@ -91,8 +77,6 @@ fn layout_preserves_rank_and_component_rules() {
         ("a", 100.0, 50.0),
         ("b", 120.0, 60.0),
         ("c", 80.0, 40.0),
-        ("group", 220.0, 160.0),
-        ("child", 50.0, 50.0),
     ]);
     let input = document
         .arrangement_input(
@@ -108,10 +92,7 @@ fn layout_preserves_rank_and_component_rules() {
     let source = session.document().node(&id("a")).unwrap().position();
     let target = session.document().node(&id("b")).unwrap().position();
     assert!(source.x() < target.x());
-    let child = session.document().node(&id("child")).unwrap();
-    assert_eq!(child.position().x(), 20.0);
-    assert_eq!(child.position().y(), 30.0);
-    for name in ["a", "b", "c", "group"] {
+    for name in ["a", "b", "c"] {
         let position = session.document().node(&id(name)).unwrap().position();
         assert!(position.x().is_finite());
         assert!(position.y().is_finite());
@@ -120,7 +101,6 @@ fn layout_preserves_rank_and_component_rules() {
         ("a", (100.0, 50.0)),
         ("b", (120.0, 60.0)),
         ("c", (80.0, 40.0)),
-        ("group", (220.0, 160.0)),
     ]
     .map(|(name, size)| {
         let position = session.document().node(&id(name)).unwrap().position();
@@ -201,67 +181,6 @@ fn selection_layout_leaves_unselected_nodes_untouched() {
 }
 
 #[test]
-fn selection_layout_preserves_parent_links_and_group_bounds() {
-    let document = parse_document(json!({
-        "openflowCanvas": true,
-        "version": 2,
-        "id": "layout",
-        "name": "Layout",
-        "nodes": [
-            {
-                "id": "group",
-                "type": "group",
-                "position": {"x": 100, "y": 50},
-                "size": {"width": 300, "height": 220},
-                "data": {"name": "group"}
-            },
-            {
-                "id": "a",
-                "type": "note",
-                "parentNode": "group",
-                "position": {"x": 40, "y": 50},
-                "data": {"text": "a"}
-            },
-            {
-                "id": "b",
-                "type": "note",
-                "parentNode": "group",
-                "position": {"x": 120, "y": 140},
-                "data": {"text": "b"}
-            }
-        ]
-    }));
-    let measured = measured(&[
-        ("a", 50.0, 50.0),
-        ("b", 70.0, 60.0),
-        ("group", 300.0, 220.0),
-    ]);
-    let input = document
-        .arrangement_input(
-            ArrangeScope::Horizontal(vec![id("a"), id("b")]),
-            &measured,
-            None,
-            &[],
-        )
-        .unwrap();
-    let arrangement = input.compute().unwrap();
-    let mut session = CanvasSessionV2::open(document);
-    apply_arrangement(&mut session, arrangement);
-    let group = session.document().node(&id("group")).unwrap();
-    let a = session.document().node(&id("a")).unwrap();
-    let b = session.document().node(&id("b")).unwrap();
-    assert_eq!(a.parent(), Some(&id("group")));
-    assert_eq!(b.parent(), Some(&id("group")));
-    let world_a = group.position().x() + a.position().x();
-    let world_b = group.position().x() + b.position().x();
-    assert!(world_a < world_b);
-    let group_size = group.size().unwrap();
-    assert!(group_size.width() > 0.0);
-    assert!(group_size.height() > 0.0);
-    assert!(group.size() != Some(size(300.0, 220.0)));
-}
-
-#[test]
 fn layout_fixture_is_usable() {
     let fixture: Value =
         serde_json::from_slice(include_bytes!("../fixtures/legacy-layout.json")).unwrap();
@@ -295,11 +214,12 @@ fn layout_fixture_is_usable() {
     apply_arrangement(&mut session, arrangement);
     assert!(session.document().node(&id("a")).is_some());
     assert!(session.document().node(&id("b")).is_some());
-    assert!(session.document().node(&id("group")).is_some());
+    assert!(session.document().node(&id("c")).is_some());
+    assert!(session.document().node(&id("child")).is_some());
 }
 
 #[test]
-fn layout_refuses_missing_dimensions_or_broken_parents() {
+fn layout_refuses_missing_dimensions() {
     let document = parse_document(json!({
         "openflowCanvas": true,
         "version": 2,
@@ -328,24 +248,6 @@ fn layout_refuses_missing_dimensions_or_broken_parents() {
     assert!(matches!(
         two_roots.arrangement_input(ArrangeScope::All, &measured, None, &[]),
         Err(CanvasError::MissingDimensions)
-    ));
-
-    let broken_parent = json!({
-        "openflowCanvas": true,
-        "version": 2,
-        "id": "layout",
-        "name": "Layout",
-        "nodes": [{
-            "id": "a",
-            "type": "note",
-            "parentNode": "missing",
-            "position": {"x": 0, "y": 0},
-            "data": {"text": "a"}
-        }]
-    });
-    assert!(matches!(
-        CanvasDocumentV2::parse(&serde_json::to_vec(&broken_parent).unwrap()),
-        Err(CanvasError::InvalidDocument("parent"))
     ));
 }
 
@@ -526,7 +428,7 @@ const DAGRE_RANKS: &[&[&[&str]]] = &[
         &["c0", "c1"],
         &["d0", "d1"],
     ],
-    &[&["g"], &["e0"], &["e1"]],
+    &[&["g0"], &["e0"], &["e1"]],
     &[&["h0"], &["h1"], &["h2"]],
 ];
 
@@ -886,34 +788,15 @@ fn smart_layout_clusters_isolated_nodes_below_connected_flows() {
 }
 
 #[test]
-fn smart_selection_arranges_selected_nodes_and_resizes_the_parent_group() {
+fn smart_selection_arranges_selected_nodes() {
     let document = parse_document(json!({
         "openflowCanvas": true,
         "version": 2,
         "id": "layout",
         "name": "Layout",
         "nodes": [
-            {
-                "id": "group",
-                "type": "group",
-                "position": {"x": 100, "y": 50},
-                "size": {"width": 300, "height": 220},
-                "data": {"name": "group"}
-            },
-            {
-                "id": "a",
-                "type": "note",
-                "parentNode": "group",
-                "position": {"x": 40, "y": 30},
-                "data": {"text": "a"}
-            },
-            {
-                "id": "b",
-                "type": "note",
-                "parentNode": "group",
-                "position": {"x": 140, "y": 140},
-                "data": {"text": "b"}
-            },
+            node("a", 40.0, 30.0),
+            node("b", 140.0, 140.0),
             node("outside", 700.0, 400.0)
         ]
     }));
@@ -921,7 +804,6 @@ fn smart_selection_arranges_selected_nodes_and_resizes_the_parent_group() {
     let measured = measured(&[
         ("a", 100.0, 60.0),
         ("b", 100.0, 60.0),
-        ("group", 300.0, 220.0),
         ("outside", 80.0, 80.0),
     ]);
     let arrangement = document
@@ -936,29 +818,20 @@ fn smart_selection_arranges_selected_nodes_and_resizes_the_parent_group() {
         .unwrap();
     let mut session = CanvasSessionV2::open(document);
     apply_arrangement(&mut session, arrangement);
-    let group = session.document().node(&id("group")).unwrap();
     let a = session.document().node(&id("a")).unwrap();
     let b = session.document().node(&id("b")).unwrap();
     let outside = session.document().node(&id("outside")).unwrap();
-    assert_eq!(a.parent(), Some(&id("group")));
-    assert_eq!(b.parent(), Some(&id("group")));
     assert_eq!(outside.position(), point(700.0, 400.0));
-    let world_a = Point::new(group.position().x() + a.position().x(), group.position().y() + a.position().y()).unwrap();
-    let world_b = Point::new(group.position().x() + b.position().x(), group.position().y() + b.position().y()).unwrap();
-    assert!(world_a.x() < world_b.x());
-    let group_size = group.size().expect("group size");
-    assert_ne!(group_size, size(300.0, 220.0));
-    assert!(group_size.width() > 0.0);
-    assert!(group_size.height() > 0.0);
+    assert!(a.position().x() < b.position().x());
     let first = Rectangle {
-        left: world_a.x(),
-        top: world_a.y(),
+        left: a.position().x(),
+        top: a.position().y(),
         width: 100.0,
         height: 60.0,
     };
     let second = Rectangle {
-        left: world_b.x(),
-        top: world_b.y(),
+        left: b.position().x(),
+        top: b.position().y(),
         width: 100.0,
         height: 60.0,
     };

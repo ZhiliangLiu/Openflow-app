@@ -9,8 +9,8 @@ use agent::{
     ToolInvocation, ToolOutput, WorkspaceFileEdit,
 };
 use canvas::{
-    CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasNodeType, GroupContent, GroupStyle,
-    MediaContent, NodeId, NoteContent, Point, PrevizContent, ReferenceView, ViewPatch, Viewport,
+    CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasNodeType, MediaContent, NodeId,
+    NoteContent, Point, PrevizContent, ReferenceView, ViewPatch, Viewport,
 };
 use project_model::{
     Diagnostic, RenameSubject, ResolvedTarget, SearchForms, SemanticSnapshot as CoreSemanticSnapshot,
@@ -1632,7 +1632,10 @@ impl Tool for SemanticCanvasTool {
                     "properties": {
                         "canvasId": { "type": "string" },
                         "id": { "type": "string" },
-                        "nodeType": { "type": "string" },
+                        "nodeType": {
+                            "type": "string",
+                            "enum": ["ref", "media", "note", "previz"]
+                        },
                         "x": { "type": "number" },
                         "y": { "type": "number" },
                         "data": { "type": "object" }
@@ -1647,7 +1650,10 @@ impl Tool for SemanticCanvasTool {
                     "properties": {
                         "canvasId": { "type": "string" },
                         "id": { "type": "string" },
-                        "nodeType": { "type": "string" },
+                        "nodeType": {
+                            "type": "string",
+                            "enum": ["ref", "media", "note", "previz"]
+                        },
                         "data": { "type": "object" }
                     },
                     "required": ["id", "nodeType", "data"]
@@ -1702,7 +1708,7 @@ impl Tool for SemanticCanvasTool {
         };
         ToolDefinition::new(
             name,
-            "Apply a layout change to a semantic canvas.",
+            "Apply a layout change to a semantic canvas containing ref, media, note, and previz nodes.",
             parameters,
         )
         .with_access(ToolAccess::Mutating)
@@ -1874,7 +1880,6 @@ fn canvas_node_type_name(node_type: CanvasNodeType) -> &'static str {
         CanvasNodeType::Reference => "ref",
         CanvasNodeType::Media => "media",
         CanvasNodeType::Note => "note",
-        CanvasNodeType::Group => "group",
         CanvasNodeType::Previz => "previz",
         _ => "unknown",
     }
@@ -1962,18 +1967,6 @@ fn canvas_node_data(arguments: &Value) -> Result<CanvasNodeData, ToolError> {
                 .and_then(Value::as_str)
                 .ok_or_else(|| ToolError::InvalidArguments("data.text".to_owned()))?;
             Ok(CanvasNodeData::Note(NoteContent::new(text.to_owned())))
-        }
-        "group" => {
-            let mut group = GroupContent::new();
-            if let Some(name) = data.get("name").and_then(Value::as_str) {
-                group = group
-                    .with_name(name.to_owned())
-                    .map_err(|_| ToolError::InvalidArguments("data.name".to_owned()))?;
-            }
-            if let Some(style) = data.get("style").and_then(Value::as_object) {
-                group = group.with_style(GroupStyle::new(style.clone()));
-            }
-            Ok(CanvasNodeData::Group(group))
         }
         "previz" => {
             let src = required_text(data, "src")?;

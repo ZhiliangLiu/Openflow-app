@@ -67,7 +67,7 @@ my-project/
 ├── entities/           # 语义实体 XML（人物、地点、道具、风格、声音、其他）
 ├── nodes/              # 生成节点 XML（text-gen / image-gen / video-gen / audio-gen 配方）
 ├── docs/               # 剧本、分镜表、设定与笔记（带 YAML Front Matter 的 Markdown）
-├── canvases/           # 纯视图画布 JSON（只存节点排布与视觉容器，不重复存储语义数据）
+├── canvases/           # 纯视图画布 JSON（只存节点排布与便签等视图信息，不重复存储语义数据）
 └── media/
     ├── imports/        # 外部导入的参考图、视频与音频
     └── outputs/        # 生成节点产出的候选与采纳媒体
