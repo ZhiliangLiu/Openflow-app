@@ -1685,7 +1685,7 @@ fn error_message(error: &app::AppError) -> SharedString {
     }
 }
 
-fn outcome_reason(
+pub(crate) fn outcome_reason(
     disposition: app::RunDisposition,
     diagnostics: &[app::Diagnostic],
 ) -> Option<SharedString> {

@@ -1786,6 +1786,7 @@ fn generate_error(
         }
         error if error.is_task_failed() => failed(task_id, started, error),
         error if error.is_local() => failed(task_id, started, error),
+        error if error.code() == "providers.rate_limited" => failed(task_id, started, error),
         error => result_unknown(task_id, started, error),
     }
 }
@@ -2100,6 +2101,33 @@ mod tests {
             validate_download_url(&parse("https://example.invalid/a.png#part"), false).is_err()
         );
         assert!(validate_download_url(&parse("file:///tmp/a.png"), false).is_err());
+    }
+
+    #[test]
+    fn submission_rate_limit_is_a_failure_not_result_unknown() {
+        let task_id = TaskId::new();
+        let started = Instant::now();
+        for error in [
+            ProviderError::RateLimited {
+                retry_after_seconds: Some(30),
+            },
+            ProviderError::Detailed {
+                error: Box::new(ProviderError::RateLimited {
+                    retry_after_seconds: None,
+                }),
+                detail_key: "providers.rate_limited".to_owned(),
+            },
+        ] {
+            let event = generate_error(&task_id, started, error, false);
+            assert!(
+                matches!(
+                    &event,
+                    TaskEvent::Failed { error, .. }
+                        if error.code().as_str() == "providers.rate_limited"
+                ),
+                "unexpected event: {event:?}"
+            );
+        }
     }
 
     #[test]

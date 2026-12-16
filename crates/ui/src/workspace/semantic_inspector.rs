@@ -31,7 +31,7 @@ use crate::canvas::nodes::semantic::{
     CanvasMediaNode, SemanticCardStatus, SemanticInspectorTarget, media_asset_type,
 };
 use crate::agent::prompt_help::{PromptHelpBar, PromptHelpBarEvent, diff_change_summary, render_prompt_proposal_actions};
-use crate::canvas::run_bar::RunBar;
+use crate::canvas::run_bar::{RunBar, outcome_reason};
 use crate::design::dialog::AppDialogWindowExt;
 
 use crate::design::icons::{Concept, concept};
@@ -8490,7 +8490,16 @@ impl SemanticInspector {
                     state.clear_generation_task(&node, &task_id, cx);
                 });
                 match result {
-                    Ok(_) => inspector.sync_from_snapshot(window, cx),
+                    Ok(summary) => {
+                        inspector.sync_from_snapshot(window, cx);
+                        match generation_summary_error(&summary, &node) {
+                            Some(message) => {
+                                inspector.generation_error = Some(message.clone());
+                                Toast::error(message).push(window, cx);
+                            }
+                            None => inspector.generation_error = None,
+                        }
+                    }
                     Err(error) => {
                         let message = generation_error_text(&error);
                         inspector.generation_error = Some(message.clone());
@@ -9199,6 +9208,54 @@ fn generation_error_text(error: &app::AppError) -> SharedString {
         SharedString::from(format_diagnostic_error(error))
     } else {
         SharedString::from(crate::i18n::localize_error(error).message)
+    }
+}
+
+fn generation_summary_error(
+    summary: &app::RunSummary,
+    node: &SymbolId,
+) -> Option<SharedString> {
+    let outcome = summary
+        .outcomes()
+        .iter()
+        .find(|outcome| outcome.node() == node)
+        .or_else(|| {
+            summary.outcomes().iter().find(|outcome| {
+                !matches!(
+                    outcome.disposition(),
+                    app::RunDisposition::Ready
+                        | app::RunDisposition::Adopted
+                        | app::RunDisposition::Reused
+                        | app::RunDisposition::Locked
+                )
+            })
+        })?;
+    generation_outcome_error(outcome.disposition(), outcome.diagnostics())
+}
+
+fn generation_outcome_error(
+    disposition: app::RunDisposition,
+    diagnostics: &[app::Diagnostic],
+) -> Option<SharedString> {
+    match disposition {
+        app::RunDisposition::Failed => Some(
+            outcome_reason(disposition, diagnostics)
+                .unwrap_or_else(|| t!("node.run_bar.outcome.failed").into_owned().into()),
+        ),
+        app::RunDisposition::ResultUnknown => Some(
+            outcome_reason(disposition, diagnostics)
+                .unwrap_or_else(|| t!("node.run_bar.outcome.unknown").into_owned().into()),
+        ),
+        app::RunDisposition::Blocked => Some(
+            outcome_reason(disposition, diagnostics)
+                .unwrap_or_else(|| t!("node.run_bar.outcome.blocked_reason").into_owned().into()),
+        ),
+        app::RunDisposition::Ready
+        | app::RunDisposition::Adopted
+        | app::RunDisposition::Reused
+        | app::RunDisposition::Locked
+        | app::RunDisposition::Cancelled => None,
+        _ => None,
     }
 }
 
@@ -13480,11 +13537,11 @@ mod tests {
 
     use app::{
         CanvasDocumentV2, CanvasNode, CanvasNodeData, MediaContent, MediaNodeKind, NodeId, Point,
-        SemanticModelParameterType, Target, WorkspacePath,
+        RunDisposition, SemanticModelParameterType, Target, WorkspacePath,
     };
     use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TextEvent};
     use app::{FinishReason, ModelConfig, ProviderConfig, Protocol, TextProviderChange};
-    use project_model::SymbolId;
+    use project_model::{Diagnostic, DiagnosticCode, Severity, SymbolId};
 
     use super::{
         AppState, CanvasCardSelection, DiffLine, GenerationModelChoice, GenerationPreview,
@@ -13492,8 +13549,9 @@ mod tests {
         ResolvedMediaLabel, SemanticInspector, SemanticInspectorEvent, ThumbnailRequest,
         add_input_menu_entries, alias_replacement, canvas_image_candidates,
         description_replacement, empty_state_variant, entity_name_value_range,
-        generation_model_options, generation_provider_options, generation_warning_kind,
-        image_extension, input_primary_image_path, input_target_display_name, line_diff,
+        generation_model_options, generation_outcome_error, generation_provider_options,
+        generation_warning_kind, image_extension, input_primary_image_path,
+        input_target_display_name, line_diff,
         media_display_name, media_element, media_filename, media_info_rows, media_insertion,
         media_path, media_reference, media_reorder_replacement, media_rows, media_warning,
         normalized_media_key, parameter_control, parse_parameter_lines, pending_replacement,
@@ -13611,6 +13669,94 @@ mod tests {
         assert_eq!(expected, "Old");
         assert_eq!(replacement, "New");
         assert_eq!(&source[range], "Old");
+    }
+
+    #[test]
+    fn generation_outcome_error_reports_failed_and_unknown_diagnostics() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let diagnostic = Diagnostic::new(
+            DiagnosticCode::INVALID_PARAMETER,
+            Severity::Error,
+            0..1,
+            String::new(),
+        )
+        .with_field("prompt");
+        let message =
+            generation_outcome_error(RunDisposition::Failed, &[diagnostic]).expect("message");
+        assert_eq!(message.as_ref(), "Parameter \"prompt\" is invalid");
+        assert!(!message.contains("%{"));
+        let message = generation_outcome_error(
+            RunDisposition::ResultUnknown,
+            &[Diagnostic::new(
+                DiagnosticCode::MODEL_UNAVAILABLE,
+                Severity::Error,
+                0..1,
+                String::new(),
+            )],
+        )
+        .expect("message");
+        assert_eq!(message.as_ref(), "The selected model is unavailable");
+        let message = generation_outcome_error(
+            RunDisposition::Blocked,
+            &[Diagnostic::new(
+                DiagnosticCode::MISSING_OUTPUT,
+                Severity::Error,
+                0..1,
+                String::new(),
+            )],
+        )
+        .expect("message");
+        assert_eq!(message.as_ref(), "The generated output is missing");
+        let message = generation_outcome_error(
+            RunDisposition::Failed,
+            &[Diagnostic::new(
+                DiagnosticCode::INVALID_PARAMETER,
+                Severity::Error,
+                0..1,
+                String::new(),
+            )],
+        )
+        .expect("message");
+        assert!(!message.contains("%{"));
+    }
+
+    #[test]
+    fn generation_outcome_error_falls_back_for_empty_diagnostics() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        assert_eq!(
+            generation_outcome_error(RunDisposition::Failed, &[])
+                .expect("message")
+                .as_ref(),
+            "Failed"
+        );
+        assert_eq!(
+            generation_outcome_error(RunDisposition::ResultUnknown, &[])
+                .expect("message")
+                .as_ref(),
+            "Needs checking"
+        );
+        assert_eq!(
+            generation_outcome_error(RunDisposition::Blocked, &[])
+                .expect("message")
+                .as_ref(),
+            "Blocked by an upstream node"
+        );
+    }
+
+    #[test]
+    fn generation_outcome_error_is_absent_for_success_and_cancelled_outcomes() {
+        for disposition in [
+            RunDisposition::Ready,
+            RunDisposition::Adopted,
+            RunDisposition::Reused,
+            RunDisposition::Locked,
+            RunDisposition::Cancelled,
+        ] {
+            assert!(
+                generation_outcome_error(disposition, &[]).is_none(),
+                "{disposition:?}"
+            );
+        }
     }
 
     #[test]
