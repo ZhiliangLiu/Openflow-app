@@ -197,11 +197,8 @@ impl Patch {
         request: ExecutionRequest,
         cancel: types::CancellationToken,
     ) -> Result<Option<PreparedPatch>, PatchError> {
-        host.check_managed_paths(request.clone(), self.all_paths(), cancel.clone())
-            .await
-            .map_err(PatchError::Host)?;
         let Some(snapshots) = host
-            .read_managed(request, self.read_paths(), cancel)
+            .read_managed_checked(request, self.all_paths(), self.read_paths(), cancel)
             .await
             .map_err(PatchError::Host)?
         else {
@@ -222,7 +219,7 @@ impl Patch {
                 }
                 FilePatch::Update { path, hunks } => {
                     let snapshot = take_snapshot(&mut snapshots, path)?;
-                    let path_text = path.display().to_string();
+                    let path_text = patch_error_path(path);
                     let text = decoded(snapshot.bytes(), &path_text)?;
                     let updated = apply_hunks_preserving(&text, &path_text, hunks)?;
                     edits.push(WorkspaceFileEdit::Replace {
@@ -242,7 +239,7 @@ impl Patch {
                 }
                 FilePatch::Move { from, to, hunks } => {
                     let snapshot = take_snapshot(&mut snapshots, from)?;
-                    let path_text = from.display().to_string();
+                    let path_text = patch_error_path(from);
                     let text = decoded(snapshot.bytes(), &path_text)?;
                     let updated = apply_hunks_preserving(&text, &path_text, hunks)?;
                     if same_patch_path(from, to) {
@@ -276,18 +273,38 @@ impl Patch {
             Delete { path: PathBuf },
         }
         let root = files.root().to_path_buf();
+        let mut deleted = Vec::new();
         for file in &self.files {
             match file {
                 FilePatch::Add { path, .. } => {
                     files
                         .resolve_writable(path.clone())
                         .map_err(|error| sandbox_path_error(&root, path, error))?;
+                    if !deleted
+                        .iter()
+                        .any(|existing: &PathBuf| same_patch_path(existing, path))
+                    {
+                        ensure_patch_destination_absent(
+                            files,
+                            &root,
+                            path,
+                            "已存在；请先用 *** Delete File: 删除并保留基线后再用 *** Add File: 替换",
+                        )
+                        .await?;
+                    }
                 }
-                FilePatch::Update { path, .. } | FilePatch::Delete { path } => {
+                FilePatch::Update { path, .. } => {
                     files
                         .resolve_writable(path.clone())
                         .map_err(|error| sandbox_path_error(&root, path, error))?;
                     ensure_patch_source(files, &root, path).await?;
+                }
+                FilePatch::Delete { path } => {
+                    files
+                        .resolve_writable(path.clone())
+                        .map_err(|error| sandbox_path_error(&root, path, error))?;
+                    ensure_patch_source(files, &root, path).await?;
+                    deleted.push(path.clone());
                 }
                 FilePatch::Move { from, to, .. } => {
                     files
@@ -297,6 +314,15 @@ impl Patch {
                     files
                         .resolve_writable(to.clone())
                         .map_err(|error| sandbox_path_error(&root, to, error))?;
+                    if !same_patch_path(from, to) {
+                        ensure_patch_destination_absent(
+                            files,
+                            &root,
+                            to,
+                            "重命名目标已存在，不能覆盖其他文件",
+                        )
+                        .await?;
+                    }
                 }
             }
         }
@@ -314,7 +340,7 @@ impl Patch {
                     });
                 }
                 FilePatch::Update { path, hunks } => {
-                    let path_text = display_path(&root, path);
+                    let path_text = safe_error_path(&root, path);
                     let original = files
                         .read(path.clone())
                         .await
@@ -331,7 +357,7 @@ impl Patch {
                     operations.push(PlannedOperation::Delete { path: path.clone() });
                 }
                 FilePatch::Move { from, to, hunks } => {
-                    let path_text = display_path(&root, from);
+                    let path_text = safe_error_path(&root, from);
                     let original = files
                         .read(from.clone())
                         .await
@@ -377,15 +403,33 @@ impl Patch {
     }
 }
 
-fn display_path(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .display()
-        .to_string()
+fn patch_error_path(path: &Path) -> String {
+    if path.is_absolute() {
+        return "<absolute path>".to_owned();
+    }
+    match crate::execution::normalize(path) {
+        Ok(normalized) if !normalized.as_os_str().is_empty() => normalized.display().to_string(),
+        _ => "<invalid path>".to_owned(),
+    }
+}
+
+fn safe_error_path(root: &Path, path: &Path) -> String {
+    let relative = if path.is_absolute() {
+        match path.strip_prefix(root) {
+            Ok(relative) => relative,
+            Err(_) => return "工作区外路径".to_owned(),
+        }
+    } else {
+        path
+    };
+    match crate::execution::normalize(relative) {
+        Ok(normalized) if !normalized.is_absolute() => normalized.display().to_string(),
+        _ => "无效路径".to_owned(),
+    }
 }
 
 fn sandbox_path_error(root: &Path, path: &Path, error: AgentError) -> PatchError {
-    let path = display_path(root, path);
+    let path = safe_error_path(root, path);
     match error {
         AgentError::InvalidCommand(detail) if detail == "protected_path" => PatchError::Path {
             path,
@@ -404,6 +448,9 @@ fn read_error(path: &str, error: AgentError) -> PatchError {
         AgentError::SessionNotFound => PatchError::MissingFile {
             path: path.to_owned(),
         },
+        AgentError::InvalidCommand(detail) if detail == "not_found" => PatchError::MissingFile {
+            path: path.to_owned(),
+        },
         other => PatchError::Host(other),
     }
 }
@@ -413,7 +460,7 @@ async fn ensure_patch_source(
     root: &Path,
     path: &Path,
 ) -> Result<(), PatchError> {
-    let path_text = display_path(root, path);
+    let path_text = safe_error_path(root, path);
     match files.metadata(path.to_path_buf()).await {
         Ok(metadata) if metadata.is_file => Ok(()),
         Ok(_) => Err(PatchError::Path {
@@ -424,6 +471,24 @@ async fn ensure_patch_source(
         Err(AgentError::InvalidCommand(detail)) if detail == "not_found" => {
             Err(PatchError::MissingFile { path: path_text })
         }
+        Err(error) => Err(PatchError::Host(error)),
+    }
+}
+
+async fn ensure_patch_destination_absent(
+    files: &SandboxedFiles,
+    root: &Path,
+    path: &Path,
+    detail: &'static str,
+) -> Result<(), PatchError> {
+    let path_text = safe_error_path(root, path);
+    match files.metadata(path.to_path_buf()).await {
+        Ok(_) => Err(PatchError::Path {
+            path: path_text,
+            detail,
+        }),
+        Err(AgentError::SessionNotFound) => Ok(()),
+        Err(AgentError::InvalidCommand(detail)) if detail == "not_found" => Ok(()),
         Err(error) => Err(PatchError::Host(error)),
     }
 }
@@ -455,18 +520,56 @@ fn syntax(line: Option<usize>, detail: &'static str) -> PatchError {
     PatchError::Syntax { line, detail }
 }
 
-fn remember_patch_path(
-    seen: &mut Vec<PathBuf>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PatchPathAction {
+    Update,
+    Delete,
+    Add,
+    MoveTarget,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PatchPathState {
+    Deleted,
+    Added,
+    Replaced,
+    Updated,
+    MoveTarget,
+}
+
+fn record_patch_path(
+    seen: &mut Vec<(PathBuf, PatchPathState)>,
     path: &Path,
+    action: PatchPathAction,
     line: usize,
 ) -> Result<(), PatchError> {
-    if seen.iter().any(|existing| same_patch_path(existing, path)) {
+    let existing = seen
+        .iter()
+        .position(|(candidate, _)| same_patch_path(candidate, path));
+    if matches!(action, PatchPathAction::Add)
+        && let Some(index) = existing
+        && seen
+            .get(index)
+            .is_some_and(|(_, state)| *state == PatchPathState::Deleted)
+    {
+        if let Some((_, state)) = seen.get_mut(index) {
+            *state = PatchPathState::Replaced;
+        }
+        return Ok(());
+    }
+    if existing.is_some() {
         return Err(PatchError::DuplicateFile {
-            path: path.display().to_string(),
+            path: patch_error_path(path),
             line: Some(line),
         });
     }
-    seen.push(path.to_path_buf());
+    let state = match action {
+        PatchPathAction::Update => PatchPathState::Updated,
+        PatchPathAction::Delete => PatchPathState::Deleted,
+        PatchPathAction::Add => PatchPathState::Added,
+        PatchPathAction::MoveTarget => PatchPathState::MoveTarget,
+    };
+    seen.push((path.to_path_buf(), state));
     Ok(())
 }
 
@@ -530,7 +633,7 @@ pub(crate) fn parse(input: &str) -> Result<Patch, PatchError> {
                 return Err(syntax(Some(line_number), "*** Add File: 需要非空路径"));
             }
             let path = PathBuf::from(path);
-            remember_patch_path(&mut seen_paths, &path, line_number)?;
+            record_patch_path(&mut seen_paths, &path, PatchPathAction::Add, line_number)?;
             finish(&mut patch, &mut current);
             current = Some(FilePatch::Add {
                 path,
@@ -544,7 +647,7 @@ pub(crate) fn parse(input: &str) -> Result<Patch, PatchError> {
                 return Err(syntax(Some(line_number), "*** Update File: 需要非空路径"));
             }
             let path = PathBuf::from(path);
-            remember_patch_path(&mut seen_paths, &path, line_number)?;
+            record_patch_path(&mut seen_paths, &path, PatchPathAction::Update, line_number)?;
             finish(&mut patch, &mut current);
             current = Some(FilePatch::Update {
                 path,
@@ -558,7 +661,7 @@ pub(crate) fn parse(input: &str) -> Result<Patch, PatchError> {
                 return Err(syntax(Some(line_number), "*** Delete File: 需要非空路径"));
             }
             let path = PathBuf::from(path);
-            remember_patch_path(&mut seen_paths, &path, line_number)?;
+            record_patch_path(&mut seen_paths, &path, PatchPathAction::Delete, line_number)?;
             finish(&mut patch, &mut current);
             current = Some(FilePatch::Delete { path });
             continue;
@@ -576,7 +679,12 @@ pub(crate) fn parse(input: &str) -> Result<Patch, PatchError> {
             };
             let target = PathBuf::from(target);
             if !same_patch_path(&path, &target) {
-                remember_patch_path(&mut seen_paths, &target, line_number)?;
+                record_patch_path(
+                    &mut seen_paths,
+                    &target,
+                    PatchPathAction::MoveTarget,
+                    line_number,
+                )?;
             }
             current = Some(FilePatch::Move {
                 from: path,
@@ -686,7 +794,7 @@ fn take_snapshot(
     snapshots
         .remove(&path.display().to_string())
         .ok_or_else(|| PatchError::MissingFile {
-            path: path.display().to_string(),
+            path: patch_error_path(path),
         })
 }
 
@@ -1802,6 +1910,187 @@ mod tests {
             *host.read_paths.lock().expect("read"),
             vec!["a.txt".to_owned(), "b.txt".to_owned()]
         );
+    }
+
+    #[tokio::test]
+    async fn ordered_delete_then_add_replaces_thirteen_files() {
+        let mut host = managed_host("src/file-01.txt", b"old\n");
+        for index in 2..=13 {
+            host.snapshots.insert(
+                format!("src/file-{index:02}.txt"),
+                (b"old\n".to_vec(), "rev-1".to_owned()),
+            );
+        }
+        let mut input = String::from("*** Begin Patch\n");
+        for index in 1..=13 {
+            input.push_str(&format!(
+                "*** Delete File: src/file-{index:02}.txt\n*** Add File: src/file-{index:02}.txt\n+new {index:02}\n"
+            ));
+        }
+        input.push_str("*** End Patch");
+        let patch = parse(&input).expect("parse ordered replace");
+        assert_eq!(patch.files.len(), 26);
+        let prepared = patch
+            .prepare(
+                &host,
+                ExecutionRequest::new(
+                    crate::contracts::WorkspaceId::new(),
+                    types::RunId::new(),
+                    crate::contracts::ToolScope::Main,
+                ),
+                types::CancellationToken::new(),
+            )
+            .await
+            .expect("prepare")
+            .expect("managed");
+        assert_eq!(prepared.edits.len(), 26);
+        for index in 0..13 {
+            let path = format!("src/file-{:02}.txt", index + 1);
+            match prepared.edits.get(index * 2) {
+                Some(WorkspaceFileEdit::Delete {
+                    path: deleted,
+                    base,
+                    observed_revision,
+                }) => {
+                    assert_eq!(deleted, &path);
+                    assert_eq!(base, &b"old\n".to_vec());
+                    assert_eq!(observed_revision.as_str(), "rev-1");
+                }
+                other => panic!("expected delete at {}: {other:?}", index * 2),
+            }
+            let expected = format!("new {:02}\n", index + 1).into_bytes();
+            match prepared.edits.get(index * 2 + 1) {
+                Some(WorkspaceFileEdit::Create {
+                    path: created,
+                    bytes,
+                }) => {
+                    assert_eq!(created, &path);
+                    assert_eq!(bytes, &expected);
+                }
+                other => panic!("expected create at {}: {other:?}", index * 2 + 1),
+            }
+        }
+        assert!(
+            parse(
+                "*** Begin Patch\n*** Update File: a.txt\n*** Move to: ./a.txt\n@@\n-a\n+b\n*** End Patch"
+            )
+            .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn ordered_replace_requires_delete_baseline_in_legacy_apply() {
+        let (root, files, _) = files();
+        let target = root.path().join("a.txt");
+        files
+            .write(target.clone(), b"old\n".to_vec())
+            .await
+            .expect("seed");
+        let replace = parse(
+            "*** Begin Patch\n*** Delete File: a.txt\n*** Add File: a.txt\n+new\n*** End Patch",
+        )
+        .expect("parse replace");
+        replace.apply(&files).await.expect("ordered replace");
+        assert_eq!(files.read(target.clone()).await.expect("read"), b"new\n".to_vec());
+        let overwrite = parse("*** Begin Patch\n*** Add File: a.txt\n+unbaselined\n*** End Patch")
+            .expect("parse add");
+        assert!(matches!(
+            overwrite.apply(&files).await,
+            Err(PatchError::Path { .. })
+        ));
+        assert_eq!(files.read(target.clone()).await.expect("read"), b"new\n".to_vec());
+        let existing = root.path().join("b.txt");
+        files
+            .write(existing.clone(), b"keep\n".to_vec())
+            .await
+            .expect("seed target");
+        let rename = parse(
+            "*** Begin Patch\n*** Update File: a.txt\n*** Move to: b.txt\n@@\n-new\n+changed\n*** End Patch",
+        )
+        .expect("parse rename");
+        assert!(matches!(
+            rename.apply(&files).await,
+            Err(PatchError::Path { .. })
+        ));
+        assert_eq!(files.read(target).await.expect("read"), b"new\n".to_vec());
+        assert_eq!(files.read(existing).await.expect("read"), b"keep\n".to_vec());
+    }
+
+    #[test]
+    fn patch_rejects_duplicate_update_delete_collisions_and_rename_ambiguity() {
+        let cases = [
+            (
+                "update then add",
+                "*** Begin Patch\n*** Update File: a.txt\n@@\n-a\n+b\n*** Add File: a.txt\n+c\n*** End Patch",
+                "a.txt",
+                6,
+            ),
+            (
+                "add then delete",
+                "*** Begin Patch\n*** Add File: a.txt\n+a\n*** Delete File: a.txt\n*** End Patch",
+                "a.txt",
+                4,
+            ),
+            (
+                "delete then update",
+                "*** Begin Patch\n*** Delete File: a.txt\n*** Update File: a.txt\n@@\n-a\n+b\n*** End Patch",
+                "a.txt",
+                3,
+            ),
+            (
+                "duplicate delete",
+                "*** Begin Patch\n*** Delete File: a.txt\n*** Delete File: a.txt\n*** End Patch",
+                "a.txt",
+                3,
+            ),
+            (
+                "duplicate update",
+                "*** Begin Patch\n*** Update File: a.txt\n@@\n-a\n+b\n*** Update File: a.txt\n@@\n-b\n+c\n*** End Patch",
+                "a.txt",
+                6,
+            ),
+            (
+                "second add after ordered replace",
+                "*** Begin Patch\n*** Delete File: a.txt\n*** Add File: a.txt\n+one\n*** Add File: a.txt\n+two\n*** End Patch",
+                "a.txt",
+                5,
+            ),
+            (
+                "delete after ordered replace",
+                "*** Begin Patch\n*** Delete File: a.txt\n*** Add File: a.txt\n+one\n*** Delete File: a.txt\n*** End Patch",
+                "a.txt",
+                5,
+            ),
+            (
+                "move target collides with update",
+                "*** Begin Patch\n*** Update File: a.txt\n*** Move to: b.txt\n@@\n-a\n+b\n*** Update File: b.txt\n@@\n-b\n+c\n*** End Patch",
+                "b.txt",
+                7,
+            ),
+            (
+                "move target collides with add",
+                "*** Begin Patch\n*** Add File: b.txt\n+b\n*** Update File: a.txt\n*** Move to: b.txt\n@@\n-a\n+c\n*** End Patch",
+                "b.txt",
+                5,
+            ),
+            (
+                "swap move ambiguity",
+                "*** Begin Patch\n*** Update File: a.txt\n*** Move to: b.txt\n@@\n-a\n+b\n*** Update File: b.txt\n*** Move to: a.txt\n@@\n-b\n+a\n*** End Patch",
+                "b.txt",
+                7,
+            ),
+        ];
+        for (name, input, path, line) in cases {
+            let error = parse(input).expect_err(name);
+            assert_eq!(
+                error,
+                PatchError::DuplicateFile {
+                    path: path.to_owned(),
+                    line: Some(line),
+                },
+                "{name}"
+            );
+        }
     }
 
     #[tokio::test]

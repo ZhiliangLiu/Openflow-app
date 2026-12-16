@@ -1346,6 +1346,9 @@ impl From<AgentError> for ToolError {
 
 pub trait Tool: Send + Sync {
     fn definition(&self) -> ToolDefinition;
+    fn argument_error(&self, _arguments: &Value) -> Option<String> {
+        None
+    }
     fn execute(
         &self,
         call: ToolInvocation,
@@ -1817,6 +1820,20 @@ pub trait ExecutionHost: Send + Sync {
         _cancel: CancellationToken,
     ) -> BoxFuture<'a, Result<Option<Vec<ManagedFileSnapshot>>, AgentError>> {
         Box::pin(async { Ok(None) })
+    }
+
+    fn read_managed_checked<'a>(
+        &'a self,
+        request: ExecutionRequest,
+        checked_paths: Vec<String>,
+        read_paths: Vec<String>,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<Option<Vec<ManagedFileSnapshot>>, AgentError>> {
+        Box::pin(async move {
+            self.check_managed_paths(request.clone(), checked_paths, cancel.clone())
+                .await?;
+            self.read_managed(request, read_paths, cancel).await
+        })
     }
 
     fn apply_managed_patch<'a>(

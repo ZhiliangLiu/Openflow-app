@@ -297,7 +297,6 @@ pub(crate) struct SessionState {
     terminal: Mutex<Option<RunOutcome>>,
     pub(crate) streaming: Mutex<Option<StreamingMessage>>,
     project_epoch: Mutex<Option<String>>,
-    pending_tool_timing: Mutex<HashMap<String, ToolTiming>>,
     pending_approval_wait: Mutex<HashMap<String, u64>>,
     commit_lock: tokio::sync::Mutex<()>,
     closed: AtomicBool,
@@ -326,25 +325,10 @@ impl SessionState {
             terminal: Mutex::new(None),
             streaming: Mutex::new(None),
             project_epoch: Mutex::new(None),
-            pending_tool_timing: Mutex::new(HashMap::new()),
             pending_approval_wait: Mutex::new(HashMap::new()),
             commit_lock: tokio::sync::Mutex::new(()),
             closed: AtomicBool::new(false),
         }
-    }
-
-    pub(crate) fn set_tool_timing(&self, call_id: &str, timing: ToolTiming) {
-        self.pending_tool_timing
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(call_id.to_owned(), timing);
-    }
-
-    pub(crate) fn take_tool_timing(&self, call_id: &str) -> Option<ToolTiming> {
-        self.pending_tool_timing
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(call_id)
     }
 
     fn record_approval_wait(&self, call_id: &str, elapsed: Duration) {
@@ -3121,7 +3105,7 @@ impl RuntimeInner {
                             let output =
                                 ToolOutput::failure("模型输出因长度限制被截断，工具调用未执行。");
                             if let Err(error) = self
-                                .persist_tool_result(state, call, &output, true, true, cancel)
+                                .persist_tool_result(state, call, &output, None, true, true, cancel)
                                 .await
                             {
                                 return error_outcome(error);
@@ -3602,12 +3586,40 @@ enum ToolExecution {
         output: ToolOutput,
         timing: Option<ToolTiming>,
     },
-    Cancelled,
-    Unknown(String),
+    Cancelled {
+        timing: Option<ToolTiming>,
+    },
+    Unknown {
+        message: String,
+        timing: Option<ToolTiming>,
+    },
 }
 
 fn duration_ms(elapsed: Duration) -> u64 {
     u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+}
+
+struct ApprovalWaitGuard<'a> {
+    state: &'a SessionState,
+    call_id: String,
+    started: Instant,
+    recorded: bool,
+}
+
+impl<'a> ApprovalWaitGuard<'a> {
+    fn record(&mut self) {
+        if !self.recorded {
+            self.recorded = true;
+            self.state
+                .record_approval_wait(&self.call_id, self.started.elapsed());
+        }
+    }
+}
+
+impl<'a> Drop for ApprovalWaitGuard<'a> {
+    fn drop(&mut self) {
+        self.record();
+    }
 }
 
 struct TimedQuestionSink {
@@ -3630,10 +3642,14 @@ impl QuestionSink for TimedQuestionSink {
         cancel: types::CancellationToken,
     ) -> BoxFuture<'a, Result<ApprovalDecision, AgentError>> {
         Box::pin(async move {
-            let call_id = request.call_id().to_owned();
-            let started = Instant::now();
+            let mut guard = ApprovalWaitGuard {
+                state: self.state.as_ref(),
+                call_id: request.call_id().to_owned(),
+                started: Instant::now(),
+                recorded: false,
+            };
             let result = self.inner.approve(request, cancel).await;
-            self.state.record_approval_wait(&call_id, started.elapsed());
+            guard.record();
             result
         })
     }
@@ -3707,7 +3723,7 @@ impl RuntimeInner {
                         self.finish_tool_execution(
                             state,
                             remaining,
-                            ToolExecution::Cancelled,
+                            ToolExecution::Cancelled { timing: None },
                             cancel,
                         )
                         .await;
@@ -3733,7 +3749,7 @@ impl RuntimeInner {
                         self.finish_tool_execution(
                             state,
                             remaining,
-                            ToolExecution::Cancelled,
+                            ToolExecution::Cancelled { timing: None },
                             cancel,
                         )
                         .await;
@@ -3776,7 +3792,9 @@ impl RuntimeInner {
                 timing: None,
             };
         }
-        if let Err(message) = validate_arguments(&definition.parameters, &call.arguments) {
+        if let Err(message) =
+            validate_tool_arguments(tool.as_ref(), &definition.parameters, &call.arguments)
+        {
             return ToolExecution::Output {
                 output: ToolOutput::failure(format!("工具参数无效：{message}")),
                 timing: None,
@@ -3856,22 +3874,27 @@ impl RuntimeInner {
                 }
             } => result,
         };
-        let timing = Some(ToolTiming::new(
+        let timing = ToolTiming::new(
             duration_ms(started.elapsed()),
-            state.take_approval_wait(&call.id),
-        ));
+            Some(state.take_approval_wait(&call.id).unwrap_or(0)),
+        );
         match result {
             Ok(output) => ToolExecution::Output {
                 output,
-                timing,
+                timing: Some(timing),
             },
-            Err(ToolError::Cancelled) => ToolExecution::Cancelled,
-            Err(ToolError::ResultUnknown(message)) => ToolExecution::Unknown(message),
+            Err(ToolError::Cancelled) => ToolExecution::Cancelled {
+                timing: Some(timing),
+            },
+            Err(ToolError::ResultUnknown(message)) => ToolExecution::Unknown {
+                message,
+                timing: Some(timing),
+            },
             Err(error) => {
                 logging::debug!(tool = %call.name, "agent.tool_failed");
                 ToolExecution::Output {
                     output: ToolOutput::failure(error.to_string()),
-                    timing,
+                    timing: Some(timing),
                 }
             }
         }
@@ -3886,14 +3909,18 @@ impl RuntimeInner {
     ) -> Option<RunOutcome> {
         match execution {
             ToolExecution::Output { output, timing } => {
-                if let Some(timing) = timing {
-                    state.set_tool_timing(&call.id, timing);
-                }
-                let persisted = self
-                    .persist_tool_result(state, call, &output, output.failed, false, cancel)
-                    .await;
-                drop(state.take_tool_timing(&call.id));
-                if let Err(error) = persisted {
+                if let Err(error) = self
+                    .persist_tool_result(
+                        state,
+                        call,
+                        &output,
+                        timing,
+                        output.failed,
+                        false,
+                        cancel,
+                    )
+                    .await
+                {
                     return Some(RunOutcome::ResultUnknown(AgentError::ToolResultUnknown(
                         error.code().to_owned(),
                     )));
@@ -3902,10 +3929,10 @@ impl RuntimeInner {
                 self.publish_tool_details(state, call, &output);
                 None
             }
-            ToolExecution::Cancelled => {
+            ToolExecution::Cancelled { timing } => {
                 let output = ToolOutput::failure("已停止生成");
                 if let Err(error) = self
-                    .persist_tool_result(state, call, &output, true, true, cancel)
+                    .persist_tool_result(state, call, &output, timing, true, true, cancel)
                     .await
                 {
                     logging::warn!(
@@ -3916,10 +3943,10 @@ impl RuntimeInner {
                 self.publish_tool_result(state, call, &output, true, true);
                 Some(RunOutcome::Cancelled)
             }
-            ToolExecution::Unknown(message) => {
+            ToolExecution::Unknown { message, timing } => {
                 let output = ToolOutput::failure(format!("工具结果未知：{message}"));
                 if let Err(error) = self
-                    .persist_tool_result(state, call, &output, true, false, cancel)
+                    .persist_tool_result(state, call, &output, timing, true, false, cancel)
                     .await
                 {
                     logging::warn!(
@@ -4336,6 +4363,17 @@ fn builtin_tool(
             )) as Arc<dyn crate::contracts::Tool>
         }),
         _ => None,
+    }
+}
+
+pub(crate) fn validate_tool_arguments(
+    tool: &dyn crate::contracts::Tool,
+    parameters: &Value,
+    arguments: &Value,
+) -> Result<(), String> {
+    match validate_arguments(parameters, arguments) {
+        Ok(()) => Ok(()),
+        Err(message) => Err(tool.argument_error(arguments).unwrap_or(message)),
     }
 }
 
@@ -7297,6 +7335,57 @@ mod tool_execution_tests {
         ))
     }
 
+    struct BlockingApproval;
+
+    impl QuestionSink for BlockingApproval {
+        fn ask(
+            &self,
+            _request: QuestionRequest,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'_, Result<QuestionAnswer, AgentError>> {
+            Box::pin(async { Ok(QuestionAnswer::default()) })
+        }
+
+        fn approve<'a>(
+            &'a self,
+            _request: ApprovalRequest,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<ApprovalDecision, AgentError>> {
+            Box::pin(async { std::future::pending::<Result<ApprovalDecision, AgentError>>().await })
+        }
+    }
+
+    struct ArgumentErrorTool;
+
+    impl crate::contracts::Tool for ArgumentErrorTool {
+        fn definition(&self) -> crate::contracts::ToolDefinition {
+            crate::contracts::ToolDefinition::new(
+                "demo",
+                "demo",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {"cmd": {"type": "string"}},
+                    "required": ["cmd"],
+                    "additionalProperties": false
+                }),
+            )
+        }
+
+        fn argument_error(&self, arguments: &Value) -> Option<String> {
+            arguments
+                .get("command")
+                .map(|_| "use cmd with the documented example".to_owned())
+        }
+
+        fn execute(
+            &self,
+            _call: ToolInvocation,
+            _context: ToolContext,
+        ) -> BoxFuture<'_, Result<ToolOutput, ToolError>> {
+            Box::pin(async { Err(ToolError::Failed("unused".to_owned())) })
+        }
+    }
+
     #[tokio::test]
     async fn approval_wait_is_measured_by_call_id_and_omitted_when_unobserved() {
         let state = test_state();
@@ -7323,13 +7412,83 @@ mod tool_execution_tests {
         assert_eq!(state.take_approval_wait("call-2"), None);
     }
 
-    #[test]
-    fn tool_timing_is_stored_by_call_id_and_taken_once() {
+    #[tokio::test]
+    async fn cancelled_approval_wait_is_recorded_on_drop() {
         let state = test_state();
-        let timing = ToolTiming::new(12, Some(3));
-        state.set_tool_timing("call-1", timing);
-        assert_eq!(state.take_tool_timing("call-1"), Some(timing));
-        assert_eq!(state.take_tool_timing("call-1"), None);
+        let sink = TimedQuestionSink {
+            inner: Arc::new(BlockingApproval),
+            state: state.clone(),
+        };
+        let request = ApprovalRequest::Command(CommandApproval::new(
+            "call-drop",
+            vec!["ls".to_owned()],
+            "/tmp",
+        ));
+        let timed_out = tokio::time::timeout(
+            Duration::from_millis(5),
+            sink.approve(request, types::CancellationToken::new()),
+        )
+        .await;
+        assert!(timed_out.is_err());
+        let elapsed = state
+            .take_approval_wait("call-drop")
+            .expect("approval wait observed on drop");
+        assert!(elapsed >= 1, "approval wait {elapsed}ms");
+        assert_eq!(state.take_approval_wait("call-drop"), None);
+    }
+
+    #[tokio::test]
+    async fn parallel_approval_waits_are_recorded_per_call() {
+        let state = test_state();
+        let sink = Arc::new(TimedQuestionSink {
+            inner: Arc::new(SlowApproval),
+            state: state.clone(),
+        });
+        let cancellation = types::CancellationToken::new();
+        let (left, right) = tokio::join!(
+            sink.approve(
+                ApprovalRequest::Command(CommandApproval::new(
+                    "call-left",
+                    vec!["ls".to_owned()],
+                    "/tmp",
+                )),
+                cancellation.clone(),
+            ),
+            sink.approve(
+                ApprovalRequest::Command(CommandApproval::new(
+                    "call-right",
+                    vec!["ls".to_owned()],
+                    "/tmp",
+                )),
+                cancellation,
+            ),
+        );
+        assert_eq!(left.expect("left"), ApprovalDecision::Approved);
+        assert_eq!(right.expect("right"), ApprovalDecision::Approved);
+        assert!(state.take_approval_wait("call-left").is_some());
+        assert!(state.take_approval_wait("call-right").is_some());
+        assert_eq!(state.take_approval_wait("call-left"), None);
+    }
+
+    #[test]
+    fn runtime_argument_validation_uses_tool_specific_error() {
+        let tool = ArgumentErrorTool;
+        let definition = tool.definition();
+        let error = validate_tool_arguments(
+            &tool,
+            &definition.parameters,
+            &serde_json::json!({"command": "secret-token"}),
+        )
+        .expect_err("invalid schema");
+        assert_eq!(error, "use cmd with the documented example");
+        assert!(!error.contains("secret-token"));
+        let error = validate_tool_arguments(
+            &tool,
+            &definition.parameters,
+            &serde_json::json!({}),
+        )
+        .expect_err("missing cmd");
+        assert!(error.contains("缺少参数 cmd"));
     }
 
     #[test]

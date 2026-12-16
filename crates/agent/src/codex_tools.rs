@@ -25,6 +25,7 @@ const DEFAULT_YIELD_MS: u64 = 10_000;
 const MAX_OUTPUT_CHARS: usize = 24_000;
 const MAX_CAPTURE_HEAD_BYTES: usize = 512 * 1024;
 const MAX_CAPTURE_TAIL_BYTES: usize = 512 * 1024;
+const UPDATE_PLAN_GUIDELINE: &str = "Use update_plan with a short actionable checklist for complex multi-stage work with dependencies or meaningful milestones, or when the user asks for progress tracking. Skip it by default for simple requests, direct edits, and repetitive batch operations. Keep one step in progress while working, update at milestones, and avoid per-call updates. update_plan is optional, requires no plan approval, grants no permissions, and never bypasses approvals.";
 
 #[derive(Default)]
 pub(crate) struct BoundedOutput {
@@ -295,13 +296,17 @@ impl Tool for ExecCommandTool {
         .with_guideline("Do not create temporary scripts, one-off test helper files, or draft files in the project directory; prefer inline commands or stdin (for example, python3 - <<'EOF'). Write temporary scripts or intermediate files to $TMPDIR, which is writable and cleaned up after the run. If you created any temporary files in the workspace, remove them before finishing.")
     }
 
+    fn argument_error(&self, arguments: &Value) -> Option<String> {
+        command_argv(arguments).err()
+    }
+
     fn execute(
         &self,
         call: ToolInvocation,
         context: ToolContext,
     ) -> BoxFuture<'_, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
-            let argv = command_argv(&call.arguments)?;
+            let argv = command_argv(&call.arguments).map_err(ToolError::InvalidArguments)?;
             let requested_unsandboxed = call
                 .arguments
                 .get("sandbox_permissions")
@@ -743,13 +748,19 @@ impl Tool for ApplyPatchTool {
                 .get("patch")
                 .and_then(Value::as_str)
                 .ok_or_else(|| ToolError::InvalidArguments("patch".to_owned()))?;
-            let patch = patch::parse(input).map_err(patch_tool_error)?;
+            let patch = match patch::parse(input) {
+                Ok(patch) => patch,
+                Err(error) => return patch_failure_output(error),
+            };
             let request =
                 ExecutionRequest::new(self.workspace.clone(), self.run_id.clone(), self.scope);
-            let prepared = patch
+            let prepared = match patch
                 .prepare(self.host.as_ref(), request.clone(), context.cancel.clone())
                 .await
-                .map_err(patch_tool_error)?;
+            {
+                Ok(prepared) => prepared,
+                Err(error) => return patch_failure_output(error),
+            };
             let views = prepared
                 .as_ref()
                 .map(|prepared| prepared.views.clone())
@@ -808,7 +819,9 @@ impl Tool for ApplyPatchTool {
                 .files(self.workspace.clone(), context.cancel.clone())
                 .await?;
             let sandboxed = SandboxedFiles::new(files, environment);
-            patch.apply(&sandboxed).await.map_err(patch_tool_error)?;
+            if let Err(error) = patch.apply(&sandboxed).await {
+                return patch_failure_output(error);
+            }
             Ok(ToolOutput::text("补丁已应用").with_details(json!({"files": patch.views()})))
         })
     }
@@ -928,37 +941,42 @@ impl Tool for ToolSearchTool {
     }
 }
 
+fn update_plan_definition() -> ToolDefinition {
+    ToolDefinition::new(
+        "update_plan",
+        "Update the visible task checklist for the current run. This does not change permissions.",
+        json!({
+            "type": "object",
+            "properties": {
+                "explanation": {"type": "string"},
+                "plan": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "step": {"type": "string", "minLength": 1},
+                            "status": {
+                                "type": "string",
+                                "enum": ["pending", "in_progress", "completed"]
+                            }
+                        },
+                        "required": ["step", "status"],
+                        "additionalProperties": false
+                    }
+                }
+            },
+            "required": ["plan"],
+            "additionalProperties": false
+        }),
+    )
+    .with_access(ToolAccess::Mutating)
+    .with_execution_mode(crate::contracts::ExecutionMode::Sequential)
+    .with_guideline(UPDATE_PLAN_GUIDELINE)
+}
+
 impl Tool for UpdatePlanTool {
     fn definition(&self) -> ToolDefinition {
-        ToolDefinition::new(
-            "update_plan",
-            "Update the visible task checklist for the current run. This does not change permissions.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "explanation": {"type": "string"},
-                    "plan": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "step": {"type": "string", "minLength": 1},
-                                "status": {
-                                    "type": "string",
-                                    "enum": ["pending", "in_progress", "completed"]
-                                }
-                            },
-                            "required": ["step", "status"],
-                            "additionalProperties": false
-                        }
-                    }
-                },
-                "required": ["plan"],
-                "additionalProperties": false
-            }),
-        )
-        .with_access(ToolAccess::Mutating)
-        .with_execution_mode(crate::contracts::ExecutionMode::Sequential)
+        update_plan_definition()
     }
 
     fn execute(
@@ -1021,50 +1039,62 @@ fn parse_checklist(arguments: &Value) -> Result<crate::contracts::Checklist, Too
 const COMMAND_ARGUMENT_HINT: &str =
     "cmd 必须是 shell 字符串（如 \"ls -la\"）或 argv 字符串数组（如 [\"ls\", \"-la\"]）";
 
-fn patch_tool_error(error: patch::PatchError) -> ToolError {
-    match error {
+fn patch_failure_output(error: patch::PatchError) -> Result<ToolOutput, ToolError> {
+    let code = error.code();
+    let mut details = json!({"status": "failed", "code": code});
+    let message = match error {
         patch::PatchError::Host(error) => match error {
-            AgentError::Cancelled => ToolError::Cancelled,
+            AgentError::Cancelled => return Err(ToolError::Cancelled),
             AgentError::InvalidCommand(detail) if detail.starts_with("protected_path: ") => {
                 let path = detail.trim_start_matches("protected_path: ");
-                ToolError::Failed(format!(
+                format!(
                     "补丁未应用：路径 {path} 受保护，不能通过 apply_patch 读取或修改。请选择工作区内的普通文件。"
-                ))
+                )
             }
-            AgentError::InvalidCommand(detail) if detail == "protected_path" => ToolError::Failed(
+            AgentError::InvalidCommand(detail) if detail == "protected_path" => {
                 "补丁未应用：路径受保护，不能通过 apply_patch 读取或修改。请选择工作区内的普通文件。"
-                    .to_owned(),
-            ),
-            AgentError::InvalidCommand(detail) => ToolError::InvalidArguments(format!(
+                    .to_owned()
+            }
+            AgentError::InvalidCommand(detail) => format!(
                 "补丁路径无效：{detail}。请使用工作区内相对路径，不要使用 .. 或受保护目录。"
-            )),
-            other => ToolError::Failed(other.code().to_owned()),
+            ),
+            other => other.code().to_owned(),
         },
         patch::PatchError::Syntax { line, detail } => {
+            if let Some(line) = line {
+                details["line"] = json!(line);
+            }
             let location = line
                 .map(|line| format!("（补丁第 {line} 行）"))
                 .unwrap_or_default();
-            ToolError::InvalidArguments(format!(
+            format!(
                 "补丁语法错误{location}：{detail}。请检查 *** Begin Patch、文件头、@@ hunk 和 *** End Patch 格式。"
-            ))
+            )
         }
-        patch::PatchError::MissingFile { path } => ToolError::Failed(format!(
-            "补丁未应用：文件 {path} 不存在。请确认相对路径；新建文件请使用 *** Add File:。"
-        )),
-        patch::PatchError::Decode { path } => ToolError::Failed(format!(
-            "补丁未应用：文件 {path} 不是有效的 UTF-8 文本，apply_patch 无法安全修改。"
-        )),
+        patch::PatchError::MissingFile { path } => {
+            details["path"] = json!(path.clone());
+            format!("补丁未应用：文件 {path} 不存在。请确认相对路径；新建文件请使用 *** Add File:。")
+        }
+        patch::PatchError::Decode { path } => {
+            details["path"] = json!(path.clone());
+            format!("补丁未应用：文件 {path} 不是有效的 UTF-8 文本，apply_patch 无法安全修改。")
+        }
         patch::PatchError::Mismatch {
             path,
             hunk,
             patch_line,
         } => {
+            details["path"] = json!(path.clone());
+            details["hunk"] = json!(hunk);
+            if let Some(patch_line) = patch_line {
+                details["patchLine"] = json!(patch_line);
+            }
             let location = patch_line
                 .map(|line| format!("（补丁第 {line} 行）"))
                 .unwrap_or_default();
-            ToolError::Failed(format!(
+            format!(
                 "补丁未应用：{path} 的 hunk {hunk}{location}中的旧内容与当前文件不匹配。请重新读取 {path}，按当前内容更新该 hunk 的上下文行后重试。"
-            ))
+            )
         }
         patch::PatchError::Ambiguous {
             path,
@@ -1073,25 +1103,38 @@ fn patch_tool_error(error: patch::PatchError) -> ToolError {
             matches,
             first_match_line,
         } => {
+            details["path"] = json!(path.clone());
+            details["hunk"] = json!(hunk);
+            if let Some(patch_line) = patch_line {
+                details["patchLine"] = json!(patch_line);
+            }
+            details["matches"] = json!(matches);
+            details["firstMatchLine"] = json!(first_match_line);
             let location = patch_line
                 .map(|line| format!("（补丁第 {line} 行）"))
                 .unwrap_or_default();
-            ToolError::Failed(format!(
+            format!(
                 "补丁未应用：{path} 的 hunk {hunk}{location}在文件中匹配到 {matches} 处（首个匹配从第 {first_match_line} 行开始），无法确定修改位置。请补充更多上下文行或使用带行号的 @@ 头后重试。"
-            ))
+            )
         }
         patch::PatchError::Path { path, detail } => {
-            ToolError::Failed(format!("补丁未应用：{path} {detail}。"))
+            details["path"] = json!(path.clone());
+            format!("补丁未应用：{path} {detail}。")
         }
         patch::PatchError::DuplicateFile { path, line } => {
+            details["path"] = json!(path.clone());
+            if let Some(line) = line {
+                details["line"] = json!(line);
+            }
             let location = line
                 .map(|line| format!("（补丁第 {line} 行）"))
                 .unwrap_or_default();
-            ToolError::InvalidArguments(format!(
-                "补丁语法错误{location}：文件 {path} 在同一个补丁中出现多次。每个文件只写一次文件头，把多个 @@ hunk 放在同一文件头下后重试。"
-            ))
+            format!(
+                "补丁语法错误{location}：文件 {path} 在同一个补丁中重复出现或路径冲突。除按先 Delete File 后 Add File 的顺序替换同一路径外，同一路径只能出现一次；多个 @@ hunk 请放在同一文件头下后重试。"
+            )
         }
-    }
+    };
+    Ok(ToolOutput::failure(message).with_details(details))
 }
 
 fn looks_like_json_argv(command: &str) -> bool {
@@ -1105,37 +1148,31 @@ fn looks_like_json_argv(command: &str) -> bool {
     }
 }
 
-fn command_argv(arguments: &Value) -> Result<Vec<String>, ToolError> {
+fn command_argv(arguments: &Value) -> Result<Vec<String>, String> {
     let Some(cmd) = arguments.get("cmd") else {
         if arguments.get("command").is_some() {
-            return Err(ToolError::InvalidArguments(format!(
+            return Err(format!(
                 "缺少参数 cmd（不支持 command）；{COMMAND_ARGUMENT_HINT}"
-            )));
+            ));
         }
-        return Err(ToolError::InvalidArguments(format!(
-            "缺少参数 cmd；{COMMAND_ARGUMENT_HINT}"
-        )));
+        return Err(format!("缺少参数 cmd；{COMMAND_ARGUMENT_HINT}"));
     };
     match cmd {
         Value::String(command) => {
             let trimmed = command.trim();
             if trimmed.is_empty() {
-                return Err(ToolError::InvalidArguments(format!(
-                    "cmd 不能为空；{COMMAND_ARGUMENT_HINT}"
-                )));
+                return Err(format!("cmd 不能为空；{COMMAND_ARGUMENT_HINT}"));
             }
             if looks_like_json_argv(trimmed) {
-                return Err(ToolError::InvalidArguments(
+                return Err(
                     "cmd 是 JSON 数组字符串，不会按 shell 命令或 argv 静默解释执行。请直接传 argv 字符串数组（如 [\"ls\", \"-la\"]），或传普通 shell 字符串（如 \"ls -la\"）".to_owned(),
-                ));
+                );
             }
             Ok(vec!["/bin/sh".to_owned(), "-c".to_owned(), command.clone()])
         }
         Value::Array(values) => {
             if values.is_empty() {
-                return Err(ToolError::InvalidArguments(format!(
-                    "cmd 不能为空数组；{COMMAND_ARGUMENT_HINT}"
-                )));
+                return Err(format!("cmd 不能为空数组；{COMMAND_ARGUMENT_HINT}"));
             }
             let mut argv = Vec::with_capacity(values.len());
             for (index, value) in values.iter().enumerate() {
@@ -1145,27 +1182,23 @@ fn command_argv(arguments: &Value) -> Result<Vec<String>, ToolError> {
                     } else {
                         "每个元素都必须是字符串"
                     };
-                    return Err(ToolError::InvalidArguments(format!(
+                    return Err(format!(
                         "cmd[{index}] 无效：{reason}；{COMMAND_ARGUMENT_HINT}"
-                    )));
+                    ));
                 };
                 if index == 0 && argument.trim().is_empty() {
-                    return Err(ToolError::InvalidArguments(format!(
-                        "cmd[0] 不能为空；{COMMAND_ARGUMENT_HINT}"
-                    )));
+                    return Err(format!("cmd[0] 不能为空；{COMMAND_ARGUMENT_HINT}"));
                 }
                 if index == 0 && looks_like_json_argv(argument) {
-                    return Err(ToolError::InvalidArguments(
+                    return Err(
                         "cmd[0] 是 JSON 数组字符串，不会按 argv 静默解释执行。请直接传 argv 字符串数组（如 [\"ls\", \"-la\"]），或传普通 shell 字符串（如 \"ls -la\"）".to_owned(),
-                    ));
+                    );
                 }
                 argv.push(argument.to_owned());
             }
             Ok(argv)
         }
-        _ => Err(ToolError::InvalidArguments(format!(
-            "cmd 类型无效；{COMMAND_ARGUMENT_HINT}"
-        ))),
+        _ => Err(format!("cmd 类型无效；{COMMAND_ARGUMENT_HINT}")),
     }
 }
 
@@ -1791,6 +1824,24 @@ mod tests {
     };
     use crate::runtime::{SandboxedCommandAutoApprove, SessionKey};
 
+    struct DefinitionOnlyTool {
+        definition: ToolDefinition,
+    }
+
+    impl Tool for DefinitionOnlyTool {
+        fn definition(&self) -> ToolDefinition {
+            self.definition.clone()
+        }
+
+        fn execute(
+            &self,
+            _call: ToolInvocation,
+            _context: ToolContext,
+        ) -> BoxFuture<'_, Result<ToolOutput, ToolError>> {
+            Box::pin(async { Err(ToolError::Failed("unused".to_owned())) })
+        }
+    }
+
     #[test]
     fn command_strings_and_argv_arrays_are_distinct() {
         let argv = command_argv(&json!({"cmd": "printf hi"})).expect("shell argv");
@@ -1853,33 +1904,97 @@ mod tests {
             ToolScope::Main,
         );
         let definition = tool.definition();
-        let error = crate::runtime::validate_arguments(
+        assert!(definition.description.contains("[\"ls\", \"-la\"]"));
+        assert!(definition.description.contains("ls -la"));
+        let error = crate::runtime::validate_tool_arguments(
+            &tool,
             &definition.parameters,
-            &json!({"command": "ls -la"}),
+            &json!({"command": "secret-token-xyz"}),
         )
         .expect_err("wrong key");
-        assert!(error.contains("缺少参数 cmd"));
-        assert!(error.contains("包含未知参数 command"));
-        let error = crate::runtime::validate_arguments(
+        assert!(error.contains("缺少参数 cmd（不支持 command）"));
+        assert!(error.contains("cmd 必须是 shell 字符串"));
+        assert!(error.contains("[\"ls\", \"-la\"]"));
+        assert!(error.contains("ls -la"));
+        assert!(!error.contains("secret-token-xyz"));
+        let error = crate::runtime::validate_tool_arguments(
+            &tool,
             &definition.parameters,
-            &json!({"cmd": [["ls", "-la"]]}),
+            &json!({"cmd": [["secret-token-xyz"]]}),
         )
         .expect_err("nested argv");
-        assert!(error.contains("cmd[0] 类型不匹配，应为 string"), "{error}");
+        assert!(error.contains("cmd[0] 无效：数组元素不能是嵌套数组"));
+        assert!(error.contains("[\"ls\", \"-la\"]"));
+        assert!(!error.contains("secret-token-xyz"));
+        let error = crate::runtime::validate_tool_arguments(
+            &tool,
+            &definition.parameters,
+            &json!({}),
+        )
+        .expect_err("missing cmd");
+        assert!(error.contains("缺少参数 cmd"));
+        assert!(error.contains("ls -la"));
         assert!(
-            crate::runtime::validate_arguments(
+            crate::runtime::validate_tool_arguments(
+                &tool,
                 &definition.parameters,
                 &json!({"cmd": "ls -la"})
             )
             .is_ok()
         );
         assert!(
-            crate::runtime::validate_arguments(
+            crate::runtime::validate_tool_arguments(
+                &tool,
                 &definition.parameters,
                 &json!({"cmd": ["ls", "-la"]})
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn update_plan_guideline_is_english_and_optional() {
+        let definition = update_plan_definition();
+        assert_eq!(definition.name, "update_plan");
+        assert_eq!(
+            definition.prompt_guidelines,
+            vec![UPDATE_PLAN_GUIDELINE.to_owned()]
+        );
+        assert!(UPDATE_PLAN_GUIDELINE.contains("update_plan"));
+        assert!(UPDATE_PLAN_GUIDELINE.contains("complex multi-stage work"));
+        assert!(UPDATE_PLAN_GUIDELINE.contains("Skip it by default"));
+        assert!(UPDATE_PLAN_GUIDELINE.contains("one step in progress"));
+        assert!(UPDATE_PLAN_GUIDELINE.contains("avoid per-call updates"));
+        assert!(UPDATE_PLAN_GUIDELINE.contains("optional"));
+        assert!(UPDATE_PLAN_GUIDELINE.contains("no plan approval"));
+        assert!(UPDATE_PLAN_GUIDELINE.contains("grants no permissions"));
+        assert!(UPDATE_PLAN_GUIDELINE.contains("never bypasses approvals"));
+        assert!(UPDATE_PLAN_GUIDELINE.is_ascii());
+    }
+
+    #[tokio::test]
+    async fn update_plan_guideline_reaches_default_prompt_assembly() {
+        let tool = Arc::new(DefinitionOnlyTool {
+            definition: update_plan_definition(),
+        }) as Arc<dyn Tool>;
+        let prompt = crate::test_support::build_system_prompt(
+            &crate::contracts::PromptResources::default(),
+            crate::contracts::HostEnvironment {
+                platform: "test".to_owned(),
+                time_zone: "UTC".to_owned(),
+                system_prompt: None,
+            },
+            0,
+            false,
+            &[tool],
+            false,
+            false,
+            None,
+        )
+        .await
+        .expect("prompt");
+        assert!(prompt.contains(UPDATE_PLAN_GUIDELINE));
+        assert!(prompt.contains("update_plan"));
     }
 
     #[test]
@@ -3442,44 +3557,116 @@ mod tests {
             applied: applied.clone(),
             snapshots: HashMap::from([("a.txt".to_owned(), b"old\n".to_vec())]),
         });
-        let error = execute_managed_patch(
+        let output = execute_managed_patch(
             host.clone(),
             "*** Begin Patch\n*** Update File: a.txt\n@@\n?bad\n*** End Patch",
         )
         .await
-        .expect_err("syntax");
-        assert!(matches!(error, ToolError::InvalidArguments(_)));
-        assert!(error.to_string().contains("补丁语法错误（补丁第 4 行）"));
-        let error = execute_managed_patch(
+        .expect("syntax output");
+        assert!(output.failed);
+        let details = output.details.as_ref().expect("syntax details");
+        assert_eq!(details.get("code"), Some(&json!("patch.syntax")));
+        assert_eq!(details.get("line"), Some(&json!(4)));
+        assert!(output.text_content().contains("补丁语法错误（补丁第 4 行）"));
+        let output = execute_managed_patch(
             host.clone(),
             "*** Begin Patch\n*** Update File: missing.txt\n@@\n-old\n+new\n*** End Patch",
         )
         .await
-        .expect_err("missing");
-        assert!(matches!(error, ToolError::Failed(_)));
-        assert!(error.to_string().contains("文件 missing.txt 不存在"));
-        let error = execute_managed_patch(
+        .expect("missing output");
+        assert!(output.failed);
+        let details = output.details.as_ref().expect("missing details");
+        assert_eq!(details.get("code"), Some(&json!("patch.missing_file")));
+        assert_eq!(details.get("path"), Some(&json!("missing.txt")));
+        assert!(output.text_content().contains("文件 missing.txt 不存在"));
+        let output = execute_managed_patch(
             host.clone(),
             "*** Begin Patch\n*** Update File: a.txt\n@@\n-older\n+new\n*** End Patch",
         )
         .await
-        .expect_err("mismatch");
-        let message = error.to_string();
+        .expect("mismatch output");
+        assert!(output.failed);
+        let details = output.details.as_ref().expect("mismatch details");
+        assert_eq!(details.get("code"), Some(&json!("patch.mismatch")));
+        assert_eq!(details.get("path"), Some(&json!("a.txt")));
+        assert_eq!(details.get("hunk"), Some(&json!(1)));
+        assert_eq!(details.get("patchLine"), Some(&json!(3)));
+        let message = output.text_content();
         assert!(message.contains("a.txt 的 hunk 1（补丁第 3 行）"));
         assert!(message.contains("重新读取 a.txt"));
         assert!(applied.lock().expect("applied").is_empty());
+        let output = execute_managed_patch(
+            host.clone(),
+            "*** Begin Patch\n*** Update File: a.txt\n@@\n-old\n+new\n*** Update File: a.txt\n@@\n-other\n+newer\n*** End Patch",
+        )
+        .await
+        .expect("duplicate output");
+        assert!(output.failed);
+        let details = output.details.as_ref().expect("duplicate details");
+        assert_eq!(details.get("code"), Some(&json!("patch.duplicate_file")));
+        assert_eq!(details.get("path"), Some(&json!("a.txt")));
+        assert_eq!(details.get("line"), Some(&json!(6)));
         let ambiguous_host = Arc::new(ManagedPatchHost {
             applied: Arc::new(Mutex::new(Vec::new())),
             snapshots: HashMap::from([("a.txt".to_owned(), b"x\ny\nx\ny\n".to_vec())]),
         });
-        let error = execute_managed_patch(
+        let output = execute_managed_patch(
             ambiguous_host,
             "*** Begin Patch\n*** Update File: a.txt\n@@\n x\n-y\n+z\n*** End Patch",
         )
         .await
-        .expect_err("ambiguous");
-        let message = error.to_string();
+        .expect("ambiguous output");
+        assert!(output.failed);
+        let details = output.details.as_ref().expect("ambiguous details");
+        assert_eq!(details.get("code"), Some(&json!("patch.ambiguous")));
+        assert_eq!(details.get("matches"), Some(&json!(2)));
+        assert_eq!(details.get("firstMatchLine"), Some(&json!(1)));
+        let message = output.text_content();
         assert!(message.contains("hunk 1（补丁第 3 行）在文件中匹配到 2 处"));
         assert!(message.contains("首个匹配从第 1 行开始"));
+    }
+
+    #[tokio::test]
+    async fn legacy_patch_failure_carries_stable_code_and_relative_path() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let files = Arc::new(MemoryFiles::default());
+        files
+            .files
+            .lock()
+            .expect("files")
+            .insert(root.path().join("a.txt"), vec![0xff, 0xfe]);
+        let host = Arc::new(LegacyPatchHost {
+            root: root.path().to_path_buf(),
+            files: files.clone(),
+        });
+        let tool = ApplyPatchTool::new(
+            host,
+            Arc::new(ApprovingQuestions),
+            crate::contracts::WorkspaceId::new(),
+            types::RunId::new(),
+            ToolScope::Main,
+        );
+        let output = tool
+            .execute(
+                ToolInvocation {
+                    call_id: "call".to_owned(),
+                    name: "apply_patch".to_owned(),
+                    arguments: json!({
+                        "patch": "*** Begin Patch\n*** Update File: a.txt\n@@\n-a\n+b\n*** End Patch"
+                    }),
+                },
+                test_context(Arc::new(ApprovingQuestions)),
+            )
+            .await
+            .expect("legacy decode failure output");
+        assert!(output.failed);
+        let details = output.details.as_ref().expect("details");
+        assert_eq!(details.get("code"), Some(&json!("patch.decode")));
+        assert_eq!(details.get("path"), Some(&json!("a.txt")));
+        assert!(
+            !output
+                .text_content()
+                .contains(root.path().to_str().unwrap_or_default())
+        );
     }
 }
