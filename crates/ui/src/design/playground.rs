@@ -723,6 +723,7 @@ struct PlaygroundProps {
     search_clearable: bool,
     field_invalid: bool,
     field_read_only: bool,
+    field_prefix: bool,
     checkbox_checked: bool,
     checkbox_indeterminate: bool,
     field_rejection_generation: u64,
@@ -842,6 +843,7 @@ impl Default for PlaygroundProps {
             search_clearable: true,
             field_invalid: false,
             field_read_only: false,
+            field_prefix: false,
             checkbox_checked: false,
             checkbox_indeterminate: false,
             field_rejection_generation: 0,
@@ -1563,7 +1565,19 @@ impl ComponentGalleryView {
                         .read_only(p.field_read_only)
                         .disabled(p.disabled)
                         .cleanable(true)
-                        .aria_label("Project name"),
+                        .aria_label("Project name")
+                        .when(p.field_prefix, |field| {
+                            field.prefix(
+                                typography(
+                                    div(),
+                                    TypographyRole::Body,
+                                    theme.style.default_size,
+                                    cx,
+                                )
+                                .text_color(theme.colors.text.secondary)
+                                .child("$"),
+                            )
+                        }),
                 )
                 .into_any_element(),
             StoryId::Textarea => div()
@@ -3446,6 +3460,9 @@ impl ComponentGalleryView {
                 ),
                 self.bool_control_row("Disabled", "prop-in-disabled", p.disabled, cx, |p, v| {
                     p.disabled = v;
+                }),
+                self.bool_control_row("Prefix", "prop-in-prefix", p.field_prefix, cx, |p, v| {
+                    p.field_prefix = v;
                 }),
             ],
             StoryId::Textarea => vec![

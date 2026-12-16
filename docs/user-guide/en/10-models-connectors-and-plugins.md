@@ -14,7 +14,7 @@ Open **Settings > Text models** to manage the language model providers that powe
 
 ### Adding a Text Model Provider
 
-1. Click **Add provider…** to open the **Add provider** dialog.
+1. Click **Add provider…** to open the **Add provider** dialog, or select an existing provider in the **Providers** row and click **Edit provider…**.
 2. Choose a **Protocol**:
    - **OpenAI Completions** — Standard OpenAI Chat Completions API and OpenAI-compatible endpoints.
    - **OpenAI Responses** — OpenAI Responses API protocol.
@@ -34,9 +34,9 @@ When the base URL host is `opencode.ai` or a subdomain such as `api.opencode.ai`
 ### Discovering and Configuring Models
 
 - **Fetch models**: Click **Fetch models** on a provider to query its endpoint and list available models (`Found {count} available models`). Click **Stop** to cancel an in-progress fetch, or **Retry fetch** if the request fails. Select the models you want and click **Add selected models ({count})**.
-- **Add model manually**: Click **Add model** (or **Edit model…** on an existing row) to configure:
+- **Add model manually**: After saving the provider, click **Add model** next to the provider chips (or **Edit model…** in the model details) to configure:
   - **Model ID** and **Model name** (Model ID must be non-empty and unique per provider).
-  - **Context** and **Max output** token limits (positive integers, or leave empty to **Inherit** the model catalog value).
+  - **Context** and **Max output** token limits (positive integers; leave both fields empty to **Inherit** the model catalog values).
   - **Reasoning**: Choose **From model catalog**, **Disabled**, or **Custom levels** (where every enabled reasoning level other than `off` specifies its **Wire value**).
 
 ![Text model editor dialog with token limits and reasoning levels](../assets/screenshots/en/settings-text-model-editor.png)
@@ -70,7 +70,7 @@ Open **Settings > Media models** to configure image, video, and audio generation
 Plugin packages can contribute media providers. Install and enable the package on the **Settings > Plugins** page first; installation and enabling stay on that page.
 
 1. Click **Add provider…**. The dialog lists every media provider from installed and enabled plugins. Each row shows the provider label, the plugin name and version, the model count, and **Configured** when the provider already has a source. **Add** is the only primary action.
-2. Select a provider and click **Add**. Openflow records the plugin as the provider's source and opens the configure dialog for it.
+2. Select a provider (the selected row shows a radio check next to its name) and click **Add**. Openflow records the plugin as the provider's source and opens the configure dialog for it.
 3. If no plugin provides a media provider, the empty state explains why and offers **Open plugin settings**, which closes the dialog and opens **Settings > Plugins**.
 4. If loading the list fails, the dialog shows the localized error with **Retry**; a load failure does not change any setting.
 
@@ -171,7 +171,7 @@ Openflow supports inspecting and installing packaged `.mcpb` (and `.dxt`) MCP bu
 
 ### Outbound A2A Teams
 
-Under **A2A teams**, click **Connect team…** to link remote Agent-to-Agent (**A2A**) teams. Connected teams display **Online** or **Offline** status and can be enabled, disabled, or removed with **Disconnect**.
+Under **A2A teams**, remote Agent-to-Agent (**A2A**) teams imported from legacy settings are listed with their card URL and status. Use **Disconnect** to disable a team or **Enable** to turn it back on. Connecting or removing a team from the interface is not available yet.
 
 ### Chromium Browser / CDP Connector
 

@@ -115,7 +115,10 @@ connectors.mcp.test:
   zh-CN: '测试连接'
 connectors.mcp.next_turn_hint:
   en: 'Takes effect on the next Assistant turn.'
-  zh-CN: '保存后在下一轮 AI 助手对话生效。'
+  zh-CN: '添加后在下一轮 AI 助手对话生效。'
+connectors.mcp.next_turn_hint_changes:
+  en: 'Changes take effect on the next Assistant turn.'
+  zh-CN: '更改将在下一轮 AI 助手对话生效。'
 connectors.mcp.delete_title:
   en: 'Delete the connector "%{name}"?'
   zh-CN: '删除连接器“%{name}”？'
@@ -144,17 +147,20 @@ connectors.a2a.title:
   en: 'A2A teams'
   zh-CN: 'A2A 团队'
 connectors.a2a.empty:
-  en: 'No A2A teams connected yet'
-  zh-CN: '尚未连接 A2A 团队'
+  en: 'No A2A teams configured'
+  zh-CN: '尚未配置 A2A 团队'
 connectors.a2a.empty_hint:
-  en: 'Remote teams you connect appear here, ready to enable or remove.'
-  zh-CN: '已连接的远程团队会显示在这里，可在此启用或移除。'
+  en: 'Remote teams imported from legacy settings appear here, ready to enable or disable.'
+  zh-CN: '从旧版设置导入的远程团队会显示在这里，可在此启用或停用。'
 connectors.current:
   en: 'Current values'
   zh-CN: '当前值'
 connectors.a2a.connect:
   en: 'Connect team…'
   zh-CN: '连接团队…'
+connectors.a2a.enable:
+  en: 'Enable'
+  zh-CN: '启用'
 connectors.a2a.disconnect:
   en: 'Disconnect'
   zh-CN: '断开连接'

@@ -188,6 +188,7 @@ pub struct InputField {
     aria_label: Option<SharedString>,
     cleanable: bool,
     mask_toggle: bool,
+    prefix: Option<AnyElement>,
     suffix: Option<AnyElement>,
     end_aligned: bool,
     size: Option<Size>,
@@ -207,6 +208,7 @@ impl InputField {
             aria_label: None,
             cleanable: false,
             mask_toggle: false,
+            prefix: None,
             suffix: None,
             end_aligned: false,
             size: None,
@@ -226,6 +228,7 @@ impl InputField {
             aria_label: None,
             cleanable: false,
             mask_toggle: false,
+            prefix: None,
             suffix: None,
             end_aligned: false,
             size: None,
@@ -258,6 +261,11 @@ impl InputField {
 
     pub(crate) fn mask_toggle(mut self) -> Self {
         self.mask_toggle = true;
+        self
+    }
+
+    pub fn prefix(mut self, prefix: impl IntoElement) -> Self {
+        self.prefix = Some(prefix.into_any_element());
         self
     }
 
@@ -312,6 +320,7 @@ impl RenderOnce for InputField {
             aria_label,
             cleanable,
             mask_toggle,
+            prefix,
             suffix,
             end_aligned,
             size,
@@ -374,6 +383,9 @@ impl RenderOnce for InputField {
         }
         if let Some(label) = aria_label {
             input = input.aria_label(label);
+        }
+        if let Some(prefix) = prefix {
+            input = input.prefix(prefix);
         }
         if let Some(suffix) = suffix {
             input = input.suffix(suffix);

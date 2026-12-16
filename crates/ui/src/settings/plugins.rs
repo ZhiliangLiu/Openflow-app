@@ -585,19 +585,30 @@ impl PluginsSettingsPage {
         } else {
             t!("plugins.count", count = count)
         };
+        let open_page = action_button("settings-plugins-open", true, cx)
+            .label(t!("settings.plugins.open"))
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(Navigate(Route::Plugins));
+            }));
         let mut card = Surface::new()
             .padding(theme.style.space.panel_padding)
             .gap(theme.style.space.section_gap)
             .child(
                 SectionHeader::new(t!("settings.plugins.installed")).trailing(
-                    typography(
-                        div(),
-                        TypographyRole::Metadata,
-                        theme.style.default_size,
-                        cx,
-                    )
-                    .text_color(theme.colors.text.muted)
-                    .child(SharedString::from(count_label.into_owned())),
+                    h_flex()
+                        .items_center()
+                        .gap(theme.style.space.control_gap)
+                        .child(
+                            typography(
+                                div(),
+                                TypographyRole::Metadata,
+                                theme.style.default_size,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.muted)
+                            .child(SharedString::from(count_label.into_owned())),
+                        )
+                        .child(open_page),
                 ),
             );
         if plugins.is_empty() {
@@ -617,11 +628,6 @@ impl PluginsSettingsPage {
             }
             card = card.child(rows);
         }
-        let open_page = action_button("settings-plugins-open", true, cx)
-            .label(t!("settings.plugins.open"))
-            .on_click(cx.listener(|_, _, _, cx| {
-                cx.emit(Navigate(Route::Plugins));
-            }));
         let media_tools = Surface::new()
             .padding(theme.style.space.panel_padding)
             .gap(theme.style.space.section_gap)
@@ -654,7 +660,6 @@ impl PluginsSettingsPage {
             .min_w_0()
             .gap(theme.style.layout.section_gap)
             .child(card)
-            .child(v_flex().w_full().items_end().child(open_page))
             .child(media_tools);
         self.draw_error_alert(content, cx)
     }
