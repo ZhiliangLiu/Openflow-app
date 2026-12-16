@@ -1156,6 +1156,168 @@ fn smart_layout_places_global_hubs_in_vertical_left_rail() {
 }
 
 #[test]
+fn smart_layout_keeps_hub_only_targets_and_isolated_nodes_clear_of_global_hubs() {
+    let document = parse_document(json!({
+        "openflowCanvas": true,
+        "version": 2,
+        "id": "layout",
+        "name": "Layout",
+        "nodes": [
+            node("hub", 0.0, 0.0),
+            node("a1", 0.0, 0.0),
+            node("a2", 0.0, 0.0),
+            node("b1", 0.0, 0.0),
+            node("b2", 0.0, 0.0),
+            node("h1", 0.0, 0.0),
+            node("h2", 0.0, 0.0),
+            node("iso", 0.0, 0.0)
+        ]
+    }));
+    let mut lines = Vec::new();
+    for target in ["a1", "a2", "b1", "b2", "h1", "h2"] {
+        lines.push(ProjectionLine::new(
+            id("hub"),
+            id(target),
+            ProjectionPurpose::StructuralInput,
+        ));
+    }
+    lines.push(ProjectionLine::new(
+        id("a1"),
+        id("a2"),
+        ProjectionPurpose::StructuralInput,
+    ));
+    lines.push(ProjectionLine::new(
+        id("b1"),
+        id("b2"),
+        ProjectionPurpose::StructuralInput,
+    ));
+    let measured_vec = measured(&[
+        ("hub", 200.0, 1200.0),
+        ("a1", 200.0, 120.0),
+        ("a2", 200.0, 120.0),
+        ("b1", 200.0, 120.0),
+        ("b2", 200.0, 120.0),
+        ("h1", 160.0, 100.0),
+        ("h2", 160.0, 100.0),
+        ("iso", 120.0, 80.0),
+    ]);
+    let arrangement = document
+        .arrangement_input(ArrangeScope::All, &measured_vec, Some(size(4000.0, 2000.0)), &lines)
+        .unwrap()
+        .compute()
+        .unwrap();
+    let positions = arrangement_points(&arrangement);
+    let sizes: HashMap<_, _> = measured_vec.into_iter().collect();
+    let rectangle = |name: &str| {
+        let position = positions[&id(name)];
+        let node_size = sizes[&id(name)];
+        Rectangle {
+            left: position.x(),
+            top: position.y(),
+            width: node_size.width(),
+            height: node_size.height(),
+        }
+    };
+    let names = ["hub", "a1", "a2", "b1", "b2", "h1", "h2", "iso"];
+    for (index, first_name) in names.iter().enumerate() {
+        let first = rectangle(first_name);
+        for second_name in &names[index + 1..] {
+            assert!(
+                !first.overlaps(rectangle(second_name)),
+                "{first_name} overlaps {second_name}"
+            );
+        }
+    }
+    let hub = rectangle("hub");
+    for name in ["a1", "a2", "b1", "b2", "h1", "h2"] {
+        assert!(rectangle(name).left > hub.right(), "{name} overlaps hub rail");
+    }
+    assert!(rectangle("iso").top >= hub.bottom());
+}
+
+#[test]
+fn smart_layout_centers_short_local_hub_rail_against_tall_flow_body() {
+    let document = parse_document(json!({
+        "openflowCanvas": true,
+        "version": 2,
+        "id": "layout",
+        "name": "Layout",
+        "nodes": [
+            node("hub", 0.0, 0.0),
+            node("t1", 0.0, 0.0),
+            node("t2", 0.0, 0.0),
+            node("t3", 0.0, 0.0),
+            node("t4", 0.0, 0.0)
+        ]
+    }));
+    let mut lines = Vec::new();
+    for target in ["t1", "t2", "t3", "t4"] {
+        lines.push(ProjectionLine::new(
+            id("hub"),
+            id(target),
+            ProjectionPurpose::StructuralInput,
+        ));
+    }
+    for (source, target) in [("t1", "t2"), ("t1", "t3"), ("t2", "t4"), ("t3", "t4")] {
+        lines.push(ProjectionLine::new(
+            id(source),
+            id(target),
+            ProjectionPurpose::StructuralInput,
+        ));
+    }
+    let measured_vec = measured(&[
+        ("hub", 200.0, 100.0),
+        ("t1", 200.0, 100.0),
+        ("t2", 200.0, 800.0),
+        ("t3", 200.0, 800.0),
+        ("t4", 200.0, 100.0),
+    ]);
+    let arrangement = document
+        .arrangement_input(ArrangeScope::All, &measured_vec, Some(size(1600.0, 900.0)), &lines)
+        .unwrap()
+        .compute()
+        .unwrap();
+    let positions = arrangement_points(&arrangement);
+    let sizes: HashMap<_, _> = measured_vec.into_iter().collect();
+    let rectangle = |name: &str| {
+        let position = positions[&id(name)];
+        let node_size = sizes[&id(name)];
+        Rectangle {
+            left: position.x(),
+            top: position.y(),
+            width: node_size.width(),
+            height: node_size.height(),
+        }
+    };
+    let names = ["hub", "t1", "t2", "t3", "t4"];
+    for (index, first_name) in names.iter().enumerate() {
+        let first = rectangle(first_name);
+        for second_name in &names[index + 1..] {
+            assert!(
+                !first.overlaps(rectangle(second_name)),
+                "{first_name} overlaps {second_name}"
+            );
+        }
+    }
+    let hub = rectangle("hub");
+    let flow_top = ["t1", "t2", "t3", "t4"]
+        .iter()
+        .map(|name| rectangle(name).top)
+        .fold(f64::INFINITY, f64::min);
+    let flow_bottom = ["t1", "t2", "t3", "t4"]
+        .iter()
+        .map(|name| rectangle(name).bottom())
+        .fold(f64::NEG_INFINITY, f64::max);
+    let flow_left = ["t1", "t2", "t3", "t4"]
+        .iter()
+        .map(|name| rectangle(name).left)
+        .fold(f64::INFINITY, f64::min);
+    assert!(hub.top > flow_top);
+    assert!(hub.bottom() < flow_bottom);
+    assert!(hub.right() < flow_left);
+}
+
+#[test]
 fn smart_layout_scales_to_300_nodes_without_overlaps() {
     let mut nodes = Vec::with_capacity(300);
     let mut measured_items: Vec<(String, f64, f64)> = Vec::with_capacity(300);
