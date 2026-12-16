@@ -138,6 +138,230 @@ async fn list_project_media_assets(
     Ok(assets)
 }
 
+struct AssetPickerDialog {
+    handle: app::AppHandle,
+    search: Entity<InputState>,
+    entries: Vec<app::AssetEntry>,
+    loading: bool,
+    error: Option<app::AppError>,
+    selected: Option<app::AssetPath>,
+    validation_error: Option<SharedString>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl AssetPickerDialog {
+    fn new(
+        handle: app::AppHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("doc.asset_picker.search_placeholder").into_owned())
+        });
+        let mut subscriptions = Vec::new();
+        subscriptions.push(cx.subscribe_in(
+            &search,
+            window,
+            |picker, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    picker.validation_error = None;
+                    cx.notify();
+                }
+            },
+        ));
+        Self {
+            handle,
+            search,
+            entries: Vec::new(),
+            loading: true,
+            error: None,
+            selected: None,
+            validation_error: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn load(&mut self, cx: &mut Context<Self>) {
+        self.loading = true;
+        self.error = None;
+        self.validation_error = None;
+        cx.notify();
+        let handle = self.handle.clone();
+        cx.spawn(async move |this, cx| {
+            let result = list_project_media_assets(&handle).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |picker, cx| {
+                    picker.loading = false;
+                    match result {
+                        Ok(entries) => {
+                            picker.entries = entries;
+                            picker.error = None;
+                        }
+                        Err(error) => picker.error = Some(error),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+}
+
+impl Render for AssetPickerDialog {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = SharedAppTheme::get(cx);
+        let size = theme.style.default_size;
+        let query = self.search.read(cx).value().to_lowercase();
+        let matching = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                query.is_empty()
+                    || entry.name().to_lowercase().contains(&query)
+                    || entry.path().as_str().to_lowercase().contains(&query)
+            })
+            .collect::<Vec<_>>();
+        let total = matching.len();
+        let shown = matching.into_iter().take(200).collect::<Vec<_>>();
+        let empty_text = if query.trim().is_empty() {
+            t!("doc.asset_picker.empty").into_owned()
+        } else {
+            t!("doc.asset_picker.no_match").into_owned()
+        };
+        let mut body = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .child(
+                InputField::new(&self.search)
+                    .aria_label(t!("doc.asset_picker.search_placeholder").into_owned())
+                    .w_full(),
+            );
+        if self.loading {
+            body = body.child(
+                typography(div(), TypographyRole::Caption, size, cx)
+                    .text_color(theme.colors.text.muted)
+                    .child(t!("doc.asset_picker.loading").into_owned()),
+            );
+        } else if let Some(error) = &self.error {
+            let retry_picker = cx.entity();
+            body = body.child(
+                InlineAlert::new(
+                    "doc-asset-picker-error",
+                    crate::i18n::localize_error(error).message,
+                )
+                    .tone(StatusTone::Danger)
+                    .action(
+                        action_button("doc-asset-picker-retry", true, cx)
+                            .label(t!("agent.retry.button"))
+                            .on_click(move |_, _, cx| {
+                                retry_picker.update(cx, |picker, cx| picker.load(cx));
+                            }),
+                    ),
+            );
+        } else if shown.is_empty() {
+            body = body.child(
+                EmptyState::new(
+                    "doc-asset-picker-empty",
+                    Icon::new(concept(Concept::AssetLibrary)),
+                    empty_text,
+                )
+                .variant(EmptyStateVariant::Inline),
+            );
+        } else {
+            let dialog = cx.entity();
+            let selected_row = self.selected.clone();
+            let rows = shown
+                .into_iter()
+                .map(|entry| {
+                    let path = entry.path().clone();
+                    let row_path = path.clone();
+                    let row_dialog = dialog.clone();
+                    let row_id = ElementId::Name(
+                        format!("doc-asset-picker-{}", path.as_str()).into(),
+                    );
+                    Row::new(row_id)
+                        .with_size(size)
+                        .selected(selected_row.as_ref() == Some(&path))
+                        .label(entry.name().to_owned())
+                        .hide_label()
+                        .leading(
+                            Icon::new(concept(asset_concept(entry.asset_type())))
+                                .with_size(Size::Small)
+                                .text_color(theme.colors.text.muted),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(theme.style.space.field_detail_gap)
+                                .child(
+                                    typography(
+                                        div().min_w_0().truncate(),
+                                        TypographyRole::Control,
+                                        size,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.primary)
+                                    .child(SharedString::from(entry.name().to_owned())),
+                                )
+                                .child(
+                                    typography(
+                                        div().min_w_0().truncate(),
+                                        TypographyRole::Caption,
+                                        size,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.muted)
+                                    .child(SharedString::from(path.as_str().to_owned())),
+                                ),
+                        )
+                        .on_click(move |_, _, cx| {
+                            row_dialog.update(cx, |picker, cx| {
+                                picker.selected = Some(row_path.clone());
+                                picker.validation_error = None;
+                                cx.notify();
+                            });
+                        })
+                        .into_any_element()
+                })
+                .collect::<Vec<_>>();
+            body = body.child(v_flex().w_full().min_w_0().gap_1().children(rows));
+            if total > 200 {
+                body = body.child(
+                    typography(div(), TypographyRole::Caption, size, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(
+                            t!(
+                                "doc.asset_picker.truncated",
+                                shown = 200,
+                                total = total
+                            )
+                            .into_owned(),
+                        ),
+                );
+            }
+        }
+        if !self.loading && self.error.is_none() {
+            if let Some(error) = self.validation_error.as_ref() {
+                body = body.child(
+                    typography(div(), TypographyRole::Caption, size, cx)
+                        .text_color(theme.colors.status.danger)
+                        .child(error.clone()),
+                );
+            } else if self.selected.is_none() {
+                body = body.child(
+                    typography(div(), TypographyRole::Caption, size, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(t!("doc.asset_picker.select_hint").into_owned()),
+                );
+            }
+        }
+        body
+    }
+}
+
 fn picker_anchor(caret: Option<&ReferenceBounds>, fallback: Point<Pixels>) -> ReferenceAnchor {
     match caret.filter(|bounds| bounds.get().is_some()) {
         Some(bounds) => ReferenceAnchor::tracking(bounds.clone()),
@@ -178,14 +402,6 @@ impl MeasuredToolbarWidths {
     }
 }
 
-#[derive(Default)]
-struct AssetPickerState {
-    entries: Vec<app::AssetEntry>,
-    loading: bool,
-    error: Option<app::AppError>,
-    selected: Option<app::AssetPath>,
-}
-
 fn asset_concept(asset_type: app::AssetType) -> Concept {
     match asset_type {
         app::AssetType::Image => Concept::Image,
@@ -224,8 +440,6 @@ pub struct DocumentPanel {
     source_editor: Entity<EditorState>,
     source_active: bool,
     source_mention_range: Option<Range<usize>>,
-    asset_search: Entity<InputState>,
-    asset_picker: Option<AssetPickerState>,
     preview: Entity<TextViewState>,
     mention: MentionState,
     mention_target: Option<u64>,
@@ -263,10 +477,6 @@ impl DocumentPanel {
         });
         let reference_details = cx.new(|cx| ReferenceDetails::new(app_state.clone(), cx));
         let source_editor = cx.new(|cx| EditorState::new(window, cx).language("markdown"));
-        let asset_search = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(t!("doc.asset_picker.search_placeholder").into_owned())
-        });
         let handle = app_state.read(cx).handle().clone();
         let open_path = path.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -292,8 +502,6 @@ impl DocumentPanel {
             source_editor,
             source_active: false,
             source_mention_range: None,
-            asset_search,
-            asset_picker: None,
             preview,
             mention: MentionState::default(),
             mention_target: None,
@@ -386,16 +594,6 @@ impl DocumentPanel {
             },
         );
         panel._subscriptions.push(source_subscription);
-        let asset_search_subscription = cx.subscribe_in(
-            &panel.asset_search,
-            window,
-            |_, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            },
-        );
-        panel._subscriptions.push(asset_search_subscription);
         panel
     }
 
@@ -416,7 +614,6 @@ impl DocumentPanel {
         self.mention.clear();
         self.mention_target = None;
         self.source_mention_range = None;
-        self.asset_picker = None;
         self.close_reference_details(cx);
         self.editor = None;
         self.source_active = false;
@@ -1533,36 +1730,6 @@ impl DocumentPanel {
         editor.update(cx, |editor, cx| editor.set_source_mode(false, window, cx));
     }
 
-    fn load_asset_entries(&mut self, cx: &mut Context<Self>) {
-        let Some(picker) = self.asset_picker.as_mut() else {
-            return;
-        };
-        picker.loading = true;
-        picker.error = None;
-        cx.notify();
-        let handle = self.app_state.read(cx).handle().clone();
-        cx.spawn(async move |this, cx| {
-            let result = list_project_media_assets(&handle).await;
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |panel, cx| {
-                    let Some(picker) = panel.asset_picker.as_mut() else {
-                        return;
-                    };
-                    picker.loading = false;
-                    match result {
-                        Ok(entries) => {
-                            picker.entries = entries;
-                            picker.error = None;
-                        }
-                        Err(error) => picker.error = Some(error),
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
     fn open_insert_asset_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.document.is_none()
             || self.mode == DocumentViewMode::Preview
@@ -1570,218 +1737,45 @@ impl DocumentPanel {
         {
             return;
         }
-        self.asset_search
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        self.asset_picker = Some(AssetPickerState {
-            entries: Vec::new(),
-            loading: true,
-            error: None,
-            selected: None,
-        });
-        self.load_asset_entries(cx);
+        let handle = self.app_state.read(cx).handle().clone();
+        let picker = cx.new(|cx| AssetPickerDialog::new(handle, window, cx));
+        picker.update(cx, |picker, cx| picker.load(cx));
         let panel_entity = cx.entity();
+        let dialog_picker = picker.clone();
         window.open_app_dialog(cx, move |_, cx| {
-            let dialog_panel = panel_entity.clone();
-            let theme = SharedAppTheme::get(cx);
-            let size = theme.style.default_size;
-            let (search, entries, loading, error, selected, query) = {
-                let panel = dialog_panel.read(cx);
-                let query = panel.asset_search.read(cx).value().to_lowercase();
-                let picker = panel.asset_picker.as_ref();
-                (
-                    panel.asset_search.clone(),
-                    picker.map(|picker| picker.entries.clone()).unwrap_or_default(),
-                    picker.is_some_and(|picker| picker.loading),
-                    picker.and_then(|picker| picker.error.clone()),
-                    picker.and_then(|picker| picker.selected.clone()),
-                    query,
-                )
-            };
-            let has_error = error.is_some();
-            let matching = entries
-                .into_iter()
-                .filter(|entry| {
-                    query.is_empty()
-                        || entry.name().to_lowercase().contains(&query)
-                        || entry.path().as_str().to_lowercase().contains(&query)
-                })
-                .collect::<Vec<_>>();
-            let total = matching.len();
-            let mut matching = matching;
-            matching.truncate(200);
-            let selected_row = selected.clone();
-            let empty_text = if query.trim().is_empty() {
-                t!("doc.asset_picker.empty").into_owned()
-            } else {
-                t!("doc.asset_picker.no_match").into_owned()
-            };
-            let mut body = v_flex()
-                .w_full()
-                .min_w_0()
-                .gap(theme.style.space.control_gap)
-                .child(
-                    InputField::new(&search)
-                        .aria_label(t!("doc.asset_picker.search_placeholder").into_owned())
-                        .w_full(),
-                );
-            if loading {
-                body = body.child(
-                    typography(div(), TypographyRole::Caption, size, cx)
-                        .text_color(theme.colors.text.muted)
-                        .child(t!("doc.asset_picker.loading").into_owned()),
-                );
-            } else if let Some(error) = error {
-                let retry_panel = dialog_panel.clone();
-                body = body.child(
-                    InlineAlert::new(
-                        "doc-asset-picker-error",
-                        localize_error(&error).message,
-                    )
-                    .tone(StatusTone::Danger)
-                    .action(
-                        action_button("doc-asset-picker-retry", true, cx)
-                            .label(t!("agent.retry.button"))
-                            .on_click(move |_, _, cx| {
-                                retry_panel.update(cx, |panel, cx| {
-                                    panel.load_asset_entries(cx);
-                                });
-                            }),
-                    ),
-                );
-            } else if matching.is_empty() {
-                body = body.child(
-                    EmptyState::new(
-                        "doc-asset-picker-empty",
-                        Icon::new(concept(Concept::AssetLibrary)),
-                        empty_text,
-                    )
-                    .variant(EmptyStateVariant::Inline),
-                );
-            } else {
-                let rows = matching
-                    .into_iter()
-                    .map(|entry| {
-                        let path = entry.path().clone();
-                        let row_path = path.clone();
-                        let row_panel = dialog_panel.clone();
-                        let row_id = ElementId::Name(
-                            format!("doc-asset-picker-{}", path.as_str()).into(),
-                        );
-                        Row::new(row_id)
-                            .with_size(size)
-                            .selected(selected_row.as_ref() == Some(&path))
-                            .label(entry.name().to_owned())
-                            .hide_label()
-                            .leading(
-                                Icon::new(concept(asset_concept(entry.asset_type())))
-                                    .with_size(Size::Small)
-                                    .text_color(theme.colors.text.muted),
-                            )
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(theme.style.space.field_detail_gap)
-                                    .child(
-                                        typography(
-                                            div().min_w_0().truncate(),
-                                            TypographyRole::Control,
-                                            size,
-                                            cx,
-                                        )
-                                        .text_color(theme.colors.text.primary)
-                                        .child(SharedString::from(entry.name().to_owned())),
-                                    )
-                                    .child(
-                                        typography(
-                                            div().min_w_0().truncate(),
-                                            TypographyRole::Caption,
-                                            size,
-                                            cx,
-                                        )
-                                        .text_color(theme.colors.text.muted)
-                                        .child(SharedString::from(path.as_str().to_owned())),
-                                    ),
-                            )
-                            .on_click(move |_, _, cx| {
-                                row_panel.update(cx, |panel, cx| {
-                                    if let Some(picker) = panel.asset_picker.as_mut() {
-                                        picker.selected = Some(row_path.clone());
-                                    }
-                                    cx.notify();
-                                });
-                            })
-                            .into_any_element()
-                    })
-                    .collect::<Vec<_>>();
-                body = body.child(v_flex().w_full().min_w_0().gap_1().children(rows));
-                if total > 200 {
-                    body = body.child(
-                        typography(div(), TypographyRole::Caption, size, cx)
-                            .text_color(theme.colors.text.muted)
-                            .child(
-                                t!(
-                                    "doc.asset_picker.truncated",
-                                    shown = 200,
-                                    total = total
-                                )
-                                .into_owned(),
-                            ),
-                    );
-                }
-            }
-            let disabled_reason = if loading {
-                Some(SharedString::from(t!("doc.asset_picker.loading").into_owned()))
-            } else if has_error {
-                Some(SharedString::from(
-                    t!("doc.asset_picker.load_failed").into_owned(),
-                ))
-            } else if selected.is_none() {
-                Some(SharedString::from(
-                    t!("doc.asset_picker.select_hint").into_owned(),
-                ))
-            } else {
-                None
-            };
-            let cancel_panel = dialog_panel.clone();
-            let confirm_panel = dialog_panel.clone();
-            let cancel_label = t!("shell.action.cancel").into_owned();
-            let insert_label = t!("doc.asset_picker.insert").into_owned();
+            let confirm_panel = panel_entity.clone();
+            let confirm_picker = dialog_picker.clone();
             AppDialog::new("doc-insert-asset")
-                    .variant(DialogVariant::Form)
-                    .size(DialogSize::Medium)
-                    .title(t!("doc.asset_picker.title").into_owned())
-                    .subtitle(t!("doc.asset_picker.hint").into_owned())
-                    .actions(
-                        DialogActions::new()
-                            .cancel(cancel_label)
-                            .primary(insert_label)
-                            .primary_disabled(selected.is_none() || loading || has_error)
-                            .primary_disabled_reason(disabled_reason),
-                    )
-                    .on_cancel(move |_, _, cx| {
-                        cancel_panel.update(cx, |panel, cx| {
-                            panel.asset_picker = None;
+                .variant(DialogVariant::Form)
+                .size(DialogSize::Medium)
+                .title(t!("doc.asset_picker.title").into_owned())
+                .subtitle(t!("doc.asset_picker.hint").into_owned())
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel").into_owned())
+                        .primary(t!("doc.asset_picker.insert").into_owned()),
+                )
+                .on_confirm(move |_, window, cx| {
+                    let selected = confirm_picker.update(cx, |picker, cx| {
+                        if let Some(path) = picker.selected.clone() {
+                            Some(path)
+                        } else {
+                            picker.validation_error = Some(SharedString::from(
+                                t!("doc.asset_picker.select_hint").into_owned(),
+                            ));
                             cx.notify();
-                        });
-                    })
-                    .on_confirm(move |_, window, cx| {
-                        let path = confirm_panel.update(cx, |panel, cx| {
-                            panel
-                                .asset_picker
-                                .as_mut()
-                                .and_then(|picker| picker.selected.take())
-                        });
-                        let Some(path) = path else {
-                            return false;
-                        };
-                        confirm_panel.update(cx, |panel, cx| {
-                            panel.asset_picker = None;
-                            panel.insert_asset_reference(&path, window, cx);
-                        });
-                        true
-                    })
-                    .child(body)
+                            None
+                        }
+                    });
+                    let Some(path) = selected else {
+                        return false;
+                    };
+                    confirm_panel.update(cx, |panel, cx| {
+                        panel.insert_asset_reference(&path, window, cx);
+                    });
+                    true
+                })
+                .child(dialog_picker.clone())
         });
     }
 
