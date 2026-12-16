@@ -2323,13 +2323,8 @@ impl SemanticSnapshot {
     }
 
     pub fn resolve_row_in_scope(&self, scope: &SymbolScope, address: &str) -> Option<&SymbolRow> {
-        if let Some(row) = self.row_in_scope(scope, address) {
-            return Some(row);
-        }
-        if let Some(row) = self.row(address) {
-            return Some(row);
-        }
-        self.resolve_row(address)
+        self.row_in_scope(scope, address)
+            .or_else(|| self.row(address))
     }
 
     pub(crate) fn row_by_key(&self, node: &NodeKey) -> Option<&SymbolRow> {
