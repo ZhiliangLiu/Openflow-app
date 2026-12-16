@@ -185,9 +185,6 @@ agent.composer.jump_latest:
 agent.context.label:
   en: 'Context %{percent} of %{used}/%{limit} tokens'
   zh-CN: '上下文 %{percent}，已用 %{used}/%{limit}'
-agent.context.input_budget:
-  en: 'Input budget'
-  zh-CN: '输入预算'
 agent.context.window:
   en: 'Context window'
   zh-CN: '上下文窗口'
@@ -197,15 +194,57 @@ agent.context.used:
 agent.context.remaining:
   en: 'Remaining'
   zh-CN: '剩余'
+agent.context.max_context:
+  en: 'Max context'
+  zh-CN: '最大上下文'
+agent.context.auto_compact:
+  en: 'Auto-compact at'
+  zh-CN: '自动压缩阈值'
 agent.context.window_value:
   en: '%{tokens} tokens'
   zh-CN: '%{tokens} tokens'
+agent.context.limit_override_value:
+  en: '%{limit} / %{model} tokens'
+  zh-CN: '%{limit} / %{model} tokens'
 agent.context.used_value:
   en: '%{tokens} tokens (%{percent})'
   zh-CN: '%{tokens} tokens（%{percent}）'
 agent.context.remaining_value:
   en: '%{tokens} tokens'
   zh-CN: '%{tokens} tokens'
+agent.context.menu_title:
+  en: 'Max context for this session'
+  zh-CN: '本会话最大上下文'
+agent.context.model_default:
+  en: 'Model default (%{tokens})'
+  zh-CN: '模型默认（%{tokens}）'
+agent.context.no_window:
+  en: 'Model default'
+  zh-CN: '模型默认'
+agent.context.custom:
+  en: 'Custom…'
+  zh-CN: '自定义…'
+agent.context.custom_title:
+  en: 'Custom max context'
+  zh-CN: '自定义最大上下文'
+agent.context.custom_description:
+  en: 'Enter tokens or a k value from %{min} to %{max}.'
+  zh-CN: '输入 %{min} 到 %{max} 之间的 Token 数量，或使用 k 作为单位。'
+agent.context.custom_description_min:
+  en: 'Enter at least %{min} tokens or a k value.'
+  zh-CN: '输入至少 %{min} Token，或使用 k 作为单位。'
+agent.context.custom_invalid:
+  en: 'Enter a value from %{min} to %{max} tokens.'
+  zh-CN: '请输入 %{min} 到 %{max} Token 之间的数值。'
+agent.context.custom_invalid_min:
+  en: 'Enter at least %{min} tokens.'
+  zh-CN: '请输入至少 %{min} Token。'
+agent.context.custom_placeholder:
+  en: 'For example, 48k'
+  zh-CN: '例如 48k'
+agent.context.custom_save:
+  en: 'Apply'
+  zh-CN: '应用'
 agent.mention.current_canvas:
   en: 'Current canvas'
   zh-CN: '当前画布'

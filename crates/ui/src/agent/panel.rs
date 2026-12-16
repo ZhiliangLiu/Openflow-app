@@ -803,6 +803,10 @@ impl AgentPanel {
                         prefs.set_agent_approval_policy(policy, cx);
                     });
                 }
+                ComposerEvent::ContextLimitChanged(limit) => {
+                    this.set_session_context_limit(*limit, cx);
+                }
+                ComposerEvent::Compact => this.compact_session(cx),
                 ComposerEvent::Stop => this.stop(cx),
                 ComposerEvent::PreviewTemplate { id } => {
                     let mention = app::AgentMention {
@@ -1395,6 +1399,7 @@ impl AgentPanel {
                 panel.queue_busy = false;
                 panel.session_readonly = snapshot.readonly;
                 let context_usage = snapshot.context_usage.clone();
+                let session_context_limit = snapshot.session_context_limit;
                 panel.session_model = match (snapshot.provider_id.clone(), snapshot.model_id.clone())
                 {
                     (Some(provider_id), Some(model_id)) => Some((provider_id, model_id)),
@@ -1406,6 +1411,7 @@ impl AgentPanel {
                     composer.set_running(running, cx);
                     composer.set_stopping(false, cx);
                     composer.set_context_usage(context_usage, cx);
+                    composer.set_session_context_limit(session_context_limit, cx);
                     composer.set_approval_policy(approval_policy, cx);
                     composer.set_semantic_snapshot(semantic.clone(), cx);
                 });
@@ -1880,8 +1886,11 @@ impl AgentPanel {
                 Some(ContextUsage {
                     tokens: 18_240,
                     context_window: 200_000,
+                    model_context_window: 200_000,
+                    session_context_limit: None,
                     input_budget: 170_000,
-                    percent: 10.73,
+                    compact_at: 153_000,
+                    percent: 9.12,
                 }),
                 cx,
             );
@@ -1916,8 +1925,11 @@ impl AgentPanel {
                 Some(ContextUsage {
                     tokens: 24_680,
                     context_window: 200_000,
+                    model_context_window: 200_000,
+                    session_context_limit: None,
                     input_budget: 170_000,
-                    percent: 14.52,
+                    compact_at: 153_000,
+                    percent: 12.34,
                 }),
                 cx,
             );
@@ -2044,8 +2056,11 @@ impl AgentPanel {
                 Some(ContextUsage {
                     tokens: 21_400,
                     context_window: 200_000,
+                    model_context_window: 200_000,
+                    session_context_limit: None,
                     input_budget: 170_000,
-                    percent: 12.59,
+                    compact_at: 153_000,
+                    percent: 10.7,
                 }),
                 cx,
             );
@@ -2804,6 +2819,135 @@ impl AgentPanel {
                         false,
                         cx,
                     );
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn set_session_context_limit(&mut self, limit: Option<u64>, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let generation = self.generation;
+        let project_generation = self.project_generation;
+        cx.spawn(async move |this, cx| {
+            match handle
+                .set_agent_session_context_limit(&session, limit)
+                .await
+            {
+                Ok(snapshot) => {
+                    let usage = snapshot.context_usage;
+                    let session_limit = snapshot.session_context_limit;
+                    if let Err(error) = this.update(cx, |panel, cx| {
+                        if !panel.is_current_generation(generation, project_generation) {
+                            return;
+                        }
+                        panel.composer.update(cx, |composer, cx| {
+                            composer.set_context_usage(usage, cx);
+                            composer.set_session_context_limit(session_limit, cx);
+                        });
+                        cx.notify();
+                    }) {
+                        logging::warn!(
+                            reason = ?error,
+                            "agent panel released before context limit update"
+                        );
+                    }
+                }
+                Err(error) => {
+                    if let Err(update) = this.update(cx, |panel, cx| {
+                        if !panel.is_current_generation(generation, project_generation) {
+                            return;
+                        }
+                        panel.report_error(error, cx);
+                        cx.notify();
+                    }) {
+                        logging::warn!(
+                            reason = ?update,
+                            "agent panel released before context limit error"
+                        );
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn compact_session(&mut self, cx: &mut Context<Self>) {
+        if self.opening
+            || self.run.is_some()
+            || self.session_running
+            || self.stopping
+            || self.session_readonly
+            || !self.has_session_content(cx)
+        {
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let Some(selection) = self
+            .composer
+            .read(cx)
+            .selection()
+            .or_else(|| self.default_selection.clone())
+        else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let generation = self.generation;
+        let project_generation = self.project_generation;
+        self.session_running = true;
+        self.error = None;
+        self.composer
+            .update(cx, |composer, cx| composer.set_running(true, cx));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = handle
+                .apply_agent_command(
+                    &session,
+                    app::AgentCommand::Compact {
+                        instructions: None,
+                        options: app::RunOptions::new(selection),
+                    },
+                )
+                .await;
+            match result {
+                Ok(app::AgentCommandResult::Started(_)) => {}
+                Ok(_) => {
+                    if let Err(update) = this.update(cx, |panel, cx| {
+                        if !panel.is_current_generation(generation, project_generation) {
+                            return;
+                        }
+                        panel.finish_stopping(cx);
+                        panel.report_error(
+                            app::AppError::from(app::AgentError::CompactionFailed),
+                            cx,
+                        );
+                        cx.notify();
+                    }) {
+                        logging::warn!(
+                            reason = ?update,
+                            "agent panel released before compact result"
+                        );
+                    }
+                }
+                Err(error) => {
+                    if let Err(update) = this.update(cx, |panel, cx| {
+                        if !panel.is_current_generation(generation, project_generation) {
+                            return;
+                        }
+                        panel.finish_stopping(cx);
+                        panel.report_error(error, cx);
+                        cx.notify();
+                    }) {
+                        logging::warn!(
+                            reason = ?update,
+                            "agent panel released before compact error"
+                        );
+                    }
                 }
             }
         })

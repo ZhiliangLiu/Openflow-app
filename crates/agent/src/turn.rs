@@ -96,8 +96,7 @@ impl RuntimeInner {
                     if matches!(
                         &error,
                         providers::ProviderError::RequestTooLarge {
-                            budget: providers::RequestBudget::Images
-                                | providers::RequestBudget::Request,
+                            budget: providers::RequestBudget::Images,
                             ..
                         }
                     ) {
@@ -107,6 +106,21 @@ impl RuntimeInner {
                         if !self.offload_oldest_image_for_request(state).await? {
                             return Err(AgentError::ContextOverflow);
                         }
+                        offload_rebuilds += 1;
+                        request = self
+                            .build_request(state, selection, tools, logical.current(), cancel)
+                            .await?;
+                        continue;
+                    }
+                    if matches!(
+                        &error,
+                        providers::ProviderError::RequestTooLarge {
+                            budget: providers::RequestBudget::Request,
+                            ..
+                        }
+                    ) && offload_rebuilds < crate::context::MAX_IMAGE_OFFLOAD_REBUILDS
+                        && self.offload_oldest_image_for_request(state).await?
+                    {
                         offload_rebuilds += 1;
                         request = self
                             .build_request(state, selection, tools, logical.current(), cancel)
@@ -284,7 +298,7 @@ impl RuntimeInner {
         matches!(
             error,
             providers::ProviderError::RequestTooLarge {
-                budget: providers::RequestBudget::Upstream,
+                budget: providers::RequestBudget::Upstream | providers::RequestBudget::Request,
                 ..
             }
         )
