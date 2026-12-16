@@ -9,7 +9,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::text::{TextView as StreamingTextView, TextViewMotion};
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Escape, Input, InputState, TextareaState};
+use gpui_kit::component::input::{Copy, Escape, Input, InputState, TextareaState};
 use gpui_kit::component::message_scroller::MessageScroller;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
@@ -25,7 +25,10 @@ use crate::agent::prompt_help::{
     preferred_agent_model, proposal_node_name, render_prompt_proposal_card,
 };
 use crate::agent::history_and_auto::HistoryView;
-use crate::agent::markdown_block::render_markdown_block;
+use crate::agent::markdown_block::{
+    ChatSelectionEventLayer, ChatTextSelectionHandle, render_markdown_block_with_selection,
+    selectable_alert, styled_plain_text,
+};
 use crate::agent::transcript::{LIVE_ENTRY_ID, TranscriptEvent, TranscriptModel, TranscriptRow};
 use crate::assets::{EmptyArtScene, empty_art_path};
 use crate::design::brand::{BrandBackdrop, card_media_radius};
@@ -36,9 +39,9 @@ use crate::design::media::cache::{ThumbnailCache, ThumbnailRequest};
 use crate::design::mention_picker::reference_display_name;
 use crate::design::toast::Toast;
 use crate::design::{
-    AppMenu, AppMenuItem, ArtTone, IconButton, InlineAlert, InputField, ReferenceAnchor,
-    ReferenceDetails, ReferenceDetailsEvent, Row, StageProgress, StatusBadge, StatusBadgeVariant,
-    StatusTone, Surface, SurfaceVariant, SwitchField, TextareaField, ToggleChip, action_button,
+    AppMenu, AppMenuItem, ArtTone, IconButton, InputField, ReferenceAnchor, ReferenceDetails,
+    ReferenceDetailsEvent, Row, StageProgress, StatusBadge, StatusBadgeVariant, StatusTone,
+    Surface, SurfaceVariant, SwitchField, TextareaField, ToggleChip, action_button,
     action_button_sized, apply_reference_edit, diagnostic_message, reference_chips, typography,
 };
 use crate::i18n::localize_error;
@@ -495,6 +498,8 @@ struct TranscriptViewportView {
     composer: Entity<Composer>,
     thumbnails: Entity<ThumbnailCache>,
     panel: WeakEntity<AgentPanel>,
+    focus_handle: FocusHandle,
+    selection: ChatTextSelectionHandle,
     last_image_state: Rc<Cell<(u64, u32)>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -508,6 +513,8 @@ impl TranscriptViewportView {
         panel: WeakEntity<AgentPanel>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let focus_handle = cx.focus_handle();
+        let selection = ChatTextSelectionHandle::new(focus_handle.clone());
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.observe(&transcript, |_, _, cx| cx.notify()));
         subscriptions.push(cx.observe(&thumbnails, |_, _, cx| cx.notify()));
@@ -519,6 +526,8 @@ impl TranscriptViewportView {
             composer,
             thumbnails,
             panel,
+            focus_handle,
+            selection,
             last_image_state: Rc::new(Cell::new((u64::MAX, 0))),
             _subscriptions: subscriptions,
         }
@@ -551,6 +560,7 @@ pub struct AgentPanel {
     queue: app::AgentQueue,
     queue_recovering: bool,
     queue_busy: bool,
+    queue_collapsed: bool,
     project_generation: u64,
     generation: u64,
     opening: bool,
@@ -646,6 +656,7 @@ impl AgentPanel {
             queue: app::AgentQueue::default(),
             queue_recovering: false,
             queue_busy: false,
+            queue_collapsed: false,
             project_generation: 0,
             generation: 0,
             opening: false,
@@ -686,6 +697,7 @@ impl AgentPanel {
                         this.queue = app::AgentQueue::default();
                         this.queue_recovering = false;
                         this.queue_busy = false;
+                        this.queue_collapsed = false;
                         this.opening = false;
                         this.session_running = false;
                         this.stopping = false;
@@ -1274,6 +1286,8 @@ impl AgentPanel {
         self.queue = app::AgentQueue::default();
         self.queue_recovering = false;
         self.queue_busy = false;
+        self.queue_collapsed = false;
+        self.viewport.read(cx).selection.clear();
         self.session_running = false;
         self.stopping = false;
         self.session_readonly = false;
@@ -1397,6 +1411,7 @@ impl AgentPanel {
                 panel.queue = snapshot.queue.clone();
                 panel.queue_recovering = false;
                 panel.queue_busy = false;
+                panel.normalize_queue_collapse();
                 panel.session_readonly = snapshot.readonly;
                 let context_usage = snapshot.context_usage.clone();
                 let session_context_limit = snapshot.session_context_limit;
@@ -1567,6 +1582,7 @@ impl AgentPanel {
                             if let Some(queue) = queue {
                                 if queue.revision > panel.queue.revision {
                                     panel.queue = queue;
+                                    panel.normalize_queue_collapse();
                                     cx.notify();
                                 }
                             }
@@ -1672,7 +1688,20 @@ impl AgentPanel {
         ))
     }
 
+    fn queue_is_empty(&self) -> bool {
+        self.queue.follow_up.is_empty() && self.pending_prompts.is_empty()
+    }
+
+    fn normalize_queue_collapse(&mut self) {
+        if self.queue_is_empty() {
+            self.queue_collapsed = false;
+        }
+    }
+
     fn enqueue_local(&mut self, message: LastMessage) {
+        if self.queue_is_empty() {
+            self.queue_collapsed = false;
+        }
         let id = self.next_local_id;
         self.next_local_id = self.next_local_id.wrapping_add(1);
         self.pending_prompts.push_back(QueuedPrompt { id, message });
@@ -1727,6 +1756,7 @@ impl AgentPanel {
         self.queue.steering.clear();
         self.queue.follow_up.clear();
         self.queue.run_id = None;
+        self.queue_collapsed = false;
         self.queue_recovering = true;
         self.queue_busy = true;
         cx.spawn(async move |this, cx| {
@@ -1797,6 +1827,7 @@ impl AgentPanel {
                         selection: None,
                     });
                 }
+                panel.normalize_queue_collapse();
                 panel.dispatch_pending_prompt(cx);
                 cx.notify();
             }) {
@@ -1822,6 +1853,7 @@ impl AgentPanel {
         let Some(prompt) = self.pending_prompts.pop_front() else {
             return;
         };
+        self.normalize_queue_collapse();
         self.submit_message(session, prompt.message, cx);
     }
 
@@ -2636,6 +2668,9 @@ impl AgentPanel {
         message: LastMessage,
         cx: &mut Context<Self>,
     ) {
+        if self.queue_is_empty() {
+            self.queue_collapsed = false;
+        }
         let handle = self.app_state.read(cx).handle().clone();
         let generation = self.generation;
         let project_generation = self.project_generation;
@@ -3057,6 +3092,7 @@ impl AgentPanel {
             QueueAction::Delete => match target {
                 QueueTarget::Local(id) => {
                     self.pending_prompts.retain(|prompt| prompt.id != id);
+                    self.normalize_queue_collapse();
                     cx.notify();
                 }
                 QueueTarget::Runtime(message_id) => {
@@ -3106,6 +3142,7 @@ impl AgentPanel {
                                 cx,
                             );
                         });
+                        self.normalize_queue_collapse();
                         cx.notify();
                     }
                     QueueTarget::Runtime(message_id) => {
@@ -3157,6 +3194,7 @@ impl AgentPanel {
                     Ok(outcome) => {
                         if outcome.queue.revision > panel.queue.revision {
                             panel.queue = outcome.queue;
+                            panel.normalize_queue_collapse();
                         }
                         cx.notify();
                         if restore_text {
@@ -3192,47 +3230,216 @@ impl AgentPanel {
         .detach();
     }
 
-    fn render_queue(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.queue.follow_up.is_empty() && self.pending_prompts.is_empty() {
-            return None;
+    fn clear_queue(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.queue_busy {
+            return;
         }
-        let runtime_rows = self
+        self.pending_prompts.clear();
+        let runtime_ids = self
             .queue
             .follow_up
             .iter()
-            .map(|message| {
-                self.render_queue_row(
-                    QueueTarget::Runtime(message.id.clone()),
-                    SharedString::from(message.content.clone()),
-                    false,
-                    false,
+            .map(|message| message.id.clone())
+            .collect::<Vec<_>>();
+        if runtime_ids.is_empty() {
+            self.normalize_queue_collapse();
+            cx.notify();
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            self.normalize_queue_collapse();
+            cx.notify();
+            return;
+        };
+        let Some(run_id) = self.queue.run_id.clone() else {
+            self.normalize_queue_collapse();
+            cx.notify();
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let generation = self.generation;
+        let project_generation = self.project_generation;
+        let mut revision = self.queue.revision;
+        self.queue_busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let mut latest_queue = None;
+            let mut failure = None;
+            for message_id in runtime_ids {
+                match handle
+                    .edit_agent_queue(
+                        &session,
+                        app::QueueCommand::Take {
+                            run_id: run_id.clone(),
+                            message_id,
+                            revision,
+                        },
+                    )
+                    .await
+                {
+                    Ok(outcome) => {
+                        revision = outcome.queue.revision;
+                        latest_queue = Some(outcome.queue);
+                    }
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
+                    }
+                }
+            }
+            if let Err(error) = this.update(cx, |panel, cx| {
+                if !panel.is_current_generation(generation, project_generation) {
+                    return;
+                }
+                panel.queue_busy = false;
+                if let Some(queue) = latest_queue
+                    && queue.revision > panel.queue.revision
+                {
+                    panel.queue = queue;
+                }
+                if let Some(error) = failure {
+                    panel.report_error(error, cx);
+                }
+                panel.normalize_queue_collapse();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "agent panel released before clearing the queue");
+            }
+        })
+        .detach();
+    }
+
+    fn render_queue(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let total = self.queue.follow_up.len() + self.pending_prompts.len();
+        if total == 0 {
+            return None;
+        }
+        let theme = cx.global::<AppTheme>().clone();
+        let collapsed = self.queue_collapsed;
+        let toggle_label = SharedString::from(if collapsed {
+            t!("agent.queue.expand").into_owned()
+        } else {
+            t!("agent.queue.collapse").into_owned()
+        });
+        let toggle = IconButton::new(
+            "agent-queue-toggle",
+            concept(if collapsed {
+                Concept::Expand
+            } else {
+                Concept::Collapse
+            }),
+            toggle_label.clone(),
+        )
+        .with_size(Size::Small)
+        .tooltip(toggle_label)
+        .on_click(cx.listener(|panel, _, _, cx| {
+            panel.queue_collapsed = !panel.queue_collapsed;
+            cx.notify();
+        }));
+        let header_left = h_flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(theme.style.space.control_gap)
+            .child(toggle)
+            .child(
+                typography(
+                    div().flex_shrink_0(),
+                    TypographyRole::Control,
+                    Size::Small,
                     cx,
                 )
-            })
-            .collect::<Vec<_>>();
-        let local_rows = self
-            .pending_prompts
-            .iter()
-            .map(|prompt| {
-                self.render_queue_row(
-                    QueueTarget::Local(prompt.id),
-                    queued_preview(&prompt.message),
-                    true,
-                    !prompt.message.mentions.is_empty(),
-                    cx,
+                .text_color(theme.colors.text.primary)
+                .child(t!("agent.queue.header", count = total).into_owned()),
+            )
+            .when(!collapsed, |row| {
+                row.child(
+                    typography(
+                        div().flex_1().min_w_0().truncate(),
+                        TypographyRole::Caption,
+                        Size::Small,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.muted)
+                    .child(t!("agent.queue.hint").into_owned()),
                 )
-            })
-            .collect::<Vec<_>>();
+            });
+        let header = h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .justify_between()
+            .gap(theme.style.space.control_gap)
+            .child(header_left)
+            .when(total >= 2, |row| {
+                row.child(
+                    action_button_sized(
+                        "agent-queue-clear",
+                        !self.queue_busy,
+                        Size::Small,
+                        cx,
+                    )
+                    .ghost()
+                    .label(t!("agent.queue.clear").into_owned())
+                    .tooltip(t!("agent.queue.clear"))
+                    .accessibility_label(t!("agent.queue.clear"))
+                    .on_click(
+                        cx.listener(|panel, _, window, cx| panel.clear_queue(window, cx)),
+                    ),
+                )
+            });
+        let mut position = 1usize;
+        let mut rows = Vec::new();
+        for message in &self.queue.follow_up {
+            rows.push(self.render_queue_row(
+                QueueTarget::Runtime(message.id.clone()),
+                SharedString::from(message.content.clone()),
+                false,
+                false,
+                position,
+                cx,
+            ));
+            position = position.saturating_add(1);
+        }
+        for prompt in &self.pending_prompts {
+            rows.push(self.render_queue_row(
+                QueueTarget::Local(prompt.id),
+                queued_preview(&prompt.message),
+                true,
+                !prompt.message.mentions.is_empty(),
+                position,
+                cx,
+            ));
+            position = position.saturating_add(1);
+        }
+        let mut tray = Surface::new()
+            .variant(SurfaceVariant::Card)
+            .padding(theme.style.space.control_gap)
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .child(header);
+        if !collapsed {
+            let max_height = theme.style.size_metrics(Size::Small).button_height * 5.0;
+            tray = tray.child(
+                v_flex()
+                    .id("agent-queue-body")
+                    .w_full()
+                    .min_w_0()
+                    .max_h(max_height)
+                    .overflow_y_scroll()
+                    .gap(theme.style.space.field_detail_gap)
+                    .children(rows),
+            );
+        }
         Some(
             v_flex()
                 .id("agent-message-queue")
                 .flex_shrink_0()
-                .gap_1()
-                .px_3()
-                .pb_2()
+                .px(theme.style.space.panel_padding)
+                .pb(theme.style.space.control_gap)
                 .aria_label(t!("agent.queue.label").into_owned())
-                .children(runtime_rows)
-                .children(local_rows)
+                .child(tray)
                 .into_any_element(),
         )
     }
@@ -3243,10 +3450,12 @@ impl AgentPanel {
         text: SharedString,
         local: bool,
         local_only: bool,
+        position: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let icon_color = cx.global::<AppTheme>().colors.text.muted;
-        let text_color = cx.global::<AppTheme>().colors.text.primary;
+        let theme = cx.global::<AppTheme>();
+        let icon_color = theme.colors.text.muted;
+        let text_color = theme.colors.text.primary;
         let key = match &target {
             QueueTarget::Local(id) => format!("local-{id}"),
             QueueTarget::Runtime(id) => id.clone(),
@@ -3258,7 +3467,7 @@ impl AgentPanel {
             && self.session_running
             && !self.stopping
             && self.queue.run_id.is_some();
-        let steer_reason = if local_only {
+        let steer_reason = if local || local_only {
             Some(SharedString::from(t!("agent.queue.steer_local_disabled")))
         } else if !self.session_running || self.stopping || self.queue.run_id.is_none() {
             Some(SharedString::from(t!("agent.queue.steer_unavailable")))
@@ -3268,6 +3477,7 @@ impl AgentPanel {
         let steer_tooltip = steer_reason
             .clone()
             .unwrap_or_else(|| SharedString::from(t!("agent.queue.steer_tooltip")));
+        let steer_label = SharedString::from(t!("agent.composer.steer").into_owned());
         let steer_target = target.clone();
         let steer = action_button_sized(
             ElementId::Name(format!("agent-queue-steer-{key}").into()),
@@ -3276,7 +3486,10 @@ impl AgentPanel {
             cx,
         )
         .ghost()
-        .label(t!("agent.composer.steer").into_owned())
+        .icon(concept(Concept::Forward))
+        .when(can_steer, |button| button.label(steer_label.clone()))
+        .accessibility_label(steer_label.clone())
+        .tooltip(steer_tooltip.clone())
         .on_click(cx.listener(move |panel, _, window, cx| {
             panel.apply_queue_action(steer_target.clone(), QueueAction::Steer, window, cx);
         }));
@@ -3288,68 +3501,106 @@ impl AgentPanel {
             .child(steer)
             .into_any_element();
         let delete_target = target.clone();
-        let delete = action_button_sized(
+        let delete = IconButton::new(
             ElementId::Name(format!("agent-queue-delete-{key}").into()),
-            can_delete,
-            Size::Small,
-            cx,
+            concept(Concept::Delete),
+            t!("agent.queue.delete"),
         )
-        .ghost()
-        .icon(concept(Concept::Delete))
+        .with_size(Size::Small)
         .tooltip(t!("agent.queue.delete"))
-        .accessibility_label(t!("agent.queue.delete"))
-        .cursor_default()
+        .disabled(!can_delete)
         .on_click(cx.listener(move |panel, _, window, cx| {
             panel.apply_queue_action(delete_target.clone(), QueueAction::Delete, window, cx);
         }));
         let edit_target = target;
-        let edit = action_button_sized(
+        let edit = IconButton::new(
             ElementId::Name(format!("agent-queue-edit-{key}").into()),
-            can_delete,
-            Size::Small,
-            cx,
+            concept(Concept::Edit),
+            t!("agent.queue.edit"),
         )
-        .ghost()
-        .icon(concept(Concept::Edit))
+        .with_size(Size::Small)
         .tooltip(t!("agent.queue.edit"))
-        .accessibility_label(t!("agent.queue.edit"))
-        .cursor_default()
+        .disabled(!can_delete)
         .on_click(cx.listener(move |panel, _, window, cx| {
             panel.apply_queue_action(edit_target.clone(), QueueAction::Edit, window, cx);
         }));
+        let badge_size =
+            theme.style.size_metrics(Size::Small).button_height - theme.style.space.control_gap;
+        let badge_background = if position == 1 {
+            theme.colors.accent.subtle
+        } else {
+            theme.colors.surface.sunken
+        };
+        let badge_color = if position == 1 {
+            theme.colors.accent.text
+        } else {
+            theme.colors.text.secondary
+        };
+        let badge = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .size(badge_size)
+            .rounded(theme.style.radius.full)
+            .bg(badge_background)
+            .text_color(badge_color)
+            .child(
+                typography(div(), TypographyRole::Metadata, Size::Small, cx)
+                    .text_color(badge_color)
+                    .child(SharedString::from(position.to_string())),
+            );
+        let local_indicator = local_only.then(|| {
+            let locals_tooltip = t!("agent.queue.steer_local_disabled").into_owned();
+            div()
+                .id(ElementId::Name(format!("agent-queue-local-{key}").into()))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .tooltip(move |window, cx| Tooltip::new(locals_tooltip.clone()).build(window, cx))
+                .child(
+                    Icon::new(concept(Concept::Attachment))
+                        .with_size(Size::Small)
+                        .text_color(icon_color),
+                )
+        });
         let text_tooltip = text.clone();
         let preview = single_line_queue_preview(&text);
         Row::new(ElementId::Name(format!("agent-queue-row-{key}").into()))
             .with_size(Size::Small)
-            .leading(
-                Icon::new(concept(Concept::Tasks))
-                    .with_size(Size::Small)
-                    .text_color(icon_color),
-            )
+            .leading(badge)
             .child(
-                typography(
-                    div()
-                        .id(ElementId::Name(format!("agent-queue-text-{key}").into()))
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(text_tooltip.clone()).build(window, cx)
-                        }),
-                    TypographyRole::Control,
-                    Size::Small,
-                    cx,
-                )
-                .text_color(text_color)
-                .child(preview),
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        typography(
+                            div()
+                                .id(ElementId::Name(format!("agent-queue-text-{key}").into()))
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(text_tooltip.clone()).build(window, cx)
+                                }),
+                            TypographyRole::Control,
+                            Size::Small,
+                            cx,
+                        )
+                        .text_color(text_color)
+                        .child(preview),
+                    )
+                    .when_some(local_indicator, |row, indicator| row.child(indicator)),
             )
             .trailing(
                 h_flex()
                     .items_center()
-                    .gap_1()
+                    .gap(theme.style.space.control_gap / 2.0)
                     .child(steer)
-                    .child(delete)
-                    .child(edit),
+                    .child(edit)
+                    .child(delete),
             )
             .into_any_element()
     }
@@ -3537,13 +3788,14 @@ impl AgentPanel {
         let padding = theme.style.space.panel_padding;
         let max_height = window.viewport_size().height * 0.45;
         let next = self.next_approval().map(|approval| approval.id());
+        let selection = self.viewport.read(cx).selection.clone();
         let questions = self
             .visible_questions()
             .cloned()
             .collect::<Vec<_>>();
         let question_cards = questions
             .into_iter()
-            .map(|question| self.render_question_card(&question, window, cx))
+            .map(|question| self.render_question_card(&question, &selection, window, cx))
             .collect::<Vec<_>>();
         let approval_cards = self
             .visible_approvals()
@@ -3555,27 +3807,39 @@ impl AgentPanel {
                 let expired = self.approval_answers.expired(approval.id());
                 let primary = next == Some(approval.id());
                 let approval_id = approval.id().clone();
-                cards::render_approval(&approval, expired, primary, cx, move |action, _, cx| {
-                    let choice = match action {
-                        cards::ApprovalAction::Decide(decision) => ApprovalChoice::Decide(decision),
-                        cards::ApprovalAction::AllowAllSandboxed => {
-                            ApprovalChoice::AllowAllSandboxed
-                        }
-                    };
-                    if let Err(error) = panel.update(cx, |panel, cx| {
-                        let Some(approval) = panel
-                            .approvals
-                            .iter()
-                            .find(|item| item.id() == &approval_id)
-                            .cloned()
-                        else {
-                            return;
+                cards::render_approval(
+                    &approval,
+                    expired,
+                    primary,
+                    Some(&selection),
+                    cx,
+                    move |action, _, cx| {
+                        let choice = match action {
+                            cards::ApprovalAction::Decide(decision) => {
+                                ApprovalChoice::Decide(decision)
+                            }
+                            cards::ApprovalAction::AllowAllSandboxed => {
+                                ApprovalChoice::AllowAllSandboxed
+                            }
                         };
-                        panel.answer(approval, choice, cx);
-                    }) {
-                        logging::warn!(reason = ?error, "agent panel released before decision");
-                    }
-                })
+                        if let Err(error) = panel.update(cx, |panel, cx| {
+                            let Some(approval) = panel
+                                .approvals
+                                .iter()
+                                .find(|item| item.id() == &approval_id)
+                                .cloned()
+                            else {
+                                return;
+                            };
+                            panel.answer(approval, choice, cx);
+                        }) {
+                            logging::warn!(
+                                reason = ?error,
+                                "agent panel released before decision"
+                            );
+                        }
+                    },
+                )
             })
             .collect::<Vec<_>>();
         Some(
@@ -3595,6 +3859,7 @@ impl AgentPanel {
     fn render_question_card(
         &self,
         question: &app::PendingQuestion,
+        selection: &ChatTextSelectionHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -3830,27 +4095,34 @@ impl AgentPanel {
                             ),
                     )
                     .when(!request.title.trim().is_empty(), |card| {
-                        card.child(
-                            typography(div(), TypographyRole::Metadata, size, cx)
-                                .text_color(theme.colors.text.secondary)
-                                .child(SharedString::from(request.title.clone())),
-                        )
+                        card.child(div().min_w_0().child(styled_plain_text(
+                            ElementId::Name(format!("agent-question-title-{id_text}").into()),
+                            SharedString::from(request.title.clone()),
+                            TypographyRole::Metadata,
+                            theme.colors.text.secondary,
+                            Some(selection),
+                            cx,
+                        )))
                     })
                     .when(!request.question.trim().is_empty(), |card| {
-                        card.child(render_markdown_block(
+                        card.child(render_markdown_block_with_selection(
                             ElementId::Name(format!("agent-question-body-{id_text}").into()),
                             &question_source,
                             false,
+                            Some(selection),
                             cx,
                         ))
                     })
                     .children(field_elements)
                     .when_some(draft.error.clone(), |card, error| {
-                        card.child(
-                            typography(div(), TypographyRole::Caption, size, cx)
-                                .text_color(theme.colors.status.danger)
-                                .child(error),
-                        )
+                        card.child(div().min_w_0().child(styled_plain_text(
+                            ElementId::Name(format!("agent-question-error-{id_text}").into()),
+                            error,
+                            TypographyRole::Caption,
+                            theme.colors.status.danger,
+                            Some(selection),
+                            cx,
+                        )))
                     })
                     .child(
                         h_flex()
@@ -3864,11 +4136,14 @@ impl AgentPanel {
                             .child(submit),
                     )
                     .when(expired, |card| {
-                        card.child(
-                            typography(div(), TypographyRole::Caption, size, cx)
-                                .text_color(theme.colors.text.muted)
-                                .child(t!("agent.question.expired").into_owned()),
-                        )
+                        card.child(div().min_w_0().child(styled_plain_text(
+                            ElementId::Name(format!("agent-question-expired-{id_text}").into()),
+                            SharedString::from(t!("agent.question.expired").into_owned()),
+                            TypographyRole::Caption,
+                            theme.colors.text.muted,
+                            Some(selection),
+                            cx,
+                        )))
                     }),
             )
             .into_any_element()
@@ -3954,16 +4229,19 @@ impl AgentPanel {
                     .on_click(cx.listener(|panel, _, _, cx| panel.retry(cx)))
             })
         };
-        let mut alert = InlineAlert::new("agent-error", localized.message)
-            .tone(tone)
-            .dismissible(true)
-            .on_close(cx.listener(|panel, _, _, cx| panel.dismiss_error(cx)));
-        if let Some(action) = action {
-            alert = alert.action(action);
-        }
-        if let Some(quote) = localized.external_quote {
-            alert = alert.detail(quote);
-        }
+        let selection = self.viewport.read(cx).selection.clone();
+        let close: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
+            Box::new(cx.listener(|panel, _: &ClickEvent, _, cx| panel.dismiss_error(cx)));
+        let alert = selectable_alert(
+            ElementId::Name("agent-error".into()),
+            SharedString::from(localized.message),
+            localized.external_quote.map(SharedString::from),
+            tone,
+            action,
+            Some(close),
+            Some(&selection),
+            cx,
+        );
         Some(div().px_3().pb_2().child(alert).into_any_element())
     }
 }
@@ -4148,7 +4426,7 @@ fn render_message_actions(
     let fork_label = SharedString::from(t!("agent.message.fork").into_owned());
     let fork_panel = (*panel).clone();
     let fork_ready = entry_id.as_ref() != LIVE_ENTRY_ID;
-    let mut copy = cards::copy_action(copy_id, copy_text).label_visible();
+    let mut copy = cards::copy_action(copy_id, copy_text);
     if !always {
         copy = copy.reveal_on_hover(group.clone());
     }
@@ -4158,7 +4436,6 @@ fn render_message_actions(
         fork_label,
     )
     .with_size(Size::Small)
-    .label_visible()
     .disabled(streaming || !fork_ready)
     .on_click(move |_, _, cx| {
         if let Some(panel) = fork_panel.upgrade() {
@@ -4413,7 +4690,12 @@ fn banner_scrim(theme: &AppTheme) -> Option<Hsla> {
     }
 }
 
-fn plan_progress(checklist: &app::Checklist, cx: &App) -> AnyElement {
+fn plan_progress(
+    checklist: &app::Checklist,
+    row_index: usize,
+    selection: Option<&ChatTextSelectionHandle>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
     let key = checklist
@@ -4432,33 +4714,40 @@ fn plan_progress(checklist: &app::Checklist, cx: &App) -> AnyElement {
         .iter()
         .position(|item| item.status != app::ChecklistStatus::Completed)
         .unwrap_or(checklist.items.len());
-    let mut card = surface_inset(cx).child(
-        typography(div(), TypographyRole::Caption, size, cx)
-            .text_color(theme.colors.text.secondary)
-            .child(t!("agent.plan").into_owned()),
-    );
+    let mut card = surface_inset(cx).child(div().min_w_0().child(styled_plain_text(
+        ElementId::Name(format!("agent-plan-title-{row_index}").into()),
+        SharedString::from(t!("agent.plan").into_owned()),
+        TypographyRole::Caption,
+        theme.colors.text.secondary,
+        selection,
+        cx,
+    )));
     if let Some(explanation) = checklist.explanation.as_ref() {
-        card = card.child(
-            typography(
-                div().min_w_0().whitespace_normal(),
-                TypographyRole::Control,
-                size,
-                cx,
-            )
-            .text_color(theme.colors.text.primary)
-            .child(SharedString::from(explanation.clone())),
-        );
+        card = card.child(div().min_w_0().child(styled_plain_text(
+            ElementId::Name(format!("agent-plan-explanation-{row_index}").into()),
+            SharedString::from(explanation.clone()),
+            TypographyRole::Control,
+            theme.colors.text.primary,
+            selection,
+            cx,
+        )));
     }
     if !checklist.items.is_empty() {
         let rows = checklist
             .items
             .iter()
-            .map(|item| {
+            .enumerate()
+            .map(|(item_index, item)| {
                 let tone = match item.status {
                     app::ChecklistStatus::Pending => StatusTone::Neutral,
                     app::ChecklistStatus::InProgress => StatusTone::Running,
                     app::ChecklistStatus::Completed => StatusTone::Success,
                     _ => StatusTone::Neutral,
+                };
+                let text_color = if matches!(item.status, app::ChecklistStatus::Pending) {
+                    theme.colors.text.secondary
+                } else {
+                    theme.colors.text.primary
                 };
                 h_flex()
                     .w_full()
@@ -4470,15 +4759,16 @@ fn plan_progress(checklist: &app::Checklist, cx: &App) -> AnyElement {
                             .with_size(Size::Small)
                             .text_color(tone.color(theme)),
                     )
-                    .child(
-                        typography(div().min_w_0().whitespace_normal(), TypographyRole::Body, size, cx)
-                            .text_color(if matches!(item.status, app::ChecklistStatus::Pending) {
-                                theme.colors.text.secondary
-                            } else {
-                                theme.colors.text.primary
-                            })
-                            .child(SharedString::from(item.step.clone())),
-                    )
+                    .child(div().min_w_0().flex_1().child(styled_plain_text(
+                        ElementId::Name(
+                            format!("agent-plan-step-{row_index}-{item_index}").into(),
+                        ),
+                        SharedString::from(item.step.clone()),
+                        TypographyRole::Body,
+                        text_color,
+                        selection,
+                        cx,
+                    )))
                     .into_any_element()
             })
             .collect::<Vec<_>>();
@@ -4492,9 +4782,11 @@ fn plan_progress(checklist: &app::Checklist, cx: &App) -> AnyElement {
     }
     if !stages.is_empty() {
         card = card.child(
-            StageProgress::new(ElementId::Name(format!("agent-plan-progress-{key}").into()))
-                .stages(stages)
-                .current(current, None),
+            StageProgress::new(ElementId::Name(
+                format!("agent-plan-progress-{row_index}-{key}").into(),
+            ))
+            .stages(stages)
+            .current(current, None),
         );
     }
     card.into_any_element()
@@ -4509,6 +4801,8 @@ struct RowRenderContext<'a> {
     panel: &'a WeakEntity<AgentPanel>,
     app: &'a AppHandle,
     window: &'a Window,
+    selection: &'a ChatTextSelectionHandle,
+    row_index: usize,
     show_actions: bool,
     actions_always: bool,
     streaming: bool,
@@ -4523,6 +4817,8 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
         panel,
         app,
         window,
+        selection,
+        row_index,
         show_actions,
         actions_always,
         streaming,
@@ -4566,6 +4862,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                     Some(on_mention),
                     window.scale_factor(),
                     snapshot,
+                    Some(selection),
                     cx,
                 )
             })
@@ -4610,13 +4907,14 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             ..
         } => {
             let body = if *sealed {
-                render_markdown_block(
+                render_markdown_block_with_selection(
                     ElementId::named_usize(
                         SharedString::from(format!("agent-md-{entry_id}")),
                         *chunk_ix,
                     ),
                     display,
                     false,
+                    Some(selection),
                     cx,
                 )
             } else {
@@ -4629,13 +4927,14 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                                 .with_stream_fade_stagger(stream_stagger),
                         )
                         .into_any_element(),
-                    None => render_markdown_block(
+                    None => render_markdown_block_with_selection(
                         ElementId::named_usize(
                             SharedString::from(format!("agent-stream-md-{entry_id}")),
                             *chunk_ix,
                         ),
                         display,
                         false,
+                        Some(selection),
                         cx,
                     ),
                 }
@@ -4691,12 +4990,16 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                     Some(_) => StatusTone::Info,
                     None => StatusTone::Info,
                 };
-                InlineAlert::new(
+                selectable_alert(
                     ElementId::Name(format!("agent-diagnostic-{message_id}-{index}").into()),
-                    diagnostic_message(diagnostic.code()),
+                    SharedString::from(diagnostic_message(diagnostic.code())),
+                    Some(SharedString::from(diagnostic.message().to_owned())),
+                    tone,
+                    None,
+                    None,
+                    Some(selection),
+                    cx,
                 )
-                .tone(tone)
-                .detail(SharedString::from(diagnostic.message().to_owned()))
             });
             v_flex()
                 .min_w_0()
@@ -4741,6 +5044,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                 *show_more,
                 *show_less,
                 &weak,
+                Some(selection),
                 cx,
             )
         }
@@ -4760,6 +5064,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                 expanded,
                 &weak,
                 Some(open_skill),
+                Some(selection),
                 cx,
             )
         }
@@ -4779,6 +5084,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                 *show_more,
                 *show_less,
                 &weak,
+                Some(selection),
                 cx,
             )
         }
@@ -4815,9 +5121,12 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             *unsandboxed,
             tail_lines,
             *total_lines,
+            Some(selection),
             cx,
         ),
-        TranscriptRow::PlanChecklist { checklist } => plan_progress(checklist, cx),
+        TranscriptRow::PlanChecklist { checklist } => {
+            plan_progress(checklist, row_index, Some(selection), cx)
+        }
         TranscriptRow::SubAgent { view } => {
             let click_panel = (*panel).clone();
             let file = view.file.clone();
@@ -4963,6 +5272,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                 streaming,
                 busy,
                 actions,
+                Some(selection),
                 cx,
             )
         }
@@ -4980,10 +5290,14 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                     .with_size(Size::Small)
                     .text_color(if *retryable { warning } else { danger }),
                 )
-                .child(
-                    typography(div(), TypographyRole::Caption, size, cx)
-                        .child(SharedString::from(message)),
-                )
+                .child(div().min_w_0().child(styled_plain_text(
+                    ElementId::Name(format!("agent-status-text-{code}-{row_index}").into()),
+                    SharedString::from(message),
+                    TypographyRole::Caption,
+                    theme.colors.text.primary,
+                    Some(selection),
+                    cx,
+                )))
                 .into_any_element()
         }
     }
@@ -5040,6 +5354,7 @@ fn sample_row_entrance(
 
 impl Render for TranscriptViewportView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.selection.begin_frame();
         let transcript = self.transcript.clone();
         let composer = self.composer.clone();
         let thumbnails = self.thumbnails.clone();
@@ -5047,6 +5362,7 @@ impl Render for TranscriptViewportView {
         let handle = self.app_state.read(cx).handle().clone();
         let unread = self.transcript.read(cx).unread_while_scrolled_up();
         let panel = self.panel.clone();
+        let selection = self.selection.clone();
         let running = panel.upgrade().is_some_and(|panel| {
             let state = panel.read(cx);
             state.opening || state.run.is_some() || state.session_running
@@ -5088,6 +5404,7 @@ impl Render for TranscriptViewportView {
                 let handle = handle.clone();
                 let panel = panel.clone();
                 let app_state = app_state.clone();
+                let selection = selection.clone();
                 move |index, window, cx| {
                     let (element_id, horizontal, top, bottom, entrance_spec, rendered) = {
                         let model = transcript.read(cx);
@@ -5140,6 +5457,8 @@ impl Render for TranscriptViewportView {
                                 panel: &panel,
                                 app: &handle,
                                 window: &*window,
+                                selection: &selection,
+                                row_index: index,
                                 show_actions,
                                 actions_always,
                                 streaming: running,
@@ -5174,10 +5493,21 @@ impl Render for TranscriptViewportView {
         let interest_cache = self.thumbnails.clone();
         let last_image_state = self.last_image_state.clone();
         v_flex()
+            .id("agent-transcript-viewport")
             .relative()
             .flex_1()
             .min_h_0()
             .min_w_0()
+            .track_focus(&self.focus_handle)
+            .key_context("AgentTranscript")
+            .on_action(cx.listener(|this, _: &Copy, _window, cx| {
+                let text = this.selection.selected_text();
+                if text.is_empty() {
+                    cx.propagate();
+                    return;
+                }
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }))
             .on_children_prepainted(move |_, window, cx| {
                 let model = interest_transcript.read(cx);
                 let scale = window.scale_factor();
@@ -5195,6 +5525,7 @@ impl Render for TranscriptViewportView {
                 });
             })
             .child(rows)
+            .child(ChatSelectionEventLayer::new(self.selection.clone()))
             .when_some(jump_button, |column, button| {
                 column.child(
                     div()
@@ -5268,7 +5599,9 @@ mod tests {
         ProjectLocation, Protocol, ProviderConfig, TextProviderChange,
     };
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, ElementId, SharedString, TestAppContext, VisualTestContext};
+    use gpui_kit::{
+        AppContext as _, ElementId, SharedString, TestAppContext, VisualTestContext, px,
+    };
     use theme::{AppTheme, ResolvedMode, StyleTheme, ThemePreference, ThemeRegistry};
 
     use super::{
@@ -7785,5 +8118,167 @@ mod tests {
         assert!(!answers.answered(&id));
         assert!(answers.expired(&id));
         assert!(!answers.begin(&id));
+    }
+
+    #[gpui_kit::test]
+    fn message_actions_render_as_icon_only_buttons(cx: &mut TestAppContext) {
+        let _locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        wait_for_current_session(&runtime, window, &panel);
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.snapshot_seed_conversation(window, cx);
+            });
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.update(|window, _| {
+            let copy_id =
+                ElementId::named_usize(SharedString::from("snapshot-assistant-1"), 0);
+            let copy = window.find(copy_id);
+            assert_eq!(copy.label(), Some("Copy"));
+            assert!(copy.bounds().size.width <= copy.bounds().size.height + px(1.));
+            let fork = window.find("agent-fork-snapshot-assistant-1");
+            assert_eq!(fork.label(), Some("Fork from here"));
+            assert!(fork.bounds().size.width <= fork.bounds().size.height + px(1.));
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn queue_tray_collapses_expands_and_clears_local_prompts(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        wait_for_current_session(&runtime, window, &panel);
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.enqueue_local(super::LastMessage {
+                    text: "first queued".to_owned(),
+                    mentions: Vec::new(),
+                    selection: None,
+                });
+                panel.enqueue_local(super::LastMessage {
+                    text: "second queued".to_owned(),
+                    mentions: Vec::new(),
+                    selection: None,
+                });
+                cx.notify();
+            });
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.update(|window, cx| {
+            assert!(window.try_find("agent-queue-toggle").is_some());
+            assert!(window.try_find("agent-queue-clear").is_some());
+            assert!(window.try_find("agent-queue-row-local-1").is_some());
+            assert!(window.try_find("agent-queue-row-local-2").is_some());
+            window.click("agent-queue-toggle", cx);
+        });
+        assert!(window.update(|_, cx| panel.read(cx).queue_collapsed));
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.update(|window, cx| {
+            assert!(window.try_find("agent-queue-row-local-1").is_none());
+            assert!(window.try_find("agent-queue-clear").is_some());
+            window.click("agent-queue-toggle", cx);
+        });
+        assert!(!window.update(|_, cx| panel.read(cx).queue_collapsed));
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.update(|window, cx| {
+            window.click("agent-queue-clear", cx);
+        });
+        assert!(window.update(|_, cx| panel.read(cx).pending_prompts.is_empty()));
+        assert!(!window.update(|_, cx| panel.read(cx).queue_collapsed));
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.update(|window, _| {
+            assert!(window.try_find("agent-queue-toggle").is_none());
+            assert!(window.try_find("agent-queue-row-local-1").is_none());
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn clearing_the_queue_removes_runtime_follow_ups_without_stopping_the_run(
+        cx: &mut TestAppContext,
+    ) {
+        let (environment, directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        harness.install_text_provider(patch_approval_provider());
+        let (panel, window) = start_panel(cx, &handle);
+        let approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        let session = window
+            .update(|_, cx| panel.read(cx).session.clone())
+            .expect("the running session");
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.send(
+                    "clear me first".to_owned(),
+                    Vec::new(),
+                    Some(test_selection()),
+                    cx,
+                );
+                panel.send(
+                    "clear me second".to_owned(),
+                    Vec::new(),
+                    Some(test_selection()),
+                    cx,
+                );
+            });
+        });
+        wait_until(&runtime, window, "the queued messages", |window| {
+            window.update(|_, cx| panel.read(cx).queue.follow_up.len() == 2)
+        });
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.clear_queue(window, cx));
+        });
+        wait_until(&runtime, window, "the cleared queue", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                !panel.queue_busy && panel.queue.follow_up.is_empty()
+            })
+        });
+        assert!(
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                panel.session_running && !panel.approvals.is_empty()
+            }),
+            "clearing the queue does not stop the active run"
+        );
+        assert!(
+            session_queue(&runtime, &handle, &session)
+                .follow_up
+                .is_empty()
+        );
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.answer(
+                    approval,
+                    ApprovalChoice::Decide(app::ApprovalDecision::Deny),
+                    cx,
+                );
+            });
+        });
+        pump(&runtime);
+        window.run_until_parked();
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 }

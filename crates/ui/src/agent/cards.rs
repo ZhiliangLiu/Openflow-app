@@ -1,4 +1,3 @@
-use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +14,10 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
-use crate::agent::markdown_block::render_markdown_block;
+use crate::agent::markdown_block::{
+    ChatTextSelectionHandle, render_markdown_block_with_selection, selectable_alert,
+    styled_plain_text,
+};
 use crate::agent::tool_details::{SkillRead, ToolPresentation, fence_for};
 use crate::agent::transcript::{TranscriptModel, readable_references_text};
 use crate::builtin_names::{builtin_skill_description, builtin_skill_name};
@@ -27,8 +29,8 @@ use crate::design::media::cache::{
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult};
 use crate::design::{
-    Disclosure, IconButton, InlineAlert, StatusBadge, StatusBadgeVariant, StatusDot, StatusTone,
-    Surface, SurfaceVariant, action_button, action_button_sized, contain_vertical_scroll,
+    Disclosure, IconButton, StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface,
+    SurfaceVariant, action_button, action_button_sized, contain_vertical_scroll,
     persistent_scroll_handle, typography,
 };
 
@@ -102,31 +104,6 @@ pub(crate) fn message_images(view: &app::UserMessageView) -> Vec<(ElementId, Med
             (id.clone(), attachment_item(id, attachment))
         })
         .collect()
-}
-
-fn mono_text_style(cx: &App) -> TextStyle {
-    let theme = cx.global::<AppTheme>();
-    let size = theme.style.default_size;
-    let metrics = theme.style.typography(TypographyRole::Code, size);
-    TextStyle {
-        color: theme.colors.text.primary,
-        font_family: metrics.family.into(),
-        font_size: metrics.size.into(),
-        line_height: metrics.line_height.into(),
-        font_weight: metrics.weight,
-        ..Default::default()
-    }
-}
-
-fn highlighted_text(
-    text: String,
-    highlights: Vec<(Range<usize>, HighlightStyle)>,
-    style: &TextStyle,
-) -> impl IntoElement {
-    div()
-        .w_full()
-        .min_w_0()
-        .child(StyledText::new(text).with_default_highlights(style, highlights))
 }
 
 fn surface_inset(cx: &App) -> Surface {
@@ -321,9 +298,13 @@ pub fn render_user_message(
     scale: f32,
     cx: &App,
 ) -> AnyElement {
-    render_user_message_with_snapshot(view, thumbnails, app, on_mention, scale, None, cx)
+    render_user_message_with_snapshot(view, thumbnails, app, on_mention, scale, None, None, cx)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The user bubble keeps its view, media cache, host, mention handler, scale, snapshot and selection explicit."
+)]
 pub fn render_user_message_with_snapshot(
     view: &app::UserMessageView,
     thumbnails: &Entity<ThumbnailCache>,
@@ -331,12 +312,22 @@ pub fn render_user_message_with_snapshot(
     on_mention: Option<MentionSelectHandler>,
     scale: f32,
     snapshot: Option<&project_model::SemanticSnapshot>,
+    selection: Option<&ChatTextSelectionHandle>,
     cx: &App,
 ) -> AnyElement {
     let content = readable_references_text(&view.content, snapshot);
     let theme = cx.global::<AppTheme>();
     let attachments = render_attachments(view, thumbnails, app, scale, cx);
     let mentions = render_mentions(&view.mentions, on_mention, cx);
+    let body = styled_plain_text(
+        ElementId::Name(format!("agent-user-message-{}-text", view.id).into()),
+        SharedString::from(content),
+        TypographyRole::Body,
+        theme.colors.text.primary,
+        selection,
+        cx,
+    )
+    .fit_content();
     h_flex()
         .w_full()
         .justify_end()
@@ -350,15 +341,7 @@ pub fn render_user_message_with_snapshot(
                 .rounded(theme.style.radius.card)
                 .bg(theme.colors.surface.panel.blend(theme.colors.accent.subtle))
                 .children(mentions)
-                .child(
-                    typography(
-                        div().min_w_0().whitespace_normal(),
-                        TypographyRole::Body,
-                        theme.style.default_size,
-                        cx,
-                    )
-                    .child(SharedString::from(content)),
-                )
+                .child(div().min_w_0().child(body))
                 .children(attachments),
         )
         .into_any_element()
@@ -485,6 +468,10 @@ pub(crate) fn render_thinking_row(
         .into_any_element()
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The chunk keeps its parent, index, content, disclosure state, transcript and selection explicit."
+)]
 pub(crate) fn render_thinking_detail_chunk(
     parent_entry_id: &SharedString,
     chunk_ix: usize,
@@ -492,6 +479,7 @@ pub(crate) fn render_thinking_detail_chunk(
     show_more: bool,
     show_less: bool,
     transcript: &WeakEntity<TranscriptModel>,
+    selection: Option<&ChatTextSelectionHandle>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
@@ -499,10 +487,11 @@ pub(crate) fn render_thinking_detail_chunk(
     let more_entry = parent_entry_id.clone();
     let less_transcript = transcript.clone();
     let less_entry = parent_entry_id.clone();
-    let body = render_markdown_block(
+    let body = render_markdown_block_with_selection(
         ElementId::Name(format!("agent-thinking-md-{parent_entry_id}-{chunk_ix}").into()),
         content,
         true,
+        selection,
         cx,
     );
     v_flex()
@@ -625,6 +614,7 @@ fn render_skill_cards(
     tool_id: &str,
     presentation: &ToolPresentation,
     on_open: Option<&SkillOpenHandler>,
+    selection: Option<&ChatTextSelectionHandle>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
@@ -659,30 +649,45 @@ fn render_skill_cards(
                         .w_full()
                         .min_w_0()
                         .gap_1()
-                        .child(
-                            typography(div().min_w_0(), TypographyRole::Control, size, cx)
-                                .child(SharedString::from(label)),
-                        )
+                        .child(div().min_w_0().child(styled_plain_text(
+                            ElementId::Name(
+                                format!("agent-skill-name-{tool_id}-{index}").into(),
+                            ),
+                            SharedString::from(label),
+                            TypographyRole::Control,
+                            theme.colors.text.primary,
+                            selection,
+                            cx,
+                        )))
                         .when_some(description, |row, description| {
-                            row.child(
-                                typography(div().min_w_0(), TypographyRole::Metadata, size, cx)
-                                    .text_color(theme.colors.text.secondary)
-                                    .child(SharedString::from(description)),
-                            )
+                            row.child(div().min_w_0().child(styled_plain_text(
+                                ElementId::Name(
+                                    format!("agent-skill-description-{tool_id}-{index}").into(),
+                                ),
+                                SharedString::from(description),
+                                TypographyRole::Metadata,
+                                theme.colors.text.secondary,
+                                selection,
+                                cx,
+                            )))
                         })
                         .when_some(source, |row, source| {
-                            row.child(
-                                typography(div().min_w_0(), TypographyRole::Caption, size, cx)
-                                    .truncate()
-                                    .text_color(theme.colors.text.muted)
-                                    .child(SharedString::from(
-                                        t!(
-                                            "agent.tool.read_skill.source",
-                                            source = source.as_str()
-                                        )
-                                        .into_owned(),
-                                    )),
-                            )
+                            row.child(div().min_w_0().child(styled_plain_text(
+                                ElementId::Name(
+                                    format!("agent-skill-source-{tool_id}-{index}").into(),
+                                ),
+                                SharedString::from(
+                                    t!(
+                                        "agent.tool.read_skill.source",
+                                        source = source.as_str()
+                                    )
+                                    .into_owned(),
+                                ),
+                                TypographyRole::Caption,
+                                theme.colors.text.muted,
+                                selection,
+                                cx,
+                            )))
                         })
                         .when_some(open, |row, (handler, location)| {
                             row.child(
@@ -711,6 +716,7 @@ pub(crate) fn render_tool_call(
     expanded: bool,
     transcript: &WeakEntity<TranscriptModel>,
     on_open_skill: Option<SkillOpenHandler>,
+    selection: Option<&ChatTextSelectionHandle>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
@@ -763,8 +769,15 @@ pub(crate) fn render_tool_call(
         "agent.tool.error"
     };
     let has_inline_body = presentation.error.is_some() || skill_read;
-    let skill_cards =
-        skill_read.then(|| render_skill_cards(&tool.id, presentation, on_open_skill.as_ref(), cx));
+    let skill_cards = skill_read.then(|| {
+        render_skill_cards(
+            &tool.id,
+            presentation,
+            on_open_skill.as_ref(),
+            selection,
+            cx,
+        )
+    });
     v_flex()
         .w_full()
         .min_w_0()
@@ -789,14 +802,16 @@ pub(crate) fn render_tool_call(
                     .gap_2()
                     .pt(theme.style.space.control_gap)
                     .when_some(presentation.error.clone(), |body, error| {
-                        body.child(
-                            InlineAlert::new(
-                                ElementId::Name(format!("agent-tool-error-{}", tool.id).into()),
-                                SharedString::from(crate::i18n::localize_key(error_key)),
-                            )
-                            .tone(StatusTone::Danger)
-                            .detail(SharedString::from(error)),
-                        )
+                        body.child(selectable_alert(
+                            ElementId::Name(format!("agent-tool-error-{}", tool.id).into()),
+                            SharedString::from(crate::i18n::localize_key(error_key)),
+                            Some(SharedString::from(error)),
+                            StatusTone::Danger,
+                            None,
+                            None,
+                            selection,
+                            cx,
+                        ))
                     })
                     .when_some(skill_cards, |body, cards| body.child(cards)),
             )
@@ -804,6 +819,10 @@ pub(crate) fn render_tool_call(
         .into_any_element()
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The chunk keeps its parent, index, content, disclosure state, transcript and selection explicit."
+)]
 pub(crate) fn render_tool_detail_chunk(
     parent_tool_id: &SharedString,
     chunk_ix: usize,
@@ -811,6 +830,7 @@ pub(crate) fn render_tool_detail_chunk(
     show_more: bool,
     show_less: bool,
     transcript: &WeakEntity<TranscriptModel>,
+    selection: Option<&ChatTextSelectionHandle>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
@@ -818,10 +838,11 @@ pub(crate) fn render_tool_detail_chunk(
     let more_transcript = transcript.clone();
     let less_id = parent_tool_id.clone();
     let less_transcript = transcript.clone();
-    let body = render_markdown_block(
+    let body = render_markdown_block_with_selection(
         ElementId::Name(format!("agent-tool-md-{parent_tool_id}-{chunk_ix}").into()),
         content,
         false,
+        selection,
         cx,
     );
     v_flex()
@@ -873,6 +894,10 @@ pub(crate) fn render_tool_detail_chunk(
         .into_any_element()
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The command card keeps its identity, command, directory, sandbox flag, output tail, total and selection explicit."
+)]
 pub fn render_command_output(
     id_prefix: &str,
     command: &str,
@@ -880,6 +905,7 @@ pub fn render_command_output(
     unsandboxed: bool,
     tail_lines: &[SharedString],
     total_lines: usize,
+    selection: Option<&ChatTextSelectionHandle>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
@@ -890,11 +916,12 @@ pub fn render_command_output(
         .map(|line| line.to_string())
         .collect::<Vec<_>>()
         .join("\n");
-    let style = mono_text_style(cx);
     let command_text = command.to_owned();
     let command_tooltip = command.to_owned();
     let command_clip = command.to_owned();
     let output_clip = body.clone();
+    let has_output = !body.is_empty();
+    let output_text = SharedString::from(body);
     surface_inset(cx)
         .gap_1()
         .child(
@@ -944,7 +971,7 @@ pub fn render_command_output(
             working_directory.to_owned(),
             cx,
         ))
-        .when(!body.is_empty(), |card| {
+        .when(has_output, |card| {
             card.child(
                 v_flex()
                     .w_full()
@@ -968,7 +995,14 @@ pub fn render_command_output(
                                 move |_| output_clip.clone(),
                             )),
                     )
-                    .child(highlighted_text(body, Vec::new(), &style)),
+                    .child(div().w_full().min_w_0().child(styled_plain_text(
+                        ElementId::Name(format!("agent-command-output-text-{id_prefix}").into()),
+                        output_text,
+                        TypographyRole::Code,
+                        theme.colors.text.primary,
+                        selection,
+                        cx,
+                    ))),
             )
         })
         .when(total_lines > shown.len(), |card| {
@@ -992,6 +1026,7 @@ pub fn render_approval(
     approval: &app::PendingApproval,
     expired: bool,
     primary: bool,
+    selection: Option<&ChatTextSelectionHandle>,
     cx: &App,
     on_action: impl Fn(ApprovalAction, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
@@ -1014,11 +1049,16 @@ pub fn render_approval(
                     &approval.command.join(" "),
                 ))
                 .when_some(reason, |detail, reason| {
-                    detail.child(
-                        typography(div().min_w_0(), TypographyRole::Body, size, cx)
-                            .text_color(theme.colors.text.secondary)
-                            .child(SharedString::from(reason)),
-                    )
+                    detail.child(div().min_w_0().child(styled_plain_text(
+                        ElementId::Name(
+                            format!("agent-approval-reason-{approval_id}").into(),
+                        ),
+                        SharedString::from(reason),
+                        TypographyRole::Body,
+                        theme.colors.text.secondary,
+                        selection,
+                        cx,
+                    )))
                 })
                 .child(directory_row(
                     format!("agent-approval-directory-{approval_id}"),
@@ -1101,11 +1141,16 @@ pub fn render_approval(
                         ),
                 )
                 .when_some(reason, |detail, reason| {
-                    detail.child(
-                        typography(div().min_w_0(), TypographyRole::Body, size, cx)
-                            .text_color(theme.colors.text.secondary)
-                            .child(SharedString::from(reason)),
-                    )
+                    detail.child(div().min_w_0().child(styled_plain_text(
+                        ElementId::Name(
+                            format!("agent-approval-patch-reason-{approval_id}").into(),
+                        ),
+                        SharedString::from(reason),
+                        TypographyRole::Body,
+                        theme.colors.text.secondary,
+                        selection,
+                        cx,
+                    )))
                 })
                 .into_any_element();
             (
@@ -1230,11 +1275,14 @@ pub fn render_approval(
                         ),
                 )
                 .when(expired, |card| {
-                    card.child(
-                        typography(div(), TypographyRole::Caption, size, cx)
-                            .text_color(muted)
-                            .child(t!("agent.approval.expired").into_owned()),
-                    )
+                    card.child(div().min_w_0().child(styled_plain_text(
+                        ElementId::Name(format!("agent-approval-expired-{id}").into()),
+                        SharedString::from(t!("agent.approval.expired").into_owned()),
+                        TypographyRole::Caption,
+                        muted,
+                        selection,
+                        cx,
+                    )))
                 }),
         )
         .into_any_element()
