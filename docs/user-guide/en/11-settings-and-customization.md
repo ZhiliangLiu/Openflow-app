@@ -36,7 +36,7 @@ Use `Preferences` for language, appearance, notifications and asset folders. The
 | **Assistant notifications** | Toggle desktop notifications for AI assistant activity and completed long-running tasks. |
 | **Expand asset folders** | Automatically expand folder trees when opening the **Asset library**. |
 | **Connection animation** | Animate active edges and data flow connections on the canvas. |
-| **Connection highlight** | Choose how canvas connections highlight: **None**, **Theme**, or **Custom** color. |
+| **Connection highlight** | Choose how canvas connections highlight: **None**, **Theme**, or **Custom**. When **Custom** is selected, enter a `#rrggbb` color; the swatch previews the last valid color and invalid values show `Enter a color as #rrggbb.` |
 
 ---
 
@@ -98,7 +98,7 @@ Use `Preferences` for language, appearance, notifications and asset folders. The
 
 - **Enable local memory**: Allows the AI assistant to recall your preferences across workspaces. Turning this toggle off pauses memory usage without deleting the saved text (`Turning memory off keeps the saved text.`).
 - **Edit memory**: Inspect or edit the saved memory document directly, then click **Save memory**.
-- **Danger zone**: Click **Delete local memory…** and confirm (**Delete local memory**) to permanently erase shared local memory and discard any unsaved memory edits. Your **Openflow instructions** are kept intact.
+- **Danger zone**: Click **Delete local memory…** and confirm (**Delete local memory**) to permanently erase shared local memory and discard any unsaved memory edits. Your **Openflow instructions** are kept intact. The button is disabled with an explanation when there is no saved local memory to delete.
 
 ---
 
@@ -134,13 +134,17 @@ Once unlocked, you can customize the **Assistant system prompt** (leave empty or
 
 ### Filtering and Searching Logs
 
+The page title and export action stay fixed at the top, followed by the canvas performance switch, the summary strip, and the labeled filter row. The log table fills the remaining height and is the only scrolling region, with a sticky header.
+
+- **Scope**: **All runs** searches every run stored in the log database; **Current run** limits the table and the summary strip to the current application run.
 - **Time range**: **Last 15 minutes**, **Last 30 minutes**, **Last 1 hour**, **Last 24 hours**, or **Last 7 days**.
 - **Level**: **All levels**, **Error**, **Warn**, **Info**, **Debug**, or **Trace**.
-- **Scope**: **All runs** searches every run stored in the log database; **Current run** limits the table and the summary strip to the current application run.
 - **Refresh**: re-runs the active query without changing filters.
 - **Search logs**: Filter rows across **Time**, **Level**, **Source**, and **Event**.
 - **Event column**: Shows the registered event name, or the source file and line (for example `crates/ui/src/state/preferences.rs:126`) for an event without a registered name, so a row still points at the code that wrote it.
-- **Expanded row**: Click a row to expand it. The expanded area lists `run_id`, `session_id`, `task_id`, and `project_id` when present, every captured span (`span.run`, `span.plugin`, …) with its fields, and the sanitized event fields.
+- **Expanded row**: Click a row to expand it. The expanded area aligns to the level column with a vertical rule and lists `run_id`, `session_id`, `task_id`, and `project_id` when present, every captured span (`span.run`, `span.plugin`, …) with its fields, and the sanitized event fields.
+
+When no rows match the active filters, the empty state names the current scope, time range, level, and keyword, and offers **Clear filters** to reset them all. If the log database has no records yet, it says so instead; if only the default last-hour view is empty, it offers **Show last 7 days**.
 
 ### Log Summary and Drill-Down
 
@@ -148,7 +152,7 @@ A summary strip above the table aggregates the rows that match the current scope
 
 - **Total**, **errors**, and **warnings**: record counts. The **{count} errors** and **{count} warnings** chips set the level filter; click the selected chip again to return to **All levels**.
 - **Slow operations**: how many rows carry a duration of at least 1000 ms, together with the largest duration. A **Sampled** marker appears when the summary inspected only the newest 5000 matching rows.
-- **Top errors** and **Slowest**: click a chip to fill the search box with that error code, event, or operation; click it again to clear the search box and the filter.
+- **Top errors** and **Slowest**: each group keeps its label and chips together; click a chip to fill the search box with that error code, event, or operation, and click it again to clear the search box and the filter. If a group has more than two entries, **Show all** reveals the rest.
 - **Pipeline degraded**: appears when the logging pipeline dropped records or failed to write them, with the dropped and failed counts.
 
 ### Canvas Performance Logs

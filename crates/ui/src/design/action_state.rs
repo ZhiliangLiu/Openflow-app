@@ -15,7 +15,7 @@ use theme::{AppTheme, TypographyRole};
 
 use super::icon_button::tactile_press;
 use super::icons::{Concept, concept};
-use super::scaled;
+use super::{project_button_metrics, scaled};
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 
 type ActionHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
@@ -365,20 +365,23 @@ impl RenderOnce for MultiStateButton {
         let can_run = !self.disabled && accepts_command(visible);
         let handler = self.handler.clone();
         let press_feedback = can_run && handler.is_some();
-        let button = Button::new(self.id.clone())
-            .with_variant(self.variant)
-            .with_size(size)
-            .disabled(self.disabled)
-            .accessibility_label(current_label)
-            .w(width)
-            .when_some(handler, |button, handler| {
-                button.on_click(move |event, window, cx| {
-                    if can_run {
-                        handler(event, window, cx);
-                    }
-                })
+        let button = project_button_metrics(
+            Button::new(self.id.clone()).with_variant(self.variant),
+            size,
+            cx,
+            true,
+        )
+        .disabled(self.disabled)
+        .accessibility_label(current_label)
+        .w(width)
+        .when_some(handler, |button, handler| {
+            button.on_click(move |event, window, cx| {
+                if can_run {
+                    handler(event, window, cx);
+                }
             })
-            .child(content);
+        })
+        .child(content);
         let (button, _) = tactile_press(
             button,
             &self.id,

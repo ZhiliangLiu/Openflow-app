@@ -47,6 +47,9 @@ settings.appearance.palette:
 settings.appearance.scale:
   en: 'Interface scale'
   zh-CN: '界面缩放'
+settings.appearance.scale_description:
+  en: 'Adjust the interface between 85% and 125%.'
+  zh-CN: '可在 85% 至 125% 之间调整界面缩放。'
 settings.appearance.startup_anim:
   en: 'Startup animation'
   zh-CN: '启动动画'
@@ -143,6 +146,12 @@ settings.general.edge_theme:
 settings.general.edge_custom:
   en: 'Custom'
   zh-CN: '自定义'
+settings.general.edge_custom_aria:
+  en: 'Custom highlight color'
+  zh-CN: '自定义高亮颜色'
+settings.general.edge_custom_invalid:
+  en: 'Enter a color as #rrggbb.'
+  zh-CN: '请输入 #rrggbb 格式的颜色。'
 settings.cancel:
   en: 'Cancel'
   zh-CN: '取消'
@@ -221,6 +230,9 @@ settings.personalization.delete_memory_action:
 settings.personalization.delete_memory_confirm:
   en: 'Delete local memory'
   zh-CN: '删除本地记忆'
+settings.personalization.delete_memory_empty:
+  en: 'There is no saved local memory to delete.'
+  zh-CN: '暂无可删除的已保存本地记忆。'
 settings.developer.gate_body:
   en: 'Developer options change how the Assistant behaves and can break the app. Continue only if you know what you are doing.'
   zh-CN: '开发者选项会改变 AI 助手的行为，也可能导致应用异常。请在明确后果后再继续。'
@@ -378,8 +390,8 @@ settings.developer.prompt_field:
   en: 'Prompt'
   zh-CN: '提示词'
 settings.developer.prompt_description:
-  en: 'Keep the tool, guideline, and environment placeholders when customizing the prompt.'
-  zh-CN: '自定义提示词时，请保留工具、指南和环境的占位符。'
+  en: 'Keep the tool, guideline, and environment placeholders when customizing the prompt: {{tools}}, {{guidelines}}, and {{environment}}.'
+  zh-CN: '自定义提示词时，请保留工具、指南和环境的占位符：{{tools}}、{{guidelines}} 与 {{environment}}。'
 settings.about.information:
   en: 'App information'
   zh-CN: '应用信息'
