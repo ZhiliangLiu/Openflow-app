@@ -1273,11 +1273,12 @@ async fn adopted_candidate_updates_path_emits_event_and_saves_to_entity() {
         std::fs::read(directory.join(&adopted_media_path)).expect("adopted media"),
         ADOPTED_PNG.to_vec()
     );
-    let record = handle
-        .semantic_generation_record_for_test(take.task())
-        .await
-        .expect("record read")
-        .expect("record exists");
+    let task_path = directory
+        .join(".openflow/tasks")
+        .join(format!("{}.json", take.task().as_str()));
+    let record: Value =
+        serde_json::from_str(&std::fs::read_to_string(task_path).expect("task record"))
+            .expect("task record json");
     assert_eq!(
         record["candidates"][0]["adopted"].as_bool(),
         Some(true),

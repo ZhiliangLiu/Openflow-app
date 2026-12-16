@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TestAppHarness};
 use app::{
-    AdoptSemanticTake, App, AppConfig, AppHandle, CandidateTakePreview, CreativeDefaults,
-    FileRevision, GeneratedMedia, ImageRequest, LegacyMigrationAdoption, LegacyMigrationOutput,
+    AdoptSemanticTake, App, AppConfig, AppEvent, AppEventDelivery, AppHandle, CandidateTakePreview,
+    CreativeDefaults, FileRevision, GeneratedMedia, ImageRequest, LegacyMigrationAdoption,
+    LegacyMigrationOutput,
     MediaRequest, MediaSelection, MediaSource, MediaType, NewSemanticProject, PlatformPorts,
     ProjectLocation, ProjectPatch, ProjectTransaction, ProviderBalance, ProviderDescriptor,
     ProviderModel, ProviderModelType, ProviderPrice, SymbolId, TaskId, TaskState, TaskType,
@@ -1192,6 +1193,7 @@ async fn uncommitted_superseded_output_enters_trash_and_undo_restores_it() {
         .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
         .await
         .expect("second take");
+    let (_snapshot, mut events) = handle.subscribe();
     handle
         .adopt_semantic_take(
             AdoptSemanticTake::new(
@@ -1204,6 +1206,24 @@ async fn uncommitted_superseded_output_enters_trash_and_undo_restores_it() {
         )
         .await
         .expect("second adoption");
+    let event_candidates = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match events.next().await {
+                Some(AppEventDelivery::Event {
+                    event:
+                        AppEvent::SemanticCandidatesChanged {
+                            candidates, ..
+                        },
+                    ..
+                }) => break candidates,
+                Some(AppEventDelivery::Event { .. }) => {}
+                Some(_) | None => break Vec::new(),
+            }
+        }
+    })
+    .await
+    .expect("candidate event");
+    assert_eq!(event_candidates.len(), 2);
     let second_source = adopted_media_source(
         &std::fs::read_to_string(directory.join("results/hero.json")).expect("second result"),
     );

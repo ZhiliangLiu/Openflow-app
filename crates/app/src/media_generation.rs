@@ -3677,7 +3677,19 @@ impl AppHandle {
             && current.epoch() == request.epoch()
         {
             let version = current.snapshot().version();
-            let candidates = store.candidates().await;
+            let candidates = match self
+                .semantic_candidate_takes_inner(request.node().clone(), CancellationToken::new())
+                .await
+            {
+                Ok(candidates) => candidates,
+                Err(error) => {
+                    logging::warn!(
+                        error.code = %error.code(),
+                        "app.semantic_task_record_skipped"
+                    );
+                    store.candidates().await
+                }
+            };
             let mut app_state = self.state();
             app_state.emit(AppEvent::SemanticCandidatesChanged {
                 project: project.clone(),
