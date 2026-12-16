@@ -269,6 +269,16 @@ impl ReferenceAnchor {
         }
     }
 
+    pub(crate) fn tracking_with_fallback(
+        bounds: rich_text::ReferenceBounds,
+        fallback: Option<Bounds<Pixels>>,
+    ) -> Self {
+        match (bounds.get(), fallback) {
+            (None, Some(fallback)) => Self::tracking(rich_text::ReferenceBounds::fixed(fallback)),
+            _ => Self::tracking(bounds),
+        }
+    }
+
     pub fn bounds(&self) -> Option<Bounds<Pixels>> {
         match &self.placement {
             ReferenceAnchorPlacement::Point(point) => {
@@ -1568,9 +1578,10 @@ mod tests {
     use gpui_kit::base::test_support::texts;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AnyElement, Context, IntoElement, ParentElement as _, Render, TestAppContext, Window, div,
-        point, px,
+        AnyElement, Bounds, Context, IntoElement, ParentElement as _, Render, TestAppContext,
+        Window, div, point, px, size,
     };
+    use rich_text::ReferenceBounds;
 
     use super::{
         AttachedOverlay, EditPillState, ReferenceAnchor, ReferenceDetailsContent,
@@ -1800,5 +1811,23 @@ mod tests {
         )
         .child(div());
         let _: AnyElement = overlay.into_any_element();
+    }
+
+    #[test]
+    fn tracked_anchor_falls_back_to_input_bounds_until_caret_bounds_are_measured() {
+        let fallback = Bounds::new(point(px(24.), px(48.)), size(px(320.), px(96.)));
+        let unmeasured =
+            ReferenceAnchor::tracking_with_fallback(ReferenceBounds::default(), Some(fallback));
+        assert_eq!(unmeasured.bounds(), Some(fallback));
+        let caret = Bounds::new(point(px(40.), px(60.)), size(px(2.), px(18.)));
+        let measured = ReferenceAnchor::tracking_with_fallback(
+            ReferenceBounds::fixed(caret),
+            Some(fallback),
+        );
+        assert_eq!(measured.bounds(), Some(caret));
+        assert_eq!(
+            ReferenceAnchor::tracking_with_fallback(ReferenceBounds::default(), None).bounds(),
+            None
+        );
     }
 }

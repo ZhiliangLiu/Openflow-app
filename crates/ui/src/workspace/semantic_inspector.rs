@@ -1,10 +1,12 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::base::{Selectable as _, h_flex, v_flex};
+use gpui_kit::base::{ElementExt as _, Selectable as _, h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::description_list::{DescriptionItem, DescriptionList};
 use gpui_kit::component::input::{Escape, InputEvent, InputState, TextareaState};
@@ -529,6 +531,7 @@ pub struct SemanticInspector {
     prompt_mention: MentionState,
     current_canvas: Option<Arc<CanvasDocumentV2>>,
     prompt_editor: Option<Entity<RichTextEditor>>,
+    prompt_editor_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     prompt_subscription: Option<Subscription>,
     prefs: Option<Entity<UiPreferences>>,
     prompt_help_bar: Option<Entity<PromptHelpBar>>,
@@ -867,6 +870,7 @@ impl SemanticInspector {
             prompt_mention: MentionState::default(),
             current_canvas: None,
             prompt_editor: None,
+            prompt_editor_bounds: Rc::new(Cell::new(None)),
             prompt_subscription: None,
             prefs: None,
             prompt_help_bar: None,
@@ -1743,6 +1747,7 @@ impl SemanticInspector {
         self.pending_inputs_focus = None;
         self.prompt_mention.clear();
         self.prompt_editor = None;
+        self.prompt_editor_bounds.set(None);
         self.prompt_subscription = None;
         self.prompt_help_bar = None;
         self.prompt_help_subscription = None;
@@ -7801,6 +7806,16 @@ impl SemanticInspector {
                     _ => {}
                 },
             ));
+            let caret_bounds = editor.read(cx).tracked_caret_bounds();
+            let weak = cx.weak_entity();
+            caret_bounds.on_change(move |cx| {
+                if let Some(inspector) = weak.upgrade()
+                    && inspector.read(cx).prompt_mention.is_active()
+                {
+                    cx.notify(inspector.entity_id());
+                }
+            });
+            self.prompt_editor_bounds.set(None);
             self.prompt_editor = Some(editor);
         } else if let Some(editor) = self.prompt_editor.clone() {
             let focused = editor.read(cx).focus_handle(cx).is_focused(window);
@@ -9977,10 +9992,14 @@ impl SemanticInspector {
             })
             .and_then(|picker| {
                 let editor = self.prompt_editor.as_ref()?;
+                let anchor = ReferenceAnchor::tracking_with_fallback(
+                    editor.read(cx).tracked_caret_bounds(),
+                    self.prompt_editor_bounds.get(),
+                );
                 Some(
                     deferred(
                         AttachedOverlay::new(
-                            ReferenceAnchor::tracking(editor.read(cx).tracked_caret_bounds()),
+                            anchor,
                             None,
                             theme.style.space.panel_padding,
                             theme.style.space.control_gap,
@@ -10078,6 +10097,8 @@ impl SemanticInspector {
             })
         } else {
             self.prompt_editor.clone().map(|editor| {
+                let prompt_bounds = self.prompt_editor_bounds.clone();
+                let prompt_bounds_owner = cx.weak_entity();
                 div()
                     .w_full()
                     .min_w_0()
@@ -10100,6 +10121,18 @@ impl SemanticInspector {
                     })
                     .overflow_hidden()
                     .child(editor)
+                    .on_prepaint(move |bounds, window, cx| {
+                        if prompt_bounds.replace(Some(bounds)) == Some(bounds) {
+                            return;
+                        }
+                        window.defer(cx, move |_, cx| {
+                            if let Some(inspector) = prompt_bounds_owner.upgrade()
+                                && inspector.read(cx).prompt_mention.is_active()
+                            {
+                                cx.notify(inspector.entity_id());
+                            }
+                        });
+                    })
                     .into_any_element()
             })
         };

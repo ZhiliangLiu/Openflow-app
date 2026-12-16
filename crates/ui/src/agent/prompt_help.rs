@@ -1,14 +1,15 @@
+use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::base::{Scrollbar, ScrollbarMode, h_flex, v_flex};
+use gpui_kit::base::{ElementExt as _, Scrollbar, ScrollbarMode, h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::{AnyElement, App, Context, ElementId, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, deferred, div, rems};
+use gpui_kit::{AnyElement, App, Bounds, Context, ElementId, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, deferred, div, rems};
 use project_model::{SemanticSnapshot, SymbolId, completion_context};
 use rich_text::{EditorEvent, RichTextEditor, SourceHighlight, SourceHighlightTone};
 use rust_i18n::t;
@@ -597,6 +598,7 @@ pub(crate) struct PromptHelpBar {
     live_prompt: String,
     input: Option<Entity<RichTextEditor>>,
     input_height: Option<Pixels>,
+    input_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     input_scroll: ScrollHandle,
     turn_scroll: ScrollHandle,
     mention: MentionState,
@@ -708,6 +710,7 @@ impl PromptHelpBar {
             live_prompt,
             input,
             input_height: None,
+            input_bounds: Rc::new(Cell::new(None)),
             input_scroll,
             turn_scroll: ScrollHandle::new(),
             mention: MentionState::default(),
@@ -2381,6 +2384,8 @@ impl PromptHelpBar {
             colors.border.default
         };
         let bar = cx.weak_entity();
+        let input_bounds = self.input_bounds.clone();
+        let input_bounds_owner = cx.weak_entity();
         let scroll = self.input_scroll.clone();
         let overflowing = self.input_height.is_some_and(|measured| measured > max_height);
         let scrollbar_gutter = Scrollbar::width();
@@ -2472,6 +2477,18 @@ impl PromptHelpBar {
                                 .child(t!("prompt_help.placeholder").into_owned()),
                         ),
                 )
+            })
+            .on_prepaint(move |bounds, window, cx| {
+                if input_bounds.replace(Some(bounds)) == Some(bounds) {
+                    return;
+                }
+                window.defer(cx, move |_, cx| {
+                    if let Some(bar) = input_bounds_owner.upgrade()
+                        && bar.read(cx).mention.is_active()
+                    {
+                        cx.notify(bar.entity_id());
+                    }
+                });
             })
             .id("prompt-help-input-frame")
             .test_support()
@@ -2572,10 +2589,14 @@ impl Render for PromptHelpBar {
             })
             .and_then(|picker| {
                 let input = self.input.as_ref()?;
+                let anchor = ReferenceAnchor::tracking_with_fallback(
+                    input.read(cx).tracked_caret_bounds(),
+                    self.input_bounds.get(),
+                );
                 Some(
                     deferred(
                         AttachedOverlay::new(
-                            ReferenceAnchor::tracking(input.read(cx).tracked_caret_bounds()),
+                            anchor,
                             None,
                             theme.style.space.panel_padding,
                             theme.style.space.control_gap,
