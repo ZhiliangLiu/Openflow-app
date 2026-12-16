@@ -548,7 +548,6 @@ impl WorkspaceShell {
                 TemplatePreviewEvent::OpenDocument(path) => {
                     this.open_target(
                         WorkspaceTabTarget::Document(path.clone()),
-                        true,
                         window,
                         cx,
                     );
@@ -746,7 +745,6 @@ impl WorkspaceShell {
             |this, _, event: &OpenSearchDocument, window, cx| {
                 this.open_target(
                     WorkspaceTabTarget::Document(event.0.clone()),
-                    true,
                     window,
                     cx,
                 );
@@ -789,7 +787,7 @@ impl WorkspaceShell {
             &shell.agent,
             window,
             |this, _, event: &OpenSkill, window, cx| match app::WorkspacePath::parse(event.path()) {
-                Ok(path) => this.open_target(WorkspaceTabTarget::Document(path), true, window, cx),
+                Ok(path) => this.open_target(WorkspaceTabTarget::Document(path), window, cx),
                 Err(error) => logging::debug!(
                     reason = ?error,
                     "agent skill document path rejected"
@@ -1782,7 +1780,7 @@ impl WorkspaceShell {
                     .map_err(|error| format!("invalid snapshot canvas path: {error:?}"))?;
                 let doc_path = app::WorkspacePath::parse("docs/script.md")
                     .map_err(|error| format!("invalid snapshot document path: {error:?}"))?;
-                self.open_target(WorkspaceTabTarget::Canvas(canvas_path), true, window, cx);
+                self.open_target(WorkspaceTabTarget::Canvas(canvas_path), window, cx);
                 self.open_document(doc_path, window, cx);
                 self.set_mode(CenterMode::Split, cx);
                 cx.notify();
@@ -1806,7 +1804,7 @@ impl WorkspaceShell {
             SnapshotFixture::DocumentSourceMode => {
                 let doc_path = app::WorkspacePath::parse("docs/script.md")
                     .map_err(|error| format!("invalid snapshot document path: {error:?}"))?;
-                self.open_target(WorkspaceTabTarget::Document(doc_path), true, window, cx);
+                self.open_target(WorkspaceTabTarget::Document(doc_path), window, cx);
                 let Some(document) = self.active_document().cloned() else {
                     return Ok(false);
                 };
@@ -1819,7 +1817,7 @@ impl WorkspaceShell {
             SnapshotFixture::DocumentPreviewMode => {
                 let doc_path = app::WorkspacePath::parse("docs/script.md")
                     .map_err(|error| format!("invalid snapshot document path: {error:?}"))?;
-                self.open_target(WorkspaceTabTarget::Document(doc_path), true, window, cx);
+                self.open_target(WorkspaceTabTarget::Document(doc_path), window, cx);
                 let Some(document) = self.active_document().cloned() else {
                     return Ok(false);
                 };
@@ -2354,7 +2352,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             logging::debug!("reference definition path rejected");
             return;
         };
-        self.open_target(WorkspaceTabTarget::Document(path), true, window, cx);
+        self.open_target(WorkspaceTabTarget::Document(path), window, cx);
         if let Some(document) = self.active_document().cloned() {
             document.update(cx, |panel, cx| {
                 panel.reveal_source_range(range, window, cx);
@@ -2621,7 +2619,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
     ) {
         self.show_search = false;
         if is_canvas_path(path.as_str()) {
-            self.open_target(WorkspaceTabTarget::Canvas(path), true, window, cx);
+            self.open_target(WorkspaceTabTarget::Canvas(path), window, cx);
             return;
         }
         let kind = crate::workspace::creative_studio::media_asset_type(path.as_str());
@@ -2643,19 +2641,17 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             _ if app::is_binary_extension(&path) => self.left.update(cx, |sidebar, cx| {
                 sidebar.reveal_entry(path.as_str(), cx);
             }),
-            _ => self.open_target(WorkspaceTabTarget::Document(path), true, window, cx),
+            _ => self.open_target(WorkspaceTabTarget::Document(path), window, cx),
         }
     }
 
     pub fn open_target(
         &mut self,
         target: WorkspaceTabTarget,
-        _pinned: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.show_search = false;
-        // Every file opens as a permanent tab; the flag remains for caller compatibility.
         self.tabs.open_pinned(target.clone());
         self.sync_file_tree_tab(cx);
         match &target {
@@ -2900,7 +2896,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             return;
         }
         self.pending_canvas_focus = Some((path.clone(), node));
-        self.open_target(WorkspaceTabTarget::Canvas(path), true, window, cx);
+        self.open_target(WorkspaceTabTarget::Canvas(path), window, cx);
     }
 
     fn locate_asset(&mut self, path: app::AssetPath, window: &mut Window, cx: &mut Context<Self>) {
@@ -3483,7 +3479,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 .bg(theme.colors.surface.panel)
                 .on_select(cx.processor(move |this, index: usize, window, cx| {
                     if let Some(target) = select_targets.get(index) {
-                        this.open_target(target.clone(), true, window, cx);
+                        this.open_target(target.clone(), window, cx);
                     }
                 }))
                 .suffix(h_flex().items_center().child(self.mode_control(cx))),

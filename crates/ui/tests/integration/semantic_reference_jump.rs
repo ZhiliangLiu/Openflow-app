@@ -267,7 +267,6 @@ fn jumping_to_a_generation_node_centers_the_open_canvas(cx: &mut TestAppContext)
         shell.update(cx, |shell, cx| {
             shell.open_target(
                 WorkspaceTabTarget::Canvas(canvas_path.clone()),
-                true,
                 window,
                 cx,
             );

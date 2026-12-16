@@ -885,7 +885,6 @@ fn a_real_workspace_tab_mounts_inputs_runs_and_adopts_one_revision(cx: &mut Test
         shell.update(cx, |shell, cx| {
             shell.open_target(
                 WorkspaceTabTarget::Canvas(canvas_path.clone()),
-                true,
                 window,
                 cx,
             );

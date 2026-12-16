@@ -498,7 +498,7 @@ fn opening_a_canvas_marks_it_active_for_the_asset_library(cx: &mut TestAppContex
     assert!(restored, "the remembered main canvas opens first");
     window.update(|window, cx| {
         shell.update(cx, |shell, cx| {
-            shell.open_target(WorkspaceTabTarget::Canvas(story.clone()), true, window, cx);
+            shell.open_target(WorkspaceTabTarget::Canvas(story.clone()), window, cx);
         });
     });
     let mut opened = false;
@@ -546,7 +546,6 @@ fn activating_a_canvas_node_opens_the_inspector(cx: &mut TestAppContext) {
         shell.update(cx, |shell, cx| {
             shell.open_target(
                 WorkspaceTabTarget::Canvas(canvas_path.clone()),
-                true,
                 window,
                 cx,
             );
