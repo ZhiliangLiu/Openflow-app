@@ -8,7 +8,7 @@ This chapter covers staging multi-character poses with the embedded **3D Pose St
 
 ![3D Pose Studio embedded in the node Inspector](../assets/screenshots/en/pose-studio-inspector.png)
 
-Pose Studio groups its controls under **Pose & Render Channels**, **Mannequins**, **Display Options**, and **Contact Pins**. A separate status bar above the viewport shows `{count} of {limit} mannequins`, the selected joint with **Pinned** / **Not pinned**, and `{count} pins` when active. Red lines show partner contact pins, and the selected joint is outlined in the viewport.
+Pose Studio groups its controls under **Pose & Render Channels**, **Mannequins**, **Display Options**, and **Contact Pins**. A separate status bar above the viewport shows `{count} of {limit} mannequins`, the selected joint with **Pinned** / **Not pinned**, and `{count} pins` when active. Pinned joints have a warning-colored outline, and the selected joint is enlarged and outlined in the viewport.
 
 ### Opening and Managing Mannequins
 

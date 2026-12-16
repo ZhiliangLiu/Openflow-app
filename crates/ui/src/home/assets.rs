@@ -2826,7 +2826,6 @@ impl AssetLibraryView {
         let density_tooltip = SharedString::from(t!("assets.density.label").into_owned());
         let density = SelectTrigger::new("assets-density")
             .with_size(size)
-            .icon(Icon::new(IconName::ChevronsUpDown))
             .label(density_label(self.density))
             .tooltip(density_tooltip)
             .dropdown_menu(self.density_menu(cx));

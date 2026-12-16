@@ -1512,6 +1512,7 @@ impl CreativeStudioPanel {
                                             .gap(space.control_gap)
                                             .child(
                                                 h_flex()
+                                                    .flex_wrap()
                                                     .items_center()
                                                     .gap(space.control_gap)
                                                     .child(shortlist_button)
@@ -1614,6 +1615,7 @@ impl CreativeStudioPanel {
                     SharedString::from(format!("pin-zone-{col_idx}-{row_idx}")),
                     region_label.clone(),
                 )
+                .with_size(ControlSize::Small)
                 .selected(selected)
                 .accessibility_label(region_label.clone())
                 .tooltip(region_label)
@@ -1801,17 +1803,22 @@ impl CreativeStudioPanel {
             .flex_wrap()
             .gap(space.control_gap)
             .child(
-                action_button_sized("lightbox-toggle-play", true, ControlSize::Small, cx)
-                    .label(t!("studio.lightbox.open_preview").to_string())
-                    .icon(concept(Concept::Expand))
-                    .when(active_media.is_none(), |button| {
-                        button.tooltip(t!("studio.lightbox.no_preview").to_string())
-                    })
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        if let Some((label, path)) = active_media.clone() {
-                            cx.emit(CreativeStudioEvent::OpenTakeMedia { label, path });
-                        }
-                    })),
+                action_button_sized(
+                    "lightbox-toggle-play",
+                    active_media.is_some(),
+                    ControlSize::Small,
+                    cx,
+                )
+                .label(t!("studio.lightbox.open_preview").to_string())
+                .icon(concept(Concept::Expand))
+                .when(active_media.is_none(), |button| {
+                    button.tooltip(t!("studio.lightbox.no_preview").to_string())
+                })
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    if let Some((label, path)) = active_media.clone() {
+                        cx.emit(CreativeStudioEvent::OpenTakeMedia { label, path });
+                    }
+                })),
             )
             .child(
                 action_button_sized("lightbox-step-back", true, ControlSize::Small, cx)

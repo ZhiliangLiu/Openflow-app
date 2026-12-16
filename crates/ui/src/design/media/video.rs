@@ -36,7 +36,6 @@ use crate::format;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 
 pub(crate) const TRANSPORT_CONTROL_SIZE: ControlSize = ControlSize::Medium;
-pub(crate) const MINI_PLAYER_CONTROL_SIZE: ControlSize = ControlSize::Small;
 pub(crate) const TIMELINE_THUMB_RADIUS: f32 = 8.;
 const TIMELINE_TRACK_WIDTH: f32 = 180.;
 const TIMELINE_WIDTH: f32 = TIMELINE_TRACK_WIDTH + TIMELINE_THUMB_RADIUS * 2.;

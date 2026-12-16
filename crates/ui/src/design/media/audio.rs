@@ -7,7 +7,7 @@ use std::time::Duration;
 use app::playback::{PlaybackError, PlaybackSnapshot, PlaybackStatus, SeekMode, SessionId};
 use gpui::base::motion::TransitionState;
 use gpui::component::button::ButtonVariants as _;
-use gpui::component::{Disableable as _, Sizable as _, Size as ControlSize, h_flex};
+use gpui::component::{Sizable as _, h_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement,
@@ -21,11 +21,11 @@ use super::playback::{
     PlaybackAlert, PlaybackAlertTone, PlaybackKind, PlaybackRecovery, PlaybackRuntime,
     PlaybackSource, PlaybackState, rate_label, rate_step, seek_target,
 };
-use super::video::{MINI_PLAYER_CONTROL_SIZE, TRANSPORT_CONTROL_SIZE, transport_timecode};
+use super::video::{TRANSPORT_CONTROL_SIZE, transport_timecode};
 use super::waveform::Waveform;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    FloatingToolbar, IconButton, InlineAlert, StatusTone, action_button, action_button_sized,
+    FloatingToolbar, InlineAlert, StatusTone, action_button, action_button_sized, scaled,
     selected_control, typography,
 };
 use crate::motion::{MotionChannel, MotionDuration, MotionEasing, transition_policy};
@@ -801,11 +801,13 @@ impl Render for MiniPlayer {
             theme.style.motion.distance_medium * (1. - progress)
         };
         let time = transport_timecode(position, duration);
+        let compact = scaled(theme.style.layout.workspace_status_bar_height, cx);
         let play_label: SharedString = if playing {
             t!("media.player.pause").into_owned().into()
         } else {
             t!("media.player.play").into_owned().into()
         };
+        let close_label: SharedString = t!("media.player.close_mini").into_owned().into();
         h_flex()
             .id("media-mini-player")
             .relative()
@@ -818,23 +820,25 @@ impl Render for MiniPlayer {
             .gap(theme.style.space.control_gap)
             .px(theme.style.space.control_padding_x)
             .child(
-                IconButton::new(
-                    "media-mini-player-play",
-                    if playing {
+                action_button("media-mini-player-play", present, cx)
+                    .ghost()
+                    .icon(if playing {
                         concept(Concept::Pause)
                     } else {
                         concept(Concept::Run)
-                    },
-                    play_label,
-                )
-                .disabled(!present)
-                .with_size(MINI_PLAYER_CONTROL_SIZE)
-                .on_click(cx.listener(|this, _, _, cx| this.resume(cx))),
+                    })
+                    .h(compact)
+                    .min_w(compact)
+                    .px_0()
+                    .tooltip(play_label.clone())
+                    .accessibility_label(play_label)
+                    .on_click(cx.listener(|this, _, _, cx| this.resume(cx))),
             )
             .child(
-                action_button_sized("media-mini-player-name", present, ControlSize::Small, cx)
+                action_button("media-mini-player-name", present, cx)
                     .ghost()
                     .label(label)
+                    .h(compact)
                     .tooltip(t!("media.player.return_to_source").into_owned())
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.return_to_source(window, cx);
@@ -852,14 +856,15 @@ impl Render for MiniPlayer {
                 .child(time),
             )
             .child(
-                IconButton::new(
-                    "media-mini-player-close",
-                    concept(Concept::Close),
-                    t!("media.player.close_mini").into_owned(),
-                )
-                .disabled(!present)
-                .with_size(MINI_PLAYER_CONTROL_SIZE)
-                .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                action_button("media-mini-player-close", present, cx)
+                    .ghost()
+                    .icon(concept(Concept::Close))
+                    .h(compact)
+                    .min_w(compact)
+                    .px_0()
+                    .tooltip(close_label.clone())
+                    .accessibility_label(close_label)
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
             .into_any_element()
     }
@@ -1031,6 +1036,20 @@ mod tests {
         window.background_executor.advance_clock(motion.normal);
         window.update(|window, cx| window.render_frame(cx));
         assert!(window.update(|_, cx| mini.read(cx).visible(cx)));
+        let compact = window.update(|_, cx| {
+            cx.global::<AppTheme>()
+                .style
+                .layout
+                .workspace_status_bar_height
+        });
+        window.update(|window, _| {
+            for id in ["media-mini-player-play", "media-mini-player-close"] {
+                let bounds = window.find(id).bounds();
+                assert_eq!(bounds.size.height, compact, "{id} height");
+                assert!(bounds.size.width >= compact, "{id} hit area");
+            }
+            assert!(window.find("media-mini-player-name").bounds().size.height <= compact);
+        });
         window.update(|_, cx| mini.update(cx, |mini, cx| mini.resume(cx)));
         window.run_until_parked();
         assert_eq!(

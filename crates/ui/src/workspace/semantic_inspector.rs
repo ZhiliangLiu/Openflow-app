@@ -11,6 +11,7 @@ use gpui_kit::component::input::{Escape, InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::tag::Tag;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     Disableable as _, Icon, IndexPath, Sizable, Size, Size as ComponentSize, WindowExt as _,
 };
@@ -10013,8 +10014,10 @@ impl SemanticInspector {
                 .diagnostics()
                 .iter()
                 .filter(|diagnostic| {
+                    let code = diagnostic.code().as_str();
                     !(model_unavailable_warning
-                        && diagnostic.code().as_str() == "project_model.model_unavailable")
+                        && (code == "model_unavailable"
+                            || code == "project_model.model_unavailable"))
                 })
                 .cloned()
                 .collect::<Vec<_>>();

@@ -92,7 +92,7 @@ In the tables below, `Cmd/Ctrl` means `Cmd` on macOS and `Ctrl` on Windows and L
 | `S` | Toggle **Shortlisted** status on active take |
 | `X` | Mark active take as **Rejected** |
 | `Enter` | **Adopt** active take |
-| `Space` | Toggle synchronized playback |
+| `Space` | Open the active take in the media viewer |
 | `,` / `.` | Step backward / forward one frame |
 
 ### Media Viewer

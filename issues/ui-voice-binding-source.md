@@ -10,7 +10,7 @@ The Creative Studio drawers **Entity Visual Bible** and **Audio-First Timing & S
 
 - No provider, plugin or settings surface exposes a list of TTS voices or voice catalogs. Media providers only expose generation models and generic audio/TTS parameters; there is no lookup from a character entity to selectable voice IDs.
 - The previous UI fabricated `provider: "default"` and `voice_id: "voice_<id>"` for any entity when the user clicked **Bind Default Voice**. That wrote synthetic data that no generation pipeline can resolve, and the UI never showed a configured or missing voice state.
-- As an interim honesty fix (UI wave 2, finding A5-06), the buttons are disabled and the drawers state that no voice source is configured. The write path in the workspace UI was removed.
+- The bind controls are disabled, both drawers state that no voice source is configured, and the workspace UI has no write path for placeholder voice bindings.
 
 ## Impact
 
@@ -22,9 +22,11 @@ Users cannot assign a real default voice to a character yet, so the **Audio-Firs
 2. Expose the catalog on `AppHandle` and add a voice picker in both Creative Studio drawers that writes a real `VoiceBinding` through `bind_entity_voice`, shows the current voice per speaker, and confirms the save with a toast or inline status.
 3. Read the configured binding back into the Audio-First planner/synthesis path so scratch audio and speech generation consume `voice.provider` and `voice.voice_id`.
 4. Re-enable the bind controls and update the user guide chapters 07 (both languages) once the catalog is available.
+5. Closing condition: `bind_entity_voice` writes a provider-backed voice selected from the catalog, both drawers show the current voice and confirmation feedback, and a UI integration test covers selecting and saving a voice.
 
 ## Related
 
 - [User guide: Creative Studio workflows (English)](../docs/user-guide/en/07-creative-studio-workflows.md)
 - [User guide: Creative Studio workflows (Chinese)](../docs/user-guide/zh-CN/07-creative-studio-workflows.md)
 - [UI module specification](../docs/architecture/modules/ui.md)
+- [ui work order](../docs/migration/tasks/ui.md)

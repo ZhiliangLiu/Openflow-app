@@ -183,8 +183,8 @@ pose.studio.selected_joint_unpinned:
   en: "Not pinned"
   zh-CN: "未钉选"
 pose.studio.legend:
-  en: "Red lines show partner contact pins; the selected joint is outlined in the viewport."
-  zh-CN: "红色连线表示与人偶搭档的钉选接触；所选关节在视口中高亮描边。"
+  en: "Pinned joints have a warning-colored outline; the selected joint is enlarged and outlined in the viewport."
+  zh-CN: "已钉选的关节以警示色描边；所选关节在视口中放大并高亮描边。"
 pose.studio.joint.pelvis:
   en: "Pelvis"
   zh-CN: "骨盆"

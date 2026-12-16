@@ -4,7 +4,7 @@ This chapter explains how to open the Creative Studio drawer dock inside a proje
 
 ## Opening Creative Studio
 
-Choose `More` → `Creative Studio` in the workspace. The same panel stays open as you switch workflows, and the header names the active drawer.
+Choose `More` → `Creative Studio` in the workspace. The same panel stays open as you switch workflows, and the header names the active drawer. When the window is compact, opening the drawer collapses the left panel so the canvas keeps at least 420 px; the left panel returns when you close the drawer or widen the window again.
 
 - Press `Cmd+Shift+S` on macOS or `Ctrl+Shift+S` on Windows and Linux to toggle the Creative Studio dock.
 - Select any of the eight drawer tabs along the top of the dock to switch workflows.
@@ -103,7 +103,7 @@ Each card shows its status badges and the full annotation count; hover a shorten
 When a take is close to final but has a localized defect, use **Regional Markup Fix** to target the exact area for regeneration:
 
 1. Focus the take you want to annotate.
-2. Select the target frame region on the numbered 3×3 grid overlay over the active take preview or with the zone buttons below it (`Row {row} · Column {col}`, shown as `Grid zone: row {row}, column {col}`), which maps to a normalized bounding box on the frame.
+2. Select the target frame region on the numbered 3×3 grid overlay over the active take preview or with the zone buttons below it (each button is labeled `Row {row} · Column {col}`; the selected zone is summarized above as `Grid zone: row {row}, column {col}`), which maps to a normalized bounding box on the frame.
 3. Choose an annotation category:
    - `Anatomy` — Hands, limbs, posture, or proportions
    - `Wardrobe` — Clothing, accessories, or prop continuity
