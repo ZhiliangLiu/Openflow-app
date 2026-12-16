@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex};
 
 use app::{
     App, AppConfig, AppEvent, AppEventDelivery, AppHandle, CascadeMode, CreativeDefaults,
-    NewSemanticProject, PlatformPorts, ProjectPatch, ProjectSummary, ProjectTransaction,
-    RenameSubject, RunDisposition, RunQuote, RunQuoteReason, RunQuoteState, SymbolId, Target,
+    EntityImageSource, EntityMediaPlacement, EntityMediaTarget, FileRevision, NewSemanticProject,
+    PlatformPorts, ProjectPatch, ProjectSummary, ProjectTransaction, RenameSubject, RunDisposition,
+    RunQuote, RunQuoteReason, RunQuoteState, SaveEntityImageRequest, SymbolId, Target,
 };
 use futures::future::BoxFuture;
 use media::contracts::{
@@ -1207,6 +1208,134 @@ async fn candidate_arrival_is_durable_and_never_changes_results() {
         .await
         .expect("adopt candidate");
     assert!(directory.join("results/solo.json").is_file());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn adopted_candidate_updates_path_emits_event_and_saves_to_entity() {
+    const ADOPTED_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+        0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+        0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+        0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+        0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("adopted");
+    create_node_project(&handle, &directory, "adopted", "adopted NODE_ADOPTED").await;
+    provider.set_project_directory(directory.clone());
+    provider.push_complete("NODE_ADOPTED", ADOPTED_PNG);
+    let quote = handle
+        .plan_semantic_node(symbol("adopted"))
+        .expect("plan handle")
+        .result()
+        .await
+        .expect("plan node");
+    handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("run summary");
+    let takes = handle
+        .semantic_candidate_takes(symbol("adopted"))
+        .expect("candidate handle")
+        .result()
+        .await
+        .expect("candidate takes");
+    assert_eq!(takes.len(), 1);
+    let take = takes[0].clone();
+    assert!(!take.is_adopted());
+    assert!(take.trash_expires_at_milliseconds().is_some());
+    assert!(
+        take.media_path()
+            .is_some_and(|path| path.starts_with(".openflow/trash/files/"))
+    );
+    let (_snapshot, mut events) = handle.subscribe();
+    adopt_candidate(&handle, symbol("adopted"), take.id().clone())
+        .await
+        .expect("adopt candidate");
+    let event_candidates = wait_for_candidate_event(&mut events).await;
+    assert_eq!(event_candidates.len(), 1);
+    let event_take = &event_candidates[0];
+    assert!(event_take.is_adopted());
+    assert_eq!(event_take.trash_expires_at_milliseconds(), None);
+    let adopted_media_path = event_take
+        .media_path()
+        .expect("adopted media path")
+        .to_owned();
+    assert!(adopted_media_path.starts_with("media/outputs/adopted-"));
+    assert!(adopted_media_path.ends_with(".png"));
+    assert_eq!(
+        std::fs::read(directory.join(&adopted_media_path)).expect("adopted media"),
+        ADOPTED_PNG.to_vec()
+    );
+    let record = handle
+        .semantic_generation_record_for_test(take.task())
+        .await
+        .expect("record read")
+        .expect("record exists");
+    assert_eq!(
+        record["candidates"][0]["adopted"].as_bool(),
+        Some(true),
+        "candidate is marked adopted"
+    );
+    assert_eq!(
+        record["candidates"][0]["path"].as_str(),
+        Some(adopted_media_path.as_str())
+    );
+    let reloaded = handle
+        .semantic_candidate_takes(symbol("adopted"))
+        .expect("candidate handle")
+        .result()
+        .await
+        .expect("reloaded candidates");
+    assert_eq!(reloaded.len(), 1);
+    assert!(reloaded[0].is_adopted());
+    assert_eq!(
+        reloaded[0].media_path(),
+        Some(adopted_media_path.as_str())
+    );
+    assert_eq!(reloaded[0].trash_expires_at_milliseconds(), None);
+    write_text(
+        &handle,
+        "entities/hero.xml",
+        "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc>brave hero</desc></variant></entity>",
+    )
+    .await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh entity");
+    let entity_path = app::WorkspacePath::parse("entities/hero.xml").expect("entity path");
+    let entity_bytes = handle
+        .read_project_file(&entity_path)
+        .await
+        .expect("entity bytes");
+    let target = EntityMediaTarget::new(
+        symbol("hero"),
+        symbol("default"),
+        FileRevision::from_bytes(&entity_bytes),
+        EntityMediaPlacement::Append,
+    );
+    let save = SaveEntityImageRequest::new(
+        handle.project_epoch().expect("epoch"),
+        EntityImageSource::candidate(symbol("adopted"), take.id().clone()),
+        target,
+    );
+    let receipt = handle
+        .save_entity_image(save, CancellationToken::new())
+        .await
+        .expect("save adopted candidate to entity");
+    assert!(
+        directory
+            .join(receipt.media_path().as_str())
+            .is_file(),
+        "saved entity media exists"
+    );
     app.shutdown().await.expect("shutdown");
 }
 

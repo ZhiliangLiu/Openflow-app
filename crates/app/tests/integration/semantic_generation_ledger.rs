@@ -602,6 +602,32 @@ async fn candidate_arrival_is_durable_and_never_changes_results() {
             .len(),
         1
     );
+    let mut expired = record_value(&handle, &task).await;
+    expired["candidates"][0]["expiresAtMilliseconds"] = serde_json::json!(1);
+    write_record_value(&handle, &task, expired).await;
+    assert!(
+        handle
+            .semantic_candidate_takes(node.clone())
+            .expect("candidate task")
+            .result()
+            .await
+            .expect("expired candidates")
+            .is_empty()
+    );
+    let purged = handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(
+                handle.project_epoch().expect("epoch"),
+                node.clone(),
+                takes[0].id().clone(),
+                handle.semantic_snapshot().expect("snapshot").version(),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("expired take is unavailable");
+    assert_eq!(purged.code().as_str(), "project_model.media_purged");
+    write_record_value(&handle, &task, ready).await;
 
     let receipt = handle
         .adopt_semantic_take(
@@ -653,31 +679,27 @@ async fn candidate_arrival_is_durable_and_never_changes_results() {
         .expect("redo step");
     assert!(directory.join("results/hero.json").is_file());
 
-    let mut expired = record_value(&handle, &task).await;
-    expired["candidates"][0]["expiresAtMilliseconds"] = serde_json::json!(1);
-    write_record_value(&handle, &task, expired).await;
-    assert!(
-        handle
-            .semantic_candidate_takes(node.clone())
-            .expect("candidate task")
-            .result()
-            .await
-            .expect("expired candidates")
-            .is_empty()
+    let mut stale_adopted = record_value(&handle, &task).await;
+    assert_eq!(stale_adopted["candidates"][0]["adopted"].as_bool(), Some(true));
+    assert_eq!(
+        stale_adopted["candidates"][0]["path"].as_str(),
+        Some(adopted_source)
     );
-    let purged = handle
-        .adopt_semantic_take(
-            AdoptSemanticTake::new(
-                handle.project_epoch().expect("epoch"),
-                node,
-                takes[0].id().clone(),
-                handle.semantic_snapshot().expect("snapshot").version(),
-            ),
-            CancellationToken::new(),
-        )
+    stale_adopted["candidates"][0]["expiresAtMilliseconds"] = serde_json::json!(1);
+    write_record_value(&handle, &task, stale_adopted).await;
+    let adopted_candidates = handle
+        .semantic_candidate_takes(node.clone())
+        .expect("candidate task")
+        .result()
         .await
-        .expect_err("expired take is unavailable");
-    assert_eq!(purged.code().as_str(), "project_model.media_purged");
+        .expect("adopted candidates");
+    assert_eq!(adopted_candidates.len(), 1);
+    assert!(adopted_candidates[0].is_adopted());
+    assert_eq!(adopted_candidates[0].media_path(), Some(adopted_source));
+    assert_eq!(
+        adopted_candidates[0].trash_expires_at_milliseconds(),
+        None
+    );
     app.shutdown().await.expect("shutdown");
 }
 
@@ -1191,6 +1213,24 @@ async fn uncommitted_superseded_output_enters_trash_and_undo_restores_it() {
     assert_eq!(page.entries().len(), 1);
     assert_eq!(page.entries()[0].reason(), TrashReason::TakeSuperseded);
     assert_eq!(page.entries()[0].original_path().as_str(), first_source);
+    let takes = handle
+        .semantic_candidate_takes(node.clone())
+        .expect("candidate task")
+        .result()
+        .await
+        .expect("candidates after superseding");
+    assert_eq!(takes.len(), 2);
+    let superseded = takes
+        .iter()
+        .find(|take| take.id() == first_takes[0].id())
+        .expect("superseded adopted candidate");
+    assert!(superseded.is_adopted());
+    let superseded_path = superseded
+        .media_path()
+        .expect("superseded media path");
+    assert!(superseded_path.starts_with(".openflow/trash/files/"));
+    assert!(directory.join(superseded_path).is_file());
+    assert_eq!(superseded.trash_expires_at_milliseconds(), None);
 
     handle
         .undo_project()
