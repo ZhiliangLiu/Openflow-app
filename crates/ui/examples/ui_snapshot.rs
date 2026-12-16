@@ -1999,7 +1999,7 @@ fn open_reference_document(
             .cloned()
             .ok_or_else(|| "workspace unavailable for the reference document".to_owned())?;
         workspace.update(cx, |workspace, cx| {
-            workspace.open_target(WorkspaceTabTarget::Document(path), true, window, cx);
+            workspace.open_target(WorkspaceTabTarget::Document(path), window, cx);
         });
         Ok(())
     })
@@ -2104,7 +2104,7 @@ fn open_snapshot_canvas(
         shell.update(cx, |shell, cx| {
             if let Some(workspace) = shell.workspace().cloned() {
                 workspace.update(cx, |workspace, cx| {
-                    workspace.open_target(path.clone(), true, window, cx);
+                    workspace.open_target(path.clone(), window, cx);
                 });
             }
         });
@@ -2388,7 +2388,6 @@ fn capture_route_inner(
                             workspace.update(cx, |workspace, cx| {
                                 workspace.open_target(
                                     WorkspaceTabTarget::Canvas(path),
-                                    true,
                                     window,
                                     cx,
                                 );
@@ -3194,7 +3193,7 @@ fn capture_workspace_panel(
                 return;
             };
             workspace.update(cx, |workspace, cx| {
-                workspace.open_target(WorkspaceTabTarget::Document(path.clone()), true, window, cx);
+                workspace.open_target(WorkspaceTabTarget::Document(path.clone()), window, cx);
             });
         })
         .map_err(|error| format!("failed to open the history document: {error}"))?;

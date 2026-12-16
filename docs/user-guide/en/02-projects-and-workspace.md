@@ -128,7 +128,7 @@ Click the magnifying-glass search icon in the titlebar to open the **Workspace f
 
 ### Tab Bar
 
-Right-click a tab to see which tab the close command targets. `Close others` is available when more than one tab is open. You can also close all tabs or reopen the last closed tab with `Cmd/Ctrl+Shift+T`.
+Each canvas or document you open — from the file tree, search results, templates, skills, or reference jumps — opens in its own tab, and clicking an already-open file switches to its existing tab instead of creating a duplicate. Right-click a tab to see which tab the close command targets. `Close others` is available when more than one tab is open. You can also close all tabs or reopen the last closed tab with `Cmd/Ctrl+Shift+T`.
 
 ![Workspace Tab Bar Context Menu](../assets/screenshots/en/workspace-tab-context-menu.png)
 
