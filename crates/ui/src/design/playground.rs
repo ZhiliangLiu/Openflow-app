@@ -234,7 +234,7 @@ pub const CATALOG: &[StoryEntry] = &[
         category: StoryCategory::Inputs,
         origin: ComponentOrigin::Hybrid,
         module_path: "design::controls::InputField",
-        summary: "Single-line field with derived border, focus ring, validation, read-only and suffix states.",
+        summary: "Single-line field with derived border, focus ring, validation, read-only, prefix and suffix states.",
         icon: Concept::Document,
     },
     StoryEntry {

@@ -2358,6 +2358,45 @@ mod tests {
         assert!(window.debug_bounds("number-field-suffix").is_some());
     }
 
+    struct InputPrefixHost(Entity<InputState>);
+
+    impl Render for InputPrefixHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(300.))
+                .debug_selector(|| "input-prefix-probe".into())
+                .child(
+                    InputField::new(&self.0)
+                        .prefix(
+                            div()
+                                .debug_selector(|| "input-field-prefix".into())
+                                .child("$"),
+                        )
+                        .aria_label("Amount"),
+                )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn input_field_prefix_sits_inside_the_field_frame(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) = cx.add_window_view(|window, cx| {
+            InputPrefixHost(cx.new(|cx| InputState::new(window, cx).default_value("12")))
+        });
+        window.update(|window, cx| window.render_frame(cx));
+        let probe = window
+            .debug_bounds("input-prefix-probe")
+            .expect("input prefix probe");
+        let prefix = window
+            .debug_bounds("input-field-prefix")
+            .expect("input field prefix");
+        assert_eq!(probe.size.height, px(32.));
+        assert!(prefix.left() >= probe.left());
+        assert!(prefix.right() <= probe.right());
+        assert!(prefix.top() >= probe.top());
+        assert!(prefix.bottom() <= probe.bottom());
+    }
+
     struct SelectTriggerHost;
 
     impl Render for SelectTriggerHost {

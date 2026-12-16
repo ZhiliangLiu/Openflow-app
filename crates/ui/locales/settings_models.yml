@@ -42,8 +42,8 @@ models.text.inherit_hint:
   en: 'Empty inherits the model catalog value.'
   zh-CN: '留空则继承模型目录中的值。'
 models.text.token_limits_hint:
-  en: 'Enter positive integer token limits; leave both fields empty to inherit the model catalog values.'
-  zh-CN: '填写正整数 token 上限；两项均留空则继承模型目录中的值。'
+  en: 'Enter positive integer token limits; leave a field empty to inherit the model catalog value.'
+  zh-CN: '填写正整数 token 上限；留空则继承模型目录中的值。'
 models.text.tokens_unit:
   en: 'tokens'
   zh-CN: 'token'

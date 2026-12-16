@@ -5,7 +5,7 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::select::{SelectEvent, SelectState};
-use gpui_kit::component::{Disableable, Icon, IndexPath, Selectable, Sizable, WindowExt};
+use gpui_kit::component::{Disableable, Icon, IndexPath, Selectable, Sizable, Size, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -495,7 +495,12 @@ fn detail_item(label: impl Into<SharedString>, value: impl IntoElement, cx: &App
         .child(value)
 }
 
-fn detail_grid(theme: &AppTheme, items: Vec<Div>) -> Div {
+fn detail_grid(theme: &AppTheme, mut items: Vec<Div>) -> Div {
+    if items.len() % 2 == 1
+        && let Some(last) = items.pop()
+    {
+        items.push(last.col_span(2));
+    }
     div()
         .w_full()
         .min_w_0()
@@ -3980,7 +3985,6 @@ impl MediaModelsPage {
                 ),
                 cx,
             ),
-            detail_item(t!("models.media.status"), status_value, cx),
             detail_item(
                 t!("models.media.source"),
                 StatusBadge::new(source.0, source.1),
@@ -3994,6 +3998,7 @@ impl MediaModelsPage {
                 cx,
             ));
         }
+        items.push(detail_item(t!("models.media.status"), status_value, cx));
         let mut detail = Surface::new()
             .w_full()
             .gap(gap)
@@ -4130,7 +4135,6 @@ impl MediaModelsPage {
                 ),
                 cx,
             ),
-            detail_item(t!("models.media.status"), status_value, cx),
             detail_item(
                 t!("models.media.source"),
                 StatusBadge::new(source.0, source.1),
@@ -4144,6 +4148,7 @@ impl MediaModelsPage {
                 cx,
             ));
         }
+        items.push(detail_item(t!("models.media.status"), status_value, cx));
         if let Some(balance) = balance {
             let mut balance_value = v_flex().min_w_0().gap_0p5();
             balance_value = balance_value.child(detail_text_value(

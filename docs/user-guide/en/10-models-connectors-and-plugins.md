@@ -36,7 +36,7 @@ When the base URL host is `opencode.ai` or a subdomain such as `api.opencode.ai`
 - **Fetch models**: Click **Fetch models** on a provider to query its endpoint and list available models (`Found {count} available models`). Click **Stop** to cancel an in-progress fetch, or **Retry fetch** if the request fails. Select the models you want and click **Add selected models ({count})**.
 - **Add model manually**: After saving the provider, click **Add model** next to the provider chips (or **Edit model…** in the model details) to configure:
   - **Model ID** and **Model name** (Model ID must be non-empty and unique per provider).
-  - **Context** and **Max output** token limits (positive integers; leave both fields empty to **Inherit** the model catalog values).
+  - **Context** and **Max output** token limits (positive integers; leave a field empty to **Inherit** the model catalog value).
   - **Reasoning**: Choose **From model catalog**, **Disabled**, or **Custom levels** (where every enabled reasoning level other than `off` specifies its **Wire value**).
 
 ![Text model editor dialog with token limits and reasoning levels](../assets/screenshots/en/settings-text-model-editor.png)
