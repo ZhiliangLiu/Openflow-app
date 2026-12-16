@@ -13,6 +13,7 @@ use gpui_kit::component::input::{Escape, InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::tag::Tag;
+use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     Disableable as _, Icon, IndexPath, Sizable, Size, Size as ComponentSize, WindowExt as _,
@@ -33,12 +34,17 @@ use crate::canvas::nodes::semantic::{
     CanvasMediaNode, SemanticCardStatus, SemanticInspectorTarget, media_asset_type,
 };
 use crate::agent::prompt_help::{PromptHelpBar, PromptHelpBarEvent, diff_change_summary, render_prompt_proposal_actions};
+use crate::agent::tool_details::fence_for;
 use crate::canvas::run_bar::{RunBar, outcome_reason};
 use crate::design::dialog::AppDialogWindowExt;
 use crate::design::reference_details::AttachedOverlay;
 
 use crate::design::icons::{Concept, concept};
-use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
+use crate::design::media::cache::{
+    DecodeTier, ThumbnailCache, ThumbnailPresentation, ThumbnailRequest,
+};
+use crate::design::media::card::frame_presentation;
+use crate::design::media::extract::ExtractionService;
 use crate::design::media::frame::{
     MediaFit, MediaFrame, MediaItem, MediaSource, MediaState, type_label,
 };
@@ -604,6 +610,7 @@ pub struct SemanticInspector {
     generation_error: Option<SharedString>,
     incompatible_params: BTreeSet<String>,
     thumbnails: Entity<ThumbnailCache>,
+    extraction: Entity<ExtractionService>,
     media_preview_request: Option<ThumbnailRequest>,
     last_saved_name: String,
     last_saved_aliases: Vec<String>,
@@ -875,8 +882,10 @@ impl SemanticInspector {
             }
         });
         let handle = app_state.read(cx).handle().clone();
-        let thumbnails = cx.new(|cx| ThumbnailCache::new(handle, THUMBNAIL_BUDGET, cx));
+        let thumbnails = cx.new(|cx| ThumbnailCache::new(handle.clone(), THUMBNAIL_BUDGET, cx));
+        let extraction = ExtractionService::ensure(cx, Some(handle));
         let thumbnails_subscription = cx.observe(&thumbnails, |_, _, cx| cx.notify());
+        let extraction_subscription = cx.observe(&extraction, |_, _, cx| cx.notify());
         let mut inspector = Self {
             app_state,
             selected: None,
@@ -943,6 +952,7 @@ impl SemanticInspector {
             generation_error: None,
             incompatible_params: BTreeSet::new(),
             thumbnails,
+            extraction,
             media_preview_request: None,
             last_saved_name: String::new(),
             last_saved_aliases: Vec::new(),
@@ -979,6 +989,7 @@ impl SemanticInspector {
             _thumbnails_subscription: thumbnails_subscription,
             _run_bar_subscription: None,
             _subscriptions: vec![
+                extraction_subscription,
                 media_title_subscription,
                 name_subscription,
                 alias_subscription,
@@ -5579,6 +5590,36 @@ fn preview_slot_concept(role: &str, pending: bool, has_transform: bool) -> Conce
     }
 }
 
+fn compiled_prompt_text_view_style(cx: &App) -> TextViewStyle {
+    let theme = cx.global::<AppTheme>();
+    TextViewStyle::default().code_block(
+        StyleRefinement::default()
+            .border_0()
+            .p(Pixels::ZERO)
+            .bg(theme.transparent())
+            .text_color(theme.colors.text.secondary),
+    )
+}
+
+fn fenced_markdown(text: &str) -> String {
+    let fence = fence_for(text);
+    format!("{fence}\n{text}\n{fence}")
+}
+
+fn semantic_thumbnail_presentation(
+    request: &ThumbnailRequest,
+    thumbnails: &Entity<ThumbnailCache>,
+    extraction: &Entity<ExtractionService>,
+    cx: &App,
+) -> ThumbnailPresentation {
+    if request.item.asset_type() == app::AssetType::Video
+        && let Some(poster) = extraction.read(cx).poster(&request.item)
+    {
+        return frame_presentation(&poster);
+    }
+    thumbnails.read(cx).presentation(request)
+}
+
 fn semantic_thumbnail_request(
     id: &str,
     label: &str,
@@ -6351,8 +6392,10 @@ struct InputPickerDialogState {
     source_filter: Option<InputCandidateSource>,
     selected_targets: Vec<String>,
     thumbnails: Entity<ThumbnailCache>,
+    extraction: Entity<ExtractionService>,
     _search_subscription: Subscription,
     _thumbnails_subscription: Subscription,
+    _extraction_subscription: Subscription,
 }
 
 impl InputPickerDialogState {
@@ -6394,9 +6437,12 @@ impl InputPickerDialogState {
                 InputEvent::PressEnter { .. } => {}
             },
         );
-        let thumbnails =
-            cx.new(|cx| ThumbnailCache::new(app_handle, INPUT_PICKER_THUMBNAIL_BUDGET, cx));
+        let thumbnails = cx.new(|cx| {
+            ThumbnailCache::new(app_handle.clone(), INPUT_PICKER_THUMBNAIL_BUDGET, cx)
+        });
+        let extraction = ExtractionService::ensure(cx, Some(app_handle));
         let thumbnails_subscription = cx.observe(&thumbnails, |_, _, cx| cx.notify());
+        let extraction_subscription = cx.observe(&extraction, |_, _, cx| cx.notify());
         Self {
             inspector,
             snapshot,
@@ -6408,8 +6454,10 @@ impl InputPickerDialogState {
             source_filter: None,
             selected_targets: Vec::new(),
             thumbnails,
+            extraction,
             _search_subscription: search_subscription,
             _thumbnails_subscription: thumbnails_subscription,
+            _extraction_subscription: extraction_subscription,
         }
     }
 
@@ -6481,6 +6529,21 @@ impl InputPickerDialogState {
             ) {
                 requests.push(request);
             }
+        }
+        let video_items: Vec<MediaItem> = requests
+            .iter()
+            .filter(|request| request.item.asset_type() == app::AssetType::Video)
+            .map(|request| request.item.clone())
+            .collect();
+        if !video_items.is_empty() {
+            let active_ids = video_items
+                .iter()
+                .map(|item| item.id().clone())
+                .collect();
+            self.extraction.update(cx, |extraction, cx| {
+                extraction.set_active(active_ids, cx);
+                extraction.request_items(&video_items, cx);
+            });
         }
         self.thumbnails.update(cx, |cache, cx| {
             cache.replace_interest(requests, Vec::new(), window, cx);
@@ -6689,9 +6752,14 @@ impl Render for InputPickerDialogState {
                             INPUT_PICKER_THUMBNAIL_ASPECT,
                             window,
                         );
-                        let presentation = request
-                            .as_ref()
-                            .map(|request| self.thumbnails.read(cx).presentation(request));
+                        let presentation = request.as_ref().map(|request| {
+                            semantic_thumbnail_presentation(
+                                request,
+                                &self.thumbnails,
+                                &self.extraction,
+                                cx,
+                            )
+                        });
                         match app::WorkspacePath::parse(path) {
                             Ok(workspace_path) => div()
                                 .w_full()
@@ -7787,6 +7855,7 @@ impl Render for SemanticInspector {
             .chain(generation_interests)
             .collect::<Vec<_>>();
         let interest_cache = self.thumbnails.clone();
+        let interest_extraction = self.extraction.clone();
         let inspector_weak = cx.weak_entity();
         let save_state = self.save_state(cx);
         let conflict_view = self.conflict.as_ref().map(|conflict| {
@@ -8420,20 +8489,36 @@ impl Render for SemanticInspector {
                     return;
                 }
                 let interest_cache = interest_cache.clone();
+                let interest_extraction = interest_extraction.clone();
                 let cache_id = interest_cache.entity_id();
+                let extraction_id = interest_extraction.entity_id();
                 let media_interests = media_interests.clone();
                 let inspector = inspector_weak.clone();
                 window.defer(cx, move |window, cx| {
                     let still_current = inspector
                         .read_with(cx, |inspector, _| {
                             inspector.thumbnails.entity_id() == cache_id
+                                && inspector.extraction.entity_id() == extraction_id
                         })
                         .unwrap_or(false);
                     if !still_current {
                         return;
                     }
+                    let video_items: Vec<MediaItem> = media_interests
+                        .iter()
+                        .filter(|request| request.item.asset_type() == app::AssetType::Video)
+                        .map(|request| request.item.clone())
+                        .collect();
+                    let active_ids = video_items
+                        .iter()
+                        .map(|item| item.id().clone())
+                        .collect();
                     interest_cache.update(cx, |cache, cx| {
                         cache.replace_interest(media_interests, Vec::new(), window, cx);
+                    });
+                    interest_extraction.update(cx, |extraction, cx| {
+                        extraction.set_active(active_ids, cx);
+                        extraction.request_items(&video_items, cx);
                     });
                 });
             })
@@ -10809,9 +10894,9 @@ impl SemanticInspector {
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>();
         let request = semantic_thumbnail_request(&id, &label, path, width, aspect, window);
-        let presentation = request
-            .as_ref()
-            .map(|request| self.thumbnails.read(cx).presentation(request));
+        let presentation = request.as_ref().map(|request| {
+            semantic_thumbnail_presentation(request, &self.thumbnails, &self.extraction, cx)
+        });
         let asset_type = image_asset_type(path);
         match app::WorkspacePath::parse(path) {
             Ok(workspace_path) => div()
@@ -11765,20 +11850,57 @@ impl SemanticInspector {
                         GenerationPreview::Pending(_) | GenerationPreview::Invalid(_) => None,
                     },
                     |panel, prompt_text| {
+                        let prompt_id =
+                            format!("generation-compiled-prompt-{}", row.root().as_str());
+                        let scroll = persistent_scroll_handle(
+                            format!(
+                                "generation-compiled-prompt-scroll-handle-{}",
+                                row.root().as_str()
+                            ),
+                            window,
+                            cx,
+                        );
+                        let copy_text = prompt_text.clone();
                         panel.child(
                             v_flex()
                                 .w_full()
                                 .min_w_0()
                                 .gap_1()
                                 .child(
-                                    typography(
-                                        div(),
-                                        TypographyRole::Caption,
-                                        ComponentSize::Small,
-                                        cx,
-                                    )
-                                    .text_color(theme.colors.text.muted)
-                                    .child(t!("workspace.inspector.generation.compiled_prompt")),
+                                    h_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            typography(
+                                                div(),
+                                                TypographyRole::Caption,
+                                                ComponentSize::Small,
+                                                cx,
+                                            )
+                                            .text_color(theme.colors.text.muted)
+                                            .child(t!(
+                                                "workspace.inspector.generation.compiled_prompt"
+                                            )),
+                                        )
+                                        .child(
+                                            IconButton::new(
+                                                "generation-preview-copy-compiled-prompt",
+                                                concept(Concept::Copy),
+                                                t!(
+                                                    "workspace.inspector.generation.copy_compiled_prompt"
+                                                ),
+                                            )
+                                            .with_size(Size::Small)
+                                            .confirming(concept(Concept::Copied))
+                                            .on_click(move |_, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    copy_text.clone(),
+                                                ));
+                                            }),
+                                        ),
                                 )
                                 .child(
                                     Surface::new()
@@ -11786,14 +11908,35 @@ impl SemanticInspector {
                                         .w_full()
                                         .min_w_0()
                                         .child(
-                                            typography(
-                                                div(),
-                                                TypographyRole::Code,
-                                                ComponentSize::Small,
-                                                cx,
-                                            )
-                                            .text_color(theme.colors.text.secondary)
-                                            .child(SharedString::from(prompt_text)),
+                                            div()
+                                                .id(format!(
+                                                    "generation-compiled-prompt-scroll-{}",
+                                                    row.root().as_str()
+                                                ))
+                                                .test_support()
+                                                .w_full()
+                                                .min_w_0()
+                                                .max_h(theme.style.space.panel_padding * 10.)
+                                                .overflow_y_scroll()
+                                                .track_scroll(&scroll)
+                                                .on_scroll({
+                                                    let scroll = scroll.clone();
+                                                    move |event, window, cx| {
+                                                        contain_vertical_scroll(
+                                                            &scroll, event, window, cx,
+                                                        )
+                                                    }
+                                                })
+                                                .child(
+                                                    TextView::markdown(
+                                                        prompt_id,
+                                                        fenced_markdown(&prompt_text),
+                                                    )
+                                                    .selectable(true)
+                                                    .style(compiled_prompt_text_view_style(cx))
+                                                    .w_full()
+                                                    .min_w_0(),
+                                                ),
                                         ),
                                 ),
                         )
@@ -12701,9 +12844,9 @@ impl SemanticInspector {
         let source = app::WorkspacePath::parse(&media.source).ok();
         let identity = self.media_identity(media);
         let request = self.media_request(media, window);
-        let presentation = request
-            .as_ref()
-            .map(|request| self.thumbnails.read(cx).presentation(request));
+        let presentation = request.as_ref().map(|request| {
+            semantic_thumbnail_presentation(request, &self.thumbnails, &self.extraction, cx)
+        });
         let missing = presentation
             .as_ref()
             .map(|presentation| presentation.state() == &MediaState::Missing)
@@ -14531,9 +14674,9 @@ impl SemanticInspector {
         let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
         let header_navigation = self.navigation_controls(snapshot.as_deref(), cx);
         let request = self.card_media_request(&card, window);
-        let presentation = request
-            .as_ref()
-            .map(|request| self.thumbnails.read(cx).presentation(request));
+        let presentation = request.as_ref().map(|request| {
+            semantic_thumbnail_presentation(request, &self.thumbnails, &self.extraction, cx)
+        });
         let decoded_dimensions = presentation
             .as_ref()
             .and_then(|presentation| presentation.image_metadata())
@@ -14715,6 +14858,7 @@ impl SemanticInspector {
                 .is_none_or(|details| details.error().is_none());
         let interests = request.into_iter().collect::<Vec<_>>();
         let cache = self.thumbnails.clone();
+        let card_extraction = self.extraction.clone();
         let cache_id = cache.entity_id();
         let inspector = cx.weak_entity();
         let media_icon = Icon::new(concept(match card.asset_type {
@@ -14813,6 +14957,7 @@ impl SemanticInspector {
                     return;
                 }
                 let cache = cache.clone();
+                let card_extraction = card_extraction.clone();
                 let interests = interests.clone();
                 let inspector = inspector.clone();
                 window.defer(cx, move |window, cx| {
@@ -14824,8 +14969,21 @@ impl SemanticInspector {
                     if !still_current {
                         return;
                     }
+                    let video_items: Vec<MediaItem> = interests
+                        .iter()
+                        .filter(|request| request.item.asset_type() == app::AssetType::Video)
+                        .map(|request| request.item.clone())
+                        .collect();
+                    let active_ids = video_items
+                        .iter()
+                        .map(|item| item.id().clone())
+                        .collect();
                     cache.update(cx, |cache, cx| {
                         cache.replace_interest(interests, Vec::new(), window, cx);
+                    });
+                    card_extraction.update(cx, |extraction, cx| {
+                        extraction.set_active(active_ids, cx);
+                        extraction.request_items(&video_items, cx);
                     });
                 });
             })
@@ -15133,19 +15291,20 @@ mod tests {
 
     use super::{
         AppState, CanvasCardSelection, DiffLine, GenerationModelChoice, GenerationPreview,
-        GenerationWarningKind, InputCandidateSource, MediaCardSelection, ParameterControl,
-        PendingEdit, ResolvedMediaLabel, SemanticInspector, SemanticInspectorEvent,
-        ThumbnailRequest, add_input_menu_entries, alias_replacement, canvas_image_candidates,
-        compact_candidate_title, compact_path, description_replacement, empty_state_variant,
-        entity_name_value_range, generation_model_options, generation_outcome_error,
-        generation_provider_options, generation_warning_kind, image_extension,
-        input_picker_filtered_candidates, input_primary_image_path, input_target_display_name,
-        is_multi_select_role, line_diff, media_display_name, media_element, media_filename,
-        media_info_rows, media_insertion, media_path, media_primary_badge_label, media_reference,
-        media_reorder_replacement, media_rows, media_set_primary_label, media_warning,
-        normalized_media_key, parameter_control, parse_parameter_lines, pending_replacement,
-        preview_slot_source_details, resolve_media_label, select_options_changed, slugify,
-        unique_id,
+        GenerationWarningKind, INPUT_THUMBNAIL_ASPECT, INPUT_THUMBNAIL_WIDTH, InputCandidateSource,
+        MediaCardSelection, MediaState, ParameterControl, PendingEdit, ResolvedMediaLabel,
+        SemanticInspector, SemanticInspectorEvent, ThumbnailRequest, add_input_menu_entries,
+        alias_replacement, canvas_image_candidates, compact_candidate_title, compact_path,
+        description_replacement, empty_state_variant, entity_name_value_range, fenced_markdown,
+        generation_model_options, generation_outcome_error, generation_provider_options,
+        generation_warning_kind, image_extension, input_picker_filtered_candidates,
+        input_primary_image_path, input_target_display_name, is_multi_select_role, line_diff,
+        media_display_name, media_element, media_filename, media_info_rows, media_insertion,
+        media_path, media_primary_badge_label, media_reference, media_reorder_replacement,
+        media_rows, media_set_primary_label, media_warning, normalized_media_key,
+        parameter_control, parse_parameter_lines, pending_replacement,
+        preview_slot_source_details, resolve_media_label, select_options_changed,
+        semantic_thumbnail_presentation, semantic_thumbnail_request, slugify, unique_id,
         variant_description_for_copy, variant_element_range, variant_insertion,
         variant_name_attribute, variant_name_error, variant_suggestions, workspace_media_path,
     };
@@ -18667,6 +18826,219 @@ summary: First episode
                     .is_some()
             );
         });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[test]
+    fn compiled_prompt_fencing_preserves_markdown_and_backticks_literally() {
+        let prompt = "# heading\n*italic* _under_ `inline` [link](https://example.com)\n```rust\nfn main() {}\n```\n````trailing";
+        let fenced = fenced_markdown(prompt);
+        let fence_length = fenced.chars().take_while(|ch| *ch == '`').count();
+        assert_eq!(fence_length, 5);
+        let fence = "`".repeat(fence_length);
+        assert!(fenced.starts_with(&format!("{fence}\n")));
+        assert!(fenced.ends_with(&format!("\n{fence}")));
+        assert_eq!(
+            &fenced[fence_length + 1..fenced.len() - fence_length - 1],
+            prompt
+        );
+    }
+
+    #[gpui_kit::test]
+    fn compiled_prompt_is_selectable_and_copies_raw_text(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        install_preview_text_provider(&project);
+        let prompt = "Keep *stars*, # hash, _under_, `tick`, [link](x).\n```text\nliteral\n```";
+        let source = format!(
+            "<text-gen id=\"line\" name=\"Line\">\n  <params provider=\"local-test\" model=\"test-model\" />\n  <prompt>{prompt}</prompt>\n</text-gen>\n"
+        );
+        write_inspector_source(&project, "nodes/line.xml", &source, cx);
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.simulate_resize(size(px(960.), px(900.)));
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("line", window, cx));
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.toggle_preview_generation(window, cx);
+            });
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            matches!(
+                inspector.generation_preview(),
+                Some(GenerationPreview::Ready { .. })
+            )
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+        });
+        let prompt_bounds = window.update(|window, _| {
+            window
+                .find("generation-compiled-prompt-scroll-line")
+                .bounds()
+        });
+        assert!(prompt_bounds.size.width > px(0.));
+        assert!(prompt_bounds.size.height > px(0.));
+        let expected = window.update(|_, cx| match inspector.read(cx).generation_preview() {
+            Some(GenerationPreview::Ready { prompt_text, .. }) => prompt_text.clone(),
+            GenerationPreview::Pending(_) | GenerationPreview::Invalid(_) | None => {
+                panic!("preview should be ready")
+            }
+        });
+        assert!(expected.contains("Keep *stars*, # hash, _under_, `tick`, [link](x)."));
+        window.update(|window, cx| {
+            window.click("generation-preview-copy-compiled-prompt", cx);
+        });
+        let copied = window.update(|_, cx| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+        });
+        assert_eq!(copied.as_deref(), Some(expected.as_str()));
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn video_input_thumbnail_extracts_and_presents_poster(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let (_playback, fake) =
+            cx.update(crate::design::media::playback::test_support::install);
+        write_inspector_source(
+            &project,
+            "nodes/clipgen.xml",
+            "<video-gen id=\"clipgen\" name=\"Clipgen\">\n  <params provider=\"studio\" model=\"video-preview\" duration=\"5\" />\n  <inputs>\n    <ref role=\"reference-video\" target=\"media:imports/clip.mp4\" />\n  </inputs>\n  <prompt>animate</prompt>\n</video-gen>\n",
+            cx,
+        );
+        write_media_fixture(&project, "media/imports/clip.mp4", b"video-fixture");
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.simulate_resize(size(px(960.), px(900.)));
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("clipgen", window, cx));
+        });
+        let request_id = "semantic-input-thumb-clipgen-0-media/imports/clip.mp4".to_owned();
+        let mut extraction_ids = Vec::new();
+        for _ in 0..600 {
+            window.run_until_parked();
+            window.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            window.run_until_parked();
+            extraction_ids = fake.extraction_ids();
+            if extraction_ids.len() == 2 {
+                break;
+            }
+            project.runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
+        }
+        assert_eq!(
+            extraction_ids.len(),
+            2,
+            "video input metadata and poster should be requested"
+        );
+        let before = window.update(|window, cx| {
+            let request = semantic_thumbnail_request(
+                &request_id,
+                "clip.mp4",
+                "media/imports/clip.mp4",
+                INPUT_THUMBNAIL_WIDTH,
+                INPUT_THUMBNAIL_ASPECT,
+                window,
+            )
+            .expect("video thumbnail request");
+            let inspector = inspector.read(cx);
+            semantic_thumbnail_presentation(
+                &request,
+                &inspector.thumbnails,
+                &inspector.extraction,
+                cx,
+            )
+        });
+        assert!(
+            before.image().is_none(),
+            "video requests must not decode through the image thumbnail cache"
+        );
+        fake.complete_extraction(
+            extraction_ids[0],
+            Ok(app::playback::ExtractionResult::Metadata(
+                app::playback::PlaybackMetadata::default(),
+            )),
+        );
+        window.run_until_parked();
+        let poster_ids = fake.extraction_ids();
+        assert_eq!(poster_ids.len(), 1, "the poster should remain queued");
+        fake.complete_extraction(
+            poster_ids[0],
+            Ok(app::playback::ExtractionResult::Poster(
+                Duration::ZERO,
+                app::playback::BgraFrame::new(
+                    app::playback::PixelSize(6, 4),
+                    vec![24u8; 6 * 4 * 4],
+                )
+                .expect("poster frame"),
+            )),
+        );
+        let mut presentation = None;
+        for _ in 0..600 {
+            window.run_until_parked();
+            window.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            window.run_until_parked();
+            presentation = window.update(|window, cx| {
+                let request = semantic_thumbnail_request(
+                    &request_id,
+                    "clip.mp4",
+                    "media/imports/clip.mp4",
+                    INPUT_THUMBNAIL_WIDTH,
+                    INPUT_THUMBNAIL_ASPECT,
+                    window,
+                )?;
+                let inspector = inspector.read(cx);
+                if inspector
+                    .extraction
+                    .read(cx)
+                    .poster(&request.item)
+                    .is_none()
+                {
+                    return None;
+                }
+                Some(semantic_thumbnail_presentation(
+                    &request,
+                    &inspector.thumbnails,
+                    &inspector.extraction,
+                    cx,
+                ))
+            });
+            if presentation.is_some() {
+                break;
+            }
+            project.runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
+        }
+        let presentation = presentation.expect("extracted video poster");
+        assert_eq!(presentation.state(), &MediaState::Ready);
+        assert!(presentation.image().is_some());
+        assert_eq!(
+            presentation
+                .image_metadata()
+                .map(|metadata| metadata.dimensions()),
+            Some((6, 4))
+        );
         project
             .runtime
             .block_on(project.harness.shutdown())

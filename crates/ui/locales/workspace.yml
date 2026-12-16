@@ -866,6 +866,9 @@ workspace.inspector.inputs.picker_source_media:
 workspace.inspector.generation.compiled_prompt:
   en: 'Compiled prompt'
   zh-CN: '编译后的提示词'
+workspace.inspector.generation.copy_compiled_prompt:
+  en: 'Copy compiled prompt'
+  zh-CN: '复制编译后的提示词'
 workspace.inspector.generation.slots_title:
   en: 'Compiled slots'
   zh-CN: '编译槽位'
