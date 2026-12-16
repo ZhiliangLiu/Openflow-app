@@ -14,7 +14,7 @@ use project_model::GenerationKind;
 use providers::{
     GeneratedMedia, InlineAssetDelivery, MediaCheckpoint, MediaClient, MediaProviderConfig,
     MediaProviderPlugin, MediaSource, MediaType, MessageBlock, ProviderError, ProviderRegistry,
-    SubmissionStage, TaskCheckpointSink, TextEvent, TextRequest,
+    SubmissionStage, TaskCheckpointSink, TextEvent, TextRequest, json_number_from_f64,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -2142,10 +2142,10 @@ fn media_request_parameters(request: &MediaRequest) -> Value {
                 values.insert("resolution".to_owned(), Value::String(resolution.clone()));
             }
             if let Some(duration) = video.duration {
-                values.insert("duration".to_owned(), Value::from(duration));
+                values.insert("duration".to_owned(), json_number_from_f64(duration));
             }
             if let Some(frame_rate) = video.frame_rate {
-                values.insert("fps".to_owned(), Value::from(frame_rate));
+                values.insert("fps".to_owned(), json_number_from_f64(frame_rate));
             }
             if let Some(generate_audio) = video.generate_audio {
                 values.insert("generate-audio".to_owned(), Value::Bool(generate_audio));
@@ -2159,13 +2159,13 @@ fn media_request_parameters(request: &MediaRequest) -> Value {
                 values.insert("voice".to_owned(), Value::String(voice.clone()));
             }
             if let Some(speed) = audio.speed {
-                values.insert("speed".to_owned(), Value::from(speed));
+                values.insert("speed".to_owned(), json_number_from_f64(speed));
             }
             if let Some(volume) = audio.volume {
-                values.insert("volume".to_owned(), Value::from(volume));
+                values.insert("volume".to_owned(), json_number_from_f64(volume));
             }
             if let Some(pitch) = audio.pitch {
-                values.insert("pitch".to_owned(), Value::from(pitch));
+                values.insert("pitch".to_owned(), json_number_from_f64(pitch));
             }
             if let Some(emotion) = &audio.emotion {
                 values.insert("emotion".to_owned(), Value::String(emotion.clone()));
@@ -4782,6 +4782,33 @@ mod staging_tests {
         sweep_staging(&workspace, &CancellationToken::new()).await;
         assert!(workspace.stat(&old).await.expect("stat").is_none());
         assert!(workspace.stat(&fresh).await.expect("stat").is_some());
+    }
+}
+
+#[cfg(test)]
+mod parameter_tests {
+    use super::*;
+    use providers::{AudioRequest, MediaSelection, VideoRequest};
+
+    #[test]
+    fn stored_media_parameters_emit_whole_numbers_as_integers() {
+        let selection = MediaSelection::new("google", "gemini-omni-1.2-flash");
+        let mut video = VideoRequest::new(selection.clone(), "waves at sunset");
+        video.duration = Some(8.0);
+        video.frame_rate = Some(24.0);
+        let parameters = media_request_parameters(&MediaRequest::Video(video));
+        assert_eq!(parameters.get("duration"), Some(&Value::from(8)));
+        assert_eq!(parameters.get("fps"), Some(&Value::from(24)));
+
+        let mut audio =
+            AudioRequest::new(selection, Some("hello".to_owned()), None).expect("audio request");
+        audio.speed = Some(1.0);
+        audio.volume = Some(2.0);
+        audio.pitch = Some(-3.0);
+        let parameters = media_request_parameters(&MediaRequest::Audio(audio));
+        assert_eq!(parameters.get("speed"), Some(&Value::from(1)));
+        assert_eq!(parameters.get("volume"), Some(&Value::from(2)));
+        assert_eq!(parameters.get("pitch"), Some(&Value::from(-3)));
     }
 }
 

@@ -1480,7 +1480,7 @@ impl ParameterValueType {
         match self {
             Self::Integer { minimum, maximum } => {
                 let parsed = match value {
-                    Value::Number(number) => number.as_i64(),
+                    Value::Number(number) => integral_number_as_i64(number),
                     Value::String(text) => text.trim().parse::<i64>().ok(),
                     Value::Bool(_) | Value::Null | Value::Array(_) | Value::Object(_) => None,
                 }?;
@@ -1549,22 +1549,41 @@ fn enumeration_matches(candidate: &Value, value: &Value) -> bool {
     candidate_text == value_text
 }
 
+fn integral_number_as_i64(number: &serde_json::Number) -> Option<i64> {
+    if let Some(integer) = number.as_i64() {
+        return Some(integer);
+    }
+    let value = number.as_f64()?;
+    if !value.is_finite()
+        || value.fract() != 0.0
+        || value < i64::MIN as f64
+        || value >= i64::MAX as f64
+    {
+        return None;
+    }
+    Some(value as i64)
+}
+
+pub fn json_number_from_f64(value: f64) -> Value {
+    if value.is_finite()
+        && value.fract() == 0.0
+        && value >= i64::MIN as f64
+        && value < i64::MAX as f64
+        && value as i64 as f64 == value
+    {
+        Value::from(value as i64)
+    } else {
+        Value::from(value)
+    }
+}
+
 fn scalar_text(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => Some(text.clone()),
-        Value::Number(number) => {
-            let integer = number.as_i64().or_else(|| {
-                let value = number.as_f64()?;
-                if !value.is_finite()
-                    || value.fract() != 0.0
-                    || !(i64::MIN as f64..=i64::MAX as f64).contains(&value)
-                {
-                    return None;
-                }
-                Some(value as i64)
-            });
-            Some(integer.map_or_else(|| number.to_string(), |value| value.to_string()))
-        }
+        Value::Number(number) => Some(
+            integral_number_as_i64(number)
+                .map_or_else(|| number.to_string(), |value| value.to_string()),
+        ),
         Value::Bool(value) => Some(value.to_string()),
         Value::Null | Value::Array(_) | Value::Object(_) => None,
     }
@@ -3440,10 +3459,10 @@ fn request_parameter_values(request: &MediaRequest) -> Map<String, Value> {
                 values.insert("resolution".to_owned(), Value::String(resolution.clone()));
             }
             if let Some(duration) = video.duration {
-                values.insert("duration".to_owned(), Value::from(duration));
+                values.insert("duration".to_owned(), json_number_from_f64(duration));
             }
             if let Some(frame_rate) = video.frame_rate {
-                values.insert("fps".to_owned(), Value::from(frame_rate));
+                values.insert("fps".to_owned(), json_number_from_f64(frame_rate));
             }
             if let Some(generate_audio) = video.generate_audio {
                 values.insert("generate-audio".to_owned(), Value::Bool(generate_audio));
@@ -3457,13 +3476,13 @@ fn request_parameter_values(request: &MediaRequest) -> Map<String, Value> {
                 values.insert("voice".to_owned(), Value::String(voice.clone()));
             }
             if let Some(speed) = audio.speed {
-                values.insert("speed".to_owned(), Value::from(speed));
+                values.insert("speed".to_owned(), json_number_from_f64(speed));
             }
             if let Some(volume) = audio.volume {
-                values.insert("volume".to_owned(), Value::from(volume));
+                values.insert("volume".to_owned(), json_number_from_f64(volume));
             }
             if let Some(pitch) = audio.pitch {
-                values.insert("pitch".to_owned(), Value::from(pitch));
+                values.insert("pitch".to_owned(), json_number_from_f64(pitch));
             }
             if let Some(emotion) = &audio.emotion {
                 values.insert("emotion".to_owned(), Value::String(emotion.clone()));
@@ -5080,5 +5099,117 @@ mod tests {
                 ThinkingLevel::High
             ]
         );
+    }
+
+    #[test]
+    fn integer_normalization_accepts_integral_floats_and_enforces_bounds() {
+        let value_type = ParameterValueType::Integer {
+            minimum: Some(1),
+            maximum: Some(30),
+        };
+        assert_eq!(
+            value_type.normalize(&Value::from(8.0_f64)),
+            Some(Value::from(8))
+        );
+        assert_eq!(value_type.normalize(&Value::from(8)), Some(Value::from(8)));
+        assert_eq!(value_type.normalize(&Value::from(8.5_f64)), None);
+        assert_eq!(value_type.normalize(&Value::from(0.0_f64)), None);
+        assert_eq!(value_type.normalize(&Value::from(31.0_f64)), None);
+        assert_eq!(value_type.normalize(&Value::from("8.0")), None);
+
+        let unbounded = ParameterValueType::Integer {
+            minimum: None,
+            maximum: None,
+        };
+        assert_eq!(
+            unbounded.normalize(&Value::from(-8.0_f64)),
+            Some(Value::from(-8))
+        );
+        assert_eq!(unbounded.normalize(&Value::from(-8)), Some(Value::from(-8)));
+        assert_eq!(
+            unbounded.normalize(&Value::from(-0.0_f64)),
+            Some(Value::from(0))
+        );
+        assert_eq!(unbounded.normalize(&Value::from(-8.5_f64)), None);
+        assert_eq!(
+            unbounded.normalize(&Value::from(i64::MIN)),
+            Some(Value::from(i64::MIN))
+        );
+        assert_eq!(
+            unbounded.normalize(&Value::from(i64::MIN as f64)),
+            Some(Value::from(i64::MIN))
+        );
+        assert_eq!(
+            unbounded.normalize(&Value::from(i64::MAX as f64)),
+            None
+        );
+    }
+
+    #[test]
+    fn json_number_from_f64_serializes_whole_numbers_as_integers() {
+        assert_eq!(json_number_from_f64(8.0), Value::from(8));
+        assert_eq!(json_number_from_f64(-8.0), Value::from(-8));
+        assert_eq!(json_number_from_f64(-0.0), Value::from(0));
+        assert_eq!(json_number_from_f64(8.5), Value::from(8.5_f64));
+        assert_eq!(json_number_from_f64(-8.5), Value::from(-8.5_f64));
+        assert_eq!(json_number_from_f64(f64::NAN), Value::Null);
+        assert_eq!(json_number_from_f64(f64::INFINITY), Value::Null);
+        assert_eq!(json_number_from_f64(f64::NEG_INFINITY), Value::Null);
+        assert_eq!(json_number_from_f64(i64::MIN as f64), Value::from(i64::MIN));
+        assert_eq!(
+            json_number_from_f64(i64::MAX as f64),
+            Value::from(i64::MAX as f64)
+        );
+    }
+
+    #[test]
+    fn request_parameters_emit_whole_numbers_as_integers() {
+        let selection = MediaSelection::new("google", "gemini-omni-1.2-flash");
+        let mut video = VideoRequest::new(selection.clone(), "waves at sunset");
+        video.duration = Some(8.0);
+        video.frame_rate = Some(24.0);
+        let parameters = request_parameter_values(&MediaRequest::Video(video));
+        assert_eq!(parameters.get("duration"), Some(&Value::from(8)));
+        assert_eq!(parameters.get("fps"), Some(&Value::from(24)));
+
+        let mut audio =
+            AudioRequest::new(selection, Some("hello".to_owned()), None).expect("audio request");
+        audio.speed = Some(1.0);
+        audio.volume = Some(2.0);
+        audio.pitch = Some(-3.0);
+        let parameters = request_parameter_values(&MediaRequest::Audio(audio));
+        assert_eq!(parameters.get("speed"), Some(&Value::from(1)));
+        assert_eq!(parameters.get("volume"), Some(&Value::from(2)));
+        assert_eq!(parameters.get("pitch"), Some(&Value::from(-3)));
+    }
+
+    #[test]
+    fn video_integer_duration_round_trips_through_render_and_validation() {
+        let schema = ModelParameterSchema::new(
+            "google",
+            "gemini-omni-1.2-flash",
+            "gemini",
+            MediaType::Video,
+        )
+        .with_parameter(ParameterSpec::new(
+            "duration",
+            ParameterValueType::Integer {
+                minimum: Some(1),
+                maximum: Some(30),
+            },
+        ));
+        let rendered = render_generation(
+            &schema,
+            MediaSelection::new("google", "gemini-omni-1.2-flash"),
+            NeutralRequest::new()
+                .with_part(PromptPart::text("waves at sunset"))
+                .with_override("duration", Value::from(8.0_f64)),
+        )
+        .expect("rendered generation");
+        let MediaRequest::Video(video) = &rendered.request else {
+            panic!("expected a video request");
+        };
+        assert_eq!(video.duration, Some(8.0));
+        assert!(schema.validate_generation_request(&rendered.request).is_empty());
     }
 }

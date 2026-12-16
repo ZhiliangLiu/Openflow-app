@@ -92,8 +92,19 @@ pub(crate) fn generate(
                 return;
             }
         };
-        if !schema.validate_generation_request(&request).is_empty() {
-            yield failed(&task_id, started, ProviderError::invalid_config("media request parameters are invalid"));
+        let diagnostics = schema.validate_generation_request(&request);
+        if !diagnostics.is_empty() {
+            let summary = validation_diagnostic_summary(&diagnostics);
+            logging::warn!(
+                task_id = %task_id,
+                provider_id = %selection.provider_id,
+                model_id = %selection.model,
+                error.message = %summary,
+                "providers.media_request_validation_failed"
+            );
+            yield failed(&task_id, started, ProviderError::invalid_config(format!(
+                "media request parameters are invalid: {summary}"
+            )));
             return;
         }
         let mut checkpoint = MediaCheckpoint::prepared(
@@ -774,6 +785,44 @@ fn validate_request(
         }
     }
     Ok(())
+}
+
+const MAX_VALIDATION_DIAGNOSTICS_IN_SUMMARY: usize = 4;
+const MAX_DIAGNOSTIC_FIELD_CHARACTERS: usize = 48;
+
+fn validation_diagnostic_summary(diagnostics: &[SchemaDiagnostic]) -> String {
+    let mut parts = diagnostics
+        .iter()
+        .take(MAX_VALIDATION_DIAGNOSTICS_IN_SUMMARY)
+        .map(|diagnostic| {
+            format!(
+                "{} {} at {}",
+                diagnostic_field(&diagnostic.parameter),
+                diagnostic.code.as_str(),
+                diagnostic_field(&diagnostic.location)
+            )
+        })
+        .collect::<Vec<_>>();
+    if diagnostics.len() > MAX_VALIDATION_DIAGNOSTICS_IN_SUMMARY {
+        parts.push(format!(
+            "+{} more",
+            diagnostics.len() - MAX_VALIDATION_DIAGNOSTICS_IN_SUMMARY
+        ));
+    }
+    parts.join("; ")
+}
+
+fn diagnostic_field(value: &str) -> String {
+    let filtered = value
+        .chars()
+        .filter(|character| character.is_ascii_graphic())
+        .take(MAX_DIAGNOSTIC_FIELD_CHARACTERS)
+        .collect::<String>();
+    if filtered.is_empty() {
+        "unknown".to_owned()
+    } else {
+        filtered
+    }
 }
 
 async fn deliver_inline_assets(
@@ -2022,6 +2071,8 @@ fn error_retry_after_seconds(error: &ProviderError) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::StreamExt;
+    use types::ParamValue;
 
     fn parse(value: &str) -> Url {
         Url::parse(value).unwrap()
@@ -2175,5 +2226,123 @@ mod tests {
             validate_download_url(&external_https, hop_allows_loopback(true, &external_https))
                 .is_ok()
         );
+    }
+
+    struct ValidationSink;
+
+    impl TaskCheckpointSink for ValidationSink {
+        fn save<'a>(
+            &'a self,
+            _task_id: &'a TaskId,
+            _checkpoint: &'a MediaCheckpoint,
+        ) -> futures::future::BoxFuture<'a, Result<(), ProviderError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct ValidationSchemaPlugin {
+        descriptor: ProviderDescriptor,
+        schema: ModelParameterSchema,
+    }
+
+    impl MediaProviderPlugin for ValidationSchemaPlugin {
+        fn descriptor(&self) -> ProviderDescriptor {
+            self.descriptor.clone()
+        }
+
+        fn parameter_schema(&self, model_id: &str) -> Option<ModelParameterSchema> {
+            (model_id == self.schema.model).then(|| self.schema.clone())
+        }
+
+        fn adapter_identity(&self) -> &str {
+            "validation-schema-1"
+        }
+
+        fn generate(
+            &self,
+            _request: MediaRequest,
+            _context: PluginContext,
+        ) -> futures::future::BoxFuture<'_, Result<MediaSubmission, ProviderError>> {
+            Box::pin(async { Err(ProviderError::unsupported("not used")) })
+        }
+
+        fn resume(
+            &self,
+            _data: ProviderTaskData,
+            _context: PluginContext,
+        ) -> futures::future::BoxFuture<'_, Result<MediaPoll, ProviderError>> {
+            Box::pin(async { Ok(MediaPoll::Pending(None)) })
+        }
+
+        fn cancel(
+            &self,
+            _data: ProviderTaskData,
+            _context: PluginContext,
+        ) -> futures::future::BoxFuture<'_, Result<MediaCancel, ProviderError>> {
+            Box::pin(async { Ok(MediaCancel::NotCancellable) })
+        }
+
+        fn price(
+            &self,
+            _request: PriceRequest,
+            _context: PluginContext,
+        ) -> futures::future::BoxFuture<'_, Result<Option<ProviderPrice>, ProviderError>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn balance(
+            &self,
+            _context: PluginContext,
+        ) -> futures::future::BoxFuture<'_, Result<ProviderBalance, ProviderError>> {
+            Box::pin(async { Err(ProviderError::unsupported("not used")) })
+        }
+    }
+
+    #[tokio::test]
+    async fn generate_reports_schema_diagnostics_when_parameters_are_invalid() {
+        let model_id = "gemini-omni-1.2-flash";
+        let schema = ModelParameterSchema::new("test", model_id, "video", MediaType::Video)
+            .with_parameter(ParameterSpec::new(
+                "duration",
+                ParameterValueType::Integer {
+                    minimum: Some(1),
+                    maximum: Some(30),
+                },
+            ));
+        let mut descriptor = ProviderDescriptor::new("test", "Test", "1");
+        descriptor.models = vec![ProviderModel::new(
+            model_id,
+            "Video",
+            ProviderModelType::Video,
+        )];
+        let mut registry = ProviderRegistry::new();
+        registry
+            .register_plugin(
+                MediaProviderConfig::new("test", "revision-1"),
+                std::sync::Arc::new(ValidationSchemaPlugin { descriptor, schema }),
+            )
+            .unwrap();
+        let client = MediaClient::new(registry, std::sync::Arc::new(ValidationSink)).unwrap();
+        let mut video = VideoRequest::new(MediaSelection::new("test", model_id), "waves at sunset");
+        video.duration = Some(8.5);
+        let events = client
+            .generate(
+                TaskId::new(),
+                MediaRequest::Video(video),
+                CancellationToken::new(),
+            )
+            .collect::<Vec<_>>()
+            .await;
+        let Some(TaskEvent::Failed { error, .. }) = events.last() else {
+            panic!("expected a failed terminal event");
+        };
+        assert_eq!(error.code().as_str(), "providers.invalid_config");
+        let Some(ParamValue::Text(message)) = error.params().get("message") else {
+            panic!("expected an invalid config message");
+        };
+        assert!(message.contains("duration"), "{message}");
+        assert!(message.contains("providers.parameter_invalid"), "{message}");
+        assert!(message.contains("at params.duration"), "{message}");
+        assert!(!message.contains("waves at sunset"), "{message}");
     }
 }
