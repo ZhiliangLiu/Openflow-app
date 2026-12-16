@@ -98,6 +98,15 @@ canvas.semantic.drop.cross_project:
 canvas.semantic.drop.invalid:
   en: 'This item cannot be mounted on the canvas.'
   zh-CN: '该内容无法添加到画布。'
+canvas.semantic.drop.new_image_node:
+  en: 'New image node with this'
+  zh-CN: '用此内容新建图像节点'
+canvas.semantic.drop.new_video_node:
+  en: 'New video node with this'
+  zh-CN: '用此内容新建视频节点'
+canvas.semantic.drop.new_text_node:
+  en: 'New text node with this'
+  zh-CN: '用此内容新建文本节点'
 canvas.semantic.role.first_frame:
   en: 'First frame'
   zh-CN: '首帧'

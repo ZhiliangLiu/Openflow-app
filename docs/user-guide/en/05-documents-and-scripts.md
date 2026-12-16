@@ -108,6 +108,7 @@ When scripts and storyboard documents reference shot generation nodes (or when s
 
 - In `Split` mode or via Creative Studio's `Script-Canvas Sync` panel, Openflow indexes every linked script segment (`N linked segments`).
 - Click a `Focus shot · <name>` or `Focus entity · <name>` chip on any linked segment (hover to see the raw node ID) to pan and focus the corresponding generation or entity node on the Canvas, or jump back from a canvas shot card to its script definition.
+- A document or section used by a canvas generation node also appears as a derived card in the left reference rail; clicking it opens the document in the Inspector. Dragging a document or section from the `Library` onto empty canvas creates a text generation node with a prompt reference `@{<address>}`.
 
 ---
 

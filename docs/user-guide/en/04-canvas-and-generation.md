@@ -4,7 +4,7 @@ The Openflow Canvas is an infinite, pure-view visual workspace stored in `canvas
 
 ## Pure-View Canvas and Viewport Navigation
 
-Because `canvases/*.json` stores only visual layout, card placement, notes, and viewport state, removing a card from the canvas (`Remove from canvas` or `Delete`/`Backspace`) only unmounts it from that canvas view—the underlying entity (`entities/*.xml`), generation node (`nodes/*.xml`), or document (`docs/*.md`) remains intact on disk.
+Because `canvases/*.json` stores only visual layout, card placement, notes, and viewport state, removing a card from the canvas (`Remove from canvas` or `Delete`/`Backspace`) only unmounts it from that canvas view—the underlying entity (`entities/*.xml`), generation node (`nodes/*.xml`), or document (`docs/*.md`) remains intact on disk. Canvas cards are stored only for canvas-scope objects—generation nodes, media, notes and previz. Global Library objects (entity roots and variants, document roots and sections) are not stored as canvas cards; they appear in the derived reference rail described below.
 
 Removing a canvas card never deletes an entity or other library file. To permanently delete a generation node, right-click its card and choose `Delete from library…`. The confirmation dialog names the symbol and shows its reference count and canvas card count; confirming permanently deletes the symbol file and removes its canvas cards, then shows an `Undo` toast. Entities are deleted from the `Library` tab.
 
@@ -63,26 +63,40 @@ A plain media card's display name (label) is used consistently in the card title
 
 Single-clicking a card selects it and, for `Reference` and `Previz` cards and populated `Media` cards, opens the right-panel `Inspector` when it is closed:
 
-- `Reference`: the entity, document, or generation node behind the card, with its usual editing fields.
+- `Reference`: the entity, document, or generation node behind the card, including a derived reference-rail card, with its usual editing fields.
 - `Media`: an always-visible editable display name in the header (press `Enter` or leave the field to save, `Escape` to cancel, and leave it empty to restore the default file name), a preview thumbnail (click it to open the same preview dialog as a double-click), with any generated prompt next to it, followed by file name, project-relative path with `Copy path`, media type, format (MIME type), file size, image or video dimensions, video or audio duration, the generation source, and a `Show in file manager` action for a readable file. Generated media shows `Generated` with the provider, model, parameters, and generation time; other media shows `Imported`. Missing metadata rows are omitted, and a missing or unreadable file shows a warning instead of failing.
 - `Previz`: the scene name and source path, together with the `Scene editing is not available yet.` notice.
 
-Every Inspector mode has `Locate on Canvas` in its sticky header. It switches the center panel to the canvas when needed, pans smoothly to the card, selects and raises it, and focuses the canvas. Inspecting a variant locates the entity card when only the entity root is mounted. When the object is not on the active canvas, a brief message appears and the view stays where it is.
+Every Inspector mode has `Locate on Canvas` in its sticky header. It switches the center panel to the canvas when needed, pans smoothly to the card, selects and raises it, and focuses the canvas. Inspecting a variant locates its stored entity card when one is mounted, otherwise its shared reference-rail card. When the object is not on the active canvas, a brief message appears and the view stays where it is.
 - `Note`: selection only.
 
 The leading edge of every Inspector header has `Back` and `Forward` history buttons before the kind icon and title. `Back` (`Cmd+[` on macOS, `Ctrl+[` elsewhere) and `Forward` (`Cmd+]` on macOS, `Ctrl+]` elsewhere) move between recently inspected objects, skip objects deleted from the project, and clear forward history when you open a different object. Hovering a button names its destination, for example `Back: Hero`. History is kept in memory for the current project and is cleared when the project changes or closes. Switching targets while the Inspector has unsaved description, prompt, or recipe edits saves or commits those edits before moving on; the shortcuts do not fire while a text editor or input is consuming the keys.
 
+### Reference Rail
+
+Every canvas shows a derived **reference rail** on its left: one vertical column of the global `Library` objects (entity roots or variants, document roots or sections) that the canvas's generation nodes depend on through prompt `@{...}` references and `<inputs>` bindings. Entity cards show their primary image thumbnail; document cards show the document icon, and all rail cards use a subtle dashed, sunken style to mark them as global.
+
+- **Order and placement.** Entries are ordered by first use by the consuming generation cards from top to bottom, then by display name. The column is laid out left of the leftmost canvas card using the shared card spacing and is recomputed whenever cards move or the projection rebuilds; arranging the canvas keeps the rail column clear.
+- **Never saved.** Rail cards are derived from the semantic snapshot and are never written to `canvas.json`, undo history or the clipboard. They cannot be moved, deleted, copied or renamed from the canvas, and marquee selection deletion ignores them. A global object that already has a stored `Reference` card on the canvas is not duplicated in the rail.
+- **Interactions.** Clicking a rail card opens its entity, variant, document or section in the Inspector. Projection lines connect rail cards to their consumer generation nodes with the same `Input`, `Prompt` and `Sequence` styles, labels and hover behavior as stored cards. Dragging from a rail card to a generation node's input handle uses the existing role selector and binding transaction. Rail cards are keyboard-focusable in reading order before the stored cards; press `Enter` to open the Inspector.
+
 ## Canvas Node Types
 
-Press `Tab`, click `Add node`, or choose `Add node` from the empty-canvas context menu to open the node creation menu, or drag any entity, document, or node from the `Library` tab onto the canvas. On an empty canvas, the centered empty-state panel offers the same `Add node` action. The creation menu includes a `Media` submenu with `Image node`, `Video node`, `Audio node`, and `Import media file…` alongside the generation node entries; create entities from the `Library` tab.
+Press `Tab`, click `Add node`, or choose `Add node` from the empty-canvas context menu to open the node creation menu. On an empty canvas, the centered empty-state panel offers the same `Add node` action. The creation menu includes a `Media` submenu with `Image node`, `Video node`, `Audio node`, and `Import media file…` alongside the generation node entries; create entities from the `Library` tab.
 
-Dropping image, video, or audio files from your OS onto the canvas imports them directly as plain media nodes. `Import media file…` opens a file picker for image, video, and audio files and creates plain media nodes in one step.
+Dropping a `Library` item works by target:
+
+- Dropping an entity or variant onto empty canvas opens a small menu with `New image node with this` and `New video node with this`. The chosen image or video generation node is created and mounted at the drop point with the entity bound: an entity with a primary image binds as a `reference-image` input targeting `<id>#image`; an entity without a primary image binds only as a prompt reference `@{<id>#desc}`.
+- Dropping a document or document section onto empty canvas opens `New text node with this`, creating and mounting a text generation node whose prompt references `@{<address>}`.
+- The created node and its mounted card form one undo step. Dropping a Library item onto an existing generation card keeps the existing prompt-append and input-role binding behavior, and dragging a generation node from the `Library` tab mounts a `Reference` card.
+
+Dropping image, video, or audio files from your OS onto the canvas still imports them directly as plain media nodes. `Import media file…` opens a file picker for image, video, and audio files and creates plain media nodes in one step.
 
 ![Canvas Add Node Menu](../assets/screenshots/en/canvas-add-node-menu.png)
 
 | Card / Node Type | Description |
 | :--- | :--- |
-| `Reference` | Mounts an existing project entity, document, or node onto the canvas without duplicating its source file. A reference card resolves only within its source project. |
+| `Reference` | Mounts a generation node onto the canvas without duplicating its source file. Global entities and documents are not stored as reference cards; they appear in the derived reference rail. A reference card resolves only within its source project. |
 | `Media` | Plain `Image node`, `Video node`, and `Audio node` cards that reference one-off assets without creating entity variants. Empty placeholders show a zoom-scaled dashed drop area with a kind-specific prompt (`Drop or click to add image`, `Drop or click to add video`, or `Drop or click to add audio`) and a compact `Choose file…` chip; drop a matching file onto the card or click anywhere on the drop area to pick one. Populated image cards show their thumbnail with `Contain` framing, a subtle inner hairline border, no text overlay, and an aspect ratio adapted to the image. Populated video cards show a dark cinema-toned backdrop with a centered circular Play badge and a bottom-right format pill; populated audio cards use a compact horizontal `3.2:1` strip with a circular Play badge, a static waveform, and a right-aligned format tag. The card title uses the display name (label), falling back to the file name. Double-click, right-click `Preview`, or the inspector preview opens the preview dialog. The context menu also offers `Copy reference`, `Replace file…` or `Choose file…`, `Rename…`, and `Remove from canvas`; press `F2` with the card selected to rename inline. |
 | `Note` | Freeform canvas sticky note for director remarks, checklists, or section callouts. |
 | `Previz` | Scene/previz card mounted on the canvas for blocking and shot layout (full interactive scene editing on the card is not yet available). |
@@ -98,6 +112,8 @@ Openflow does not maintain fragile manual-only wiring that drifts out of sync wi
 - **`Input` edges**: Projected from explicit `<inputs>` role bindings on the generation node. Dragging a card onto a generation node lets you choose an accepting input role (or replace an existing single-slot binding).
 - **`Prompt` edges**: Projected automatically from `@{...}` references written inside the node's prompt text. Prompt edges are read-only on the canvas (`Prompt links are changed in the prompt editor.`), and dropping a card onto a node can also offer `Append this reference to the prompt`.
 - **`Sequence` edges**: Projected from `<ref role="sequence" target="..." />` as a distinct dashed secondary edge. A sequence link is narrative/storyboard ordering only: it emits zero media slots, adds no prompt text or prompt marker, creates no execution dependency (downstream nodes can run before the upstream is generated), never conflicts with model input rules, and participates in left-to-right canvas arrangement and rough-cut ordering.
+
+Global objects referenced by a generation node are not mounted as stored cards; their projection lines begin at the derived reference-rail cards on the left.
 
 ### Video-to-Video Wire Connection
 
