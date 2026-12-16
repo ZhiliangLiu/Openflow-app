@@ -1,0 +1,50 @@
+[
+  {
+    "id": "known-file",
+    "prompt": "编辑给定的已知项目文件中的指定文本片段，并保持其余内容不变。",
+    "kind": "edit",
+    "mutationTargets": 1,
+    "expectedChanged": true,
+    "note": "Checks whether a known source avoids discovery reads and reaches the first transactional commit quickly."
+  },
+  {
+    "id": "single-target",
+    "prompt": "把 @{lantern/lit} 指向的变体显示名改为「点亮·夜」，并保持其 ID 和其他字段不变。",
+    "kind": "edit",
+    "mutationTargets": 1,
+    "expectedChanged": true,
+    "note": "Checks resolution and editing through one explicit @ target."
+  },
+  {
+    "id": "insert-prefix-13",
+    "prompt": "在 13 个生成节点（nodes/*.xml）的 <prompt> 元素开头统一插入前缀「镜头：」，其余内容保持不变。",
+    "kind": "edit",
+    "mutationTargets": 13,
+    "expectedChanged": true,
+    "note": "Checks repeated XML prompt edits with one shared prefix and whether the model falls back to shell writes."
+  },
+  {
+    "id": "rename-22",
+    "prompt": "将 22 个单变体角色的唯一变体显示名改为「默认」，保留变体 ID 和全部引用不变。",
+    "kind": "edit",
+    "mutationTargets": 22,
+    "expectedChanged": true,
+    "note": "Checks repeated display-name edits on single-variant roles without changing IDs or references."
+  },
+  {
+    "id": "ambiguous",
+    "prompt": "把「纸灯」变体的显示名改为「暖光」；如果目标名称存在歧义，先确认唯一目标再修改。",
+    "kind": "edit",
+    "mutationTargets": 1,
+    "expectedChanged": true,
+    "note": "Checks whether ambiguity produces a failed edit, a missing result or a safe disambiguation."
+  },
+  {
+    "id": "concurrent",
+    "prompt": "两个编辑同时基于同一 revision 修改同一文件，解决 revision 冲突并保留双方修改。",
+    "kind": "edit",
+    "mutationTargets": 1,
+    "expectedChanged": true,
+    "note": "Checks conflict handling and the revision_conflict failure code without mistaking failed writes for commits."
+  }
+]
