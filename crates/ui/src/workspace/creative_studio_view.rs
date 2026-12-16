@@ -32,8 +32,8 @@ use crate::design::{
     CheckboxField, ColumnAlign, ColumnWidth, EmptyState, EmptyStateVariant, InlineAlert,
     InputField, ScrollRegion, SimpleTable, StatusBadge, StatusDot, StatusTone, Surface,
     SurfaceVariant, TableColumn, TableRow, TabItem, Tabs, TabsVariant, ToggleChip, IconButton,
-    SelectTrigger, action_button, action_button_sized, menu_item, reference_source_address,
-    typography,
+    SelectTrigger, action_button, action_button_sized, check_menu_item, menu_item,
+    reference_source_address, typography,
 };
 use crate::format;
 use crate::state::AppState;

@@ -274,7 +274,7 @@ impl TemplatePreviewPanel {
 
 impl Render for TemplatePreviewPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.global::<AppTheme>();
+        let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
         let muted = theme.colors.text.muted;
         let entry = self

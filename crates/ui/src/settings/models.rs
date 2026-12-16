@@ -4289,13 +4289,6 @@ impl MediaModelsPage {
                 cx,
             ));
         }
-        let refresh_tooltip = if !ready {
-            Some(t!("models.media.configure_first").into_owned())
-        } else if !supports_balance {
-            Some(t!("models.media.balance_unsupported").into_owned())
-        } else {
-            None
-        };
         let mut items = vec![
             detail_item(
                 t!("models.text.model_id"),

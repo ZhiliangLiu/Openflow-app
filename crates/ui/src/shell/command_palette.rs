@@ -571,9 +571,12 @@ impl CommandPalette {
         {
             return;
         }
-        self.file_results = self.file_cache.get(project).map(|cached| FileResults {
+        let sections = self.file_cache.get(project).map(|cached| {
+            visible_sections_for(&cached.files.entries, &self.recent, mode, terms)
+        });
+        self.file_results = sections.map(|sections| FileResults {
             project: project.to_path_buf(),
-            sections: visible_sections_for(&cached.files.entries, &self.recent, mode, terms),
+            sections,
             query,
         });
     }
@@ -1163,7 +1166,7 @@ impl Render for CommandPalette {
         let (mode, terms) = query_mode(&query, self.base_mode);
         let placeholder = t!(mode.placeholder_key()).into_owned();
         let mode_header = mode.label_key().map(|key| {
-            let label = format!("{} {}", mode.prefix(), t!(key)).into_owned();
+            let label = format!("{} {}", mode.prefix(), t!(key));
             SharedString::from(label)
         });
         let project = self.app_state.read(cx).project();

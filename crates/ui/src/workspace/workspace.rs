@@ -3594,12 +3594,14 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 let canvas_title = self
                     .canvas_path
                     .as_ref()
-                    .map(|path| leaf_name(path.as_str()).to_owned())
+                    .and_then(|path| leaf_name(path.as_str()))
+                    .map(str::to_owned)
                     .unwrap_or_else(|| t!("workspace.mode.canvas").into_owned());
                 let document_title = self
                     .active_document_path
                     .as_ref()
-                    .map(|path| leaf_name(path.as_str()).to_owned())
+                    .and_then(|path| leaf_name(path.as_str()))
+                    .map(str::to_owned)
                     .unwrap_or_else(|| t!("workspace.mode.document").into_owned());
                 let canvas_content = self
                     .semantic_canvas

@@ -1837,8 +1837,9 @@ impl Render for PoseStudioPanel {
 
 fn pose_section_label(label_key: &str, cx: &App) -> AnyElement {
     let theme = cx.global::<AppTheme>();
+    let label = t!(label_key).into_owned();
     typography(
-        div().child(t!(label_key)),
+        div().child(label),
         TypographyRole::Eyebrow,
         theme.style.default_size,
         cx,
