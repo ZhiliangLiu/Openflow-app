@@ -1114,7 +1114,7 @@ async fn auto_compaction_advances_inside_a_single_user_tool_call_loop() {
     let has_summary = final_request.messages.iter().any(|message| {
         message.blocks.iter().any(|block| match block {
             providers::MessageBlock::Text(text) => {
-                text.contains("上下文摘要") && text.contains("compacted summary")
+                text.contains("Context Summary") && text.contains("compacted summary")
             }
             _ => false,
         })
@@ -1228,7 +1228,7 @@ async fn reopening_after_a_lost_tool_result_reports_unknown_without_rerunning() 
         })
         .expect("the lost tool call receives an explicit result");
     assert!(unknown.1);
-    assert!(unknown.0.contains("结果未知"));
+    assert!(unknown.0.contains("execution outcome is unknown"));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     runtime.close_session(&reopened).await.unwrap();
 }

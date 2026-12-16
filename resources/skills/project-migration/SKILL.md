@@ -16,7 +16,7 @@ This guide tells you what to read, what to write and what to report. It does not
 
 ## Permissions and boundaries
 
-- Read legacy files only through paths that start with `legacy/`, for example `ls legacy/`, `read legacy/画布1.json`, `grep` under `legacy/`.
+- Read legacy files only through paths that start with `legacy/`, for example `ls legacy/`, `read legacy/canvas1.json`, `grep` under `legacy/`.
 - Never write, rename or delete anything under `legacy/`. Write, edit, rename and canvas tools reject the mount. The source tree must stay byte-for-byte unchanged.
 - Write only inside the new project: `entities/`, `nodes/`, `docs/`, `canvases/`, `media/imports/`, `media/outputs/` and the manifest through the normal field tools. Never write `.git`, `.agent`, `.openflow` or `results/`.
 - Do not run or resume paid tasks, do not call remote providers, do not restore remote task history and do not create credentials, endpoints or platform sessions. The migration is a file mapping, not a re-generation.

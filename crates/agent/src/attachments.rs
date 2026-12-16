@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 
 use crate::contracts::{
     AgentError, Attachment, ImageInput, ImageReference, MAX_TEXT_ATTACHMENT_BYTES,
-    MAX_TEXT_ATTACHMENT_CHARS, ToolContent, ToolOutput, WorkspaceId,
+    MAX_TEXT_ATTACHMENT_CHARS, ToolContent, ToolOutput, ToolTiming, WorkspaceId,
 };
 use crate::runtime::{RuntimeInner, SessionState};
 use crate::session::now_iso;
@@ -172,6 +172,7 @@ impl RuntimeInner {
         state: &Arc<SessionState>,
         call: &TurnCall,
         output: &ToolOutput,
+        timing: Option<ToolTiming>,
         failed: bool,
         interrupted: bool,
         cancel: &types::CancellationToken,
@@ -209,7 +210,7 @@ impl RuntimeInner {
         }
         let text = output.text_content();
         if let Some(details) = &output.details
-            && let Some(details_text) = tool_details_text(details, &text)
+            && let Some(details_text) = tool_details_text(&call.name, details, &text)
         {
             content.push(json!({"type": "text", "text": details_text}));
         }
@@ -230,6 +231,7 @@ impl RuntimeInner {
             if let Some(details) = details {
                 message.insert("details".to_owned(), details);
             }
+            insert_tool_timing(&mut message, timing);
             document.append_message_map(message, &timestamp)?;
             for reference in &published_images {
                 let data =
@@ -239,6 +241,19 @@ impl RuntimeInner {
             Ok(())
         })
         .await
+    }
+}
+
+fn insert_tool_timing(message: &mut Map<String, Value>, timing: Option<ToolTiming>) {
+    let Some(timing) = timing else {
+        return;
+    };
+    message.insert(
+        "toolElapsedMs".to_owned(),
+        Value::from(timing.elapsed_ms()),
+    );
+    if let Some(approval_wait_ms) = timing.approval_wait_ms() {
+        message.insert("approvalWaitMs".to_owned(), Value::from(approval_wait_ms));
     }
 }
 
@@ -253,9 +268,12 @@ fn merge_interrupted(details: Option<Value>, interrupted: bool) -> Option<Value>
     Some(Value::Object(object))
 }
 
-fn tool_details_text(details: &Value, existing_text: &str) -> Option<String> {
+fn tool_details_text(tool_name: &str, details: &Value, existing_text: &str) -> Option<String> {
     let object = details.as_object()?;
     if object.is_empty() || object.keys().all(|key| key == "openflowInterrupted") {
+        return None;
+    }
+    if tool_name == "read" && read_details_are_in_body(details, existing_text) {
         return None;
     }
     let serialized = serde_json::to_string(details).ok()?;
@@ -271,6 +289,23 @@ fn tool_details_text(details: &Value, existing_text: &str) -> Option<String> {
         text.push('…');
     }
     Some(text)
+}
+
+fn read_details_are_in_body(details: &Value, existing_text: &str) -> bool {
+    let Some(path) = details.get("path").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(revision) = details.get("revision").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(text) = details.get("text").and_then(Value::as_str) else {
+        return false;
+    };
+    let path_marker = format!("path: {path}");
+    let revision_marker = format!("revision: {revision}");
+    existing_text.lines().any(|line| line == path_marker)
+        && existing_text.lines().any(|line| line == revision_marker)
+        && existing_text.contains(text)
 }
 
 #[cfg(test)]
@@ -291,17 +326,107 @@ mod tests {
     #[test]
     fn marker_only_details_do_not_repeat_in_text() {
         assert_eq!(
-            tool_details_text(&json!({"openflowInterrupted": true}), ""),
+            tool_details_text("other", &json!({"openflowInterrupted": true}), ""),
             None
         );
         assert!(
             tool_details_text(
+                "other",
                 &json!({"diagnostics": [{"code": "project_model.broken_ref"}]}),
                 ""
             )
             .unwrap_or_default()
             .contains("project_model.broken_ref")
         );
+    }
+
+    #[test]
+    fn read_details_do_not_repeat_a_body_already_in_the_tool_text() {
+        let details = json!({
+            "path": "docs/x.md",
+            "revision": "rev-1",
+            "text": "BODY_ONCE",
+            "range": {"startLine": 1, "endLine": 1}
+        });
+        let body = "path: docs/x.md\nrevision: rev-1\nlines: 1-1 of 1\n\nBODY_ONCE";
+        assert_eq!(tool_details_text("read", &details, body), None);
+        let unconfirmed = tool_details_text("read", &details, "BODY_ONCE");
+        assert!(
+            unconfirmed
+                .unwrap_or_default()
+                .contains("\"text\":\"BODY_ONCE\"")
+        );
+        let empty_body = json!({
+            "path": "docs/empty.md",
+            "revision": "rev-2",
+            "text": ""
+        });
+        assert_eq!(
+            tool_details_text(
+                "read",
+                &empty_body,
+                "path: docs/empty.md\nrevision: rev-2\nlines: 0 of 0\n\n"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn semantic_query_json_details_are_not_repeated() {
+        let value = json!({
+            "project": "project-1",
+            "snapshotVersion": 7,
+            "total": 1,
+            "items": [{"id": "hero", "file": "entities/hero.xml"}],
+            "nextCursor": null
+        });
+        let text = value.to_string();
+        assert_eq!(
+            tool_details_text("semantic_query", &value, &text),
+            None
+        );
+    }
+
+    #[test]
+    fn other_tool_details_keep_fields_whose_values_also_appear_in_text() {
+        let details = json!({
+            "path": "a",
+            "status": "applied",
+            "text": "BODY"
+        });
+        let text = tool_details_text("write", &details, "applied BODY a")
+            .expect("details are still appended");
+        assert!(text.contains("\"path\":\"a\""));
+        assert!(text.contains("\"status\":\"applied\""));
+        assert!(text.contains("\"text\":\"BODY\""));
+    }
+
+    #[test]
+    fn tool_timing_is_written_only_at_message_top_level() {
+        let mut message = Map::new();
+        message.insert(
+            "content".to_owned(),
+            json!([{"type": "text", "text": "body"}]),
+        );
+        message.insert("details".to_owned(), json!({"status": "committed"}));
+        insert_tool_timing(&mut message, Some(ToolTiming::new(42, Some(0))));
+        assert_eq!(message.get("toolElapsedMs"), Some(&json!(42)));
+        assert_eq!(message.get("approvalWaitMs"), Some(&json!(0)));
+        assert_eq!(
+            message.get("content"),
+            Some(&json!([{"type": "text", "text": "body"}]))
+        );
+        assert_eq!(
+            message.get("details"),
+            Some(&json!({"status": "committed"}))
+        );
+        let mut without_wait = Map::new();
+        insert_tool_timing(&mut without_wait, Some(ToolTiming::new(42, None)));
+        assert_eq!(without_wait.get("toolElapsedMs"), Some(&json!(42)));
+        assert_eq!(without_wait.get("approvalWaitMs"), None);
+        let mut unobserved = Map::new();
+        insert_tool_timing(&mut unobserved, None);
+        assert!(unobserved.is_empty());
     }
 
     #[test]

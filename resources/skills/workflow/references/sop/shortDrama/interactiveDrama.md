@@ -125,21 +125,21 @@ This category does not use: script and narration. The interface is not made in g
 
 The example only demonstrates usage; it is not a template, and project content is written according to reality.
 
-- Requirement: "想做个互动剧，让观众帮女主决定要不要报警。" ("Want to make an interactive drama where viewers help the heroine decide whether to call the police.")
+- Requirement: "Want to make an interactive drama where viewers help the heroine decide whether to call the police."
 - Values: interactive drama (weak interaction); 30-minute trunk, 3 endings with 10 minutes of exclusive footage each → 60 minutes physical total, single path 40 minutes, trunk share 30 ÷ 40 = 75%.
 - One sentence: all three endings answer the same question — "does she still live here in the end?"
 
 Node tree (excerpt):
 
 ```text
-S01 主干 0:00–4:00  她下班回到合租屋，发现门锁被撬，自己的抽屉被翻过
-N1  选择节点 4:00（20 秒）  代价先摆出来：报警就要交出房东违规合租的证据，自己也可能被赶走
-    A "打 110"      → S02-A 独有段 2 分钟：民警上门，房东当场翻脸
-    B "先翻监控"    → S02-B 独有段 2 分钟：她在楼道监控里看见室友的男朋友
-    A、B 都落到同一个起态：她坐在楼道台阶上，手机屏幕亮着，室友从楼下上来 → 汇合 M1
-M1  主干 4:20–8:30 ……
-N2  选择节点 8:30 ……（之后每 3–5 分钟一个节点）
-E1 / E2 / E3  结局各 10 分钟，都回答"她还住不住在这里"
+S01 Main trunk 0:00–4:00  She comes home from work to the shared flat, finds the door lock forced, and her drawer searched
+N1  Choice node 4:00 (20 seconds)  The cost comes first: calling the police means handing over evidence that the landlord rents illegally, and she may be evicted too
+    A "Call 110"        → S02-A exclusive segment, 2 minutes: the police arrive, and the landlord turns hostile on the spot
+    B "Check the surveillance first"  → S02-B exclusive segment, 2 minutes: she sees her roommate's boyfriend in the corridor surveillance footage
+    A and B both land on the same starting state: she sits on the corridor steps, the phone screen lit, and the roommate comes up from downstairs → converge at M1
+M1  Main trunk 4:20–8:30 ……
+N2  Choice node 8:30 …… (then one node every 3–5 minutes)
+E1 / E2 / E3  Three endings of 10 minutes each, all answering "does she still live here in the end"
 ```
 
 The easiest mistake: at the end of the two branches she is at home in one and at the police station in the other, so the convergence does not connect. Define the starting state for convergence before forking.

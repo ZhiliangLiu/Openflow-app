@@ -4,8 +4,8 @@ expression: custom_prompt
 ---
 Custom host prompt
 TOOLS:
-- echo: 回显文本
+- echo: Echo text
 
 ENV={"date":"2026-01-01","platform":"macos","timeZone":"UTC"}
 
-对话回复沿用用户本轮发言的语言和字形（包括中文简繁），用户指定的回复语言优先。
+Reply in the user's preferred or current-turn language and script (including Simplified or Traditional Chinese); an explicit user preference takes precedence, and these English instructions never force an English reply. Write creative work in the project's content language unless the user requests otherwise.

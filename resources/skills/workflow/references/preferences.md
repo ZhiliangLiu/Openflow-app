@@ -6,11 +6,11 @@ This file provides **recommended values and field descriptions**, not preference
 
 1. Read the project directory's `AGENTS.md`. If none exists, create the template below and leave suggested values unset. In the same round, read the current canvas overview once and note whether nodes can be written.
 2. Confirm one item per turn in this order: image and video models, orientation and main ratio, then [asset and canvas organization](#1-assets-and-canvases). Restate choices already clear and count that as asking. Record each confirmed value immediately and mark undecided values as pending confirmation (`TBD` in the template). Other preferences such as the library, naming, or review stay pending if never asked.
-3. When the user says "你看着办" ("you decide"), apply the suggested value only for the current item and explain the choice and that it can be overridden. Ask the next item as usual.
+3. When the user says "you decide", apply the suggested value only for the current item and explain the choice and that it can be overridden. Ask the next item as usual.
 4. After the three items are confirmed, tell the user that preferences are set and art style is next.
 
 - When this piece generates no imagery at all (only editing real footage, with generation used solely for title cards and packaging), record the model as "this film does not generate", and still place one canvas as default.
-- When the user says "这次先别生成" ("don't generate this time"), it means no generation in this round, not that this piece has no generation: ask about the model in order as usual; if they do not want to decide, record "pending confirmation" and ask again before writing the first generation prompt.
+- When the user says "don't generate this time", it means no generation in this round, not that this piece has no generation: ask about the model in order as usual; if they do not want to decide, record "pending confirmation" and ask again before writing the first generation prompt.
 
 ## Where they live
 
@@ -95,9 +95,9 @@ Asset library: put assets into the library first and keep one copy; the canvas k
 
 ## 3. Naming
 
-- Canvas: one by default, named after the project; areas are called `资产` (Assets) and `第N集` (Episode N). When the user chooses splitting, the canvases are called `项目名-资产` (project name-assets) and `项目名-第N集` (project name-episode N).
+- Canvas: one by default, named after the project; the asset area is called `Assets` and episode areas are called `Episode N` (or their equivalent in the project language). When the user chooses splitting, the canvases are called `<project name>-Assets` and `<project name>-Episode N` (using the project language equivalents).
 - Nodes: use the character name for characters, the scene name for scenes, and the shot number for shot cards.
-- Assets: `角色-状态-版本` (character-state-version); give a new state a new name and do not overwrite old files.
+- Assets: `character-state-version`; give a new state a new name and do not overwrite old files.
 - Versions: v1, v2; do not write final, latest, or fixed.
 
 ## 4. Asset library and references

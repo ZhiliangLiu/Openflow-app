@@ -37,7 +37,7 @@ No change in behavior within ten seconds means the performance is flat; changing
 
 Subtext is not acted; it leaks out by "saying the false line while chasing the real objective". Pick any two of the five markers and build them into the scene: a "question" that is not a question; asking the same thing twice; abruptly changing the subject; an ill-timed joke (covering vulnerability); an overly short answer ("Fine." "Of course.").
 
-Fill-in-the-blank test: "The line says ＿＿, but what he actually wants is ＿＿"; the two blanks must differ.
+Fill-in-the-blank test: "The line says ____, but what he actually wants is ____"; the two blanks must differ.
 
 ## 4. Listening
 

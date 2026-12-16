@@ -121,13 +121,13 @@ Word-by-word timecode table (S1 output, chorus excerpt):
 
 | Word | In point | Out point | Emphasis |
 |---|---|---|---|
-| 我 | 12.00 | 12.40 | 1× |
-| 不 | 12.40 | 12.75 | 1× |
-| 回 | 12.75 | 13.60 | 1.8×, inverted |
-| 头 | 13.60 | 14.20 | 1.8×, inverted |
-| 了 | 14.20 | 14.90 | 0.5× |
+| I | 12.00 | 12.40 | 1× |
+| won't | 12.40 | 12.75 | 1× |
+| turn | 12.75 | 13.60 | 1.8×, inverted |
+| back | 13.60 | 14.20 | 1.8×, inverted |
+| now | 14.20 | 14.90 | 0.5× |
 
-Structure applied: 0–2.4 s song title and artist in small type, held; 2.4–12 s verse, one line per row; 12–21.6 s chorus word by word, with "回头" (turn back) enlarged and slammed down; 21.6–27 s the last row holds for a full 1.5 s. Each word appears 2 frames before the vocal onset.
+Structure applied: 0–2.4 s song title and artist in small type, held; 2.4–12 s verse, one line per row; 12–21.6 s chorus word by word, with "turn back" enlarged and slammed down; 21.6–27 s the last row holds for a full 1.5 s. Each word appears 2 frames before the vocal onset.
 
 Background material: one layer of old paper texture with slowly drifting light spots, generated as a 5-second loop, darkened by 25%.
 

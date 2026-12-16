@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use futures::future::BoxFuture;
 use futures::stream::StreamExt;
 use logging::Instrument as _;
 use serde::{Deserialize, Serialize};
@@ -19,15 +20,16 @@ use crate::codex_tools::{
 };
 use crate::contracts::{
     AgentApprovalPolicy, AgentCommand, AgentDependencies, AgentError, AgentEvent, AgentQueue,
-    AgentStats, AppError, Attachment, ClientToolResult, CommandStream, ContextBudget, ContextUsage,
-    DeliveryMode, ExecutionMode, ForkPoint, ForkedSession, FrozenProjectContext, InternalRun,
-    MessagePart, ModelSelection, PatchPhase, QueueCommand, QueueOutcome, QueuedMessage, ReportView,
-    RunCompletion, RunOptions, RunOutcome, RunSource, SessionDelivery, SessionHandle,
+    AgentStats, AppError, ApprovalDecision, ApprovalRequest, Attachment, ClientToolResult,
+    CommandStream, ContextBudget, ContextUsage, DeliveryMode, ExecutionMode, ForkPoint,
+    ForkedSession, FrozenProjectContext, InternalRun, MessagePart, ModelSelection, PatchPhase,
+    QuestionAnswer, QuestionRequest, QuestionSink, QueueCommand, QueueOutcome, QueuedMessage,
+    ReportView, RunCompletion, RunOptions, RunOutcome, RunSource, SessionDelivery, SessionHandle,
     SessionMessage, SessionMessageRole, SessionSnapshot, SessionSummary, SubAgentStatus,
     SubAgentView, TemporaryControl, TemporaryEvents, TemporaryHandle, TemporaryOptions,
     TemporaryRun, TemporaryStatus, ToolAccess, ToolCallView, ToolContent, ToolContext, ToolError,
-    ToolInvocation, ToolOutput, ToolRequest, ToolScope, ToolStatus, UserMessage, UserMessageDraft,
-    UserMessageView, usage_from_value,
+    ToolInvocation, ToolOutput, ToolRequest, ToolScope, ToolStatus, ToolTiming, UserMessage,
+    UserMessageDraft, UserMessageView, usage_from_value,
 };
 use crate::memory::{
     MemoryDeleteTool, MemoryListTool, MemoryReadTool, MemorySaveTool, MemorySearchTool,
@@ -55,7 +57,9 @@ const SESSION_TITLE_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const SESSION_TITLE_MAX_OUTPUT_TOKENS: u64 = 64;
 const SESSION_TITLE_INPUT_LIMIT_CHARS: usize = 1_000;
 const SESSION_TITLE_OUTPUT_LIMIT_CHARS: usize = 60;
-pub(crate) const SESSION_TITLE_SYSTEM_PROMPT: &str = "Generate a concise title for this conversation in the user's language. Reply with plain text only: at most 20 Chinese characters or 8 English words, no quotes, no markdown, no trailing punctuation, and no prefix such as Title: or 标题：.";
+pub(crate) const SESSION_TITLE_SYSTEM_PROMPT: &str = "Generate a concise title for this conversation in the user's language. Use the same language and script as the conversation. Reply with plain text only: at most 20 characters for Chinese text or 8 words for English text, no quotes, no markdown, no trailing punctuation, and no prefix such as \"Title:\".";
+const COMPACTION_SYSTEM_PROMPT: &str = "You compress conversation context. Write the summary in the user's language, matching the conversation's language and script.";
+const DEFAULT_COMPACTION_INSTRUCTIONS: &str = "Summarize the conversation below into a concise context summary, preserving facts, decisions, open items, and key paths. Write the summary in the user's language, matching the language and script of the conversation. Output only the summary body.";
 
 const MAIN_BUILTIN_TOOLS: &[&str] = &[
     "exec_command",
@@ -293,6 +297,7 @@ pub(crate) struct SessionState {
     terminal: Mutex<Option<RunOutcome>>,
     pub(crate) streaming: Mutex<Option<StreamingMessage>>,
     project_epoch: Mutex<Option<String>>,
+    pending_approval_wait: Mutex<HashMap<String, u64>>,
     commit_lock: tokio::sync::Mutex<()>,
     closed: AtomicBool,
 }
@@ -320,9 +325,27 @@ impl SessionState {
             terminal: Mutex::new(None),
             streaming: Mutex::new(None),
             project_epoch: Mutex::new(None),
+            pending_approval_wait: Mutex::new(HashMap::new()),
             commit_lock: tokio::sync::Mutex::new(()),
             closed: AtomicBool::new(false),
         }
+    }
+
+    fn record_approval_wait(&self, call_id: &str, elapsed: Duration) {
+        let elapsed_ms = duration_ms(elapsed);
+        let mut waits = self
+            .pending_approval_wait
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let total = waits.entry(call_id.to_owned()).or_insert(0);
+        *total = total.saturating_add(elapsed_ms);
+    }
+
+    fn take_approval_wait(&self, call_id: &str) -> Option<u64> {
+        self.pending_approval_wait
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(call_id)
     }
 
     pub(crate) fn project_epoch(&self) -> Option<String> {
@@ -3082,7 +3105,7 @@ impl RuntimeInner {
                             let output =
                                 ToolOutput::failure("模型输出因长度限制被截断，工具调用未执行。");
                             if let Err(error) = self
-                                .persist_tool_result(state, call, &output, true, true, cancel)
+                                .persist_tool_result(state, call, &output, None, true, true, cancel)
                                 .await
                             {
                                 return error_outcome(error);
@@ -3102,7 +3125,7 @@ impl RuntimeInner {
                                         .commit(state, |document| {
                                             document.append_custom_message(
                                                 "openflowLengthContinuation",
-                                                "上一次回复因长度限制被截断，上下文已压缩，请继续完成未完成的任务。"
+                                                "The previous response was truncated by the length limit and the context was compacted. Continue completing the unfinished task."
                                                     .to_owned(),
                                                 false,
                                                 None,
@@ -3559,9 +3582,87 @@ impl RunKind {
 }
 
 enum ToolExecution {
-    Output(ToolOutput),
-    Cancelled,
-    Unknown(String),
+    Output {
+        output: ToolOutput,
+        timing: Option<ToolTiming>,
+    },
+    Cancelled {
+        timing: Option<ToolTiming>,
+    },
+    Unknown {
+        message: String,
+        timing: Option<ToolTiming>,
+    },
+}
+
+fn duration_ms(elapsed: Duration) -> u64 {
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+}
+
+struct ApprovalWaitGuard<'a> {
+    state: &'a SessionState,
+    call_id: String,
+    started: Instant,
+    recorded: bool,
+}
+
+impl<'a> ApprovalWaitGuard<'a> {
+    fn record(&mut self) {
+        if !self.recorded {
+            self.recorded = true;
+            self.state
+                .record_approval_wait(&self.call_id, self.started.elapsed());
+        }
+    }
+}
+
+impl<'a> Drop for ApprovalWaitGuard<'a> {
+    fn drop(&mut self) {
+        self.record();
+    }
+}
+
+struct TimedQuestionSink {
+    inner: Arc<dyn QuestionSink>,
+    state: Arc<SessionState>,
+}
+
+impl QuestionSink for TimedQuestionSink {
+    fn ask(
+        &self,
+        request: QuestionRequest,
+        cancel: types::CancellationToken,
+    ) -> BoxFuture<'_, Result<QuestionAnswer, AgentError>> {
+        self.inner.ask(request, cancel)
+    }
+
+    fn approve<'a>(
+        &'a self,
+        request: ApprovalRequest,
+        cancel: types::CancellationToken,
+    ) -> BoxFuture<'a, Result<ApprovalDecision, AgentError>> {
+        Box::pin(async move {
+            let mut guard = ApprovalWaitGuard {
+                state: self.state.as_ref(),
+                call_id: request.call_id().to_owned(),
+                started: Instant::now(),
+                recorded: false,
+            };
+            let result = self.inner.approve(request, cancel).await;
+            guard.record();
+            result
+        })
+    }
+}
+
+fn timed_questions(
+    inner: Arc<dyn QuestionSink>,
+    state: &Arc<SessionState>,
+) -> Arc<dyn QuestionSink> {
+    Arc::new(TimedQuestionSink {
+        inner,
+        state: state.clone(),
+    })
 }
 
 impl RuntimeInner {
@@ -3603,7 +3704,7 @@ impl RuntimeInner {
                 let results = futures::future::join_all(futures).await;
                 let mut stop_outcome = None;
                 for (call, execution) in calls.iter().zip(results) {
-                    if let ToolExecution::Output(output) = &execution
+                    if let ToolExecution::Output { output, .. } = &execution
                         && !output.failed
                     {
                         all_failed = false;
@@ -3622,7 +3723,7 @@ impl RuntimeInner {
                         self.finish_tool_execution(
                             state,
                             remaining,
-                            ToolExecution::Cancelled,
+                            ToolExecution::Cancelled { timing: None },
                             cancel,
                         )
                         .await;
@@ -3634,7 +3735,7 @@ impl RuntimeInner {
                 let execution = self
                     .execute_one_tool(state, run_id, tools, call, plan_active, cancel, task_id)
                     .await;
-                if let ToolExecution::Output(output) = &execution
+                if let ToolExecution::Output { output, .. } = &execution
                     && !output.failed
                 {
                     all_failed = false;
@@ -3648,7 +3749,7 @@ impl RuntimeInner {
                         self.finish_tool_execution(
                             state,
                             remaining,
-                            ToolExecution::Cancelled,
+                            ToolExecution::Cancelled { timing: None },
                             cancel,
                         )
                         .await;
@@ -3679,16 +3780,25 @@ impl RuntimeInner {
             .find(|tool| tool.definition().name == call.name)
             .cloned()
         else {
-            return ToolExecution::Output(ToolOutput::failure("未知工具"));
+            return ToolExecution::Output {
+                output: ToolOutput::failure("未知工具"),
+                timing: None,
+            };
         };
         let definition = tool.definition();
         if plan_active && definition.access == ToolAccess::Mutating {
-            return ToolExecution::Output(ToolOutput::failure(
-                "计划模式只能使用只读工具，请先提交计划并等待批准",
-            ));
+            return ToolExecution::Output {
+                output: ToolOutput::failure("计划模式只能使用只读工具，请先提交计划并等待批准"),
+                timing: None,
+            };
         }
-        if let Err(message) = validate_arguments(&definition.parameters, &call.arguments) {
-            return ToolExecution::Output(ToolOutput::failure(format!("工具参数无效：{message}")));
+        if let Err(message) =
+            validate_tool_arguments(tool.as_ref(), &definition.parameters, &call.arguments)
+        {
+            return ToolExecution::Output {
+                output: ToolOutput::failure(format!("工具参数无效：{message}")),
+                timing: None,
+            };
         }
         let progress_state = state.clone();
         let progress_call_id = call.id.clone();
@@ -3720,10 +3830,13 @@ impl RuntimeInner {
             run_id.clone(),
             state.handle.clone(),
             cancel.clone(),
-            Arc::new(SessionQuestionSink {
-                state: state.clone(),
-                inner: self.dependencies.questions.clone(),
-            }),
+            timed_questions(
+                Arc::new(SessionQuestionSink {
+                    state: state.clone(),
+                    inner: self.dependencies.questions.clone(),
+                }),
+                state,
+            ),
         )
         .with_plan_active(plan_active)
         .with_progress(progress)
@@ -3747,6 +3860,7 @@ impl RuntimeInner {
                 result: None,
             });
         }
+        let started = Instant::now();
         let future = tool.execute(invocation, context);
         let result = tokio::select! {
             _ = cancel.cancelled() => Err(ToolError::Cancelled),
@@ -3760,13 +3874,28 @@ impl RuntimeInner {
                 }
             } => result,
         };
+        let timing = ToolTiming::new(
+            duration_ms(started.elapsed()),
+            Some(state.take_approval_wait(&call.id).unwrap_or(0)),
+        );
         match result {
-            Ok(output) => ToolExecution::Output(output),
-            Err(ToolError::Cancelled) => ToolExecution::Cancelled,
-            Err(ToolError::ResultUnknown(message)) => ToolExecution::Unknown(message),
+            Ok(output) => ToolExecution::Output {
+                output,
+                timing: Some(timing),
+            },
+            Err(ToolError::Cancelled) => ToolExecution::Cancelled {
+                timing: Some(timing),
+            },
+            Err(ToolError::ResultUnknown(message)) => ToolExecution::Unknown {
+                message,
+                timing: Some(timing),
+            },
             Err(error) => {
                 logging::debug!(tool = %call.name, "agent.tool_failed");
-                ToolExecution::Output(ToolOutput::failure(error.to_string()))
+                ToolExecution::Output {
+                    output: ToolOutput::failure(error.to_string()),
+                    timing: Some(timing),
+                }
             }
         }
     }
@@ -3779,9 +3908,17 @@ impl RuntimeInner {
         cancel: &types::CancellationToken,
     ) -> Option<RunOutcome> {
         match execution {
-            ToolExecution::Output(output) => {
+            ToolExecution::Output { output, timing } => {
                 if let Err(error) = self
-                    .persist_tool_result(state, call, &output, output.failed, false, cancel)
+                    .persist_tool_result(
+                        state,
+                        call,
+                        &output,
+                        timing,
+                        output.failed,
+                        false,
+                        cancel,
+                    )
                     .await
                 {
                     return Some(RunOutcome::ResultUnknown(AgentError::ToolResultUnknown(
@@ -3792,10 +3929,10 @@ impl RuntimeInner {
                 self.publish_tool_details(state, call, &output);
                 None
             }
-            ToolExecution::Cancelled => {
+            ToolExecution::Cancelled { timing } => {
                 let output = ToolOutput::failure("已停止生成");
                 if let Err(error) = self
-                    .persist_tool_result(state, call, &output, true, true, cancel)
+                    .persist_tool_result(state, call, &output, timing, true, true, cancel)
                     .await
                 {
                     logging::warn!(
@@ -3806,10 +3943,10 @@ impl RuntimeInner {
                 self.publish_tool_result(state, call, &output, true, true);
                 Some(RunOutcome::Cancelled)
             }
-            ToolExecution::Unknown(message) => {
+            ToolExecution::Unknown { message, timing } => {
                 let output = ToolOutput::failure(format!("工具结果未知：{message}"));
                 if let Err(error) = self
-                    .persist_tool_result(state, call, &output, true, false, cancel)
+                    .persist_tool_result(state, call, &output, timing, true, false, cancel)
                     .await
                 {
                     logging::warn!(
@@ -4088,7 +4225,7 @@ fn builtin_tool(
             Arc::new(
                 ExecCommandTool::new(
                     host,
-                    inner.dependencies.questions.clone(),
+                    timed_questions(inner.dependencies.questions.clone(), state),
                     state.handle.workspace().clone(),
                     run_id.clone(),
                     scope,
@@ -4113,7 +4250,7 @@ fn builtin_tool(
                 Arc::new(
                     ApplyPatchTool::new(
                         host,
-                        inner.dependencies.questions.clone(),
+                        timed_questions(inner.dependencies.questions.clone(), state),
                         state.handle.workspace().clone(),
                         run_id.clone(),
                         scope,
@@ -4229,7 +4366,22 @@ fn builtin_tool(
     }
 }
 
+pub(crate) fn validate_tool_arguments(
+    tool: &dyn crate::contracts::Tool,
+    parameters: &Value,
+    arguments: &Value,
+) -> Result<(), String> {
+    match validate_arguments(parameters, arguments) {
+        Ok(()) => Ok(()),
+        Err(message) => Err(tool.argument_error(arguments).unwrap_or(message)),
+    }
+}
+
 pub(crate) fn validate_arguments(schema: &Value, value: &Value) -> Result<(), String> {
+    validate_arguments_at(schema, value, "")
+}
+
+fn validate_arguments_at(schema: &Value, value: &Value, path: &str) -> Result<(), String> {
     let Some(object) = schema.as_object() else {
         return Ok(());
     };
@@ -4243,60 +4395,120 @@ pub(crate) fn validate_arguments(schema: &Value, value: &Value) -> Result<(), St
             _ => true,
         };
         if !valid {
-            return Err("类型不匹配".to_owned());
+            let expected = match kind {
+                Value::String(kind) => kind.clone(),
+                Value::Array(kinds) => kinds
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" 或 "),
+                _ => String::new(),
+            };
+            return Err(format!(
+                "{} 类型不匹配，应为 {expected}",
+                argument_path(path)
+            ));
         }
     }
     if let Some(options) = object.get("enum").and_then(Value::as_array)
         && !options.iter().any(|option| option == value)
     {
-        return Err("不在允许的枚举内".to_owned());
+        return Err(format!("{} 不在允许的枚举内", argument_path(path)));
     }
-    if let Some(Value::Array(any)) = object.get("anyOf")
-        && !any
-            .iter()
-            .any(|schema| validate_arguments(schema, value).is_ok())
-    {
-        return Err("不满足 anyOf".to_owned());
+    if let Some(Value::Array(any)) = object.get("anyOf") {
+        let mut errors = Vec::new();
+        let mut matched = false;
+        for schema in any {
+            match validate_arguments_at(schema, value, path) {
+                Ok(()) => {
+                    matched = true;
+                    break;
+                }
+                Err(error) => errors.push(error),
+            }
+        }
+        if !matched {
+            return Err(format!(
+                "{} 不满足任何允许形式：{}",
+                argument_path(path),
+                errors.join("；")
+            ));
+        }
     }
     if let Some(Value::Array(one)) = object.get("oneOf") {
-        let matches = one
-            .iter()
-            .filter(|schema| validate_arguments(schema, value).is_ok())
-            .count();
-        if matches != 1 {
-            return Err("不满足 oneOf".to_owned());
+        let mut errors = Vec::new();
+        let mut matches = 0usize;
+        for schema in one {
+            match validate_arguments_at(schema, value, path) {
+                Ok(()) => matches += 1,
+                Err(error) => errors.push(error),
+            }
+        }
+        if matches == 0 {
+            return Err(format!(
+                "{} 不符合允许形式：{}",
+                argument_path(path),
+                errors.join("；")
+            ));
+        }
+        if matches > 1 {
+            return Err(format!("{} 同时符合多个互斥形式", argument_path(path)));
         }
     }
     if let Some(map) = value.as_object() {
+        let mut problems = Vec::new();
         if let Some(required) = object.get("required").and_then(Value::as_array) {
             for key in required.iter().filter_map(Value::as_str) {
                 if !map.contains_key(key) {
-                    return Err(format!("缺少参数 {key}"));
-                }
-            }
-        }
-        if let Some(properties) = object.get("properties").and_then(Value::as_object) {
-            for (key, property) in properties {
-                if let Some(value) = map.get(key) {
-                    validate_arguments(property, value)?;
+                    problems.push(format!("缺少参数 {}", join_argument_path(path, key)));
                 }
             }
         }
         if object.get("additionalProperties") == Some(&Value::Bool(false))
             && let Some(properties) = object.get("properties").and_then(Value::as_object)
-            && map.keys().any(|key| !properties.contains_key(key))
         {
-            return Err("包含未知参数".to_owned());
+            for key in map.keys() {
+                if !properties.contains_key(key) {
+                    problems.push(format!("包含未知参数 {}", join_argument_path(path, key)));
+                }
+            }
+        }
+        if !problems.is_empty() {
+            return Err(problems.join("；"));
+        }
+        if let Some(properties) = object.get("properties").and_then(Value::as_object) {
+            for (key, property) in properties {
+                if let Some(property_value) = map.get(key) {
+                    validate_arguments_at(property, property_value, &join_argument_path(path, key))?;
+                }
+            }
         }
     }
     if let Some(items) = object.get("items")
         && let Some(array) = value.as_array()
     {
-        for item in array {
-            validate_arguments(items, item)?;
+        for (index, item) in array.iter().enumerate() {
+            let item_path = if path.is_empty() {
+                format!("[{index}]")
+            } else {
+                format!("{path}[{index}]")
+            };
+            validate_arguments_at(items, item, &item_path)?;
         }
     }
     Ok(())
+}
+
+fn join_argument_path(path: &str, key: &str) -> String {
+    if path.is_empty() {
+        key.to_owned()
+    } else {
+        format!("{path}.{key}")
+    }
+}
+
+fn argument_path(path: &str) -> &str {
+    if path.is_empty() { "参数" } else { path }
 }
 
 fn type_matches(kind: &str, value: &Value) -> bool {
@@ -4460,7 +4672,7 @@ impl RuntimeInner {
         };
         let prompt = instructions
             .map(str::to_owned)
-            .unwrap_or_else(|| "请把以下对话压缩为简洁的上下文摘要，保留事实、决定、未完成事项和关键路径。只输出摘要正文。".to_owned());
+            .unwrap_or_else(|| DEFAULT_COMPACTION_INSTRUCTIONS.to_owned());
         let request = providers::TextRequest::new(
             selection.model_id.clone(),
             vec![providers::Message::new(
@@ -4471,7 +4683,7 @@ impl RuntimeInner {
                 ))],
             )],
         )
-        .with_system("你负责压缩上下文。".to_owned())
+        .with_system(COMPACTION_SYSTEM_PROMPT.to_owned())
         .with_max_output_tokens(budget.max_output_tokens.min(8_000).max(1))
         .with_session_id(state.handle.session_id().as_str());
         let mut stream = match self
@@ -7070,5 +7282,250 @@ mod session_lifecycle_tests {
         );
         let bounded = bounded_session_title_input(&"x".repeat(2_000));
         assert_eq!(bounded.chars().count(), SESSION_TITLE_INPUT_LIMIT_CHARS);
+    }
+}
+
+#[cfg(test)]
+mod tool_execution_tests {
+    use futures::future::BoxFuture;
+
+    use super::*;
+    use crate::contracts::{
+        ApprovalDecision, ApprovalRequest, CommandApproval, QuestionAnswer, QuestionRequest,
+        QuestionSink,
+    };
+
+    struct SlowApproval;
+
+    impl QuestionSink for SlowApproval {
+        fn ask(
+            &self,
+            _request: QuestionRequest,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'_, Result<QuestionAnswer, AgentError>> {
+            Box::pin(async { Ok(QuestionAnswer::default()) })
+        }
+
+        fn approve<'a>(
+            &'a self,
+            _request: ApprovalRequest,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<ApprovalDecision, AgentError>> {
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                Ok(ApprovalDecision::Approved)
+            })
+        }
+    }
+
+    fn test_state() -> Arc<SessionState> {
+        Arc::new(SessionState::new(
+            crate::contracts::SessionHandle::new(
+                crate::contracts::WorkspaceId::new(),
+                crate::contracts::SessionFile::new(),
+                types::SessionId::parse("test-session").expect("session id"),
+            ),
+            SessionDocument::new(
+                "session".to_owned(),
+                "2026-01-01T00:00:00.000Z".to_owned(),
+                "/tmp".to_owned(),
+            ),
+            None,
+            4,
+        ))
+    }
+
+    struct BlockingApproval;
+
+    impl QuestionSink for BlockingApproval {
+        fn ask(
+            &self,
+            _request: QuestionRequest,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'_, Result<QuestionAnswer, AgentError>> {
+            Box::pin(async { Ok(QuestionAnswer::default()) })
+        }
+
+        fn approve<'a>(
+            &'a self,
+            _request: ApprovalRequest,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<ApprovalDecision, AgentError>> {
+            Box::pin(async { std::future::pending::<Result<ApprovalDecision, AgentError>>().await })
+        }
+    }
+
+    struct ArgumentErrorTool;
+
+    impl crate::contracts::Tool for ArgumentErrorTool {
+        fn definition(&self) -> crate::contracts::ToolDefinition {
+            crate::contracts::ToolDefinition::new(
+                "demo",
+                "demo",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {"cmd": {"type": "string"}},
+                    "required": ["cmd"],
+                    "additionalProperties": false
+                }),
+            )
+        }
+
+        fn argument_error(&self, arguments: &Value) -> Option<String> {
+            arguments
+                .get("command")
+                .map(|_| "use cmd with the documented example".to_owned())
+        }
+
+        fn execute(
+            &self,
+            _call: ToolInvocation,
+            _context: ToolContext,
+        ) -> BoxFuture<'_, Result<ToolOutput, ToolError>> {
+            Box::pin(async { Err(ToolError::Failed("unused".to_owned())) })
+        }
+    }
+
+    #[tokio::test]
+    async fn approval_wait_is_measured_by_call_id_and_omitted_when_unobserved() {
+        let state = test_state();
+        assert_eq!(state.take_approval_wait("call-1"), None);
+        let sink = TimedQuestionSink {
+            inner: Arc::new(SlowApproval),
+            state: state.clone(),
+        };
+        let decision = sink
+            .approve(
+                ApprovalRequest::Command(CommandApproval::new(
+                    "call-1",
+                    vec!["ls".to_owned()],
+                    "/tmp",
+                )),
+                types::CancellationToken::new(),
+            )
+            .await
+            .expect("approved");
+        assert_eq!(decision, ApprovalDecision::Approved);
+        let elapsed = state.take_approval_wait("call-1").expect("approval observed");
+        assert!(elapsed >= 1, "approval wait {elapsed}ms");
+        assert_eq!(state.take_approval_wait("call-1"), None);
+        assert_eq!(state.take_approval_wait("call-2"), None);
+    }
+
+    #[tokio::test]
+    async fn cancelled_approval_wait_is_recorded_on_drop() {
+        let state = test_state();
+        let sink = TimedQuestionSink {
+            inner: Arc::new(BlockingApproval),
+            state: state.clone(),
+        };
+        let request = ApprovalRequest::Command(CommandApproval::new(
+            "call-drop",
+            vec!["ls".to_owned()],
+            "/tmp",
+        ));
+        let timed_out = tokio::time::timeout(
+            Duration::from_millis(5),
+            sink.approve(request, types::CancellationToken::new()),
+        )
+        .await;
+        assert!(timed_out.is_err());
+        let elapsed = state
+            .take_approval_wait("call-drop")
+            .expect("approval wait observed on drop");
+        assert!(elapsed >= 1, "approval wait {elapsed}ms");
+        assert_eq!(state.take_approval_wait("call-drop"), None);
+    }
+
+    #[tokio::test]
+    async fn parallel_approval_waits_are_recorded_per_call() {
+        let state = test_state();
+        let sink = Arc::new(TimedQuestionSink {
+            inner: Arc::new(SlowApproval),
+            state: state.clone(),
+        });
+        let cancellation = types::CancellationToken::new();
+        let (left, right) = tokio::join!(
+            sink.approve(
+                ApprovalRequest::Command(CommandApproval::new(
+                    "call-left",
+                    vec!["ls".to_owned()],
+                    "/tmp",
+                )),
+                cancellation.clone(),
+            ),
+            sink.approve(
+                ApprovalRequest::Command(CommandApproval::new(
+                    "call-right",
+                    vec!["ls".to_owned()],
+                    "/tmp",
+                )),
+                cancellation,
+            ),
+        );
+        assert_eq!(left.expect("left"), ApprovalDecision::Approved);
+        assert_eq!(right.expect("right"), ApprovalDecision::Approved);
+        assert!(state.take_approval_wait("call-left").is_some());
+        assert!(state.take_approval_wait("call-right").is_some());
+        assert_eq!(state.take_approval_wait("call-left"), None);
+    }
+
+    #[test]
+    fn runtime_argument_validation_uses_tool_specific_error() {
+        let tool = ArgumentErrorTool;
+        let definition = tool.definition();
+        let error = validate_tool_arguments(
+            &tool,
+            &definition.parameters,
+            &serde_json::json!({"command": "secret-token"}),
+        )
+        .expect_err("invalid schema");
+        assert_eq!(error, "use cmd with the documented example");
+        assert!(!error.contains("secret-token"));
+        let error = validate_tool_arguments(
+            &tool,
+            &definition.parameters,
+            &serde_json::json!({}),
+        )
+        .expect_err("missing cmd");
+        assert!(error.contains("缺少参数 cmd"));
+    }
+
+    #[test]
+    fn title_and_compaction_prompts_are_english_and_follow_user_language() {
+        assert!(SESSION_TITLE_SYSTEM_PROMPT.starts_with(
+            "Generate a concise title for this conversation in the user's language."
+        ));
+        assert!(SESSION_TITLE_SYSTEM_PROMPT.contains("same language and script"));
+        assert!(SESSION_TITLE_SYSTEM_PROMPT.is_ascii());
+        assert!(COMPACTION_SYSTEM_PROMPT.is_ascii());
+        assert!(COMPACTION_SYSTEM_PROMPT.contains("user's language"));
+        assert!(DEFAULT_COMPACTION_INSTRUCTIONS.is_ascii());
+        assert!(DEFAULT_COMPACTION_INSTRUCTIONS.contains("user's language"));
+    }
+
+    #[test]
+    fn argument_validation_reports_argument_paths() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "cmd": {
+                    "oneOf": [
+                        {"type": "string"},
+                        {"type": "array", "items": {"type": "string"}}
+                    ]
+                }
+            },
+            "required": ["cmd"],
+            "additionalProperties": false
+        });
+        let error = validate_arguments(&schema, &serde_json::json!({"command": "ls"}))
+            .expect_err("wrong key");
+        assert!(error.contains("缺少参数 cmd"));
+        assert!(error.contains("包含未知参数 command"));
+        let error = validate_arguments(&schema, &serde_json::json!({"cmd": [["ls"]]}))
+            .expect_err("nested");
+        assert!(error.contains("cmd[0] 类型不匹配，应为 string"), "{error}");
+        assert!(validate_arguments(&schema, &serde_json::json!({"cmd": ["ls"]})).is_ok());
     }
 }

@@ -129,7 +129,7 @@ Scene table (≤ 6 scenes): 1-1 night · interior, stairwell / 1-2 day · interi
 Spatial constant for 1-5 (pasted verbatim for every clip in this scene):
 
 ```text
-业委会活动室：长桌东西向摆在房间中央，门在画面右侧墙上，两扇窗在左侧墙。老顾始终坐在长桌靠窗一侧，物业经理坐在靠门一侧，两人隔桌相距 1.5 米。相机始终在长桌南侧。日光从左侧窗户照进来，影子朝画面右方。
+Owners' committee room: the long table runs east–west in the center of the room, the door is on the right wall of the frame, and two windows are on the left wall. Gu always sits on the window side of the long table, the property manager sits on the door side, and the two are 1.5 meters apart across the table. The camera is always on the south side of the long table. Daylight comes in through the left window, throwing shadows toward the right of the frame.
 ```
 
 The most common mistake: writing the cold open as "an ordinary day for Gu". The cold open needs the consequence of something that has already happened.

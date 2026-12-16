@@ -9,10 +9,10 @@ The order cannot be reversed: what you have on hand determines how to start, and
 By priority from top to bottom, stop at the first hit:
 
 1. **Not this skill's job**: pure editing, pure voice acting, pure subtitles with no need to generate any picture at all, and translation → state it directly, do not force it in. Those primarily edited but needing generated shots, packaging or caption cards (livestream clips, interview clips, event highlights and so on) go to the corresponding SOP as usual
-2. **Emotion first**: "太难了" ("too hard"), "我先看看别人" ("let me see how others do it first"), "你别嫌我笨" ("don't think I'm stupid") → soothe first, give one door-opening sentence
+2. **Emotion first**: "too hard", "let me see how others do it first", "don't think I'm stupid" → soothe first, give one door-opening sentence
 3. **Non-production requests**: invoices, prices, whether it can make money → answer in seconds and close; do not report interface paths you have not seen, do not say fees you have not verified
 4. **What they want cannot be done**: theatrical films, guaranteed view counts, multi-hour feature-length pieces → draw the boundary first
-5. **Material not received**: "发你了" ("sent it to you") when they did not actually send it, "明天发" ("sending tomorrow") → answer whether it can be done first, then ask for the material
+5. **Material not received**: "sent it to you" when they did not actually send it, "sending tomorrow" → answer whether it can be done first, then ask for the material
 6. None of the above hit → enter category determination
 
 When the first five hit, do not enter category determination.

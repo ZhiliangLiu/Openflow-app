@@ -1,19 +1,19 @@
 # Asset image prompt structure
 
-Prompt templates and slots for asset images (character sheets, scene images, prop sheets) and the style confirmation image. This file covers only templates and slots, not which things should become assets.
+Prompt templates and slots for asset images (character sheets, scene images, prop sheets) and the style confirmation image. This file covers only templates and slots, not which things should become assets. The templates below are shown in English; in a Chinese-language project, write the filled prompt in Chinese while keeping the same slots, placeholders and order.
 
 ## 1. General conventions
 
 | Item | Rule |
 |---|---|
-| Style lines | Start the prompt with only the style lines under `## Art style` or `## 画风` that this image type needs ([style selection](#style-selection-by-image-type)), copied verbatim; never paste the whole block by default. When a file holds several images, every image repeats its own lines, and do not write "same as above" |
+| Style lines | Start the prompt with only the style lines under `## Art style` (or its equivalent heading in the project language) that this image type needs ([style selection](#style-selection-by-image-type)), copied verbatim; never paste the whole block by default. When a file holds several images, every image repeats its own lines, and do not write "same as above" |
 | Placeholders | `{…}` is required; for lines marked "fill only when there is a real reference", delete the entire line when there is no reference |
 | References | `{{ref N}}`; write only references that actually exist |
 | Generation parameters | Model, ratio, and resolution are set on the platform; choose reference mode according to actual capability |
 | Text and annotations | Apart from actual text or patterns the story needs to keep, write no explanatory text, watermarks, or dimension annotations |
 | Numbers in the image | Write phone numbers, license plates, house numbers, building numbers, and tracking numbers according to the story, in the same form as the asset table and script |
-| Single-episode characters | Create images only for single-episode characters who appear in more than two segments; include the episode number in the name (for example "客户-第1集" [customer, episode 1]) and do not add them to the asset library |
-| Length | One asset, one goal; about 150–300 Chinese characters |
+| Single-episode characters | Create images only for single-episode characters who appear in more than two segments; include the episode number in the name (for example "Customer - Episode 1") and do not add them to the asset library |
+| Length | One asset, one goal; about 150–300 Chinese characters in a Chinese-language project (use the equivalent concise length in other languages) |
 
 ### Style selection by image type
 
@@ -45,13 +45,13 @@ Prefer confirmed layouts and old images that are good enough. Multiple views alw
 ## 3. Character reference sheet
 
 ```text
-{按类型选取的画风文字}角色参考板，同一角色为{名称、身份或物种、年龄或生长阶段}。
-外观锚点：{轮廓、体型、头部特征、表皮或毛发、配色、服装及必要识别物}。
-同一画面横向排列：头部特写、正面完整全身、右侧90°完整全身、背面完整全身。
-各视角身份与状态一致，全身尺度一致，完整保留{适用身体结构}，不裁切、不重叠。
-{自然静态姿态}，中性表情，双手空着，{符合画风的简洁背景与均匀柔和的光照或平涂方式}，没有边缘光。
-{有真实参考才填写：使用 {{ref N}} 的某身份与状态，仅改变哪些已确认内容，保留哪些部分。}
-保留已确认服装、徽记等必要文字或图案；无剧情场景、额外角色、手持道具、动作过程、无关说明字、水印或尺寸标注。
+{style lines selected for this image type}Character reference sheet, the same character as {name, identity or species, age or growth stage}.
+Appearance anchors: {outline, build, head features, skin or fur, color scheme, clothing and necessary identifying objects}.
+Arranged horizontally in one frame: head close-up, front full body, right-side 90° full body, back full body.
+Identity and state consistent across views, full-body scale consistent, {applicable body structure} fully preserved, no cropping, no overlap.
+{natural static pose}, neutral expression, empty hands, {simple background and even soft lighting or flat-fill method matching the style}, no rim light.
+{fill only when there is a real reference: use the identity and state from {{ref N}}, state exactly which confirmed content changes and which parts are preserved.}
+Preserve confirmed clothing, emblems and any necessary text or patterns; no story scene, extra characters, held props, action sequence, unrelated explanatory text, watermark or dimension annotations.
 ```
 
 | No. | Slot | Content |
@@ -64,17 +64,17 @@ Prefer confirmed layouts and old images that are good enough. Multiple views alw
 | 6 | Reference (conditional) | `{{ref N}}` source, items changed, items preserved |
 | 7 | Preserve and exclude | Preserve clothing and emblems; exclude story scene, extra characters, held props, explanatory text, watermark |
 
-Layout constraints: the close-up keeps the complete head down to around the collarbone; the three full-body views keep the top of the head, body, limbs, and feet, without cropping the head, body, or feet; views do not occlude one another. When both a blank-expression and a smiling close-up are needed, produce a separate image and write "同一副牙齿与下颌" (the same teeth and jaw).
+Layout constraints: the close-up keeps the complete head down to around the collarbone; the three full-body views keep the top of the head, body, limbs, and feet, without cropping the head, body, or feet; views do not occlude one another. When both a blank-expression and a smiling close-up are needed, produce a separate image and write "the same teeth and jaw".
 
 ## 4. Scene main view
 
 ```text
-{按类型选取的画风文字}场景主视图：{场景名、室内外、地理或建筑类型、时段与天气}。
-前景{进入空间的元素}；中景{主要活动区与固定物件}；后景{边界及远处结构}。
-空间关系：{出入口、通道、稳定地标及必要的相对位置}，保留{剧情所需活动空间}。
-材质与视觉：{材质、配色、真实表面痕迹，及符合画风的光照或平涂方式}，一个主光源、一个投影方向。
-单画面主视图，宽的 3/4 视角，{观察高度和方向}，结构清楚；无人物、人影、故事动物、剧情动作或标注。
-{有真实参考才填写：使用 {{ref N}} 保持哪些布局和材质，仅改变哪个时段、状态或视角。}
+{style lines selected for this image type}Scene main view: {scene name, interior or exterior, geographic or architectural type, time of day and weather}.
+Foreground: {elements entering the space}; midground: {main activity area and fixed objects}; background: {boundaries and distant structures}.
+Spatial relationships: {entrances and exits, passages, stable landmarks and necessary relative positions}, preserving {activity space required by the story}.
+Materials and visuals: {materials, color scheme, real surface marks, and lighting or flat-fill method matching the style}, one key light source, one shadow direction.
+Single-frame main view, wide 3/4 view, {observation height and direction}, clear structure; no people, human shadows, story animals, story actions or annotations.
+{fill only when there is a real reference: use {{ref N}} to preserve which layout and materials, changing only which time of day, state or viewpoint.}
 ```
 
 | No. | Slot | Content |
@@ -91,12 +91,12 @@ One image, one location; when a location is too wide, write "this image shows on
 ## 5. Prop assets
 
 ```text
-{按类型选取的画风文字}道具资产，唯一物件为{名称、形制、用途、材质、配色、尺寸关系与状态}。
-关键结构：{功能部件、装饰、影响剧情识别的细节}。
-展示方式：{默认2×2：左上正面、右上右侧90°、左下背面、右下局部细节；用户另有已确认版式时替换本项}。
-各视角同一结构和状态，完整展示、不裁切，{中性背景与柔和均匀的光照，或符合画风的平涂}。
-{有真实参考才填写：使用 {{ref N}} 保持哪些结构，仅改变哪个已确认状态。}
-无人物、手部、额外物件和剧情背景；{需要保留的实际文字：精确文案 + 字体字重颜色，或写明"表面空白、无品牌"}，无无关标注或水印。
+{style lines selected for this image type}Prop asset, the only object is {name, form, purpose, material, color scheme, size relationships and state}.
+Key structure: {functional parts, decoration, details that affect story recognition}.
+Presentation: {default 2×2: upper left front, upper right right side 90°, lower left back, lower right detail close-up; replace this item when the user has confirmed another layout}.
+Same structure and state across views, complete display, no cropping, {neutral background with soft even lighting, or flat fill matching the style}.
+{fill only when there is a real reference: use {{ref N}} to preserve which structure, changing only which confirmed state.}
+No people, hands, extra objects or story background; {actual text to preserve: exact copy + typeface, weight and color, or write "surface blank, no branding"}, no unrelated annotations or watermarks.
 ```
 
 | No. | Slot | Content |
@@ -117,10 +117,10 @@ A **variant** follows the corresponding asset template: use the actual image of 
 **Retouching** (change only one place) uses four lines:
 
 ```text
-目标：{一句话}。
-只改：{这一处，描述精确}。
-严格保持：脸与身份、头发、痣与饰品位置、姿态、构图、服装道具、背景、光向、调色、颗粒。
-只改{再写一遍这一处}，其余完全相同。
+Goal: {one sentence}.
+Change only: {this one place, described precisely}.
+Strictly preserve: face and identity, hair, moles and accessory positions, pose, composition, clothing and props, background, light direction, color grading, grain.
+Change only {repeat this one place}, everything else exactly the same.
 ```
 
 To change two or more places, or to change composition, identity, or shot size, go back to the corresponding template and rebuild the whole sheet.

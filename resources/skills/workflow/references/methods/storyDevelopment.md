@@ -200,7 +200,7 @@ Create as needed, never in advance. A single-scene rewrite creates no book; a si
 | Where in the source | What this event is | Who knows, who misunderstands | Why keep, adjust or add it |
 |---|---|---|---|
 
-**Batched episode-outline cards** (once the first episode's test run works and the serial expands by card): arrange a card or a batch of 10–15 episodes at a time to keep precision, aligning stage climaxes with or right next to paywall points. Align six items per episode — episode number and title, characters appearing, main scenes (keep a vertical short drama to 1–3 scenes; relax as needed for comic dramas), core event (setup–development–turn and information gain), episode-end hook, and card marker (mark 【关键节点 / 一卡尾集 / 付费卡点 / 常规推进】: key beat / card-end episode / paywall point / regular progression).
+**Batched episode-outline cards** (once the first episode's test run works and the serial expands by card): arrange a card or a batch of 10–15 episodes at a time to keep precision, aligning stage climaxes with or right next to paywall points. Align six items per episode — episode number and title, characters appearing, main scenes (keep a vertical short drama to 1–3 scenes; relax as needed for comic dramas), core event (setup–development–turn and information gain), episode-end hook, and card marker (mark `[key beat / card-end episode / paywall point / regular progression]`).
 
 **Episode notes** (after each episode is written and before the next is started) — record only "what changed in each episode":
 

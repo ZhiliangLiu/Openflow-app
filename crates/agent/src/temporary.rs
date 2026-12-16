@@ -24,9 +24,10 @@ const COMPACTION_COOLDOWN_ROUNDS: u32 = 3;
 const MAX_TURNS_PER_RUN: u32 = 64;
 const MAX_REPEATED_TOOL_FAILURES: u8 = 3;
 
-const DEFAULT_SYSTEM_PROMPT: &str = "请根据用户要求完成当前任务，按需使用提供的工具。";
+const DEFAULT_SYSTEM_PROMPT: &str =
+    "Complete the current task according to the user's request, using the provided tools when needed.";
 const COMPACTION_INSTRUCTIONS: &str =
-    "请把以下对话压缩为简洁的上下文摘要，保留事实、决定、未完成事项和关键路径。只输出摘要正文。";
+    "Compress the following conversation into a concise context summary, preserving facts, decisions, open items, and key paths. Output only the summary body.";
 
 type ToolResultSender = oneshot::Sender<ClientToolResult>;
 
@@ -1437,7 +1438,8 @@ async fn maybe_compact(
     if summary.trim().is_empty() || input.run.cancel.is_cancelled() {
         return false;
     }
-    let summary_block = providers::MessageBlock::text(format!("## 上下文摘要\n{}", summary.trim()));
+    let summary_block =
+        providers::MessageBlock::text(format!("## Context Summary\n{}", summary.trim()));
     let mut tail: Vec<providers::Message> = messages.into_iter().skip(split).collect();
     let compacted = if tail
         .first()

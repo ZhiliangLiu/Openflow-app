@@ -18,7 +18,7 @@ One at a time, each with two concrete options.
 4. **Are there mandatory elements?** "Logo, slogan, product, address, QR code—which are hard requirements?"—this determines how many seconds the end card needs.
 5. **How does it relate to the previous film?** "The next film in the same campaign, or a completely new start?"—campaign films must reuse the same art style text.
 
-If they say "你看着办" ("you decide"), settle on: 30-second main film + 15-second short version, one-line memory point, one visual motif, 3-second end card, and explain that it can be overridden.
+If they say "you decide", settle on: 30-second main film + 15-second short version, one-line memory point, one visual motif, 3-second end card, and explain that it can be overridden.
 
 ## 3. Specifications
 

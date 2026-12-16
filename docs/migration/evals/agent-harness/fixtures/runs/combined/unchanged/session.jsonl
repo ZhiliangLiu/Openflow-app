@@ -1,0 +1,5 @@
+{"format":"openflow-session","version":1,"id":"sess-unchanged","timestamp":"2026-01-01T00:00:00.000Z","cwd":"fixture-workspace"}
+{"id":"user-1","timestamp":"2026-01-01T00:00:00.000Z","item":{"role":"user","content":"USER_PROMPT_SECRET"}}
+{"id":"asst-1","timestamp":"2026-01-01T00:00:00.100Z","item":{"role":"assistant","content":[{"type":"toolCall","id":"call-patch-unchanged","name":"apply_patch","arguments":{"patch":"fixture secret patch unchanged"}}],"provider":"fixture","model":"fixture-model","usage":{"input":100,"output":25,"cacheRead":50,"cacheWrite":0},"stopReason":"toolUse"}}
+{"id":"res-patch-unchanged","timestamp":"2026-01-01T00:00:00.200Z","item":{"role":"toolResult","toolCallId":"call-patch-unchanged","toolName":"apply_patch","content":[{"type":"text","text":"No changes."}],"isError":false,"details":{"status":"unchanged","files":[]}}}
+{"id":"asst-2","timestamp":"2026-01-01T00:00:00.300Z","item":{"role":"assistant","content":[{"type":"text","text":"fixture done"}],"provider":"fixture","model":"fixture-model","usage":{"input":100,"output":25,"cacheRead":50,"cacheWrite":0},"stopReason":"stop"}}
