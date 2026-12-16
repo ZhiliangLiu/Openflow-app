@@ -3430,11 +3430,8 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         cx.spawn(async move |this, cx| {
             let navigate = this.clone();
             let on_opened: OpenProjectCallback = Rc::new(move |_: &mut Window, cx: &mut App| {
-                if let Some(this) = navigate.upgrade()
-                    && let Err(error) =
-                        this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)))
-                {
-                    logging::debug!(reason = ?error, "workspace project open navigation dropped");
+                if let Some(this) = navigate.upgrade() {
+                    this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
                 }
             });
             open_project_with_prompts(app_state, directory, on_opened, cx).await;
