@@ -525,8 +525,8 @@ error.plugins.invalid_ui:
   en: 'The plugin sent a settings page that could not be displayed.'
   zh-CN: '插件发送了无法显示的设置页。'
 error.plugins.stale_handle:
-  en: 'The plugin operation refers to an expired item.'
-  zh-CN: '插件操作引用了已过期的项目。'
+  en: 'The plugin state is out of date. Refresh and try again.'
+  zh-CN: '插件状态已过期，请刷新后重试。'
 error.plugins.config_conflict:
   en: 'The plugin settings changed elsewhere. Reload before saving.'
   zh-CN: '插件设置已在别处更改。请重新加载后再保存。'

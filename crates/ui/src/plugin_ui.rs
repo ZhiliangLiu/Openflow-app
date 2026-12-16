@@ -32,6 +32,24 @@ pub const MAX_UI_TREE_NODES: usize = 512;
 pub const MAX_UI_TREE_DEPTH: usize = 16;
 pub const MAX_PLUGIN_NODE_MENU_ACTIONS: usize = 11;
 
+pub(crate) fn plugin_inventory_generation(
+    handle: &app::AppHandle,
+    plugin: &app::PluginId,
+) -> Result<app::PluginGeneration, app::AppError> {
+    let inventory = handle.plugin_inventory()?;
+    if inventory
+        .plugins()
+        .iter()
+        .any(|installed| installed.plugin() == plugin)
+    {
+        Ok(inventory.generation())
+    } else {
+        Err(app::AppError::new(app::ErrorCode::from_static(
+            "app.not_found",
+        )))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiTreeValidationError {
     EmptyTree,
@@ -914,7 +932,7 @@ pub(crate) fn show_uninstall_confirmation(
         let state = dialog_state.clone();
         let handle = dialog_app_state.read(cx).handle().clone();
         let plugin_id = plugin.plugin().clone();
-        let generation = plugin.generation();
+        let confirm_app_state = dialog_app_state.clone();
         let name = plugin.name().to_owned();
         let submitting = state.borrow().submitting;
         let confirm_restore = dialog_restore.clone();
@@ -941,6 +959,17 @@ pub(crate) fn show_uninstall_confirmation(
                 if state.borrow().submitting {
                     return false;
                 }
+                let generation = match plugin_inventory_generation(
+                    confirm_app_state.read(cx).handle(),
+                    &plugin_id,
+                ) {
+                    Ok(generation) => generation,
+                    Err(error) => {
+                        state.borrow_mut().error = Some(localize_error(&error));
+                        window.refresh();
+                        return false;
+                    }
+                };
                 state.borrow_mut().submitting = true;
                 state.borrow_mut().error = None;
                 window.refresh();
@@ -1025,7 +1054,7 @@ pub(crate) fn show_delete_data_confirmation(
         let state = dialog_state.clone();
         let handle = dialog_app_state.read(cx).handle().clone();
         let plugin_id = plugin.plugin().clone();
-        let generation = plugin.generation();
+        let confirm_app_state = dialog_app_state.clone();
         let name = plugin.name().to_owned();
         let submitting = state.borrow().submitting;
         let confirm_restore = dialog_restore.clone();
@@ -1051,6 +1080,24 @@ pub(crate) fn show_delete_data_confirmation(
                 if state.borrow().submitting {
                     return false;
                 }
+                let request = if uninstalled.get() {
+                    None
+                } else {
+                    match plugin_inventory_generation(
+                        confirm_app_state.read(cx).handle(),
+                        &plugin_id,
+                    ) {
+                        Ok(generation) => Some(app::PluginUninstallRequest::new(
+                            plugin_id.clone(),
+                            generation,
+                        )),
+                        Err(error) => {
+                            state.borrow_mut().error = Some(localize_error(&error));
+                            window.refresh();
+                            return false;
+                        }
+                    }
+                };
                 state.borrow_mut().submitting = true;
                 state.borrow_mut().error = None;
                 window.refresh();
@@ -1064,14 +1111,9 @@ pub(crate) fn show_delete_data_confirmation(
                 let confirm_restore = confirm_restore.clone();
                 let confirm_fallback = confirm_fallback.clone();
                 cx.spawn(async move |cx| {
-                    let result = async {
-                        if !uninstalled.get() {
-                            handle
-                                .uninstall_plugin(app::PluginUninstallRequest::new(
-                                    plugin_id.clone(),
-                                    generation,
-                                ))
-                                .await?;
+                    let result = async move {
+                        if let Some(request) = request {
+                            handle.uninstall_plugin(request).await?;
                             uninstalled.set(true);
                         }
                         let target = handle.plugin_deletion_target(&plugin_id).await?;
@@ -1302,4 +1344,214 @@ pub fn plugin_capture_confirmation_bar(
                 .child(confirm),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate gpui_kit as gpui;
+
+    use std::time::{Duration, Instant};
+
+    use app::test_support::TestAppHarness;
+    use gpui_kit::component::Root;
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, IntoElement, Render, Styled as _, TestAppContext,
+        VisualTestContext, Window, div,
+    };
+    use theme::{ThemePreference, ThemeRegistry};
+
+    use super::{show_delete_data_confirmation, show_uninstall_confirmation};
+    use crate::state::AppState;
+
+    fn install_theme(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+    }
+
+    fn start_app() -> (tokio::runtime::Runtime, TestAppHarness) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        crate::state::runtime::install(runtime.handle().clone());
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        (runtime, harness)
+    }
+
+    fn pump(runtime: &tokio::runtime::Runtime, window: &mut VisualTestContext, rounds: usize) {
+        for _ in 0..rounds {
+            window.run_until_parked();
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
+        }
+    }
+
+    fn install_differing_generation_fixture(
+        runtime: &tokio::runtime::Runtime,
+        harness: &TestAppHarness,
+    ) -> app::InstalledPlugin {
+        runtime
+            .block_on(harness.install_plugin_fixture("example.preferences"))
+            .expect("installed fixture");
+        let inventory = harness
+            .handle()
+            .plugin_inventory()
+            .expect("plugin inventory");
+        let plugin = inventory
+            .plugins()
+            .first()
+            .cloned()
+            .expect("installed plugin");
+        assert_ne!(inventory.generation(), plugin.generation());
+        plugin
+    }
+
+    struct DialogHost;
+
+    impl Render for DialogHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+
+    fn wait_for_dialog_primary(
+        runtime: &tokio::runtime::Runtime,
+        window: &mut VisualTestContext,
+        dialog: &str,
+    ) -> bool {
+        for _ in 0..100 {
+            let visible = window.update(|window, cx| {
+                window.render_frame(cx);
+                window.has_active_dialog(cx)
+                    && window.try_find(format!("{dialog}-primary")).is_some()
+            });
+            if visible {
+                return true;
+            }
+            pump(runtime, window, 1);
+        }
+        false
+    }
+
+    fn wait_for_dialog_result(
+        runtime: &tokio::runtime::Runtime,
+        window: &mut VisualTestContext,
+        error_id: &str,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            window.run_until_parked();
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
+            let (closed, error_visible) = window.update(|window, cx| {
+                window.render_frame(cx);
+                (
+                    !window.has_active_dialog(cx),
+                    window.try_find(error_id).is_some(),
+                )
+            });
+            assert!(!error_visible, "dialog reported an error");
+            if closed {
+                return;
+            }
+            assert!(Instant::now() < deadline, "dialog did not complete");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn uninstall_request_uses_the_inventory_generation(cx: &mut TestAppContext) {
+        install_theme(cx);
+        let (runtime, harness) = start_app();
+        let plugin = install_differing_generation_fixture(&runtime, &harness);
+        let handle = harness.handle();
+        let (_, window) = cx.add_window_view(|window, cx| {
+            Root::new(cx.new(|_| DialogHost), window, cx)
+        });
+        let mut window = window.clone();
+        {
+            let handle = handle.clone();
+            let plugin = plugin.clone();
+            window.update(|window, cx| {
+                let app_state = cx.new(|cx| AppState::new(handle, cx));
+                let restore = cx.focus_handle();
+                let fallback = cx.focus_handle();
+                show_uninstall_confirmation(plugin, app_state, restore, fallback, window, cx);
+            });
+        }
+        assert!(wait_for_dialog_primary(
+            &runtime,
+            &mut window,
+            "plugin-uninstall"
+        ));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("plugin-uninstall-primary", cx);
+        });
+        wait_for_dialog_result(&runtime, &mut window, "plugin-uninstall-error");
+        assert!(
+            handle
+                .plugin_inventory()
+                .expect("plugin inventory")
+                .plugins()
+                .is_empty()
+        );
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn delete_data_request_uses_the_inventory_generation(cx: &mut TestAppContext) {
+        install_theme(cx);
+        let (runtime, harness) = start_app();
+        let plugin = install_differing_generation_fixture(&runtime, &harness);
+        let handle = harness.handle();
+        let (_, window) = cx.add_window_view(|window, cx| {
+            Root::new(cx.new(|_| DialogHost), window, cx)
+        });
+        let mut window = window.clone();
+        {
+            let handle = handle.clone();
+            let plugin = plugin.clone();
+            window.update(|window, cx| {
+                let app_state = cx.new(|cx| AppState::new(handle, cx));
+                let restore = cx.focus_handle();
+                let fallback = cx.focus_handle();
+                show_delete_data_confirmation(
+                    plugin,
+                    app_state,
+                    restore,
+                    fallback,
+                    window,
+                    cx,
+                );
+            });
+        }
+        assert!(wait_for_dialog_primary(
+            &runtime,
+            &mut window,
+            "plugin-delete-data"
+        ));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("plugin-delete-data-primary", cx);
+        });
+        wait_for_dialog_result(&runtime, &mut window, "plugin-delete-data-error");
+        assert!(
+            handle
+                .plugin_inventory()
+                .expect("plugin inventory")
+                .plugins()
+                .is_empty()
+        );
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
 }
