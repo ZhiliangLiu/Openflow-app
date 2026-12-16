@@ -35,7 +35,7 @@ def main() -> None:
 
     report = analyze.analyze(ROOT / "fixtures")
     tasks = report["tasks"]
-    assert len(tasks) == 10, len(tasks)
+    assert len(tasks) == 11, len(tasks)
 
     baseline = find(tasks, "baseline", "known-file")
     assert (
@@ -51,6 +51,7 @@ def main() -> None:
         baseline["unknown_write_evidence"], baseline["failed_writes"], baseline["unchanged_writes"],
         baseline["missing_write_results"], baseline["shell_calls"], baseline["shell_write_risk_calls"],
     ) == (True, 1, 1, 1, 1, 1, 1, 1, 1)
+    assert baseline["failed_apply_patch"] == 1
     assert baseline["failure_codes"] == {"project_model.invalid_manifest": 1}
     assert baseline["approval_wait_ms"] == {"measured_calls": 1, "total_ms": 120}
     assert baseline["tool_elapsed_ms"] == {"measured_calls": 1, "total_ms": 400}
@@ -93,6 +94,21 @@ def main() -> None:
         statusless["ttfm_reason"], statusless["observable_ttfm_ms"], statusless["correct"],
     ) == ("unknown", None, "unverified", "unknown_status", 500, None)
 
+    failures = find(tasks, "baseline", "failure-metrics")
+    assert (
+        failures["status"], failures["correct"], failures["ttfm_ms"], failures["ttfm_state"],
+        failures["ttfm_reason"], failures["transactional_commits"], failures["failed_writes"],
+        failures["failed_apply_patch"], failures["failure_codes"], failures["invalid_command"],
+        failures["read_required"], failures["calls_total"], failures["model_rounds"],
+        failures["total_time_ms"],
+    ) == (
+        "completed", False, None, "excluded", "no_transactional_commit", 0, 3, 3,
+        {"agent.invalid_command": 1, "patch.conflict": 1}, 1, 0, 3, 4, 3000,
+    )
+    assert failures["tokens"] == {
+        "input": 40, "output": 11, "reasoning": 0, "cacheRead": 0, "cacheWrite": 0,
+    }
+
     u1, u2, u3 = (analyze.task_label("sess-root", uid) for uid in ("u1", "u2", "u3"))
     task1 = find(tasks, "unknown", u1)
     assert (
@@ -121,9 +137,63 @@ def main() -> None:
     comparisons = [row for row in report["comparisons"] if row["task"] == "known-file"]
     assert {row["variant"] for row in comparisons} == {"routing", "baseline-optimized", "combined"}
     assert all(row["model"] == "fixture-model" and row["baseline"] == "baseline" for row in comparisons)
+    assert all(
+        row["baseline_tokens"]["samples"] == 1 and row["variant_tokens"]["samples"] == 1
+        for row in comparisons
+    )
+    assert next(row for row in comparisons if row["variant"] == "routing")["baseline_tokens"] == {
+        "samples": 1, "input": 1100.0, "output": 275.0, "reasoning": 0.0,
+        "cacheRead": 550.0, "cacheWrite": 0.0,
+    }
     assert report["configuration_mismatches"] == []
 
+    def synthetic(task, variant, **overrides):
+        item = {
+            "task": task, "variant": variant, "model": "fixture-model",
+            "permissions": "workspace-write", "history": "fresh",
+            "ttfm_state": "measured", "ttfm_ms": 100.0, "observable_ttfm_ms": 100.0,
+            "calls_before_first_commit": 1,
+            "tokens": {"input": 100, "output": 10, "reasoning": 0, "cacheRead": 0, "cacheWrite": 0},
+            "correct": True,
+        }
+        item.update(overrides)
+        return item
+
+    measured_calls = analyze.compare_tasks([
+        synthetic("synthetic", "baseline", calls_before_first_commit=2),
+        synthetic("synthetic", "baseline", calls_before_first_commit=4, tokens={
+            "input": 300, "output": 30, "reasoning": 0, "cacheRead": 0, "cacheWrite": 0,
+        }),
+        synthetic("synthetic", "baseline", ttfm_state="unverified", calls_before_first_commit=99,
+                  tokens={"input": 500, "output": 50, "reasoning": 0, "cacheRead": 0, "cacheWrite": 0}),
+        synthetic("synthetic", "other", calls_before_first_commit=1, tokens={
+            "input": 50, "output": 5, "reasoning": 0, "cacheRead": 0, "cacheWrite": 0,
+        }),
+    ])[0]
+    assert len(measured_calls) == 1
+    assert measured_calls[0]["baseline_calls"] == 3.0
+    assert measured_calls[0]["variant_calls"] == 1.0
+    assert measured_calls[0]["baseline_tokens"]["samples"] == 3
+    assert measured_calls[0]["baseline_tokens"]["input"] == 300.0
+    assert measured_calls[0]["variant_tokens"]["samples"] == 1
+    unknown_config = analyze.compare_tasks([
+        synthetic("unconfigured", "baseline", model="unknown"),
+        synthetic("unconfigured", "other", model="unknown"),
+    ])
+    assert unknown_config == ([], [])
+    unknown_permissions = analyze.compare_tasks([
+        synthetic("unconfigured", "baseline", permissions="unknown"),
+        synthetic("unconfigured", "other", permissions="unknown"),
+    ])
+    assert unknown_permissions == ([], [])
+    unknown_history = analyze.compare_tasks([
+        synthetic("unconfigured", "baseline", history="unknown"),
+        synthetic("unconfigured", "other", history="unknown"),
+    ])
+    assert unknown_history == ([], [])
+
     markdown = analyze.render(report)
+    assert "failed apply_patch" in markdown
     serialized = json.dumps(report, ensure_ascii=False)
     forbidden = [
         "fixture/", "fixtures", "USER_PROMPT_SECRET", "ERROR_BODY_SECRET", "BODY_SECRET",

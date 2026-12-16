@@ -20,6 +20,7 @@ MUTATION_TOOLS = {
 READ_TOOLS = {"read"}
 SHELL_TOOLS = {"exec_command", "write_stdin"}
 FAILED_STATUSES = {"failed", "aborted", "error", "conflict"}
+TOKEN_FIELDS = ("input", "output", "reasoning", "cacheRead", "cacheWrite")
 CODE_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")
 SHELL_WRITE = (
     re.compile(r"(?<![0-9&])>{1,2}\s*(?!/dev/null\b|&\d)"),
@@ -354,12 +355,12 @@ def write_kind(call):
         return "missing_result"
     details = call["details"]
     status = details.get("status") if details else None
-    if status in ("failed", "conflict"):
-        return status
+    if status == "conflict":
+        return "conflict"
+    if call["error"] or status in FAILED_STATUSES:
+        return "failed"
     if status == "unchanged":
         return "unchanged"
-    if call["error"] and status is None:
-        return "failed"
     transaction = details.get("transaction") if details else None
     files, published = (details.get("filesCount"), details.get("publishedCount")) if details else (None, None)
     changes = (isinstance(files, int) and files > 0) or (isinstance(published, int) and published > 0)
@@ -370,7 +371,7 @@ def write_kind(call):
         if call["name"] == "apply_patch" and isinstance(files, int):
             return "unmanaged" if files > 0 else "unchanged"
         return "unknown"
-    return "failed" if status in FAILED_STATUSES else "unknown"
+    return "unknown"
 
 
 def build_task(**kw):
@@ -418,10 +419,15 @@ def build_task(**kw):
         ttfm, state = first_commit["result_ms"] - start, "measured"
 
     codes = Counter()
+    failed_patch_calls = 0
     for call in calls:
         code = call["details"].get("code") if call["details"] else None
         if isinstance(code, str) and code:
             codes[code if CODE_RE.match(code) else "unclassified"] += 1
+        if call["name"] == "apply_patch":
+            receipt_status = call["details"].get("status") if call["details"] else None
+            if call["error"] or receipt_status in ("failed", "conflict"):
+                failed_patch_calls += 1
 
     known_reads, unknown_reads = set(), set()
     duplicate_reads = rereads_unknown = 0
@@ -534,6 +540,7 @@ def build_task(**kw):
         "failure_codes": dict(sorted(codes.items())),
         "read_required": sum(n for code, n in codes.items() if code.endswith(".read_required")),
         "invalid_command": sum(n for code, n in codes.items() if code.endswith(".invalid_command")),
+        "failed_apply_patch": failed_patch_calls,
         "duplicate_reads": duplicate_reads, "rereads_unknown_revision": rereads_unknown,
         "duplicate_copies": kw["duplicates"], "tokens": tokens, "token_records": token_records,
         "transactional_commits": len(commits),
@@ -632,40 +639,42 @@ def analyze_run_dir(paths, manifest):
         return []
     start = manifest_time(manifest, "startedAt", "started_at")
     end = manifest_time(manifest, "finishedAt", "finished_at")
-    tasks = []
-    for root, group in sorted(conversation_groups(files).items()):
-        merged = merge_files(group)
-        invalid = sum(pf["invalid"] for pf in group)
-        if start is None:
+    if start is None:
+        tasks = []
+        for root, group in sorted(conversation_groups(files).items()):
+            merged = merge_files(group)
+            invalid = sum(pf["invalid"] for pf in group)
             tasks.extend(split_tasks(root, merged, manifest, invalid))
+        return tasks
+    merged = merge_files(files)
+    invalid = sum(pf["invalid"] for pf in files)
+    calls = []
+    for call in merged["calls"]:
+        moment = call["start"] if call["start"] is not None else call["result_ms"]
+        if moment is None or moment < start or (end is not None and moment > end):
             continue
-        calls = []
-        for call in merged["calls"]:
-            moment = call["start"] if call["start"] is not None else call["result_ms"]
-            if moment is None or moment < start or (end is not None and moment > end):
-                continue
-            if end is not None and call["result_ms"] is not None and call["result_ms"] > end:
-                continue
-            calls.append(call)
-        assistants = [
-            a for a in merged["assistants"]
-            if a[1] is not None and a[1] >= start and (end is None or a[1] <= end)
-        ]
-        tasks.append(build_task(
-            task=first_str(manifest.get("task")) or task_label(root, start),
-            variant=first_str(manifest.get("variant")) or "unknown",
-            model=first_str(manifest.get("model")) or "unknown",
-            permissions=first_str(manifest.get("permissions")) or "unknown",
-            history=first_str(manifest.get("history")) or "unknown",
-            status=first_str(manifest.get("status")) or "unknown",
-            changed=manifest_bool(manifest, "changed"),
-            correct=manifest_bool(manifest, "correct"),
-            modifies=manifest_bool(manifest, "modifies"),
-            official=True, start=start, end=end, calls=calls, assistants=assistants,
-            duplicates=sum(merged["duplicates"].get(call["id"], 0) for call in calls),
-            invalid=invalid,
-        ))
-    return tasks
+        if end is not None and call["result_ms"] is not None and call["result_ms"] > end:
+            continue
+        calls.append(call)
+    assistants = [
+        a for a in merged["assistants"]
+        if a[1] is not None and a[1] >= start and (end is None or a[1] <= end)
+    ]
+    root = first_str(*(pf["session"] for pf in files)) or files[0]["file_id"]
+    return [build_task(
+        task=first_str(manifest.get("task")) or task_label(root, start),
+        variant=first_str(manifest.get("variant")) or "unknown",
+        model=first_str(manifest.get("model")) or "unknown",
+        permissions=first_str(manifest.get("permissions")) or "unknown",
+        history=first_str(manifest.get("history")) or "unknown",
+        status=first_str(manifest.get("status")) or "unknown",
+        changed=manifest_bool(manifest, "changed"),
+        correct=manifest_bool(manifest, "correct"),
+        modifies=manifest_bool(manifest, "modifies"),
+        official=True, start=start, end=end, calls=calls, assistants=assistants,
+        duplicates=sum(merged["duplicates"].get(call["id"], 0) for call in calls),
+        invalid=invalid,
+    )]
 
 
 def analyze(root):
@@ -695,6 +704,11 @@ def analyze(root):
             ))
 
     tasks.sort(key=lambda task: (task["variant"], task["task"], task["status"]))
+    comparisons, mismatches = compare_tasks(tasks)
+    return {"tasks": tasks, "comparisons": comparisons, "configuration_mismatches": mismatches}
+
+
+def compare_tasks(tasks):
     comparisons, mismatches = [], []
     by_task = {}
     for task in tasks:
@@ -715,6 +729,8 @@ def analyze(root):
                 },
             })
         for config, items in sorted(configs.items()):
+            if any(part == "unknown" for part in config):
+                continue
             variants = {}
             for task in items:
                 variants.setdefault(task["variant"], []).append(task)
@@ -732,12 +748,12 @@ def analyze(root):
                     "variant_ttfm_ms": median_tasks(right, "ttfm_ms"),
                     "baseline_observable_ttfm_ms": median_tasks(left, "observable_ttfm_ms"),
                     "variant_observable_ttfm_ms": median_tasks(right, "observable_ttfm_ms"),
-                    "baseline_calls": median_tasks(left, "calls_before_first_commit"),
-                    "variant_calls": median_tasks(right, "calls_before_first_commit"),
-                    "baseline_tokens": total_tokens(left), "variant_tokens": total_tokens(right),
+                    "baseline_calls": median_measured_calls(left),
+                    "variant_calls": median_measured_calls(right),
+                    "baseline_tokens": token_medians(left), "variant_tokens": token_medians(right),
                     "baseline_accuracy": accuracy(left), "variant_accuracy": accuracy(right),
                 })
-    return {"tasks": tasks, "comparisons": comparisons, "configuration_mismatches": mismatches}
+    return comparisons, mismatches
 
 
 def median_tasks(tasks, key):
@@ -745,15 +761,22 @@ def median_tasks(tasks, key):
     return float(statistics.median(values)) if values else None
 
 
-def total_tokens(tasks):
-    totals, records = {"input": 0, "output": 0, "reasoning": 0, "cacheRead": 0, "cacheWrite": 0}, 0
-    for task in tasks:
-        if task["tokens"] is None:
-            continue
-        records += 1
-        for key in totals:
-            totals[key] += task["tokens"][key]
-    return totals if records else None
+def median_measured_calls(tasks):
+    values = [
+        task["calls_before_first_commit"]
+        for task in tasks
+        if task["ttfm_state"] == "measured" and task["calls_before_first_commit"] is not None
+    ]
+    return float(statistics.median(values)) if values else None
+
+
+def token_medians(tasks):
+    records = [task["tokens"] for task in tasks if task["tokens"] is not None]
+    result = {"samples": len(records)}
+    for key in TOKEN_FIELDS:
+        values = [record[key] for record in records]
+        result[key] = float(statistics.median(values)) if values else None
+    return result
 
 
 def accuracy(tasks):
@@ -773,7 +796,13 @@ def fmt(value):
 def fmt_tokens(tokens):
     if tokens is None:
         return "n/a"
-    return f"{tokens['input']}/{tokens['output']}/{tokens['reasoning']}/{tokens['cacheRead']}/{tokens['cacheWrite']}"
+    return "/".join(str(tokens[key]) for key in TOKEN_FIELDS)
+
+
+def fmt_token_medians(tokens):
+    if not tokens or tokens["samples"] == 0:
+        return "n/a (n=0)"
+    return "/".join(fmt(tokens[key]) for key in TOKEN_FIELDS) + f" (n={tokens['samples']})"
 
 
 def fmt_accuracy(value):
@@ -789,8 +818,8 @@ def render(report):
         "# Agent harness evaluation analysis", "",
         "Reports omit prompts, commands, file bodies, error messages, raw paths, session IDs and directory names.", "",
         "## Tasks", "",
-        "| Variant | Task | Status | TTFM ms | Observable first commit ms | Calls before | Rounds | Total ms | read_required | invalid_command | Duplicate reads | Tokens in/out/reason/cacheR/cacheW | Correct | Commits | Unmanaged writes | Shell write risk | Unknown writes | Approval ms (n) | Actual tool ms (n) |",
-        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---|---:|---:|---:|---:|---|---|",
+        "| Variant | Task | Status | TTFM ms | Observable first commit ms | Calls before | Rounds | Total ms | read_required | invalid_command | failed apply_patch | Duplicate reads | Tokens in/out/reason/cacheR/cacheW | Correct | Commits | Unmanaged writes | Shell write risk | Unknown writes | Approval ms (n) | Actual tool ms (n) |",
+        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|---:|---:|---:|---:|---|---|",
     ]
     for task in report["tasks"]:
         duplicate = str(task["duplicate_reads"])
@@ -803,7 +832,8 @@ def render(report):
             task["variant"], task["task"], task["status"], ttfm,
             fmt(task["observable_ttfm_ms"]), fmt(task["calls_before_first_commit"]),
             str(task["model_rounds"]), fmt(task["total_time_ms"]),
-            str(task["read_required"]), str(task["invalid_command"]), duplicate,
+            str(task["read_required"]), str(task["invalid_command"]),
+            str(task["failed_apply_patch"]), duplicate,
             fmt_tokens(task["tokens"]),
             "n/a" if task["correct"] is None else str(task["correct"]).lower(),
             str(task["transactional_commits"]), str(task["non_transactional_writes"]),
@@ -814,7 +844,7 @@ def render(report):
     lines += [
         "", "## Comparisons", "",
         "Only tasks with the same task label, model, permissions and history are compared.", "",
-        "| Task | Baseline | Variant | TTFM baseline -> variant | Observable ms baseline -> variant | Calls baseline -> variant | Tokens baseline -> variant | Accuracy baseline -> variant |",
+        "| Task | Baseline | Variant | TTFM baseline -> variant | Observable ms baseline -> variant | First-commit calls (measured) baseline -> variant | Token medians baseline -> variant (n) | Accuracy baseline -> variant |",
         "|---|---|---|---|---|---|---|---|",
     ]
     if not report["comparisons"]:
@@ -825,7 +855,7 @@ def render(report):
             f"{fmt(row['baseline_ttfm_ms'])} -> {fmt(row['variant_ttfm_ms'])}",
             f"{fmt(row['baseline_observable_ttfm_ms'])} -> {fmt(row['variant_observable_ttfm_ms'])}",
             f"{fmt(row['baseline_calls'])} -> {fmt(row['variant_calls'])}",
-            f"{fmt_tokens(row['baseline_tokens'])} -> {fmt_tokens(row['variant_tokens'])}",
+            f"{fmt_token_medians(row['baseline_tokens'])} -> {fmt_token_medians(row['variant_tokens'])}",
             f"{fmt_accuracy(row['baseline_accuracy'])} -> {fmt_accuracy(row['variant_accuracy'])}",
         ]) + " |")
     if report["configuration_mismatches"]:
