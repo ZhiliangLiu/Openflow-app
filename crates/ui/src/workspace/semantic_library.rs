@@ -2216,8 +2216,8 @@ impl Render for SemanticLibraryDragPreview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
         div()
-            .px_3()
-            .py_1p5()
+            .px(theme.style.space.control_padding_x)
+            .py(theme.style.space.field_detail_gap)
             .rounded(theme.style.radius.md)
             .bg(theme.colors.surface.raised)
             .shadow(theme.floating_shadow(Elevation::Popover))
@@ -2413,7 +2413,7 @@ impl Render for SemanticLibrary {
                     .id("semantic-library-create")
                     .w_full()
                     .min_w_0()
-                    .gap_2()
+                    .gap(theme.style.space.control_gap)
                     .p(theme.style.space.control_gap)
                     .rounded(theme.style.radius.md)
                     .bg(theme.colors.surface.sunken)
@@ -2427,7 +2427,7 @@ impl Render for SemanticLibrary {
                         h_flex()
                             .w_full()
                             .items_center()
-                            .gap_2()
+                            .gap(theme.style.space.control_gap)
                             .child(
                                 div().flex_1().min_w_0().child(
                                     InputField::new(&self.create_name)
@@ -2505,7 +2505,7 @@ impl Render for SemanticLibrary {
                     )))
                     .w_full()
                     .items_center()
-                    .gap_2()
+                    .gap(theme.style.space.control_gap)
                     .child(
                         typography(
                             div().flex_1().min_w_0().truncate(),
@@ -2563,7 +2563,7 @@ impl Render for SemanticLibrary {
                 .id("semantic-library-batch")
                 .w_full()
                 .min_w_0()
-                .gap_1()
+                .gap(theme.style.space.field_detail_gap)
                 .p(theme.style.space.control_gap)
                 .rounded(theme.style.radius.md)
                 .bg(theme.colors.surface.sunken)
@@ -2581,7 +2581,7 @@ impl Render for SemanticLibrary {
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap_1()
+                                .gap(theme.style.space.field_detail_gap)
                                 .child(
                                     action_button_sized(
                                         "semantic-library-batch-import",
@@ -2818,7 +2818,7 @@ impl Render for SemanticLibrary {
                             .action(
                                 h_flex()
                                     .items_center()
-                                    .gap_2()
+                                    .gap(theme.style.space.control_gap)
                                     .child(
                                         action_button("semantic-library-empty-create", true, cx)
                                             .small()

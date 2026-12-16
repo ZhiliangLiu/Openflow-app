@@ -111,8 +111,8 @@ file_tree.action.rename:
   en: 'Rename…'
   zh-CN: '重命名…'
 file_tree.action.delete:
-  en: 'Delete'
-  zh-CN: '删除'
+  en: 'Delete…'
+  zh-CN: '删除…'
 file_tree.action.reveal:
   en: 'Reveal in Finder'
   zh-CN: '在访达中显示'
@@ -125,6 +125,12 @@ file_tree.filter.placeholder:
 file_tree.filter.empty:
   en: 'No matching files'
   zh-CN: '没有匹配的文件'
+file_tree.filter.no_matches_description:
+  en: 'No files or nodes match “%{query}”.'
+  zh-CN: '没有与“%{query}”匹配的文件或节点。'
+file_tree.filter.clear:
+  en: 'Clear filter'
+  zh-CN: '清除筛选'
 file_tree.filter.loading:
   en: 'Loading…'
   zh-CN: '正在加载…'
@@ -167,6 +173,12 @@ file_tree.outline.title:
 file_tree.assets.empty:
   en: 'No assets in this project'
   zh-CN: '此项目暂无素材'
+file_tree.assets.description:
+  en: 'Import, preview and organize project media in the Asset Library.'
+  zh-CN: '在素材库中导入、预览并整理项目媒体。'
+file_tree.assets.open_library:
+  en: 'Open Asset Library'
+  zh-CN: '打开素材库'
 file_tree.outline.empty:
   en: 'No headings in this document'
   zh-CN: '此文档没有标题'

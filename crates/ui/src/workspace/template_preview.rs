@@ -215,10 +215,15 @@ impl TemplatePreviewPanel {
         let size = theme.style.default_size;
         let muted = theme.colors.text.muted;
         if self.loading {
-            return typography(div().p_2(), TypographyRole::Caption, size, cx)
-                .text_color(muted)
-                .child(t!("file_tree.template.loading").into_owned())
-                .into_any_element();
+            return typography(
+                div().p(theme.style.space.control_gap),
+                TypographyRole::Caption,
+                size,
+                cx,
+            )
+            .text_color(muted)
+            .child(t!("file_tree.template.loading").into_owned())
+            .into_any_element();
         }
         if let Some(error) = &self.error {
             return InlineAlert::new("template-preview-error", localize_error(error).message)
@@ -323,17 +328,17 @@ impl Render for TemplatePreviewPanel {
             .id("template-preview-panel")
             .size_full()
             .min_h_0()
-            .gap_3()
+            .gap(theme.style.space.section_gap)
             .child(
                 v_flex()
-                    .gap_1()
+                    .gap(theme.style.space.control_gap)
                     .when_some(title, |col, title| {
                         col.child(
                             h_flex()
                                 .w_full()
                                 .min_w_0()
                                 .items_center()
-                                .gap_2()
+                                .gap(theme.style.space.control_gap)
                                 .child(
                                     typography(
                                         div().flex_1().min_w_0().truncate(),
@@ -397,7 +402,7 @@ impl Render for TemplatePreviewPanel {
                     h_flex()
                         .flex_wrap()
                         .items_center()
-                        .gap_2()
+                        .gap(theme.style.space.control_gap)
                         .child(
                             action_button("template-preview-attach", true, cx)
                                 .primary()

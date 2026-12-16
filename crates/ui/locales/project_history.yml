@@ -120,8 +120,8 @@ project_history.checkpoint.title:
   en: 'Checkpoint title'
   zh-CN: '检查点标题'
 project_history.checkpoint.placeholder:
-  en: 'Describe this checkpoint'
-  zh-CN: '描述此检查点'
+  en: 'e.g. Episode 1 storyboard final'
+  zh-CN: '例如：第一集分镜定稿'
 project_history.checkpoint.disabled_hint:
   en: 'Enter a checkpoint title first.'
   zh-CN: '请先输入检查点标题。'

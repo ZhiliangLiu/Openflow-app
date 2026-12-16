@@ -486,7 +486,7 @@ impl Render for ProjectTrashPanel {
                     .child(
                         typography(
                             div().w_full().min_w_0().truncate(),
-                            TypographyRole::Metadata,
+                            TypographyRole::Caption,
                             size,
                             cx,
                         )
@@ -534,7 +534,7 @@ impl Render for ProjectTrashPanel {
                     .child(
                         v_flex()
                             .w_full()
-                            .gap_1()
+                            .gap(theme.style.space.field_detail_gap)
                             .when(self.loading && entry_count == 0, |list| {
                                 list.child(
                                     typography(div(), TypographyRole::Caption, size, cx)
@@ -622,7 +622,7 @@ fn trash_entry_row(
                     .child(entry.original_path().as_str().to_owned()),
             )
             .child(
-                typography(div().truncate(), TypographyRole::Metadata, size, cx)
+                typography(div().truncate(), TypographyRole::Caption, size, cx)
                     .text_color(theme.colors.text.muted)
                     .child(meta),
             ),
@@ -662,6 +662,13 @@ mod tests {
         assert_eq!(entry_asset_type("docs/notes.md"), AssetType::Document);
         assert_eq!(entry_asset_type("media/archive.zip"), AssetType::Other);
         assert_eq!(entry_asset_type("media/no-extension"), AssetType::Other);
+    }
+
+    #[test]
+    fn translated_trash_metadata_uses_caption_typography() {
+        let source = include_str!("project_trash.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+        assert!(!production.contains("TypographyRole::Metadata"));
     }
 
     #[test]

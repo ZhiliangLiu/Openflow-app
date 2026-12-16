@@ -1204,6 +1204,7 @@ pub fn reference_catalog_for(
                 .category(ReferenceCategory::Unknown)
                 .disposition(ReferenceDisposition::Broken)
                 .accessibility_label(invalid_reference_label(address))
+                .open_hint(t!("doc.reference.invalid_hint").into_owned())
                 .interactive(true)
         });
         spans.push(ReferenceSpan::new(source.clone(), display));
@@ -3499,6 +3500,8 @@ mod tests {
         let catalog = reference_catalog_for(&snapshot, &sources);
         assert_eq!(catalog.len(), snapshot.symbols().count() + 2);
         assert!(catalog.display("@{entity/linxiao}").is_some());
-        assert!(catalog.display("@{entity/missing}").is_some());
+        assert!(catalog
+            .display("@{entity/missing}")
+            .is_some_and(|display| display.open_hint.is_some()));
     }
 }

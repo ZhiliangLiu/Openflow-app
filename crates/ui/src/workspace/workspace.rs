@@ -41,7 +41,7 @@ use crate::design::{
     AppMenu, AppMenuItem, AppSplit, ArtTone, EmptyState, EmptyStateVariant, GenerativeArt,
     IconButton, OverlayHeader, OverlayPanel, SegmentedControl, SegmentedItem, SplitPanel,
     StatusDot, StatusTone, TabItem, Tabs, TabsVariant, TaskCenterPopover, TextStateSwap,
-    action_button, typography,
+    action_button, scaled, typography,
 };
 use crate::document::panel::{
     DocumentDirtyChanged, DocumentPanel, DocumentReferenceJump, DocumentViewMode,
@@ -59,7 +59,7 @@ use crate::workspace::file_tree::{
 };
 use crate::workspace::project_history::ProjectHistoryPanel;
 use crate::workspace::project_trash::ProjectTrashPanel;
-use crate::workspace::search::{OpenSearchDocument, ProjectSearchPanel};
+use crate::workspace::search::{CloseSearch, OpenSearchDocument, ProjectSearchPanel};
 use crate::workspace::semantic_inspector::{SemanticInspector, SemanticInspectorEvent};
 use crate::workspace::semantic_library::{
     BeginEntityCreation, SemanticLibrary, SemanticLibraryEvent,
@@ -523,6 +523,9 @@ impl WorkspaceShell {
                 FileTreeEvent::TabChanged(key) => {
                     this.left_tab_changed(key, cx);
                 }
+                FileTreeEvent::OpenAssetLibrary => {
+                    cx.emit(Navigate(Route::Assets));
+                }
                 FileTreeEvent::PathsRekeyed { from, to } => {
                     this.rekey_paths(from.clone(), to.clone(), window, cx);
                 }
@@ -745,6 +748,15 @@ impl WorkspaceShell {
             },
         );
         shell._subscriptions.push(search_subscription);
+        let search_close_subscription = cx.subscribe_in(
+            &search_for_subscription,
+            window,
+            |this, _, _: &CloseSearch, _, cx| {
+                this.show_search = false;
+                cx.notify();
+            },
+        );
+        shell._subscriptions.push(search_close_subscription);
         let agent_subscription = cx.subscribe_in(
             &shell.agent,
             window,
@@ -2537,6 +2549,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_search = false;
         if is_canvas_path(path.as_str()) {
             self.open_target(WorkspaceTabTarget::Canvas(path), false, window, cx);
             return;
@@ -2571,6 +2584,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_search = false;
         if pinned {
             self.tabs.open_pinned(target.clone());
         } else {
@@ -2970,6 +2984,23 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
     }
 
     pub fn set_mode(&mut self, mode: CenterMode, cx: &mut Context<Self>) {
+        self.show_search = false;
+        match mode {
+            CenterMode::Canvas => {
+                if let Some(path) = self.canvas_path.clone() {
+                    self.tabs.open_pinned(WorkspaceTabTarget::Canvas(path));
+                    self.sync_file_tree_tab(cx);
+                }
+            }
+            CenterMode::Document | CenterMode::Split => {
+                if let Some(path) = self.active_document_path.clone()
+                    && self.document_cache.contains_key(&path)
+                {
+                    self.tabs.open_pinned(WorkspaceTabTarget::Document(path));
+                    self.sync_file_tree_tab(cx);
+                }
+            }
+        }
         self.mode = mode;
         cx.notify();
     }
@@ -3203,20 +3234,56 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         let theme = cx.global::<AppTheme>();
         let tone = save_status_tone(badge.state, badge.highlight);
         let dot_color = tone.color(theme);
-        let dot = StatusDot::new(tone);
-        let label = TextStateSwap::new("workspace-save-state", badge.label.clone())
-            .text_color(dot_color)
-            .reserve([
-                t!("workspace.status.saving"),
-                t!("workspace.status.saved"),
-                t!("workspace.status.unsaved"),
-            ]);
-        h_flex()
-            .flex_shrink_0()
+        let gap = theme.style.space.control_gap;
+        let reserve = [
+            SharedString::from(t!("workspace.status.saving").into_owned()),
+            SharedString::from(t!("workspace.status.saved").into_owned()),
+            SharedString::from(t!("workspace.status.unsaved").into_owned()),
+        ];
+        let caption_height = scaled(
+            theme
+                .style
+                .typography(TypographyRole::Caption, theme.style.default_size)
+                .line_height,
+            cx,
+        );
+        let sizer = h_flex()
+            .invisible()
             .items_center()
-            .gap(theme.style.space.control_gap)
-            .child(dot)
-            .child(label)
+            .gap(gap)
+            .child(StatusDot::new(tone))
+            .child(
+                v_flex()
+                    .h(caption_height)
+                    .justify_center()
+                    .children(reserve.iter().map(|label| {
+                        div().h_0().overflow_hidden().child(
+                            typography(
+                                div().whitespace_nowrap(),
+                                TypographyRole::Caption,
+                                theme.style.default_size,
+                                cx,
+                            )
+                            .child(label.clone()),
+                        )
+                    })),
+            );
+        let visible = h_flex()
+            .absolute()
+            .inset_0()
+            .items_center()
+            .justify_center()
+            .gap(gap)
+            .child(StatusDot::new(tone))
+            .child(
+                TextStateSwap::new("workspace-save-state", badge.label.clone())
+                    .text_color(dot_color),
+            );
+        div()
+            .relative()
+            .flex_shrink_0()
+            .child(sizer)
+            .child(visible)
             .into_any_element()
     }
 
@@ -3336,27 +3403,6 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 .gap(layout.workspace_tab_strip_gap)
                 .flex_shrink_0()
                 .bg(theme.colors.surface.panel)
-                .prefix(
-                    h_flex()
-                        .items_center()
-                        .gap(theme.style.space.control_gap)
-                        .child(
-                            action_button("workspace-projects", true, cx)
-                                .ghost()
-                                .text_color(theme.colors.text.muted)
-                                .icon(Icon::new(concept(Concept::Back)))
-                                .label(t!("workspace.tab.projects"))
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(Navigate(Route::Projects))
-                                })),
-                        )
-                        .child(
-                            div()
-                                .w(theme.style.border.width)
-                                .h(theme.style.size_metrics(theme.style.default_size).icon)
-                                .bg(theme.colors.border.subtle),
-                        ),
-                )
                 .on_select(cx.processor(move |this, index: usize, window, cx| {
                     if let Some(target) = select_targets.get(index) {
                         this.open_target(target.clone(), true, window, cx);
@@ -3480,26 +3526,68 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                         .into_any_element()
                 }),
             CenterMode::Split => {
+                let theme = cx.global::<AppTheme>().clone();
                 let half = width / 2.;
                 let minimum = half.min(px(LEFT_WIDTH_MIN));
-                let canvas = self
+                let canvas_title = self
+                    .canvas_path
+                    .as_ref()
+                    .map(|path| leaf_name(path.as_str()).to_owned())
+                    .unwrap_or_else(|| t!("workspace.mode.canvas").into_owned());
+                let document_title = self
+                    .active_document_path
+                    .as_ref()
+                    .map(|path| leaf_name(path.as_str()).to_owned())
+                    .unwrap_or_else(|| t!("workspace.mode.document").into_owned());
+                let canvas_content = self
                     .semantic_canvas
                     .as_ref()
                     .map(|canvas| canvas.clone().cached(full_size()).into_any_element())
-                    .unwrap_or_else(|| div().into_any_element());
-                let document = self
+                    .unwrap_or_else(|| {
+                        split_empty_pane(
+                            Icon::new(concept(Concept::Canvas)),
+                            t!("canvas.empty.no_canvas").into_owned(),
+                            &theme,
+                            cx,
+                        )
+                    });
+                let document_content = self
                     .active_document()
                     .map(|document| document.clone().cached(full_size()).into_any_element())
-                    .unwrap_or_else(|| div().into_any_element());
+                    .unwrap_or_else(|| {
+                        split_empty_pane(
+                            Icon::new(concept(Concept::Document)),
+                            t!("doc.empty.no_document").into_owned(),
+                            &theme,
+                            cx,
+                        )
+                    });
                 AppSplit::horizontal("workspace-split-view", &self.split_state)
                     .available(width)
                     .panel(
                         SplitPanel::new("workspace-split-canvas")
                             .default(half)
                             .range(minimum..Pixels::MAX)
-                            .child(div().size_full().overflow_hidden().child(canvas)),
+                            .child(split_pane(
+                                "workspace-split-canvas-header",
+                                concept(Concept::Canvas),
+                                canvas_title,
+                                canvas_content,
+                                &theme,
+                                cx,
+                            )),
                     )
-                    .main(minimum, div().size_full().overflow_hidden().child(document))
+                    .main(
+                        minimum,
+                        split_pane(
+                            "workspace-split-document-header",
+                            concept(Concept::Document),
+                            document_title,
+                            document_content,
+                            &theme,
+                            cx,
+                        ),
+                    )
                     .into_any_element()
             }
         }
@@ -5630,6 +5718,8 @@ impl Render for WorkspaceShell {
             .active_target()
             .map(|target| tab_file_name(target).to_owned())
             .unwrap_or_default();
+        let show_file_crumb =
+            !file_label.is_empty() && (self.mode == CenterMode::Split || self.tabs.len() > 1);
         let save_badge = self.save_badge(cx);
         let degraded_count = self
             .app_state
@@ -5687,8 +5777,12 @@ impl Render for WorkspaceShell {
                 String::new()
             }
         };
-        let show_canvas = self.semantic_canvas.is_some() && self.mode != CenterMode::Document;
-        let show_document = self.active_document().is_some() && self.mode != CenterMode::Canvas;
+        let show_canvas = self.semantic_canvas.is_some()
+            && self.mode != CenterMode::Document
+            && !self.show_search;
+        let show_document = self.active_document().is_some()
+            && self.mode != CenterMode::Canvas
+            && !self.show_search;
         let document_type = if show_document {
             self.active_document().and_then(|document| {
                 let path = document.read(cx).path().as_str();
@@ -5728,12 +5822,18 @@ impl Render for WorkspaceShell {
         } else {
             action_button(
                 "workspace-run",
-                self.mode == CenterMode::Canvas && self.semantic_canvas.is_some(),
+                self.mode == CenterMode::Canvas
+                    && self.semantic_canvas.is_some()
+                    && !self.show_search,
                 cx,
             )
             .when(!drawer_primary, |button| button.primary())
+            .when(self.show_search, |button| {
+                button.tooltip(t!("workspace.titlebar.run_search_open").to_string())
+            })
             .when(
-                self.mode != CenterMode::Canvas || self.semantic_canvas.is_none(),
+                !self.show_search
+                    && (self.mode != CenterMode::Canvas || self.semantic_canvas.is_none()),
                 |button| button.tooltip(t!("workspace.titlebar.run_requires_canvas").to_string()),
             )
             .icon(concept(Concept::Run))
@@ -5744,9 +5844,10 @@ impl Render for WorkspaceShell {
             .child(
                 BreadcrumbItem::new(SharedString::from(project_name))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.colors.text.primary),
+                    .text_color(theme.colors.accent.text)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Navigate(Route::Projects)))),
             )
-            .when(!file_label.is_empty(), |breadcrumb| {
+            .when(show_file_crumb, |breadcrumb| {
                 breadcrumb.child(
                     BreadcrumbItem::new(SharedString::from(file_label))
                         .font_weight(FontWeight::NORMAL)
@@ -6058,6 +6159,12 @@ impl Render for WorkspaceShell {
                     cx.stop_propagation();
                     return;
                 }
+                if this.show_search {
+                    this.show_search = false;
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
                 if !this.is_compact() {
                     return;
                 }
@@ -6095,6 +6202,78 @@ impl Render for WorkspaceShell {
                 )
             })
     }
+}
+
+fn split_pane(
+    header_id: &'static str,
+    icon: IconName,
+    title: String,
+    content: AnyElement,
+    theme: &AppTheme,
+    cx: &App,
+) -> AnyElement {
+    let size = theme.style.default_size;
+    let icon_size = theme.style.size_metrics(size).icon;
+    v_flex()
+        .size_full()
+        .min_h_0()
+        .overflow_hidden()
+        .child(
+            h_flex()
+                .id(header_id)
+                .test_support()
+                .h(theme.style.space.control_height)
+                .flex_shrink_0()
+                .items_center()
+                .gap(theme.style.space.control_gap)
+                .px(theme.style.space.control_padding_x)
+                .bg(theme.colors.surface.panel)
+                .border_b(theme.style.border.width)
+                .border_color(theme.colors.border.subtle)
+                .child(
+                    Icon::new(icon)
+                        .with_size(ControlSize::Size(scaled(icon_size, cx)))
+                        .flex_shrink_0()
+                        .text_color(theme.colors.text.muted),
+                )
+                .child(
+                    typography(
+                        div().flex_1().min_w_0().truncate(),
+                        TypographyRole::Navigation,
+                        size,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.primary)
+                    .child(title),
+                ),
+        )
+        .child(div().flex_1().min_h_0().overflow_hidden().child(content))
+        .into_any_element()
+}
+
+fn split_empty_pane(icon: Icon, message: String, theme: &AppTheme, cx: &App) -> AnyElement {
+    let size = theme.style.default_size;
+    let icon_size = theme.style.size_metrics(size).icon;
+    v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap(theme.style.space.control_gap)
+        .child(
+            icon.with_size(ControlSize::Size(scaled(icon_size, cx)))
+                .text_color(theme.colors.text.muted),
+        )
+        .child(
+            typography(
+                div().text_center(),
+                TypographyRole::Caption,
+                size,
+                cx,
+            )
+            .text_color(theme.colors.text.muted)
+            .child(message),
+        )
+        .into_any_element()
 }
 
 fn full_size() -> StyleRefinement {
@@ -6410,6 +6589,43 @@ mod tests {
     }
 
     #[test]
+    fn save_badge_centers_visible_status_within_reserved_slot() {
+        let source = include_str!("workspace.rs");
+        assert!(source.contains(".justify_center()"));
+        assert!(source.contains(".inset_0()"));
+        let start = source
+            .find("fn render_save_badge")
+            .expect("save badge renderer");
+        let end = source[start..]
+            .find("fn share")
+            .map(|offset| start + offset)
+            .expect("save badge renderer end");
+        let badge = &source[start..end];
+        assert!(badge.contains(".invisible()"));
+        assert!(badge.contains("TextStateSwap::new(\"workspace-save-state\""));
+        assert!(!badge.contains("workspace-save-state-reserve"));
+        assert!(badge.contains(".justify_center()"));
+    }
+
+    #[test]
+    fn workspace_search_closes_from_panel_or_escape_and_mode_switches() {
+        let source = include_str!("workspace.rs");
+        assert!(source.contains("CloseSearch"));
+        assert!(source.contains("if this.show_search {"));
+        assert!(source.contains("workspace.titlebar.run_search_open"));
+        assert!(source.contains("&& !self.show_search;"));
+    }
+
+    #[test]
+    fn split_panes_have_named_headers() {
+        let source = include_str!("workspace.rs");
+        assert!(source.contains("workspace-split-canvas-header"));
+        assert!(source.contains("workspace-split-document-header"));
+        assert!(source.contains("split_pane("));
+        assert!(source.contains("split_empty_pane("));
+    }
+
+    #[test]
     fn workspace_tabs_use_shared_tabs_with_labeled_menu_and_item_suffixes() {
         let source = include_str!("workspace.rs");
         let workspace_tabs = concat!("Tabs::new(\"workspace-", "tabs\")");
@@ -6576,6 +6792,42 @@ mod tests {
                 window.find("workspace-center").bounds().size.width,
                 px(540.)
             );
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn set_mode_clears_search_and_opens_target_tab(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let handle = harness.handle();
+        let (shell, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let prefs = cx.new(|cx| UiPreferences::new(handle, None, cx));
+            WorkspaceShell::new(app_state, prefs, window, cx)
+        });
+        window.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.show_search = true;
+                let canvas = app::WorkspacePath::parse("canvases/main.json").expect("canvas path");
+                shell.canvas_path = Some(canvas);
+                shell.set_mode(CenterMode::Canvas, cx);
+                assert!(!shell.show_search);
+                assert_eq!(
+                    shell.tabs().active_target().map(|target| target.path().as_str()),
+                    Some("canvases/main.json")
+                );
+            });
         });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }

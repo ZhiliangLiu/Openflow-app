@@ -102,6 +102,7 @@ Opening a project loads the **Workspace**, organized into five coordinated regio
 
 The borderless badge in the center of the titlebar shows the save state. Use the segmented control beside the tabs to switch views.
 
+- **Project link**: The project name at the left of the titlebar links back to the `Projects` directory so you can switch projects.
 - **Sidebar toggles**: the panel buttons at the far left and far right of the titlebar collapse and expand the left and right sidebars. Collapsing and expanding animate smoothly, so the canvas or document reclaims the full width instead of jumping.
 - Open `More` for `Version history`, `Trash` or `Creative Studio`.
 - **`Share`**: Triggers project export/sharing options.
@@ -109,7 +110,7 @@ The borderless badge in the center of the titlebar shows the save state. Use the
 - **Center modes**
   - `Canvas`: Full-width infinite semantic canvas.
   - `Document`: Full-width rich-text / Markdown document editor.
-  - `Split`: Side-by-side canvas and document editors for simultaneous writing and visual assembly. Drag the divider to resize the panes. Double-click it to restore equal widths.
+  - `Split`: Side-by-side canvas and document editors for simultaneous writing and visual assembly. Each pane header shows the name of its open canvas or document. Drag the divider to resize the panes. Double-click it to restore equal widths.
 
 ![Workspace Split View](../assets/screenshots/en/workspace-split-view.png)
 
@@ -118,7 +119,8 @@ The borderless badge in the center of the titlebar shows the save state. Use the
 Click the magnifying-glass search icon in the titlebar to open the **Workspace full-text search** panel across every script, entity XML, generation node, and text file in the project:
 
 - Enter a query, optionally select `Match case`, then press `Enter` or click `Search`. Changing either setting clears the results.
-- Check the files to change. Verify the file and match counts on the replace button before confirming.
+- Enter replacement text in `Replace with` and check the target files. Verify the file and match counts on the replace button before confirming.
+- Click the close button beside the panel title or press `Esc` to close the search panel (when the query has text, `Esc` clears it first). Opening a file from the file tree or search results, or switching between `Canvas`, `Document`, and `Split`, also closes it. While search is open, the status bar hides canvas statistics and `Run` is unavailable.
 
 ![Workspace Full-Text Search and Replace](../assets/screenshots/en/workspace-search.png)
 
@@ -134,9 +136,9 @@ Toggle the left panel with `Cmd/Ctrl+B` (when focus is outside the Rich Text Edi
 
 | Tab | Role |
 | :--- | :--- |
-| `Files` | Hierarchical project file tree with `New file…`, `New folder…`, `Rename…` (`F2`), `Delete` (`Cmd/Ctrl+Backspace`), `Refresh`, `Reveal in Finder`, and `Filter files and nodes`. `Refresh` keeps the current tree visible while it reloads in the background and shows a spinner until the reload finishes; changes made outside Openflow refresh only the affected folders without showing the spinner; an empty tree states whether the project has no files or the filter matches nothing. |
+| `Files` | Hierarchical project file tree with `New file…`, `New folder…`, `Rename…` (`F2`), `Delete…` (`Cmd/Ctrl+Backspace`), `Refresh`, `Reveal in Finder`, and `Filter files and nodes`. The filter field takes its own row, with new file, new folder, refresh, and show hidden files buttons beneath it. `Refresh` keeps the current tree visible while it reloads in the background and shows a spinner until the reload finishes; changes made outside Openflow refresh only the affected folders without showing the spinner; an empty tree states whether the project has no files or the filter matches nothing, and a no-match filter offers `Clear filter`. |
 | `Outline` | Live heading tree for the active document. |
-| `Assets` | Project-scoped media asset status entry point (manage and import global media files from the top-level `Assets` page). |
+| `Assets` | Project-scoped media asset status entry point; the empty state offers `Open Asset Library` to manage and import global media files from the top-level `Assets` page. |
 | `Skills` | Built-in and custom AI skills available to the Assistant. |
 | `Templates` | `Drafting` and `Fragment` templates across `Built-in`, `Global`, and `Project` scopes with side preview. |
 | `Library` | Semantic index of all project entities, generation nodes, and documents. |
@@ -151,7 +153,7 @@ Right-click a file or folder to select it and open its menu. Press `F2` to renam
 
 ![Workspace File Delete Confirmation Dialog](../assets/screenshots/en/workspace-file-delete-confirm.png)
 
-Switching to the `Assets` tab in the left sidebar shows the project-level assets entry state; use the global `Assets` view in the main sidebar to browse, preview, and organize imported media across projects.
+Switching to the `Assets` tab in the left sidebar shows the project-level assets entry state; click `Open Asset Library` in the empty state (or use the global `Assets` view in the main sidebar) to browse, preview, and organize imported media across projects.
 
 ![Workspace Left Sidebar Assets Tab](../assets/screenshots/en/workspace-left-assets.png)
 
