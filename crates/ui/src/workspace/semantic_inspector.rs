@@ -1,10 +1,12 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::base::{Selectable as _, h_flex, v_flex};
+use gpui_kit::base::{ElementExt as _, Selectable as _, h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::description_list::{DescriptionItem, DescriptionList};
 use gpui_kit::component::input::{Escape, InputEvent, InputState, TextareaState};
@@ -33,6 +35,7 @@ use crate::canvas::nodes::semantic::{
 use crate::agent::prompt_help::{PromptHelpBar, PromptHelpBarEvent, diff_change_summary, render_prompt_proposal_actions};
 use crate::canvas::run_bar::{RunBar, outcome_reason};
 use crate::design::dialog::AppDialogWindowExt;
+use crate::design::reference_details::AttachedOverlay;
 
 use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
@@ -528,6 +531,7 @@ pub struct SemanticInspector {
     prompt_mention: MentionState,
     current_canvas: Option<Arc<CanvasDocumentV2>>,
     prompt_editor: Option<Entity<RichTextEditor>>,
+    prompt_editor_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     prompt_subscription: Option<Subscription>,
     prefs: Option<Entity<UiPreferences>>,
     prompt_help_bar: Option<Entity<PromptHelpBar>>,
@@ -866,6 +870,7 @@ impl SemanticInspector {
             prompt_mention: MentionState::default(),
             current_canvas: None,
             prompt_editor: None,
+            prompt_editor_bounds: Rc::new(Cell::new(None)),
             prompt_subscription: None,
             prefs: None,
             prompt_help_bar: None,
@@ -1742,6 +1747,7 @@ impl SemanticInspector {
         self.pending_inputs_focus = None;
         self.prompt_mention.clear();
         self.prompt_editor = None;
+        self.prompt_editor_bounds.set(None);
         self.prompt_subscription = None;
         self.prompt_help_bar = None;
         self.prompt_help_subscription = None;
@@ -7800,6 +7806,16 @@ impl SemanticInspector {
                     _ => {}
                 },
             ));
+            let caret_bounds = editor.read(cx).tracked_caret_bounds();
+            let weak = cx.weak_entity();
+            caret_bounds.on_change(move |cx| {
+                if let Some(inspector) = weak.upgrade()
+                    && inspector.read(cx).prompt_mention.is_active()
+                {
+                    cx.notify(inspector.entity_id());
+                }
+            });
+            self.prompt_editor_bounds.set(None);
             self.prompt_editor = Some(editor);
         } else if let Some(editor) = self.prompt_editor.clone() {
             let focused = editor.read(cx).focus_handle(cx).is_focused(window);
@@ -9991,45 +10007,74 @@ impl SemanticInspector {
             .as_ref()
             .and_then(|bar| render_prompt_proposal_actions(bar, cx));
         let showing_diff = self.proposal_diff_visible && self.proposal_diff_editor.is_some();
-        let picker = (!showing_diff && self.prompt_mention.is_active()).then(|| {
-            let panel = cx.weak_entity();
-            let drill_panel = cx.weak_entity();
-            let back_panel = cx.weak_entity();
-            MentionPicker::new("generation-prompt-mention", &self.prompt_mention)
-                .on_pick(move |index, window, cx| {
-                    if let Some(panel) = panel.upgrade() {
-                        let acceptance = panel.update(cx, |inspector, _cx| {
-                            inspector.prompt_mention.select(index);
-                            inspector.prompt_mention.acceptance()
-                        });
-                        if let Some(acceptance) = acceptance {
+        let picker = (!showing_diff && self.prompt_mention.is_active())
+            .then(|| {
+                let panel = cx.weak_entity();
+                let drill_panel = cx.weak_entity();
+                let back_panel = cx.weak_entity();
+                MentionPicker::new("generation-prompt-mention", &self.prompt_mention)
+                    .on_pick(move |index, window, cx| {
+                        if let Some(panel) = panel.upgrade() {
+                            let acceptance = panel.update(cx, |inspector, _cx| {
+                                inspector.prompt_mention.select(index);
+                                inspector.prompt_mention.acceptance()
+                            });
+                            if let Some(acceptance) = acceptance {
+                                panel.update(cx, |inspector, cx| {
+                                    inspector.apply_prompt_mention(acceptance, window, cx);
+                                });
+                            }
+                        }
+                    })
+                    .on_drill(move |index, window, cx| {
+                        if let Some(panel) = drill_panel.upgrade() {
                             panel.update(cx, |inspector, cx| {
-                                inspector.apply_prompt_mention(acceptance, window, cx);
+                                if let Some(acceptance) =
+                                    inspector.prompt_mention.refinement_at(index, '/')
+                                {
+                                    inspector.apply_prompt_mention(acceptance, window, cx);
+                                }
                             });
                         }
-                    }
-                })
-                .on_drill(move |index, window, cx| {
-                    if let Some(panel) = drill_panel.upgrade() {
-                        panel.update(cx, |inspector, cx| {
-                            if let Some(acceptance) =
-                                inspector.prompt_mention.refinement_at(index, '/')
-                            {
-                                inspector.apply_prompt_mention(acceptance, window, cx);
-                            }
-                        });
-                    }
-                })
-                .on_back(move |window, cx| {
-                    if let Some(panel) = back_panel.upgrade() {
-                        panel.update(cx, |inspector, cx| {
-                            if let Some(acceptance) = inspector.prompt_mention.step_back() {
-                                inspector.apply_prompt_mention(acceptance, window, cx);
-                            }
-                        });
-                    }
-                })
-        });
+                    })
+                    .on_back(move |window, cx| {
+                        if let Some(panel) = back_panel.upgrade() {
+                            panel.update(cx, |inspector, cx| {
+                                if let Some(acceptance) = inspector.prompt_mention.step_back() {
+                                    inspector.apply_prompt_mention(acceptance, window, cx);
+                                }
+                            });
+                        }
+                    })
+            })
+            .and_then(|picker| {
+                let editor = self.prompt_editor.as_ref()?;
+                let anchor = ReferenceAnchor::tracking_with_fallback(
+                    editor.read(cx).tracked_caret_bounds(),
+                    self.prompt_editor_bounds.get(),
+                );
+                Some(
+                    deferred(
+                        AttachedOverlay::new(
+                            anchor,
+                            None,
+                            theme.style.space.panel_padding,
+                            theme.style.space.control_gap,
+                        )
+                        .child(
+                            div()
+                                .id("generation-prompt-mention-overlay")
+                                .test_support()
+                                .w(theme.style.layout.popover_width)
+                                .max_w(theme.style.layout.popover_width)
+                                .min_w_0()
+                                .occlude()
+                                .child(picker),
+                        ),
+                    )
+                    .into_any_element(),
+                )
+            });
         let prompt_focused = if showing_diff {
             self.proposal_diff_editor
                 .as_ref()
@@ -10109,6 +10154,8 @@ impl SemanticInspector {
             })
         } else {
             self.prompt_editor.clone().map(|editor| {
+                let prompt_bounds = self.prompt_editor_bounds.clone();
+                let prompt_bounds_owner = cx.weak_entity();
                 div()
                     .w_full()
                     .min_w_0()
@@ -10131,6 +10178,18 @@ impl SemanticInspector {
                     })
                     .overflow_hidden()
                     .child(editor)
+                    .on_prepaint(move |bounds, window, cx| {
+                        if prompt_bounds.replace(Some(bounds)) == Some(bounds) {
+                            return;
+                        }
+                        window.defer(cx, move |_, cx| {
+                            if let Some(inspector) = prompt_bounds_owner.upgrade()
+                                && inspector.read(cx).prompt_mention.is_active()
+                            {
+                                cx.notify(inspector.entity_id());
+                            }
+                        });
+                    })
                     .into_any_element()
             })
         };
@@ -16467,6 +16526,49 @@ summary: First episode
                 "the name input should sit on a second header row at {width}"
             );
         }
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn generation_prompt_mention_picker_mounts_in_an_attached_overlay(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("shot", window, cx));
+            window.draw(cx).clear(cx);
+        });
+        let editor = window.update(|_, cx| {
+            inspector
+                .read(cx)
+                .prompt_editor
+                .clone()
+                .expect("generation prompt editor")
+        });
+        window.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.focus(window, cx);
+                editor
+                    .set_source_text("@", window, cx)
+                    .expect("mention trigger");
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(inspector.read(cx).prompt_mention.is_active());
+            assert!(
+                window
+                    .try_find("generation-prompt-mention-overlay")
+                    .is_some()
+            );
+        });
         project
             .runtime
             .block_on(project.harness.shutdown())
