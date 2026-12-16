@@ -818,6 +818,48 @@ workspace.inspector.inputs.from_entity:
 workspace.inspector.inputs.from_media:
   en: 'Media · %{name}'
   zh-CN: '媒体 · %{name}'
+workspace.inspector.inputs.picker_title:
+  en: 'Add %{role}'
+  zh-CN: '添加%{role}'
+workspace.inspector.inputs.picker_search:
+  en: 'Search by name, ID, or file name'
+  zh-CN: '按名称、ID 或文件名搜索'
+workspace.inspector.inputs.picker_empty:
+  en: 'No matching inputs.'
+  zh-CN: '没有匹配的输入项。'
+workspace.inspector.inputs.picker_added:
+  en: 'Added'
+  zh-CN: '已添加'
+workspace.inspector.inputs.picker_selected:
+  en: '%{count} selected'
+  zh-CN: '已选 %{count} 项'
+workspace.inspector.inputs.picker_add:
+  en: 'Add %{count}'
+  zh-CN: '添加 %{count} 项'
+workspace.inspector.inputs.picker_filter_all:
+  en: 'All'
+  zh-CN: '全部'
+workspace.inspector.inputs.picker_filter_entities:
+  en: 'Entities'
+  zh-CN: '实体'
+workspace.inspector.inputs.picker_filter_canvas:
+  en: 'Canvas'
+  zh-CN: '画布'
+workspace.inspector.inputs.picker_filter_nodes:
+  en: 'Nodes'
+  zh-CN: '节点'
+workspace.inspector.inputs.picker_filter_media:
+  en: 'Media'
+  zh-CN: '媒体'
+workspace.inspector.inputs.picker_source_canvas:
+  en: 'Canvas'
+  zh-CN: '画布'
+workspace.inspector.inputs.picker_source_node:
+  en: 'Generation node'
+  zh-CN: '生成节点'
+workspace.inspector.inputs.picker_source_media:
+  en: 'Media'
+  zh-CN: '媒体'
 workspace.inspector.generation.compiled_prompt:
   en: 'Compiled prompt'
   zh-CN: '编译后的提示词'
