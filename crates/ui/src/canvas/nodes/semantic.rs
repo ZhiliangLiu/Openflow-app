@@ -2303,6 +2303,15 @@ fn semantic_card_element_id(prefix: &'static str, card_id: &NodeId) -> ElementId
 }
 
 type CanvasThumbnails = Rc<RefCell<BTreeMap<NodeId, CanvasThumbnail>>>;
+type CanvasEdgePreferences = (String, String, bool);
+
+fn canvas_edge_preferences(prefs: &UiPreferences) -> CanvasEdgePreferences {
+    (
+        prefs.edge_color_mode().to_owned(),
+        prefs.edge_color().to_owned(),
+        prefs.edge_animation_enabled(),
+    )
+}
 
 pub struct SemanticCanvasPanel {
     app_state: Entity<AppState>,
@@ -2422,7 +2431,14 @@ impl SemanticCanvasPanel {
     }
 
     pub fn attach_preferences(&mut self, prefs: Entity<UiPreferences>, cx: &mut Context<Self>) {
-        let observation = cx.observe(&prefs, |_, _, cx| cx.notify());
+        let mut last = canvas_edge_preferences(&prefs.read(cx));
+        let observation = cx.observe(&prefs, move |_, prefs, cx| {
+            let next = canvas_edge_preferences(&prefs.read(cx));
+            if next != last {
+                last = next;
+                cx.notify();
+            }
+        });
         self.prefs = Some(prefs);
         self._subscriptions.push(observation);
     }
@@ -5857,14 +5873,7 @@ impl SemanticCanvasPanel {
         config.viewport_duration = theme.style.motion.normal;
         config.viewport_easing = theme.style.motion.easing_move;
         let (edge_mode, edge_color, edge_animated) = match self.prefs.as_ref() {
-            Some(prefs) => {
-                let prefs = prefs.read(cx);
-                (
-                    prefs.edge_color_mode().to_owned(),
-                    prefs.edge_color().to_owned(),
-                    prefs.edge_animation_enabled(),
-                )
-            }
+            Some(prefs) => canvas_edge_preferences(&prefs.read(cx)),
             None => ("theme".to_owned(), String::new(), true),
         };
         let element = NodeGraph::new(
@@ -8507,7 +8516,7 @@ mod tests {
     use crate::design::icons::Concept;
     use crate::design::media::cache::{DecodeTier, ThumbnailRequest};
     use crate::design::media::frame::{MediaFit, MediaItem, MediaSource, MediaState};
-    use crate::state::AppState;
+    use crate::state::{AppState, UiPreferences, WorkspaceLayoutState};
     use app::{
         CanvasDocumentV2, CanvasNode, CanvasNodeData, CreativeDefaults, GroupContent, MediaContent,
         MediaNodeKind, NewSemanticProject, NodeId, NoteContent, Point, PrevizContent,
@@ -8517,7 +8526,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Bounds, Entity, TestAppContext, px};
     use project_model::EntityKind;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::path::PathBuf;
     use std::rc::Rc;
@@ -11340,6 +11349,92 @@ mod tests {
         assert!((rgba.g - 136. / 255.).abs() < 0.01);
         assert!(rgba.b.abs() < 0.01);
         assert_eq!(edge_highlight_color("custom", "not-a-color", &theme), None);
+    }
+
+    #[gpui_kit::test]
+    fn unrelated_preferences_updates_do_not_invalidate_the_canvas(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Canvas")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle, None, cx)));
+        let document =
+            CanvasDocumentV2::new("main".to_owned(), "Main".to_owned()).expect("canvas");
+        let panel = cx.update(|cx| {
+            cx.new(|cx| {
+                SemanticCanvasPanel::build(
+                    state,
+                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    document,
+                    None,
+                    cx,
+                )
+            })
+        });
+        panel.update(cx, |panel, cx| {
+            panel.attach_preferences(prefs.clone(), cx);
+        });
+        cx.run_until_parked();
+        let notifications = Rc::new(Cell::new(0));
+        let _subscription = cx.update(|cx| {
+            let notifications = notifications.clone();
+            cx.observe(&panel, move |_, _| {
+                notifications.set(notifications.get() + 1);
+            })
+        });
+        cx.update(|cx| {
+            prefs.update(cx, |prefs, cx| {
+                prefs.store_layout(
+                    "project".to_owned(),
+                    WorkspaceLayoutState::default(),
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(notifications.get(), 0);
+        cx.update(|cx| {
+            prefs.update(cx, |prefs, cx| prefs.set_edge_color_mode("custom", cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(notifications.get(), 1);
+        cx.update(|cx| {
+            prefs.update(cx, |prefs, cx| {
+                prefs.store_layout(
+                    "project".to_owned(),
+                    WorkspaceLayoutState::default(),
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(notifications.get(), 1);
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
 }
