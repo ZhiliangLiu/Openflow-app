@@ -82,11 +82,15 @@ pub struct AppState {
     plugin_statuses: Vec<app::PluginNodeStatus>,
     plugin_captures: Vec<app::PluginCaptureConfirmation>,
     plugin_locale: String,
+    can_undo: bool,
+    can_redo: bool,
 }
 
 impl AppState {
     pub fn new(handle: AppHandle, cx: &mut gpui_kit::Context<Self>) -> Self {
         let (snapshot, events) = handle.subscribe();
+        let can_undo = snapshot.can_undo();
+        let can_redo = snapshot.can_redo();
         let tasks = {
             let mut tasks = snapshot.tasks().to_vec();
             prune_finished_tasks(&mut tasks);
@@ -127,11 +131,21 @@ impl AppState {
             plugin_statuses: Vec::new(),
             plugin_captures: Vec::new(),
             plugin_locale: String::new(),
+            can_undo,
+            can_redo,
         };
         state.start_pump(events, cx);
         state.refresh_projects(cx);
         state.refresh_plugins(cx);
         state
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.can_undo
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.can_redo
     }
 
     fn start_pump(&self, mut events: app::AppEvents, cx: &mut gpui_kit::Context<Self>) {
@@ -336,6 +350,15 @@ impl AppState {
             AppEvent::RepositoryChanged { .. } => {
                 cx.emit(AppStateEvent::RepositoryChanged);
                 false
+            }
+            AppEvent::ProjectHistoryChanged {
+                can_undo,
+                can_redo,
+                ..
+            } => {
+                self.can_undo = can_undo;
+                self.can_redo = can_redo;
+                true
             }
             AppEvent::ProjectTrashChanged { .. } => {
                 cx.emit(AppStateEvent::TrashChanged);
@@ -689,6 +712,8 @@ impl AppState {
         self.resync_count = self.resync_count.saturating_add(1);
         let (snapshot, events) = self.handle.subscribe();
         self.snapshot = snapshot;
+        self.can_undo = self.snapshot.can_undo();
+        self.can_redo = self.snapshot.can_redo();
         self.project = self.snapshot.project().cloned();
         self.tasks = self.snapshot.tasks().to_vec();
         prune_finished_tasks(&mut self.tasks);

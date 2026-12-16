@@ -758,11 +758,21 @@ pub struct AppSnapshot {
     pub(crate) pending_questions: Vec<PendingQuestion>,
     pub(crate) pending_approvals: Vec<PendingApproval>,
     pub(crate) documents: Vec<DocumentSaveState>,
+    pub(crate) can_undo: bool,
+    pub(crate) can_redo: bool,
 }
 
 impl AppSnapshot {
     pub fn sequence(&self) -> u64 {
         self.sequence
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.can_undo
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.can_redo
     }
 
     pub fn project(&self) -> Option<&ProjectSummary> {

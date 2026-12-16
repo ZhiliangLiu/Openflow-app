@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, Side};
+use gpui_kit::component::{Disableable, Icon, Side};
 use gpui_kit::{Action, AnyElement, App, ClickEvent, Context, FocusHandle, SharedString, Window};
 
 use super::icons::{self, Concept};
@@ -150,7 +150,11 @@ impl Disableable for AppMenuItem {
 enum MenuEntry {
     Item(AppMenuItem),
     Separator,
-    Submenu { label: SharedString, menu: AppMenu },
+    Submenu {
+        label: SharedString,
+        icon: Option<IconName>,
+        menu: AppMenu,
+    },
 }
 
 #[derive(Default)]
@@ -176,6 +180,21 @@ impl AppMenu {
     pub fn submenu(mut self, label: impl Into<SharedString>, submenu: AppMenu) -> Self {
         self.entries.push(MenuEntry::Submenu {
             label: label.into(),
+            icon: None,
+            menu: submenu,
+        });
+        self
+    }
+
+    pub fn submenu_with_concept(
+        mut self,
+        concept: Concept,
+        label: impl Into<SharedString>,
+        submenu: AppMenu,
+    ) -> Self {
+        self.entries.push(MenuEntry::Submenu {
+            label: label.into(),
+            icon: Some(icons::concept(concept)),
             menu: submenu,
         });
         self
@@ -208,9 +227,14 @@ impl AppMenu {
                 MenuEntry::Separator => {
                     menu = menu.separator();
                 }
-                MenuEntry::Submenu { label, menu: child } => {
+                MenuEntry::Submenu {
+                    label,
+                    icon,
+                    menu: child,
+                } => {
                     let child = Rc::new(RefCell::new(Some(child)));
-                    menu = menu.submenu(label, window, cx, move |menu, _, _| {
+                    let icon = icon.map(|icon| Icon::new(icon));
+                    menu = menu.submenu_with_icon(icon, label, window, cx, move |menu, _, _| {
                         match child.borrow_mut().take() {
                             Some(child) => child.apply_leaf(menu),
                             None => menu,

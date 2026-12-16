@@ -58,9 +58,7 @@ const POST_SETTLE_FRAMES: usize = 3;
 const POINTER_AWAY: (f32, f32) = (-1.0, -1.0);
 const DISMISS_POINT: (f32, f32) = (4.0, 4.0);
 const CANVAS_EMPTY_POINT: (f32, f32) = (520.0, 600.0);
-const CANVAS_ADD_NODE_POINT: (f32, f32) = (520.0, 600.0);
 const COMPACT_CANVAS_EMPTY_POINT: (f32, f32) = (840.0, 520.0);
-const COMPACT_CANVAS_ADD_NODE_POINT: (f32, f32) = (840.0, 520.0);
 const FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 146.0);
 const COMPACT_FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 160.0);
 const TAB_STRIP_POINT: (f32, f32) = (150.0, 53.0);
@@ -1748,7 +1746,7 @@ enum PointerGesture {
     Hover((f32, f32)),
     RightClick((f32, f32)),
     RightClickCard(&'static str),
-    DoubleClick((f32, f32)),
+    ClickElement(&'static str),
 }
 
 fn primary_button_point(window_size: WindowSize) -> (f32, f32) {
@@ -1760,34 +1758,23 @@ fn primary_button_point(window_size: WindowSize) -> (f32, f32) {
     )
 }
 
-#[derive(Clone, Copy)]
-enum CanvasPoint {
-    Empty,
-
-    AddNode,
-}
-
-fn canvas_point(window_size: WindowSize, kind: CanvasPoint) -> (f32, f32) {
-    let compact = window_size.width < COMPACT_PANEL_MAX_WIDTH as u32;
-    match (kind, compact) {
-        (CanvasPoint::Empty, true) => COMPACT_CANVAS_EMPTY_POINT,
-        (CanvasPoint::Empty, false) => CANVAS_EMPTY_POINT,
-        (CanvasPoint::AddNode, true) => COMPACT_CANVAS_ADD_NODE_POINT,
-        (CanvasPoint::AddNode, false) => CANVAS_ADD_NODE_POINT,
+fn canvas_blank_point(window_size: WindowSize) -> (f32, f32) {
+    if window_size.width < COMPACT_PANEL_MAX_WIDTH as u32 {
+        COMPACT_CANVAS_EMPTY_POINT
+    } else {
+        CANVAS_EMPTY_POINT
     }
 }
 
 fn overlay_gesture(overlay: SnapshotOverlay, window_size: WindowSize) -> PointerGesture {
     match overlay {
         SnapshotOverlay::CanvasContextMenu => {
-            PointerGesture::RightClick(canvas_point(window_size, CanvasPoint::Empty))
+            PointerGesture::RightClick(canvas_blank_point(window_size))
         }
         SnapshotOverlay::CanvasNodeContextMenu => {
             PointerGesture::RightClickCard("semantic-card-c1")
         }
-        SnapshotOverlay::CanvasAddNodeMenu => {
-            PointerGesture::DoubleClick(canvas_point(window_size, CanvasPoint::AddNode))
-        }
+        SnapshotOverlay::CanvasAddNodeMenu => PointerGesture::ClickElement("semantic-canvas-add"),
         SnapshotOverlay::WorkspaceFileTreeContextMenu => {
             let point = if window_size.width < COMPACT_PANEL_MAX_WIDTH as u32 {
                 COMPACT_FILE_TREE_ROW_POINT
@@ -1832,10 +1819,10 @@ fn overlay_gesture(overlay: SnapshotOverlay, window_size: WindowSize) -> Pointer
 
 fn gesture_position(gesture: PointerGesture) -> (f32, f32) {
     match gesture {
-        PointerGesture::None | PointerGesture::RightClickCard(_) => POINTER_AWAY,
-        PointerGesture::Hover(position)
-        | PointerGesture::RightClick(position)
-        | PointerGesture::DoubleClick(position) => position,
+        PointerGesture::None
+        | PointerGesture::RightClickCard(_)
+        | PointerGesture::ClickElement(_) => POINTER_AWAY,
+        PointerGesture::Hover(position) | PointerGesture::RightClick(position) => position,
     }
 }
 
@@ -1888,8 +1875,16 @@ fn open_overlay(
         PointerGesture::RightClick(position) => {
             dispatch_pointer_click(window_handle, position, MouseButton::Right, 1, cx)?;
         }
-        PointerGesture::DoubleClick(position) => {
-            dispatch_pointer_click(window_handle, position, MouseButton::Left, 2, cx)?;
+        PointerGesture::ClickElement(id) => {
+            cx.update_window(window_handle, |_, window, cx| {
+                window.render_frame(cx);
+                if window.try_find(id).is_none() {
+                    return Err(format!("missing snapshot control {id}"));
+                }
+                window.click(id, cx);
+                Ok(())
+            })
+            .map_err(|error| format!("window unavailable while clicking {id}: {error}"))??;
         }
     }
     settle(cx, ROUTE_SETTLE_DELAY);
@@ -1905,7 +1900,7 @@ fn open_overlay(
         PointerGesture::None
         | PointerGesture::RightClick(_)
         | PointerGesture::RightClickCard(_)
-        | PointerGesture::DoubleClick(_) => Some(pointer),
+        | PointerGesture::ClickElement(_) => Some(pointer),
     };
     pump_frames(window_handle, POST_SETTLE_FRAMES, settle_pointer, cx)?;
     Ok(())
