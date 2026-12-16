@@ -10545,7 +10545,7 @@ impl SemanticInspector {
         let params_body = v_flex()
             .w_full()
             .min_w_0()
-            .gap_1()
+            .gap(theme.style.space.field_gap)
             .when(self.generation_schema_loading, |panel| {
                 panel.child(
                     typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)

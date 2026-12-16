@@ -38,6 +38,7 @@ gpui_kit::assets::icon_assets!(
         MapPin,
         MousePointer2,
         Music,
+        Package,
         Paperclip,
         Plug,
         Puzzle,

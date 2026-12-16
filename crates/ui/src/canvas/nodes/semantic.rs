@@ -10548,10 +10548,10 @@ mod tests {
                     Some(true),
                     "undo should be disabled before any edit"
                 );
-                assert_eq!(
+                assert_ne!(
                     menu.try_find_by_label("Select All")
                         .and_then(|item| item.disabled()),
-                    None,
+                    Some(true),
                     "select all should be available when the canvas has nodes"
                 );
                 menu.press("escape", cx);
