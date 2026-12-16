@@ -13,8 +13,9 @@ use canvas::{
     MediaContent, NodeId, NoteContent, Point, PrevizContent, ReferenceView, ViewPatch, Viewport,
 };
 use project_model::{
-    Diagnostic, RenameSubject, ResolvedTarget, SearchForms, SymbolCategory, SymbolId, SymbolRow,
-    Target, generate_id, normalize_search_text, parse_id, parse_target, resolve,
+    Diagnostic, RenameSubject, ResolvedTarget, SearchForms, SemanticSnapshot as CoreSemanticSnapshot,
+    SymbolCategory, SymbolId, SymbolRow, Target, generate_id, normalize_search_text, parse_id,
+    parse_target, resolve,
 };
 use serde_json::{Map, Value, json};
 use types::{CancellationToken, RunId};
@@ -2043,7 +2044,7 @@ fn symbol_query(
         .iter()
         .skip(offset)
         .take(arguments.limit)
-        .map(|row| symbol_value(snapshot, row))
+        .map(|row| symbol_value(snapshot.core(), row))
         .collect::<Vec<_>>();
     let next = offset.saturating_add(items.len()) < total;
     let cursor = next.then(|| query_cursor(snapshot, epoch, arguments, offset + items.len()));
@@ -2092,7 +2093,7 @@ fn row_matches_forms(forms: &SearchForms, needle: &str) -> bool {
         || forms.id().contains(needle)
 }
 
-fn symbol_value(snapshot: &SemanticSnapshot, row: &SymbolRow) -> Value {
+fn symbol_value(snapshot: &CoreSemanticSnapshot, row: &SymbolRow) -> Value {
     let members = member_values(snapshot, row);
     json!({
         "id": row.root().as_str(),
@@ -2109,7 +2110,7 @@ fn symbol_value(snapshot: &SemanticSnapshot, row: &SymbolRow) -> Value {
     })
 }
 
-fn member_values(snapshot: &SemanticSnapshot, row: &SymbolRow) -> Vec<Value> {
+fn member_values(snapshot: &CoreSemanticSnapshot, row: &SymbolRow) -> Vec<Value> {
     let mut children = snapshot
         .symbols()
         .filter(|candidate| {
@@ -2167,7 +2168,7 @@ fn target_query(snapshot: &SemanticSnapshot, target: &str) -> Result<Value, Tool
             "project": snapshot.project_id(),
             "snapshotVersion": snapshot.version(),
             "target": target.as_str(),
-            "item": resolved_value(snapshot, &resolved),
+            "item": resolved_value(snapshot.core(), &resolved),
             "diagnostics": [],
         })),
         Err(diagnostic) => {
@@ -2187,9 +2188,9 @@ fn target_query(snapshot: &SemanticSnapshot, target: &str) -> Result<Value, Tool
     }
 }
 
-fn resolved_value(snapshot: &SemanticSnapshot, resolved: &ResolvedTarget) -> Value {
+fn resolved_value(snapshot: &CoreSemanticSnapshot, resolved: &ResolvedTarget) -> Value {
     let root = resolved.target().root();
-    let row = root.and_then(|root| snapshot.row(root.as_str()));
+    let row = snapshot.row(resolved.address());
     json!({
         "id": root.map_or_else(|| resolved.address().to_owned(), |root| root.as_str().to_owned()),
         "name": resolved.display_name(),
@@ -2701,82 +2702,134 @@ struct ReadSlice {
     last_line: usize,
     total_lines: usize,
     next_offset: Option<usize>,
+    oversized_line: Option<usize>,
+    truncated: bool,
 }
 
 fn slice_lines(text: &str, offset: usize, limit: Option<usize>) -> ReadSlice {
     let lines = text.split_inclusive('\n').collect::<Vec<_>>();
     let total_lines = lines.len();
+    let first_line = offset.saturating_add(1);
     if offset >= total_lines {
         return ReadSlice {
             text: String::new(),
-            first_line: offset.saturating_add(1),
+            first_line,
             last_line: offset,
             total_lines,
             next_offset: None,
+            oversized_line: None,
+            truncated: false,
         };
     }
-    let end = limit
-        .map(|count| offset.saturating_add(count).min(total_lines))
-        .unwrap_or(total_lines);
+    let end = match limit {
+        Some(0) => offset,
+        Some(count) => offset.saturating_add(count).min(total_lines),
+        None => total_lines,
+    };
     let mut result = String::new();
     let mut last_line = offset;
-    let mut cut_mid_line = false;
+    let mut next_offset = None;
+    let mut oversized_line = None;
+    let mut truncated = false;
+    let mut stopped = false;
     for (index, line) in lines[offset..end].iter().enumerate() {
-        if result.len() >= MAX_READ_BYTES {
-            break;
-        }
+        let line_number = offset.saturating_add(index).saturating_add(1);
         let remaining = MAX_READ_BYTES.saturating_sub(result.len());
-        let mut line_end = line.len().min(remaining);
-        while line_end > 0 && !line.is_char_boundary(line_end) {
-            line_end -= 1;
-        }
-        if line_end == 0 {
+        if line.len() > remaining {
+            truncated = true;
+            if line.len() > MAX_READ_BYTES {
+                oversized_line = Some(line_number);
+            } else {
+                next_offset = Some(line_number);
+            }
+            stopped = true;
             break;
         }
-        result.push_str(&line[..line_end]);
-        last_line = offset.saturating_add(index).saturating_add(1);
-        if line_end < line.len() {
-            cut_mid_line = true;
-            break;
+        result.push_str(line);
+        last_line = line_number;
+    }
+    if !stopped {
+        if end == offset && offset < total_lines {
+            truncated = true;
+        } else if last_line < total_lines {
+            truncated = true;
+            next_offset = Some(last_line.saturating_add(1));
         }
     }
-    let next_offset = if last_line < total_lines {
-        Some(if cut_mid_line {
-            last_line
-        } else {
-            last_line.saturating_add(1)
-        })
-    } else {
-        None
-    };
     ReadSlice {
         text: result,
-        first_line: offset.saturating_add(1),
+        first_line,
         last_line,
         total_lines,
         next_offset,
+        oversized_line,
+        truncated,
     }
 }
 
+fn escape_header_value(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            '\u{2028}' => escaped.push_str("\\u2028"),
+            '\u{2029}' => escaped.push_str("\\u2029"),
+            other if other.is_control() => {
+                escaped.push_str(&format!("\\u{{{:x}}}", other as u32));
+            }
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
 fn read_slice_header(path: &str, revision: &str, slice: &ReadSlice) -> String {
+    let path = escape_header_value(path);
+    let revision = escape_header_value(revision);
     let mut header = format!("path: {path}\nrevision: {revision}\n");
     if slice.total_lines == 0 {
         header.push_str("lines: 0 of 0\n");
-    } else if slice.text.is_empty() {
+        return header;
+    }
+    if slice.first_line > slice.total_lines {
         header.push_str(&format!(
             "lines: 0 of {} (offset {} is past the end)\n",
             slice.total_lines, slice.first_line
         ));
-    } else {
-        header.push_str(&format!(
-            "lines: {}-{} of {}",
-            slice.first_line, slice.last_line, slice.total_lines
-        ));
-        if let Some(next) = slice.next_offset {
-            header.push_str(&format!(" (truncated; continue with offset={next})"));
-        }
-        header.push('\n');
+        return header;
     }
+    if slice.last_line < slice.first_line {
+        if let Some(line) = slice.oversized_line {
+            header.push_str(&format!(
+                "lines: 0 of {} (line {line} exceeds the {} KiB read limit and cannot be returned by read)\n",
+                slice.total_lines,
+                MAX_READ_BYTES / 1024
+            ));
+        } else {
+            header.push_str(&format!(
+                "lines: 0 of {} (no complete lines returned)\n",
+                slice.total_lines
+            ));
+        }
+        return header;
+    }
+    header.push_str(&format!(
+        "lines: {}-{} of {}",
+        slice.first_line, slice.last_line, slice.total_lines
+    ));
+    if let Some(line) = slice.oversized_line {
+        header.push_str(&format!(
+            " (truncated; line {line} exceeds the {} KiB read limit and cannot be returned by read)",
+            MAX_READ_BYTES / 1024
+        ));
+    } else if let Some(next) = slice.next_offset {
+        header.push_str(&format!(" (truncated; continue with offset={next})"));
+    } else if slice.truncated {
+        header.push_str(" (truncated)");
+    }
+    header.push('\n');
     header
 }
 
@@ -3367,6 +3420,7 @@ mod tests {
         assert_eq!(slice.last_line, 2);
         assert_eq!(slice.total_lines, 3);
         assert_eq!(slice.next_offset, Some(3));
+        assert!(slice.truncated);
         let header = read_slice_header("docs/x.md", "rev", &slice);
         assert!(header.contains("path: docs/x.md"));
         assert!(header.contains("lines: 2-2 of 3"));
@@ -3374,6 +3428,98 @@ mod tests {
         let empty = slice_lines("", 0, None);
         assert_eq!(empty.text, "");
         assert_eq!(empty.total_lines, 0);
+        assert!(!empty.truncated);
         assert!(read_slice_header("docs/x.md", "rev", &empty).contains("lines: 0 of 0"));
+        let past = slice_lines("a\nb\n", 5, None);
+        assert_eq!(past.text, "");
+        assert_eq!(past.first_line, 6);
+        assert_eq!(past.next_offset, None);
+        assert!(read_slice_header("docs/x.md", "rev", &past).contains("past the end"));
+    }
+
+    #[test]
+    fn read_slice_stops_before_partial_lines_and_reports_oversized_lines() {
+        let mut text = "x".repeat(MAX_READ_BYTES - 2);
+        text.push('\n');
+        text.push_str("中中\n");
+        text.push_str("tail\n");
+        let slice = slice_lines(&text, 0, None);
+        assert_eq!(slice.text, format!("{}\n", "x".repeat(MAX_READ_BYTES - 2)));
+        assert_eq!(slice.last_line, 1);
+        assert_eq!(slice.next_offset, Some(2));
+        assert_eq!(slice.oversized_line, None);
+        assert!(slice.truncated);
+        let header = read_slice_header("docs/x.md", "rev", &slice);
+        assert!(header.contains("lines: 1-1 of 3"));
+        assert!(header.contains("continue with offset=2"));
+
+        let oversized_line = "中".repeat((MAX_READ_BYTES / 3) + 10);
+        let text = format!("head\n{oversized_line}\ntail\n");
+        let slice = slice_lines(&text, 0, None);
+        assert_eq!(slice.text, "head\n");
+        assert_eq!(slice.last_line, 1);
+        assert_eq!(slice.next_offset, None);
+        assert_eq!(slice.oversized_line, Some(2));
+        let header = read_slice_header("docs/x.md", "rev", &slice);
+        assert!(header.contains("truncated"));
+        assert!(header.contains("line 2 exceeds"));
+        assert!(!header.contains("continue with offset"));
+
+        let slice = slice_lines(&oversized_line, 0, None);
+        assert_eq!(slice.text, "");
+        assert_eq!(slice.last_line, 0);
+        assert_eq!(slice.next_offset, None);
+        assert_eq!(slice.oversized_line, Some(1));
+        let header = read_slice_header("docs/x.md", "rev", &slice);
+        assert!(header.contains("lines: 0 of 1"));
+        assert!(header.contains("line 1 exceeds"));
+    }
+
+    #[test]
+    fn read_slice_header_escapes_path_line_breaks() {
+        let slice = slice_lines("a\n", 0, None);
+        let header = read_slice_header("docs/evil\nrevision: forged.md", "real", &slice);
+        assert!(header.contains("path: docs/evil\\nrevision: forged.md"));
+        assert_eq!(
+            header
+                .lines()
+                .filter(|line| line.starts_with("revision: "))
+                .collect::<Vec<_>>(),
+            vec!["revision: real"]
+        );
+    }
+
+    #[test]
+    fn resolved_value_members_follow_the_resolved_row_and_selector() {
+        let source = "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc /></variant><variant id=\"lit\" name=\"Lit\"><desc>Light</desc></variant></entity>";
+        let revision = FileRevision::from_bytes(source.as_bytes())
+            .as_str()
+            .to_owned();
+        let mut update = SemanticUpdate::new();
+        update = update.with_file(parse_source(
+            SourceFile::new(
+                "entities/hero.xml".to_owned(),
+                revision.clone(),
+                Arc::from(source.as_bytes()),
+            ),
+            None,
+        ));
+        let snapshot = update_snapshot(None, update);
+        let variant_target = parse_target("hero/lit#desc").expect("variant target");
+        let resolved = resolve(&snapshot, &variant_target).expect("variant resolved");
+        let value = resolved_value(&snapshot, &resolved);
+        assert_eq!(value["address"], "hero/lit#desc");
+        assert_eq!(value["canonicalAddress"], "hero/lit");
+        assert_eq!(value["file"], "entities/hero.xml");
+        assert_eq!(value["revision"], revision);
+        let members = value["members"].as_array().expect("members");
+        assert!(
+            members.is_empty(),
+            "variant members must not return sibling variants: {members:?}"
+        );
+        let root_target = parse_target("hero").expect("root target");
+        let resolved = resolve(&snapshot, &root_target).expect("root resolved");
+        let value = resolved_value(&snapshot, &resolved);
+        assert_eq!(value["members"].as_array().map(Vec::len), Some(2));
     }
 }

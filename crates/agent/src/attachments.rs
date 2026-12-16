@@ -209,7 +209,7 @@ impl RuntimeInner {
         }
         let text = output.text_content();
         if let Some(details) = &output.details
-            && let Some(details_text) = tool_details_text(details, &text)
+            && let Some(details_text) = tool_details_text(&call.name, details, &text)
         {
             content.push(json!({"type": "text", "text": details_text}));
         }
@@ -253,20 +253,15 @@ fn merge_interrupted(details: Option<Value>, interrupted: bool) -> Option<Value>
     Some(Value::Object(object))
 }
 
-fn tool_details_text(details: &Value, existing_text: &str) -> Option<String> {
+fn tool_details_text(tool_name: &str, details: &Value, existing_text: &str) -> Option<String> {
     let object = details.as_object()?;
-    let filtered = object
-        .iter()
-        .filter(|(key, value)| {
-            key.as_str() != "openflowInterrupted" && !detail_value_repeats(value, existing_text)
-        })
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect::<Map<String, Value>>();
-    if filtered.is_empty() {
+    if object.is_empty() || object.keys().all(|key| key == "openflowInterrupted") {
         return None;
     }
-    let details = Value::Object(filtered);
-    let serialized = serde_json::to_string(&details).ok()?;
+    if tool_name == "read" && read_details_are_in_body(details, existing_text) {
+        return None;
+    }
+    let serialized = serde_json::to_string(details).ok()?;
     if existing_text.contains(&serialized) {
         return None;
     }
@@ -281,23 +276,21 @@ fn tool_details_text(details: &Value, existing_text: &str) -> Option<String> {
     Some(text)
 }
 
-fn detail_value_repeats(value: &Value, existing_text: &str) -> bool {
-    match value {
-        Value::String(text) => !text.is_empty() && existing_text.contains(text.as_str()),
-        Value::Array(items) => {
-            !items.is_empty()
-                && items
-                    .iter()
-                    .all(|item| detail_value_repeats(item, existing_text))
-        }
-        Value::Object(object) => {
-            !object.is_empty()
-                && object
-                    .values()
-                    .all(|value| detail_value_repeats(value, existing_text))
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) => false,
-    }
+fn read_details_are_in_body(details: &Value, existing_text: &str) -> bool {
+    let Some(path) = details.get("path").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(revision) = details.get("revision").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(text) = details.get("text").and_then(Value::as_str) else {
+        return false;
+    };
+    let path_marker = format!("path: {path}");
+    let revision_marker = format!("revision: {revision}");
+    existing_text.lines().any(|line| line == path_marker)
+        && existing_text.lines().any(|line| line == revision_marker)
+        && existing_text.contains(text)
 }
 
 #[cfg(test)]
@@ -318,11 +311,12 @@ mod tests {
     #[test]
     fn marker_only_details_do_not_repeat_in_text() {
         assert_eq!(
-            tool_details_text(&json!({"openflowInterrupted": true}), ""),
+            tool_details_text("other", &json!({"openflowInterrupted": true}), ""),
             None
         );
         assert!(
             tool_details_text(
+                "other",
                 &json!({"diagnostics": [{"code": "project_model.broken_ref"}]}),
                 ""
             )
@@ -332,29 +326,64 @@ mod tests {
     }
 
     #[test]
-    fn duplicated_tool_details_values_do_not_repeat_the_body() {
+    fn read_details_do_not_repeat_a_body_already_in_the_tool_text() {
         let details = json!({
             "path": "docs/x.md",
             "revision": "rev-1",
             "text": "BODY_ONCE",
             "range": {"startLine": 1, "endLine": 1}
         });
-        let text = tool_details_text(
-            &details,
-            "path: docs/x.md\nrevision: rev-1\nlines: 1-1 of 1\n\nBODY_ONCE",
-        )
-        .expect("remaining details");
-        assert!(!text.contains("BODY_ONCE"));
-        assert!(!text.contains("docs/x.md"));
-        assert!(!text.contains("rev-1"));
-        assert!(text.contains("startLine"));
+        let body = "path: docs/x.md\nrevision: rev-1\nlines: 1-1 of 1\n\nBODY_ONCE";
+        assert_eq!(tool_details_text("read", &details, body), None);
+        let unconfirmed = tool_details_text("read", &details, "BODY_ONCE");
+        assert!(
+            unconfirmed
+                .unwrap_or_default()
+                .contains("\"text\":\"BODY_ONCE\"")
+        );
+        let empty_body = json!({
+            "path": "docs/empty.md",
+            "revision": "rev-2",
+            "text": ""
+        });
         assert_eq!(
             tool_details_text(
-                &json!({"path": "docs/x.md", "text": "BODY_ONCE"}),
-                "path: docs/x.md\n\nBODY_ONCE"
+                "read",
+                &empty_body,
+                "path: docs/empty.md\nrevision: rev-2\nlines: 0 of 0\n\n"
             ),
             None
         );
+    }
+
+    #[test]
+    fn semantic_query_json_details_are_not_repeated() {
+        let value = json!({
+            "project": "project-1",
+            "snapshotVersion": 7,
+            "total": 1,
+            "items": [{"id": "hero", "file": "entities/hero.xml"}],
+            "nextCursor": null
+        });
+        let text = value.to_string();
+        assert_eq!(
+            tool_details_text("semantic_query", &value, &text),
+            None
+        );
+    }
+
+    #[test]
+    fn other_tool_details_keep_fields_whose_values_also_appear_in_text() {
+        let details = json!({
+            "path": "a",
+            "status": "applied",
+            "text": "BODY"
+        });
+        let text = tool_details_text("write", &details, "applied BODY a")
+            .expect("details are still appended");
+        assert!(text.contains("\"path\":\"a\""));
+        assert!(text.contains("\"status\":\"applied\""));
+        assert!(text.contains("\"text\":\"BODY\""));
     }
 
     #[test]
