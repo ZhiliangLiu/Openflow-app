@@ -26,6 +26,27 @@ agent.node_tools:
 agent.subagent.back:
   en: 'Back to parent Assistant'
   zh-CN: '返回上级 AI 助手'
+agent.subagent.open:
+  en: 'Open subagent'
+  zh-CN: '打开子代理'
+agent.subagent.status.running:
+  en: 'Running'
+  zh-CN: '运行中'
+agent.subagent.status.completed:
+  en: 'Completed'
+  zh-CN: '已完成'
+agent.subagent.status.error:
+  en: 'Failed'
+  zh-CN: '失败'
+agent.subagent.status.limited:
+  en: 'Limit reached'
+  zh-CN: '已达上限'
+agent.subagent.status.cancelled:
+  en: 'Cancelled'
+  zh-CN: '已取消'
+agent.subagent.status.input_required:
+  en: 'Awaiting input'
+  zh-CN: '等待输入'
 agent.thinking.active:
   en: 'Thinking…'
   zh-CN: '正在思考…'

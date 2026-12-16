@@ -1240,7 +1240,7 @@ impl TranscriptModel {
                 content: PreparedContent::Text(chunk),
             });
         }
-        self.install_prepared(prepared, Vec::new(), generation, cx);
+        self.install_prepared(prepared, Vec::new(), Vec::new(), generation, cx);
     }
 
     pub(crate) fn snapshot_show_thinking_and_tools(&mut self, cx: &mut Context<Self>) {
@@ -1328,7 +1328,7 @@ impl TranscriptModel {
                 content: PreparedContent::Text(assistant_text.to_owned()),
             },
         ];
-        self.install_prepared(prepared, Vec::new(), generation, cx);
+        self.install_prepared(prepared, Vec::new(), Vec::new(), generation, cx);
         let mut checklist = app::Checklist::default();
         checklist.explanation = Some(if zh {
             "雨夜推门分镜核查计划".to_owned()
@@ -1469,7 +1469,7 @@ impl TranscriptModel {
                 }),
             },
         ];
-        self.install_prepared(prepared, Vec::new(), generation, cx);
+        self.install_prepared(prepared, Vec::new(), Vec::new(), generation, cx);
         self.rebuild_indices();
         let count = self.rows.len();
         self.scroller.update(cx, |scroller, cx| {
@@ -1497,6 +1497,7 @@ impl TranscriptModel {
             .as_ref()
             .map(|node| app::AppHandle::prompt_proposals_from_snapshot(&snapshot, node))
             .unwrap_or_default();
+        let sub_agents = snapshot.sub_agents.clone();
         let messages = snapshot.messages;
         logging::debug!(
             total_chars = snapshot.stats.total,
@@ -1509,7 +1510,7 @@ impl TranscriptModel {
                 .background_spawn(async move { prepare_rows(messages) })
                 .await;
             if let Err(error) = this.update(cx, |model, cx| {
-                model.install_prepared(prepared, proposals, generation, cx)
+                model.install_prepared(prepared, proposals, sub_agents, generation, cx)
             }) {
                 logging::warn!(reason = ?error, "transcript released before snapshot install");
             }
@@ -1547,6 +1548,7 @@ impl TranscriptModel {
         &mut self,
         prepared: Vec<PreparedRow>,
         proposals: Vec<app::PromptProposal>,
+        sub_agents: Vec<app::SubAgentView>,
         generation: u64,
         cx: &mut Context<Self>,
     ) {
@@ -1588,6 +1590,11 @@ impl TranscriptModel {
                 expanded: false,
             });
         }
+        built.extend(
+            sub_agents
+                .into_iter()
+                .map(|view| TranscriptRow::SubAgent { view }),
+        );
         self.rows.extend(built);
         if self.rows.is_empty() {
             self.rows.push(TranscriptRow::Welcome);
@@ -1625,6 +1632,10 @@ impl TranscriptModel {
                 return;
             }
             AgentEvent::UserMessage(view) => self.apply_user_message(view, cx),
+            AgentEvent::SubAgent(view) => {
+                self.apply_sub_agent(view, cx);
+                return;
+            }
             AgentEvent::SessionInfoUpdated { name } => {
                 self.set_session_name(Some(SharedString::from(name)), cx);
                 cx.notify();
@@ -1764,6 +1775,31 @@ impl TranscriptModel {
             self.index.image_user_indices.push(index);
             self.image_generation = self.image_generation.wrapping_add(1);
         }
+        self.scroller.update(cx, |scroller, cx| {
+            scroller.append(1, cx);
+            scroller.remeasure_items(index..index + 1, cx);
+        });
+        cx.notify();
+    }
+
+    fn apply_sub_agent(&mut self, view: app::SubAgentView, cx: &mut Context<Self>) {
+        let existing = self.rows.iter().position(|row| {
+            matches!(
+                row,
+                TranscriptRow::SubAgent { view: current } if current.file == view.file
+            )
+        });
+        if let Some(index) = existing {
+            if let Some(TranscriptRow::SubAgent { view: current }) = self.rows.get_mut(index) {
+                *current = view;
+            }
+            cx.notify();
+            return;
+        }
+        self.note_new_row(cx);
+        self.rows.push(TranscriptRow::SubAgent { view });
+        let index = self.rows.len().saturating_sub(1);
+        self.rebuild_indices();
         self.scroller.update(cx, |scroller, cx| {
             scroller.append(1, cx);
             scroller.remeasure_items(index..index + 1, cx);
@@ -3415,7 +3451,7 @@ mod tests {
         cx.update(|cx| {
             model.update(cx, |model, cx| {
                 let generation = model.load_generation;
-                model.install_prepared(prepared, Vec::new(), generation, cx);
+                model.install_prepared(prepared, Vec::new(), Vec::new(), generation, cx);
             });
         });
         cx.update(|cx| {

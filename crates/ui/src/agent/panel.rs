@@ -38,9 +38,9 @@ use crate::design::mention_picker::reference_display_name;
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, ArtTone, IconButton, InlineAlert, InputField, ReferenceAnchor,
-    ReferenceDetails, ReferenceDetailsEvent, Row, StageProgress, StatusTone, Surface,
-    SurfaceVariant, SwitchField, TextareaField, ToggleChip, action_button, action_button_sized,
-    apply_reference_edit, diagnostic_message, reference_chips, typography,
+    ReferenceDetails, ReferenceDetailsEvent, Row, StageProgress, StatusBadge, StatusBadgeVariant,
+    StatusTone, Surface, SurfaceVariant, SwitchField, TextareaField, ToggleChip, action_button,
+    action_button_sized, apply_reference_edit, diagnostic_message, reference_chips, typography,
 };
 use crate::i18n::localize_error;
 use crate::perf::WorkloadCounters;
@@ -543,6 +543,7 @@ pub struct AgentPanel {
     session_name_override: Option<(app::SessionFile, SharedString)>,
     session: Option<app::SessionHandle>,
     current_file: Option<app::SessionFile>,
+    parent_file: Option<app::SessionFile>,
     run: Option<app::TaskHandle<app::AgentOutput>>,
     run_id: Option<app::RunId>,
     queue: app::AgentQueue,
@@ -635,6 +636,7 @@ impl AgentPanel {
             session_name_override: None,
             session: None,
             current_file: None,
+            parent_file: None,
             run: None,
             run_id: None,
             queue: app::AgentQueue::default(),
@@ -1098,6 +1100,18 @@ impl AgentPanel {
         self.open_target(SessionTarget::Existing(file), cx);
     }
 
+    pub(crate) fn open_subagent(
+        &mut self,
+        file: app::SessionFile,
+        cx: &mut Context<Self>,
+    ) {
+        if self.opening {
+            return;
+        }
+        self.history_open = false;
+        self.open_target(SessionTarget::Existing(file), cx);
+    }
+
     pub(crate) fn open_forked_session(
         &mut self,
         forked: app::ForkedSession,
@@ -1328,6 +1342,7 @@ impl AgentPanel {
                 }
                 panel.session = Some(session.clone());
                 panel.current_file = Some(session.file().clone());
+                panel.parent_file = snapshot.parent_file.clone();
                 let approval_policy = panel.prefs.read(cx).agent_approval_policy();
                 if let Err(error) =
                     handle.set_agent_session_approval_policy(&session, approval_policy)
@@ -3151,7 +3166,25 @@ impl AgentPanel {
             .px(theme.style.layout.panel_header_padding_x)
             .border_b(border_width)
             .border_color(border_color)
-            .child(h_flex().flex_1().min_w_0().map(|row| {
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(theme.style.layout.panel_header_gap)
+                    .when_some(self.parent_file.clone(), |row, parent| {
+                        row.child(
+                            IconButton::new(
+                                "agent-subagent-back",
+                                concept(Concept::Back),
+                                t!("agent.subagent.back").into_owned(),
+                            )
+                            .on_click(cx.listener(move |panel, _, _, cx| {
+                                panel.history_open = false;
+                                panel.open_target(SessionTarget::Existing(parent.clone()), cx);
+                            })),
+                        )
+                    })
+                    .map(|row| {
                 match renaming {
                     Some(input) => row.child(
                         div()
@@ -3821,6 +3854,29 @@ fn tick_retry_remaining(remaining: &mut u64) -> bool {
     *remaining > 0
 }
 
+fn subagent_status_tone(status: app::SubAgentStatus) -> StatusTone {
+    match status {
+        app::SubAgentStatus::Running => StatusTone::Running,
+        app::SubAgentStatus::Completed => StatusTone::Success,
+        app::SubAgentStatus::Error => StatusTone::Danger,
+        app::SubAgentStatus::Limited => StatusTone::Warning,
+        app::SubAgentStatus::Cancelled => StatusTone::Neutral,
+        app::SubAgentStatus::InputRequired => StatusTone::Warning,
+    }
+}
+
+fn subagent_status_label(status: app::SubAgentStatus) -> SharedString {
+    let key = match status {
+        app::SubAgentStatus::Running => "agent.subagent.status.running",
+        app::SubAgentStatus::Completed => "agent.subagent.status.completed",
+        app::SubAgentStatus::Error => "agent.subagent.status.error",
+        app::SubAgentStatus::Limited => "agent.subagent.status.limited",
+        app::SubAgentStatus::Cancelled => "agent.subagent.status.cancelled",
+        app::SubAgentStatus::InputRequired => "agent.subagent.status.input_required",
+    };
+    SharedString::from(t!(key).into_owned())
+}
+
 fn error_tone(error: &app::AppError) -> StatusTone {
     if matches!(
         error.code().as_str(),
@@ -4473,19 +4529,95 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             ..
         } => cards::render_command_output(command, cwd, *unsandboxed, tail_lines, *total_lines, cx),
         TranscriptRow::PlanChecklist { checklist } => plan_progress(checklist, cx),
-        TranscriptRow::SubAgent { view } => h_flex()
-            .gap_2()
-            .items_center()
-            .child(
+        TranscriptRow::SubAgent { view } => {
+            let click_panel = (*panel).clone();
+            let file = view.file.clone();
+            let status_label = subagent_status_label(view.status);
+            let status_tone = subagent_status_tone(view.status);
+            let trailing = h_flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    typography(div(), TypographyRole::Caption, size, cx)
+                        .text_color(muted)
+                        .child(t!("agent.subagent.open").into_owned()),
+                )
+                .child(
+                    Icon::new(concept(Concept::Expand))
+                        .with_size(Size::Small)
+                        .text_color(muted),
+                )
+                .into_any_element();
+            Row::new(ElementId::Name(
+                format!("agent-sub-row-{}", view.name).into(),
+            ))
+            .with_size(size)
+            .multiline()
+            .label(SharedString::from(view.name.clone()))
+            .leading(
                 Icon::new(concept(Concept::Assistant))
                     .with_size(Size::Small)
                     .text_color(secondary),
             )
             .child(
-                typography(div(), TypographyRole::Caption, size, cx)
-                    .child(SharedString::from(view.name.clone())),
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(theme.style.space.field_detail_gap)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                typography(
+                                    div().flex_1().min_w_0().truncate(),
+                                    TypographyRole::Control,
+                                    size,
+                                    cx,
+                                )
+                                .text_color(theme.colors.text.primary)
+                                .child(SharedString::from(view.name.clone())),
+                            )
+                            .child(
+                                StatusBadge::new(status_tone, status_label)
+                                    .variant(StatusBadgeVariant::Soft),
+                            ),
+                    )
+                    .when(!view.task.trim().is_empty(), |column| {
+                        column.child(
+                            typography(div().min_w_0().whitespace_normal(), TypographyRole::Caption, size, cx)
+                                .text_color(secondary)
+                                .child(SharedString::from(view.task.clone())),
+                        )
+                    })
+                    .when_some(
+                        view.result
+                            .clone()
+                            .filter(|result| !result.trim().is_empty()),
+                        |column, result| {
+                            column.child(
+                                typography(
+                                    div().min_w_0().truncate(),
+                                    TypographyRole::Caption,
+                                    size,
+                                    cx,
+                                )
+                                .text_color(muted)
+                                .child(SharedString::from(result)),
+                            )
+                        },
+                    ),
             )
-            .into_any_element(),
+            .trailing(trailing)
+            .on_click(move |_, _, cx| {
+                if let Some(panel) = click_panel.upgrade() {
+                    panel.update(cx, |panel, cx| panel.open_subagent(file.clone(), cx));
+                }
+            })
+            .into_any_element()
+        }
         TranscriptRow::PromptProposal {
             proposal, expanded, ..
         } => {
