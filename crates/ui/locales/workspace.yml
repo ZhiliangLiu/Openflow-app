@@ -756,8 +756,8 @@ workspace.inspector.inputs.title:
   en: 'Inputs'
   zh-CN: '输入槽位'
 workspace.inspector.inputs.empty:
-  en: 'No explicit input bindings yet.'
-  zh-CN: '还没有显式输入槽位。'
+  en: 'No explicit input slots. References in the prompt compile automatically.'
+  zh-CN: '暂无显式输入槽位，提示词中的引用会自动编译入槽。'
 workspace.inspector.inputs.add:
   en: '+ Add input'
   zh-CN: '+ 添加输入'
@@ -797,9 +797,6 @@ workspace.inspector.inputs.frame.time:
 workspace.inspector.inputs.frame.frame:
   en: 'Specific frame'
   zh-CN: '指定帧'
-workspace.inspector.inputs.frame.sequence:
-  en: 'Sequence only (no frame)'
-  zh-CN: '仅顺序（不传画面）'
 workspace.inspector.inputs.frame.mode_label:
   en: 'Frame'
   zh-CN: '画面'
@@ -863,6 +860,21 @@ workspace.inspector.inputs.picker_source_node:
 workspace.inspector.inputs.picker_source_media:
   en: 'Media'
   zh-CN: '媒体'
+workspace.inspector.sequence.title:
+  en: 'Shot sequence'
+  zh-CN: '镜头顺序'
+workspace.inspector.sequence.hint:
+  en: 'Controls storyboard layout and rough-cut order only; sends no frames to the model.'
+  zh-CN: '仅决定分镜排布与粗剪顺序，不向模型传入画面。'
+workspace.inspector.sequence.add:
+  en: '+ Add previous shot'
+  zh-CN: '+ 添加上一镜'
+workspace.inspector.sequence.remove:
+  en: 'Remove previous shot'
+  zh-CN: '移除上一镜'
+workspace.inspector.sequence.picker_title:
+  en: 'Add previous shot'
+  zh-CN: '添加上一镜'
 workspace.inspector.generation.compiled_prompt:
   en: 'Compiled prompt'
   zh-CN: '编译后的提示词'
