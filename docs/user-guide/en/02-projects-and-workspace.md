@@ -8,7 +8,7 @@ Open `Projects` from the Global Sidebar to manage every local project registered
 
 ![Openflow Projects Directory](../assets/screenshots/en/projects-directory.png)
 
-Use the single filter bar to narrow the results. The badge beside `Projects` shows the total. When filtering, it shows matches followed by the total. Cards wrap in equal columns and show only available metadata. The `…` menu stays visible on the current project. Hover over another card to reveal its menu.
+Use the single filter bar to narrow the results. The badge beside `Projects` shows the total. When filtering, it shows matches followed by the total. Cards wrap in equal columns and show the cover, project name, and any available canvas count and last-opened time; missing fields are omitted. The `…` menu stays visible on the current project. Hover over another card to reveal its menu.
 
 ### Searching, Filtering, Sorting, and Views
 
@@ -31,7 +31,7 @@ Use the page header to open or create projects and `More actions` beside a card 
 | `Export archive…` | Card / row menu | Exports the project folder as a portable ZIP archive via a background task. |
 | `Show in Finder` / `Show in File Explorer` / `Show in file manager` | Card / row menu | Opens the project directory in your operating system's file manager. |
 | `Relocate…` | Card / row menu or `Folder not found` prompt | Rebinds a moved project folder on disk without losing registration history. |
-| `Delete project…` | Card / row menu | Asks what happens to the folder and shows its path. Leave `Also move the project folder to the Trash` unchecked to remove only the project from Openflow's list and keep the folder and all files on disk. Check it to also move the folder to the system Trash (`Recycle Bin` on Windows), where you can restore it. Close the project first if it is currently open. |
+| `Delete project…` | Card / row menu | Asks what happens to the folder and shows its path in a single-line monospace row with a copy button; hover the path to see it in full. Leave `Also move the project folder to the Trash` unchecked to remove only the project from Openflow's list and keep the folder and all files on disk. Check it to also move the folder to the system Trash (`Recycle Bin` on Windows), where you can restore it. Close the project first if it is currently open. |
 
 ![Rename Project Dialog](../assets/screenshots/en/projects-rename.png)
 
@@ -49,8 +49,8 @@ Click `New project…` (`Cmd/Ctrl+N`) to configure:
 - **Creative defaults**:
   - `Aspect ratio`: Two positive integers separated by a colon (for example, `16:9` or `9:16`).
   - `Resolution`: Short-side pixel tier (for example, `1080p`).
-  - `Frame rate`: Positive integer (for example, `24`).
-  - `Content language`: BCP 47 language tag (for example, `en` or `zh-CN`) used for names and prompts.
+  - `Frame rate`: Positive integer shown with its unit (for example, `24 fps`).
+  - `Content language`: Choose a common language from the dropdown, or choose `Custom…` to enter a BCP 47 language tag (for example, `en` or `zh-CN`) used for names and prompts.
 - **Default models (optional)**: One dropdown each for `Text`, `Image`, `Video`, and `Audio` tasks. Each lists the configured models that can perform that task as `provider · model`; leave a task at `Not set` to keep its default unassigned. A task with no configured models stays disabled until you add models in `Settings`.
 
 ![New Project Dialog](../assets/screenshots/en/new-project-dialog.png)
@@ -75,7 +75,7 @@ Because every semantic object lives in plain text files and `canvases/*.json` st
 
 ## Migrating Legacy V1 Projects
 
-When you open a folder created with the legacy V1 format, Openflow detects it and displays the **Legacy project** dialog instead of modifying it in place.
+When you open a folder created with the legacy V1 format, Openflow detects it and displays the **Legacy project** dialog with the affected folder name instead of modifying it in place.
 
 ![Legacy Project Migration Dialog](../assets/screenshots/en/legacy-migration-dialog.png)
 
@@ -85,6 +85,7 @@ The supervised migration workflow keeps your original project untouched:
 2. Openflow initializes the new V2 workspace and mounts the original folder **read-only** at `legacy/`.
 3. The new project opens with the migration session focused in the **Assistant** panel, showing the live checklist, tool calls, and transcript while it works. The AI Assistant follows the built-in `project-migration` skill (`Project migration guide`), mapping legacy canvases, entities, prompts, and media into the new V2 structure and recording `Adopted outputs`.
 4. Review the **Migration result** dialog:
+   - The dialog always shows a structured localized summary: a status row, the new project's name and path, and the `Adopted outputs` list with node names and monospace source paths. The raw Assistant report stays collapsed under `View migration report (original)`.
    - If blocking diagnostics or unresolved media references remain, click `Keep editing` to resolve them with the Assistant or in the Inspector.
    - Once there are zero blocking diagnostics and every media reference resolves, click `Finish migration` to create an initial checkpoint and detach the legacy mount.
 
