@@ -76,6 +76,18 @@ fn entity_xml() -> &'static str {
 "#
 }
 
+fn entity_with_alternate_media() -> &'static str {
+    r#"<entity id="linxiao" kind="character" name="林霄">
+  <variant id="default" name="少年">
+    <desc>黑发微乱，穿青色布衣。</desc>
+    <media id="front" src="media/imports/young.png" name="正面照" />
+    <media id="full-body" src="media/imports/full-body.png" name="全身像" />
+    <media id="voice" src="media/imports/young.wav" />
+  </variant>
+</entity>
+"#
+}
+
 fn location_xml() -> &'static str {
     r#"<entity id="inn" kind="location" name="客栈">
   <summary>雨夜客栈</summary>
@@ -874,6 +886,121 @@ fn text_prompts_bind_images_only_when_vision_is_enabled() {
         &MediaFacts::new(),
     );
     assert!(!plan_text(&explicit_image).contains("reference-image"));
+}
+
+#[test]
+fn explicit_entity_media_suppresses_the_implicit_entity_image_slot() {
+    let node = r#"<image-gen id="frame" name="帧">
+  <params provider="studio" model="image-preview" />
+  <prompt>@{linxiao} 与 @{linxiao/default/full-body}</prompt>
+</image-gen>
+"#;
+    let snapshot = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta(
+                "entities/linxiao.xml",
+                entity_with_alternate_media(),
+            ))
+            .with_file(file_delta("nodes/frame.xml", node)),
+    );
+    let plan = ready_plan(&snapshot, "frame", &image_schema(), &MediaFacts::new());
+    let prompt = compiled_prompt_text(&plan);
+    assert!(prompt.contains("林霄: 黑发微乱，穿青色布衣。"), "{prompt}");
+    assert_eq!(plan.slots().len(), 1);
+    assert_eq!(
+        plan.slots()[0].source().identity(),
+        "media:imports/full-body.png"
+    );
+}
+
+#[test]
+fn explicit_base_variant_media_suppresses_the_implicit_entity_image_slot() {
+    let node = r#"<image-gen id="frame" name="帧">
+  <params provider="studio" model="image-preview" />
+  <prompt>@{linxiao/default} 与 @{linxiao/default/full-body}</prompt>
+</image-gen>
+"#;
+    let snapshot = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta(
+                "entities/linxiao.xml",
+                entity_with_alternate_media(),
+            ))
+            .with_file(file_delta("nodes/frame.xml", node)),
+    );
+    let plan = ready_plan(&snapshot, "frame", &image_schema(), &MediaFacts::new());
+    let prompt = compiled_prompt_text(&plan);
+    assert!(prompt.contains("林霄"), "{prompt}");
+    assert_eq!(plan.slots().len(), 1);
+    assert_eq!(
+        plan.slots()[0].source().identity(),
+        "media:imports/full-body.png"
+    );
+}
+
+#[test]
+fn explicit_image_selector_on_an_entity_is_not_suppressed() {
+    let node = r#"<image-gen id="frame" name="帧">
+  <params provider="studio" model="image-preview" />
+  <prompt>@{linxiao#image} 与 @{linxiao/default/full-body}</prompt>
+</image-gen>
+"#;
+    let snapshot = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta(
+                "entities/linxiao.xml",
+                entity_with_alternate_media(),
+            ))
+            .with_file(file_delta("nodes/frame.xml", node)),
+    );
+    let plan = ready_plan(&snapshot, "frame", &image_schema(), &MediaFacts::new());
+    let identities = plan
+        .slots()
+        .iter()
+        .map(|slot| slot.source().identity())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        identities,
+        vec![
+            "media:imports/young.png#image".to_owned(),
+            "media:imports/full-body.png".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn explicit_audio_media_does_not_suppress_the_implicit_entity_image_slot() {
+    let node = r#"<video-gen id="clip" name="片段">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>@{linxiao} @{linxiao/default/voice}</prompt>
+</video-gen>
+"#;
+    let snapshot = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta(
+                "entities/linxiao.xml",
+                entity_with_alternate_media(),
+            ))
+            .with_file(file_delta("nodes/clip.xml", node)),
+    );
+    let schema = video_schema().with_role(InputRole::LipSyncAudio);
+    let plan = ready_plan(&snapshot, "clip", &schema, &MediaFacts::new());
+    let roles = plan
+        .slots()
+        .iter()
+        .map(|slot| (slot.role(), slot.source().identity()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        roles,
+        vec![
+            (InputRole::ReferenceImage, "media:imports/young.png".to_owned()),
+            (InputRole::LipSyncAudio, "media:imports/young.wav".to_owned()),
+        ]
+    );
 }
 
 #[test]
