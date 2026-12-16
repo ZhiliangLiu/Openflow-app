@@ -2108,6 +2108,7 @@ impl Render for DocumentPanel {
                                 Editor::new(&self.source_editor)
                                     .appearance(false)
                                     .bordered(false)
+                                    .aria_label(t!("doc.mode.source").into_owned())
                                     .font_family(code.family)
                                     .text_size(crate::design::scaled(code.size, cx))
                                     .line_height(crate::design::scaled(code.line_height, cx))
