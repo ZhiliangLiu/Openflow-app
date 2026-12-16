@@ -10,6 +10,7 @@ use gpui_kit::component::input::{Editor, EditorState, InputEvent, InputState};
 use gpui_kit::component::{Icon, Selectable as _, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use project_model::{SymbolCategory, Target, scan_references};
 use rich_text::{
     CaretSource, EditError, EditorCommand, EditorEvent, ReferenceBounds, RichTextEditor,
     RichTextSession,
@@ -582,6 +583,9 @@ impl DocumentPanel {
                     panel.restore_reference_focus_without_reveal(source.clone(), window, cx);
                     panel.clear_tracked_reference(cx);
                 }
+                ReferenceDetailsEvent::ReverseLink { range, .. } => {
+                    panel.apply_reverse_script_link(range.clone(), window, cx);
+                }
             },
         );
         panel._subscriptions.push(details_subscription);
@@ -769,9 +773,76 @@ impl DocumentPanel {
         else {
             return;
         };
+        let reverse_link_range = self.reverse_link_range(&source, cx);
         self.reference_details.update(cx, |details, cx| {
             details.open(source, ReferenceAnchor::tracking(anchor), window, cx);
+            if let Some(range) = reverse_link_range {
+                details.offer_reverse_link(range, cx);
+            }
         });
+    }
+
+    fn reverse_link_range(&self, source: &str, cx: &App) -> Option<Range<usize>> {
+        if self.dirty || self.conflict {
+            return None;
+        }
+        let snapshot = self.app_state.read(cx).semantic_snapshot()?.clone();
+        let core = snapshot.core();
+        let text = core.text(self.path.as_str())?;
+        let target = Target::parse(source).ok()?;
+        let root = target.root()?;
+        if !core.generation_nodes().any(|row| row.root() == root) {
+            return None;
+        }
+        match snapshot.resolve_reference(source) {
+            Ok(resolved) if resolved.category() != SymbolCategory::GenerationNode => return None,
+            Ok(_) => {}
+            Err(diagnostic)
+                if !matches!(
+                    diagnostic.code().as_str(),
+                    "project_model.ref.scope_violation" | "project_model.ref.root_missing"
+                ) =>
+            {
+                return None;
+            }
+            Err(_) => {}
+        }
+        let entire = 0..text.len();
+        let range = scan_references(text, std::slice::from_ref(&entire))
+            .find(|reference| reference.canonical() == source || reference.text() == source)
+            .map(|reference| reference.span())?;
+        project_model::plan_reverse_script_link(core, self.path.as_str(), range.clone()).ok()?;
+        Some(range)
+    }
+
+    fn apply_reverse_script_link(
+        &mut self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self.app_state.read(cx).handle().clone();
+        let path = self.path.clone();
+        self.close_reference_details(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle
+                .apply_reverse_script_link(path, range, Default::default())
+                .await;
+            if let Some(this) = this.upgrade()
+                && let Err(error) = this.update_in(cx, |panel, window, cx| {
+                    match result {
+                        Ok(_) => panel.reload_from_disk(window, cx),
+                        Err(error) => {
+                            ErrorCenter::report("document.reverse_script_link", error, cx);
+                        }
+                    }
+                    cx.notify();
+                })
+            {
+                logging::warn!(reason = ?error, "document reverse link update failed");
+            }
+        })
+        .detach();
     }
 
     fn jump_from_chip(

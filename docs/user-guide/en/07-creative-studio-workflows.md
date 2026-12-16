@@ -29,7 +29,7 @@ When one or more unlocked nodes are selected on the canvas, press `Cmd+K` (macOS
 | **Audio-First Timing & SRT** | Extract script dialogue, compute shot target durations, write placeholder WAVs, and export subtitles | Scratch `.wav` tracks, `.srt` subtitle files |
 | **Staleness & Cascade** | Diagnose why downstream nodes are stale and rerun unlocked stale nodes in dependency order | Updated downstream takes while preserving locked nodes |
 | **Subgraph Recipes** | Save and instantiate reusable parameterized node subgraphs onto the canvas | Atomic multi-node subgraphs with preserved wiring |
-| **Script-Canvas Sync** | Maintain a bidirectional index between script segments and canvas shot nodes | Direct jump links between script lines and shot nodes |
+| **Script-Canvas Sync** | Maintain a reverse index from script sections to canvas shot nodes that reference them | Linked shot highlights and focus chips |
 
 ---
 
@@ -223,13 +223,14 @@ The **Subgraph Recipes** drawer lets you capture proven multi-node patterns—su
 
 ## 8. Script-Canvas Sync
 
-The **Script-Canvas Sync** drawer maintains a live bidirectional index between segments of your script documents and the shot nodes on your canvas.
+The **Script-Canvas Sync** drawer maintains a live reverse index from segments of your script documents to the shot nodes on your canvas that reference them in `<prompt>` or `<inputs>`.
 
 ![Script-Canvas Sync drawer in Creative Studio](../assets/screenshots/en/creative-studio-script-sync.png)
 
-- The summary bar displays the total number of indexed links (`{count} linked segments`), or `No script-to-canvas links indexed yet` if no script segments are bound.
-- Click a `Focus shot · <name>` or `Focus entity · <name>` chip on any indexed segment (hover to see the raw node ID) to highlight and center its linked shot or entity node on the canvas.
-- Selecting linked shot nodes on the canvas highlights their corresponding script segments so writers and directors stay synchronized during revisions.
+- The summary bar displays the total number of indexed links (`{count} linked segments`), or `No script-to-canvas links indexed yet` if no script segments are referenced.
+- Click a `Focus shot · <name>` chip on any indexed segment (hover to see the raw node ID) to highlight and center its linked shot node on the canvas.
+- Moving the script cursor highlights the shots on the currently open canvas that reference the current section, and selecting linked shot nodes on the canvas highlights their corresponding script segments so writers and directors stay synchronized during revisions.
+- Document-side references to generation nodes are diagnosed and can be fixed from the reference popover with `Link from the shot instead`, which moves the link into the shot prompt.
 
 ---
 

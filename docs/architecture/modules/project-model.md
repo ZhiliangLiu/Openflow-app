@@ -361,6 +361,7 @@ section_aliases:
 - Reference scanning skips fenced code, indented code, inline code, HTML and link destinations. `text` returns only original file ranges; the semantic validation is done by this crate.
 - When a doc or section is expanded into a prompt, the Markdown body is kept and the front matter and anchor suffix are removed.
 - Rich-text mode shows the anchor suffix as a small read-only label at the end of the heading (the crease way of [Z2](#zed-reference-implementation)) and writes it back unchanged; front matter keeps the editor's existing opaque block handling. A new heading has no anchor by default. The outline context menu and the quick fix of the 「引用了没有锚点的标题」 (a heading without an anchor was referenced) diagnostic both offer 「设为可引用章节」 (make it a referenceable section), generating the anchor from the heading's pinyin.
+- **Script-to-canvas links.** Links point from shots to scripts, never from scripts to shots. `ScriptCanvasLinkIndex` derives its anchors from the semantic snapshot: each document root and each anchored section lists the generation nodes, in any scope, whose prompt references or `<inputs>` targets resolve to that document or section. The cursor-to-node and node-to-anchor queries return and accept `NodeKey`; the UI highlights only nodes in the open canvas scope, plus legacy Global nodes mounted on that canvas. `IncrementalScriptCanvasIndex` updates its per-document and per-node link state when snapshot file revisions change. When a document instead references a generation node, the reference is diagnosed as `project_model.ref.scope_violation` (or `project_model.ref.root_missing` after the node moves), and `plan_reverse_script_link` plans its removal from the document and appends ` @{doc-id/section-id}` or `@{doc-id}` to the node prompt unless that node already references the section.
 
 ### Output records
 
@@ -960,6 +961,7 @@ pub fn compile(snapshot: &SemanticSnapshot, node: &SymbolId, schema: &ModelSchem
 pub fn compile_prompt_for_preview(snapshot: &SemanticSnapshot, node: &SymbolId, schema: &ModelSchema, facts: &MediaFacts, prompt: &str) -> CompileResult;
 pub fn plan_rename(snapshot: &SemanticSnapshot, from: &RenameSubject, to: &SymbolId) -> Result<RenamePlan, Diagnostic>;
 pub fn plan_reference_repair(snapshot: &SemanticSnapshot, from: &SymbolId, to: &SymbolId) -> Result<Vec<FileTextEdits>, Diagnostic>;
+pub fn plan_reverse_script_link(snapshot: &SemanticSnapshot, doc_path: &str, reference_range: Range<usize>) -> Result<Vec<FileTextEdits>, Diagnostic>;
 pub fn check_manifest_agent_write(before: &str, after: &str, revision: &str) -> Result<(), Vec<Diagnostic>>;
 pub fn plan_run(snapshot: &SemanticSnapshot, targets: &[SymbolId]) -> Result<RunLayers, Diagnostic>;
 ```

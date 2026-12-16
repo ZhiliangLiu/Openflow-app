@@ -31,7 +31,7 @@ const ENTITY_XML: &str = r#"<entity id="linxiao" kind="character" name="林霄">
 
 const POSTER_XML: &str = r#"<image-gen id="poster" name="Poster">
   <params provider="studio" model="image-preview" aspect-ratio="16:9" />
-  <prompt>paint a rainy doorway</prompt>
+  <prompt>paint a rainy doorway @{ep01/shot-1}</prompt>
 </image-gen>
 "#;
 
@@ -222,7 +222,7 @@ fn creative_drawers_load_selected_node_candidates_and_script_context(cx: &mut Te
         &handle,
         &runtime,
         "docs/ep01.md",
-        "---\nid: ep01\nkind: doc\nname: EP01\n---\n\n# Shot 1\nEstablish @{poster} in the rain.\n",
+        "---\nid: ep01\nkind: script\nname: EP01\n---\n\n# Shot 1 {#shot-1}\nEstablish the rainy doorway.\n",
     );
     refresh(&handle, &runtime);
     let canvas_path = WorkspacePath::parse("canvases/main.json").expect("canvas path");

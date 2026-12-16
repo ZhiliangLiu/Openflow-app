@@ -180,18 +180,14 @@ impl CreativeWorkflowService {
         recipe.instantiate(instance_prefix, provided_params, origin_x, origin_y)
     }
 
-    pub fn build_script_canvas_index(
-        documents: &BTreeMap<String, String>,
-        known_nodes: &BTreeSet<String>,
-    ) -> ScriptCanvasLinkIndex {
-        ScriptCanvasLinkIndex::build(documents, known_nodes)
+    pub fn build_script_canvas_index(snapshot: &SemanticSnapshot) -> ScriptCanvasLinkIndex {
+        ScriptCanvasLinkIndex::build(snapshot)
     }
 
     pub fn build_incremental_script_canvas_index(
-        documents: &BTreeMap<String, String>,
-        known_nodes: &BTreeSet<String>,
+        snapshot: &SemanticSnapshot,
     ) -> IncrementalScriptCanvasIndex {
-        IncrementalScriptCanvasIndex::from_documents(documents, known_nodes)
+        IncrementalScriptCanvasIndex::from_snapshot(snapshot)
     }
 
     pub fn plan_audio_first(

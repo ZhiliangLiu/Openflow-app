@@ -45,7 +45,7 @@ pub use manifest::{check_manifest_agent_write, parse_manifest, update_manifest};
 pub use recipe::{
     DocumentShotAnchor, IncrementalScriptCanvasIndex, InstantiatedNodeDraft, InstantiatedSubgraph,
     RecipeEdgeTemplate, RecipeNodeTemplate, RecipeParamKind, RecipeParamSpec,
-    ScriptCanvasLinkIndex, SubgraphRecipe,
+    ScriptCanvasLinkIndex, SubgraphRecipe, plan_reverse_script_link,
 };
 pub use rough_cut::{
     CutPointPair, RoughCutShot, RoughCutTimeline, ShotMediaOverlay, ShotSourceKind,

@@ -1,6 +1,4 @@
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -19,10 +17,10 @@ use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use project_model::{
-    AdoptedDigestRecord, BudgetPolicy, ContinuityReport, LightboxTake, MatrixAxis,
-    MatrixModelOption, MatrixShootSpec, ProjectBudgetLedger, RecipeEdgeTemplate,
-    RecipeNodeTemplate, RecipeParamKind, RecipeParamSpec, ScriptCanvasLinkIndex, ShotMediaOverlay,
-    SubgraphRecipe, SymbolId, TakeDecision,
+    AdoptedDigestRecord, BudgetPolicy, ContinuityReport, DocumentShotAnchor, LightboxTake,
+    MatrixAxis, MatrixModelOption, MatrixShootSpec, NodeKey, ProjectBudgetLedger,
+    RecipeEdgeTemplate, RecipeNodeTemplate, RecipeParamKind, RecipeParamSpec,
+    ScriptCanvasLinkIndex, ShotMediaOverlay, SubgraphRecipe, SymbolId, SymbolScope, TakeDecision,
 };
 use rust_i18n::t;
 use theme::{AppTheme, SharedAppTheme, TypographyRole};
@@ -295,12 +293,6 @@ struct StatusNodesEdgesCache {
     text: String,
 }
 
-fn content_hash(text: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
-}
-
 pub struct WorkspaceShell {
     app_state: Entity<AppState>,
     prefs: Entity<UiPreferences>,
@@ -374,8 +366,6 @@ pub struct WorkspaceShell {
     mini_player_visible: bool,
     script_canvas_index: app::IncrementalScriptCanvasIndex,
     script_index_snapshot_version: Option<u64>,
-    script_index_known_nodes: BTreeSet<String>,
-    script_index_document_hashes: HashMap<String, u64>,
     script_index_drawer_synced: bool,
     status_nodes_edges_cache: Option<StatusNodesEdgesCache>,
     _new_project_dialog: Option<Subscription>,
@@ -486,8 +476,6 @@ impl WorkspaceShell {
             mini_player_visible,
             script_canvas_index: app::IncrementalScriptCanvasIndex::new(),
             script_index_snapshot_version: None,
-            script_index_known_nodes: BTreeSet::new(),
-            script_index_document_hashes: HashMap::new(),
             script_index_drawer_synced: false,
             status_nodes_edges_cache: None,
             _new_project_dialog: None,
@@ -1481,8 +1469,6 @@ impl WorkspaceShell {
     fn reset_script_canvas_index(&mut self) {
         self.script_canvas_index = app::IncrementalScriptCanvasIndex::new();
         self.script_index_snapshot_version = None;
-        self.script_index_known_nodes.clear();
-        self.script_index_document_hashes.clear();
         self.script_index_drawer_synced = false;
     }
 
@@ -2243,29 +2229,34 @@ impl WorkspaceShell {
             }
             SnapshotFixture::CreativeStudioScriptSync => {
                 let zh = rust_i18n::locale().starts_with("zh");
-                let script = if zh {
-                    "# 第一幕 · 雨夜推门
-@{linxiao} 停在 @{inn} 门口，参考 @{shot} 与 @{shot01}。
-
-# 第二幕 · 门轴轻响
-镜头切近 @{linxiao} 推门的动作，衔接 @{shot}。
-"
+                let (first_heading, second_heading) = if zh {
+                    ("第一幕 · 雨夜推门", "第二幕 · 门轴轻响")
                 } else {
-                    "# Act 1 · Rainy Doorway
-@{linxiao} pauses outside @{inn}, linked to @{shot} and @{shot01}.
-
-# Act 2 · Door Creaks Open
-Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
-"
+                    ("Act 1 · Rainy Doorway", "Act 2 · Door Creaks Open")
                 };
-                let documents = BTreeMap::from([("docs/script.md".to_owned(), script.to_owned())]);
-                let known_nodes = BTreeSet::from([
-                    "shot".to_owned(),
-                    "shot01".to_owned(),
-                    "linxiao".to_owned(),
-                    "inn".to_owned(),
+                let first_heading = format!("# {first_heading}");
+                let second_heading = format!("# {second_heading}");
+                let script = format!(
+                    "{first_heading}\ncontent\n\n{second_heading}\ncontent\n"
+                );
+                let second_start = script.find(&second_heading).expect("second heading");
+                let node_key = |id: &str| {
+                    NodeKey::global(SymbolId::parse(id).expect("fixture node id"))
+                };
+                let index = ScriptCanvasLinkIndex::from_anchors(vec![
+                    DocumentShotAnchor {
+                        doc_path: "docs/script.md".to_owned(),
+                        heading: first_heading.trim_start_matches("# ").to_owned(),
+                        byte_range: 0..second_start,
+                        linked_nodes: vec![node_key("shot")],
+                    },
+                    DocumentShotAnchor {
+                        doc_path: "docs/script.md".to_owned(),
+                        heading: second_heading.trim_start_matches("# ").to_owned(),
+                        byte_range: second_start..script.len(),
+                        linked_nodes: vec![node_key("shot01")],
+                    },
                 ]);
-                let index = ScriptCanvasLinkIndex::build(&documents, &known_nodes);
                 self.creative_studio.update(cx, |panel, cx| {
                     panel.state_mut().script_canvas_index = index;
                     panel
@@ -5115,64 +5106,13 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             return false;
         }
         let Some(snapshot) = state.semantic_snapshot() else {
-            if self.script_index_snapshot_version.is_some()
-                || !self.script_index_document_hashes.is_empty()
-            {
+            if self.script_index_snapshot_version.is_some() {
                 self.reset_script_canvas_index();
                 return true;
             }
             return false;
         };
-        let mut next_known_nodes = BTreeSet::new();
-        let mut seen_documents: HashMap<String, u64> = HashMap::new();
-        for row in snapshot.core().symbols() {
-            match row.category() {
-                project_model::SymbolCategory::Document => {
-                    let file = row.file();
-                    if let Some(text) = snapshot.core().text(file) {
-                        seen_documents
-                            .entry(file.to_owned())
-                            .or_insert_with(|| content_hash(text));
-                    }
-                }
-                project_model::SymbolCategory::GenerationNode => {
-                    next_known_nodes.insert(row.root().as_str().to_owned());
-                }
-                _ => {}
-            }
-        }
-        let mut changed = false;
-        if next_known_nodes != self.script_index_known_nodes {
-            self.script_index_known_nodes = next_known_nodes;
-            self.script_canvas_index
-                .update_known_nodes(&self.script_index_known_nodes);
-            changed = true;
-        }
-        let removed_documents: Vec<String> = self
-            .script_index_document_hashes
-            .keys()
-            .filter(|path| !seen_documents.contains_key(*path))
-            .cloned()
-            .collect();
-        for removed in removed_documents {
-            self.script_index_document_hashes.remove(&removed);
-            self.script_canvas_index.remove_document(&removed);
-            changed = true;
-        }
-        for (file, hash) in seen_documents {
-            let previous_hash = self.script_index_document_hashes.get(&file).copied();
-            if previous_hash != Some(hash) {
-                if let Some(text) = snapshot.core().text(&file) {
-                    self.script_canvas_index.update_document(
-                        &file,
-                        text,
-                        &self.script_index_known_nodes,
-                    );
-                }
-                self.script_index_document_hashes.insert(file, hash);
-                changed = true;
-            }
-        }
+        let changed = self.script_canvas_index.update_snapshot(snapshot.core());
         self.script_index_snapshot_version = version;
         if changed {
             self.script_index_drawer_synced = false;
@@ -5201,8 +5141,11 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             None
         };
         let from_document = document_path.is_some();
-        let path =
-            document_path.or_else(|| self.script_index_document_hashes.keys().min().cloned());
+        let path = document_path.or_else(|| {
+            self.script_canvas_index
+                .first_document_path()
+                .map(str::to_owned)
+        });
         let Some(path) = path else {
             if let Some(index) = drawer_index {
                 self.creative_studio.update(cx, |panel, cx| {
@@ -5219,11 +5162,36 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         } else {
             offset
         };
+        let canvas_filter = self.semantic_canvas.as_ref().and_then(|canvas| {
+            let panel = canvas.read(cx);
+            let document = panel.shared_document()?;
+            let canvas_id = SymbolId::parse(document.id()).ok()?;
+            let mounted = panel
+                .projection()
+                .cards()
+                .iter()
+                .filter_map(|card| card.address())
+                .filter_map(|address| project_model::Target::parse(address).ok())
+                .filter_map(|target| target.root().cloned())
+                .collect::<BTreeSet<_>>();
+            Some((SymbolScope::Canvas(canvas_id), mounted))
+        });
         let highlighted: Vec<String> = self
             .script_canvas_index
             .nodes_for_cursor(&path, offset)
             .into_iter()
-            .map(str::to_string)
+            .filter(|node| {
+                canvas_filter
+                    .as_ref()
+                    .is_some_and(|(scope, mounted)| {
+                        if node.scope().is_global() {
+                            mounted.contains(node.id())
+                        } else {
+                            node.scope() == scope
+                        }
+                    })
+            })
+            .map(|node| node.id().as_str().to_owned())
             .collect();
         self.creative_studio.update(cx, |panel, cx| {
             let mut changed = false;
