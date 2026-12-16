@@ -5743,7 +5743,7 @@ impl SemanticGenerationNodeReceipt {
     }
 }
 
-fn generation_kind_prefix(kind: project_model::GenerationKind) -> &'static str {
+pub(crate) fn generation_kind_prefix(kind: project_model::GenerationKind) -> &'static str {
     match kind {
         project_model::GenerationKind::Image => "image",
         project_model::GenerationKind::Video => "video",

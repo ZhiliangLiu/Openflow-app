@@ -14,6 +14,9 @@ use workspace::{EntryType, FileRevision, Workspace, WorkspaceError, WorkspacePat
 use crate::project_transaction::{
     ProjectEpoch, ProjectPatch, ProjectTransaction, TransactionReceipt,
 };
+use crate::project_trash::{
+    TrashReason, remove_trash_entry_directory, stage_paths_trash,
+};
 use crate::{AppError, AppHandle, SemanticSnapshot, app_error};
 
 const MAX_CANVAS_SCAN_ENTRIES: usize = 500;
@@ -1551,6 +1554,196 @@ impl AppHandle {
         .await
     }
 
+    pub async fn delete_canvas_generation_node(
+        &self,
+        canvas: WorkspacePath,
+        card_node_id: NodeId,
+        cancel: CancellationToken,
+    ) -> Result<TransactionReceipt, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            if cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
+            let epoch = handle.project_epoch()?;
+            let (_project_id, workspace, semantic) =
+                handle.transaction_target(Some(&epoch))?;
+            let lane = semantic.lane.lock().await;
+            handle.validate_epoch(&semantic, Some(&epoch))?;
+            let scope = canvas_scope(&canvas).ok_or_else(|| app_error("app.invalid_path"))?;
+            let content = workspace.read(&canvas, &cancel).await?;
+            let (bytes, revision) = content.into_parts();
+            let document = parse_semantic_canvas(&bytes)?;
+            let card = document.node(&card_node_id).ok_or(CanvasError::NodeNotFound)?;
+            let CanvasNodeData::Reference(view) = card.data() else {
+                return Err(CanvasError::InvalidCommand.into());
+            };
+            let target = Target::parse(view.target())
+                .map_err(|_| app_error("project_model.ref.unexpected_token"))?;
+            let root = target
+                .root()
+                .cloned()
+                .ok_or_else(|| app_error("project_model.ref.unexpected_token"))?;
+            let snapshot = semantic.snapshot();
+            let row = snapshot
+                .core()
+                .row_in_scope(&scope, root.as_str())
+                .ok_or_else(|| app_error("app.not_found"))?;
+            if row.category() != project_model::SymbolCategory::GenerationNode {
+                return Err(app_error("project_model.ref.selector_forbidden"));
+            }
+            let key = project_model::NodeKey::new(scope.clone(), root);
+            let node_path = WorkspacePath::parse(row.file())?;
+            let mut paths = vec![node_path];
+            for path in result_paths_in(&scope, key.id())? {
+                paths.push(path);
+            }
+            let staging =
+                stage_paths_trash(&workspace, &paths, TrashReason::Manual, &cancel).await?;
+            let mut patches = staging.patches.clone();
+            patches.push(ProjectPatch::canvas(
+                canvas.clone(),
+                revision,
+                vec![ViewPatch::RemoveNode { node: card_node_id }],
+            ));
+            let transaction = ProjectTransaction::new(epoch).with_patches(patches);
+            let receipt = match handle.commit_locked(transaction, cancel).await {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    for id in &staging.created_trash_entries {
+                        remove_trash_entry_directory(&workspace, id).await;
+                    }
+                    return Err(error);
+                }
+            };
+            drop(lane);
+            if !staging.trashed_files.is_empty() {
+                handle.emit_trash_changed(&semantic);
+            }
+            Ok(receipt)
+        })
+        .await
+    }
+
+    pub async fn delete_semantic_canvas(
+        &self,
+        canvas: WorkspacePath,
+        cancel: CancellationToken,
+    ) -> Result<TransactionReceipt, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            if cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
+            let epoch = handle.project_epoch()?;
+            let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
+            let lane = semantic.lane.lock().await;
+            handle.validate_epoch(&semantic, Some(&epoch))?;
+            let scope = canvas_scope(&canvas).ok_or_else(|| app_error("app.invalid_path"))?;
+            let canvas_id = canvas_id(&scope).cloned().ok_or_else(|| app_error("app.invalid_path"))?;
+            let directory = WorkspacePath::parse(&format!("canvases/{canvas_id}"))?;
+            let files = directory_files(&workspace, &directory, &cancel).await?;
+            let staging = stage_paths_trash(&workspace, &files, TrashReason::Manual, &cancel).await?;
+            let transaction = ProjectTransaction::new(epoch).with_patches(staging.patches.clone());
+            let receipt = match handle.commit_locked(transaction, cancel).await {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    for id in &staging.created_trash_entries {
+                        remove_trash_entry_directory(&workspace, id).await;
+                    }
+                    return Err(error);
+                }
+            };
+            drop(lane);
+            if !staging.trashed_files.is_empty() {
+                handle.emit_trash_changed(&semantic);
+            }
+            Ok(receipt)
+        })
+        .await
+    }
+
+    pub async fn duplicate_semantic_canvas(
+        &self,
+        canvas: &WorkspacePath,
+        new_name: impl Into<String>,
+        cancel: CancellationToken,
+    ) -> Result<SemanticCanvasView, AppError> {
+        let handle = self.clone();
+        let canvas = canvas.clone();
+        let new_name = new_name.into();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            if cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
+            let trimmed = new_name.trim().to_owned();
+            if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+                return Err(app_error("project_model.invalid_schema"));
+            }
+            let epoch = handle.project_epoch()?;
+            let (_project_id, workspace, semantic) =
+                handle.transaction_target(Some(&epoch))?;
+            let lane = semantic.lane.lock().await;
+            handle.validate_epoch(&semantic, Some(&epoch))?;
+            let source_scope =
+                canvas_scope(&canvas).ok_or_else(|| app_error("app.invalid_path"))?;
+            let source_dir = scope_directory(&source_scope)
+                .ok_or_else(|| app_error("app.invalid_path"))?;
+            let content = workspace.read(&canvas, &cancel).await?;
+            let (bytes, _) = content.into_parts();
+            let document = parse_semantic_canvas(&bytes)?;
+            let canvases = scan_project_canvases(&workspace, &cancel).await?;
+            let occupied = canvases
+                .iter()
+                .filter_map(|(_, _, document)| SymbolId::parse(document.id()).ok())
+                .collect::<BTreeSet<_>>();
+            let new_id = project_model::generate_id(&trimmed, "canvas", &occupied);
+            let new_path = canvas_path_for_id(&new_id)?;
+            if workspace.stat(&new_path).await?.is_some() {
+                return Err(app_error("app.conflict"));
+            }
+            let nodes = document
+                .nodes()
+                .iter()
+                .map(|node| (**node).clone())
+                .collect::<Vec<_>>();
+            let copy = CanvasDocumentV2::new(new_id.as_str().to_owned(), trimmed)?
+                .with_aliases(document.aliases().to_vec())?
+                .with_nodes(nodes)?;
+            let copy_bytes = copy.to_bytes()?;
+            let files = directory_files(
+                &workspace,
+                &WorkspacePath::parse(&source_dir)?,
+                &cancel,
+            )
+            .await?;
+            let mut patches = vec![ProjectPatch::write(new_path.clone(), copy_bytes, None)];
+            for file in files {
+                if file == canvas {
+                    continue;
+                }
+                let relative = file
+                    .as_str()
+                    .strip_prefix(&format!("{source_dir}/"))
+                    .ok_or_else(|| app_error("project_model.invalid_schema"))?;
+                let target = WorkspacePath::parse(&format!("canvases/{new_id}/{relative}"))?;
+                let content = workspace.read(&file, &cancel).await?;
+                let (bytes, _) = content.into_parts();
+                patches.push(ProjectPatch::write(target, bytes, None));
+            }
+            let transaction = ProjectTransaction::new(epoch).with_patches(patches);
+            handle
+                .commit_locked(transaction, cancel.clone())
+                .await?;
+            drop(lane);
+            handle.open_semantic_canvas(&new_path).await
+        })
+        .await
+    }
+
     pub async fn copy_semantic_canvas_nodes(
         &self,
         path: &WorkspacePath,
@@ -1566,6 +1759,8 @@ impl AppHandle {
             let content = workspace.read(&path, &cancel).await?;
             let (bytes, _) = content.into_parts();
             let document = parse_semantic_canvas(&bytes)?;
+            let source_scope =
+                canvas_scope(&path).ok_or_else(|| app_error("app.invalid_path"))?;
             let project = semantic.epoch().project().as_str().to_owned();
             let clipboard = canvas::CanvasClipboard::copy(&document, &selection, &project)?;
             let source_directory = {
@@ -1590,6 +1785,7 @@ impl AppHandle {
                     token: token.clone(),
                     source_project: project,
                     source_directory,
+                    source_scope,
                     clipboard,
                 });
             Ok(SemanticCanvasCopyReceipt { token })
@@ -1622,9 +1818,11 @@ impl AppHandle {
                 (
                     entry.source_project.clone(),
                     entry.source_directory.clone(),
+                    entry.source_scope.clone(),
                     entry.clipboard.clone(),
                 )
             };
+            let (source_project, source_directory, source_scope, clipboard) = entry;
             let content = workspace.read(&request.canvas, &cancel).await?;
             let (bytes, revision) = content.into_parts();
             if revision != request.expected {
@@ -1632,27 +1830,31 @@ impl AppHandle {
             }
             let document = parse_semantic_canvas(&bytes)?;
             let project = epoch.project().as_str().to_owned();
-            if entry.0 == project {
-                let patches =
-                    canvas::paste_canvas_nodes(&document, &entry.2, request.position, &project)?;
-                return handle
-                    .apply_semantic_canvas_edit(
-                        SemanticCanvasEdit::new(request.canvas)
-                            .expected_revision(revision)
-                            .with_patches(patches),
-                        cancel,
-                    )
-                    .await;
-            }
-            if entry.2.contains_reference() {
-                return Err(app_error("app.clipboard_project_mismatch"));
-            }
-            let source_root = workspace::WorkspaceRoot::open(&entry.1).await?;
-            let source_workspace = Workspace::new(source_root);
+            let target_scope =
+                canvas_scope(&request.canvas).ok_or_else(|| app_error("app.invalid_path"))?;
             let mut writes = Vec::new();
             let mut nodes = Vec::new();
-            for node in entry.2.nodes() {
-                let data = match node.data() {
+            if source_project == project {
+                let snapshot = semantic.snapshot();
+                let (cloned, cloned_writes) = clone_clipboard_nodes(
+                    &workspace,
+                    &snapshot,
+                    &clipboard,
+                    &source_scope,
+                    &target_scope,
+                    &cancel,
+                )
+                .await?;
+                nodes = cloned;
+                writes = cloned_writes;
+            } else {
+                if clipboard.contains_reference() {
+                    return Err(app_error("app.clipboard_project_mismatch"));
+                }
+                let source_root = workspace::WorkspaceRoot::open(&source_directory).await?;
+                let source_workspace = Workspace::new(source_root);
+                for node in clipboard.nodes() {
+                    let data = match node.data() {
                     CanvasNodeData::Reference(_) | CanvasNodeData::Previz(_) => {
                         return Err(app_error("app.clipboard_project_mismatch"));
                     }
@@ -1694,14 +1896,15 @@ impl AppHandle {
                     }
                     _ => return Err(app_error("app.clipboard_project_mismatch")),
                 };
-                let mut copy = CanvasNode::new(node.id().clone(), data, node.position());
-                if let Some(size) = node.size() {
-                    copy = copy.with_size(size);
+                    let mut copy = CanvasNode::new(node.id().clone(), data, node.position());
+                    if let Some(size) = node.size() {
+                        copy = copy.with_size(size);
+                    }
+                    if let Some(parent) = node.parent() {
+                        copy = copy.with_parent(parent.clone());
+                    }
+                    nodes.push(copy);
                 }
-                if let Some(parent) = node.parent() {
-                    copy = copy.with_parent(parent.clone());
-                }
-                nodes.push(copy);
             }
             let rebased = canvas::CanvasClipboard::with_project_nodes(&project, nodes)?;
             let patches =
@@ -1741,6 +1944,125 @@ impl AppHandle {
         })
         .await
     }
+}
+
+async fn directory_files(
+    workspace: &Workspace,
+    directory: &WorkspacePath,
+    cancel: &CancellationToken,
+) -> Result<Vec<WorkspacePath>, AppError> {
+    let mut files = Vec::new();
+    let mut queue = vec![directory.clone()];
+    while let Some(current) = queue.pop() {
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        let entries = match workspace.list(&current).await {
+            Ok(entries) => entries,
+            Err(WorkspaceError::NotFound) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        for entry in entries {
+            match entry.entry_type() {
+                EntryType::Directory => queue.push(entry.path().clone()),
+                EntryType::File => files.push(entry.path().clone()),
+                _ => {}
+            }
+        }
+    }
+    files.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+    Ok(files)
+}
+
+async fn clone_clipboard_nodes(
+    workspace: &Workspace,
+    snapshot: &crate::SemanticSnapshot,
+    clipboard: &canvas::CanvasClipboard,
+    source_scope: &project_model::SymbolScope,
+    target_scope: &project_model::SymbolScope,
+    cancel: &CancellationToken,
+) -> Result<(Vec<CanvasNode>, Vec<ProjectPatch>), AppError> {
+    let mut writes = Vec::new();
+    let mut nodes = Vec::new();
+    for node in clipboard.nodes() {
+        let data = match node.data() {
+            CanvasNodeData::Reference(view) => {
+                let target = Target::parse(view.target())
+                    .map_err(|_| app_error("project_model.ref.unexpected_token"))?;
+                let root = target
+                    .root()
+                    .ok_or_else(|| app_error("project_model.ref.unexpected_token"))?;
+                let row = snapshot
+                    .core()
+                    .row_in_scope(source_scope, root.as_str())
+                    .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
+                if row.category() != project_model::SymbolCategory::GenerationNode {
+                    return Err(app_error("app.semantic_transaction_invalid"));
+                }
+                let Some(kind) = row.generation_kind() else {
+                    return Err(app_error("app.semantic_transaction_invalid"));
+                };
+                let new_id = project_model::generate_scoped_id(
+                    row.display_name(),
+                    crate::semantic::generation_kind_prefix(kind),
+                    target_scope,
+                    snapshot.core(),
+                );
+                let source_path = WorkspacePath::parse(row.file())?;
+                let content = workspace.read(&source_path, cancel).await?;
+                let (bytes, revision) = content.into_parts();
+                let text = String::from_utf8(bytes)
+                    .map_err(|_| app_error("project_model.invalid_schema"))?;
+                let parsed = project_model::parse_generation_node(&text, revision.as_str());
+                let generation = parsed
+                    .value()
+                    .ok_or_else(|| app_error("project_model.invalid_schema"))?;
+                let mut cloned = project_model::GenerationNode::new(
+                    new_id.clone(),
+                    generation.kind(),
+                    generation.name(),
+                    generation.params().clone(),
+                    generation.prompt(),
+                )
+                .with_aliases(generation.aliases().to_vec())
+                .with_locked(generation.locked());
+                for input in generation.inputs() {
+                    cloned = cloned.with_input(input.clone());
+                }
+                for marker in generation.markers() {
+                    cloned = cloned.with_marker(marker.clone());
+                }
+                let path = node_path_in(target_scope, &new_id)?;
+                writes.push(ProjectPatch::write(
+                    path,
+                    cloned.to_xml().into_bytes(),
+                    None,
+                ));
+                let new_target = project_model::Target::symbol(new_id, target.members().to_vec());
+                let new_target = match target.selector() {
+                    Some(selector) => new_target.with_selector(selector),
+                    None => new_target,
+                };
+                let mut next_view =
+                    canvas::ReferenceView::new(new_target.as_str().to_owned())?;
+                if let Some(active) = view.active_variant() {
+                    next_view = next_view.with_active_variant(active.to_owned())?;
+                }
+                next_view = next_view.with_collapsed(view.collapsed());
+                CanvasNodeData::Reference(next_view)
+            }
+            other => other.clone(),
+        };
+        let mut copy = CanvasNode::new(node.id().clone(), data, node.position());
+        if let Some(size) = node.size() {
+            copy = copy.with_size(size);
+        }
+        if let Some(parent) = node.parent() {
+            copy = copy.with_parent(parent.clone());
+        }
+        nodes.push(copy);
+    }
+    Ok((nodes, writes))
 }
 
 pub(crate) async fn resolve_canvas_path(
