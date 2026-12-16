@@ -46,6 +46,8 @@ pub enum Concept {
     Retry,
     Copy,
     Copied,
+    Paste,
+    SelectAll,
     Expand,
     Preview,
     Attachment,
@@ -129,6 +131,8 @@ pub fn concept(concept: Concept) -> IconName {
         Concept::Retry => IconName::RefreshCw,
         Concept::Copy => IconName::Copy,
         Concept::Copied => IconName::Check,
+        Concept::Paste => IconName::ClipboardPaste,
+        Concept::SelectAll => IconName::SquareDashedMousePointer,
         Concept::Expand => IconName::ChevronRight,
         Concept::Preview => IconName::Eye,
         Concept::Attachment => IconName::Paperclip,
@@ -245,6 +249,11 @@ mod tests {
         assert_eq!(concept(Concept::PermissionFull), IconName::ShieldAlert);
         assert_eq!(concept(Concept::MediaModels), IconName::Clapperboard);
         assert_eq!(concept(Concept::Copied), IconName::Check);
+        assert_eq!(concept(Concept::Paste), IconName::ClipboardPaste);
+        assert_eq!(
+            concept(Concept::SelectAll),
+            IconName::SquareDashedMousePointer
+        );
         assert_eq!(concept(Concept::Compare), IconName::ChevronsLeftRight);
         assert_eq!(concept(Concept::Minus), IconName::Minus);
         assert_eq!(concept(Concept::Expand), IconName::ChevronRight);
@@ -322,6 +331,99 @@ mod tests {
             assert!(
                 matches!(AppAssets.load(&path), Ok(Some(bytes)) if !bytes.is_empty()),
                 "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn app_assets_serve_every_concept_icon() {
+        for concept_value in [
+            Concept::Home,
+            Concept::Projects,
+            Concept::Folder,
+            Concept::FolderOpen,
+            Concept::Canvas,
+            Concept::Document,
+            Concept::AssetLibrary,
+            Concept::Image,
+            Concept::Video,
+            Concept::Audio,
+            Concept::Scene,
+            Concept::Group,
+            Concept::Assistant,
+            Concept::Model,
+            Concept::PermissionAsk,
+            Concept::PermissionAuto,
+            Concept::PermissionFull,
+            Concept::MediaModels,
+            Concept::Generate,
+            Concept::Thinking,
+            Concept::Plugins,
+            Concept::Connector,
+            Concept::Disconnect,
+            Concept::Settings,
+            Concept::GeneralSettings,
+            Concept::Run,
+            Concept::Stop,
+            Concept::Pause,
+            Concept::Compare,
+            Concept::Add,
+            Concept::Minus,
+            Concept::Delete,
+            Concept::Close,
+            Concept::More,
+            Concept::Search,
+            Concept::Undo,
+            Concept::Redo,
+            Concept::Retry,
+            Concept::Copy,
+            Concept::Copied,
+            Concept::Paste,
+            Concept::SelectAll,
+            Concept::Expand,
+            Concept::Preview,
+            Concept::Attachment,
+            Concept::Share,
+            Concept::Reveal,
+            Concept::Terminal,
+            Concept::Logs,
+            Concept::Appearance,
+            Concept::Personalization,
+            Concept::About,
+            Concept::Sidebar,
+            Concept::LeftPanel,
+            Concept::RightPanel,
+            Concept::Inspector,
+            Concept::Focus,
+            Concept::AutoArrange,
+            Concept::SnapToGrid,
+            Concept::ZoomIn,
+            Concept::ZoomOut,
+            Concept::Tasks,
+            Concept::Language,
+            Concept::History,
+            Concept::Fork,
+            Concept::Back,
+            Concept::Forward,
+            Concept::Edit,
+            Concept::Collapse,
+            Concept::NewFile,
+            Concept::NewFolder,
+            Concept::ShowHidden,
+            Concept::Entity,
+            Concept::Checkpoint,
+            Concept::Restore,
+            Concept::Branch,
+            Concept::Character,
+            Concept::Location,
+            Concept::Prop,
+            Concept::Style,
+            Concept::Voice,
+        ] {
+            let path = concept(concept_value).path();
+            assert!(
+                matches!(AppAssets.load(&path), Ok(Some(bytes)) if !bytes.is_empty()),
+                "{concept_value:?} asset missing at {path}"
             );
         }
     }
