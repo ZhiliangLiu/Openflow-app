@@ -71,7 +71,7 @@ async fn asset_library_lists_media_and_mounts_files() {
     assert!(!project.join("media").join(imported_path.as_str()).exists());
     assert!(project.join("media").join(renamed.as_str()).is_file());
 
-    let canvas = common::path("canvases/main.json");
+    let canvas = common::path("canvases/main/canvas.json");
     let mounted = handle
         .add_asset_to_canvas(
             &canvas,
@@ -111,7 +111,7 @@ async fn batch_mount_undoes_in_a_single_step() {
     std::fs::create_dir_all(directory.join("media/imports")).expect("media directory");
     std::fs::write(directory.join("media/imports/one.png"), b"one").expect("one");
     std::fs::write(directory.join("media/imports/two.png"), b"two").expect("two");
-    let canvas = common::path("canvases/main.json");
+    let canvas = common::path("canvases/main/canvas.json");
     let view = handle
         .open_semantic_canvas(&canvas)
         .await
@@ -165,7 +165,7 @@ async fn undo_transaction_rejects_a_mount_after_a_later_edit() {
     let second = media_path("media/imports/second.png");
     std::fs::write(directory.join("media/imports/first.png"), b"first").expect("first");
     std::fs::write(directory.join("media/imports/second.png"), b"second").expect("second");
-    let canvas = common::path("canvases/main.json");
+    let canvas = common::path("canvases/main/canvas.json");
     let view = handle
         .open_semantic_canvas(&canvas)
         .await
@@ -220,7 +220,7 @@ async fn undo_transaction_rejects_a_request_from_another_project_epoch() {
     std::fs::create_dir_all(directory.join("media/imports")).expect("media directory");
     let media = media_path("media/imports/source.png");
     std::fs::write(directory.join("media/imports/source.png"), b"source").expect("media");
-    let canvas = common::path("canvases/main.json");
+    let canvas = common::path("canvases/main/canvas.json");
     let view = handle
         .open_semantic_canvas(&canvas)
         .await
@@ -244,7 +244,7 @@ async fn undo_transaction_rejects_a_request_from_another_project_epoch() {
         .await
         .expect_err("the project epoch changed");
     assert_eq!(error.code().as_str(), "project_model.stale_plan");
-    let target_canvas = common::path("canvases/main.json");
+    let target_canvas = common::path("canvases/main/canvas.json");
     let target = handle
         .open_semantic_canvas(&target_canvas)
         .await

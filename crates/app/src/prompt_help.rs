@@ -36,6 +36,28 @@ pub(crate) const PROMPT_HELP_IMAGE_LIMIT: usize = 20;
 const PROMPT_HELP_OMISSION_RESERVE: usize = 512;
 const PROMPT_HELP_IMAGE_SKILL: &str = "image-prompting";
 
+pub(crate) fn prompt_help_row<'a>(
+    snapshot: &'a project_model::SemanticSnapshot,
+    node: &SymbolId,
+) -> Option<&'a project_model::SymbolRow> {
+    snapshot.symbols().find(|row| {
+        row.members().is_empty()
+            && row.root() == node
+            && row.category() == SymbolCategory::GenerationNode
+    })
+}
+
+fn prompt_help_node_key(
+    snapshot: &project_model::SemanticSnapshot,
+    node: &SymbolId,
+) -> Option<project_model::NodeKey> {
+    let row = prompt_help_row(snapshot, node)?;
+    Some(project_model::NodeKey::new(
+        row.scope().clone(),
+        node.clone(),
+    ))
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PromptHelpRunContext {
     pub(crate) node: SymbolId,
@@ -1856,7 +1878,7 @@ pub(crate) async fn build_turn_context(
     session_snapshot: &SessionSnapshot,
 ) -> Result<(String, Vec<ImageReference>), AppError> {
     let core = snapshot.core();
-    let Some(row) = core.row(node.as_str()) else {
+    let Some(row) = prompt_help_row(core, node) else {
         return Err(app_error("app.prompt_help_target_missing"));
     };
     if row.category() != SymbolCategory::GenerationNode {
@@ -1897,7 +1919,7 @@ pub(crate) async fn build_turn_context(
         .map(str::to_owned)
         .or_else(|| model_defaults.map(|selection| selection.model().to_owned()))
         .unwrap_or_else(|| "unknown".to_owned());
-    let node_key = project_model::NodeKey::global(node.clone());
+    let node_key = project_model::NodeKey::new(row.scope().clone(), node.clone());
     let schema = handle.semantic_node_schema_in_runtime(&node_key).await;
     let schema_details = render_schema_details(schema.as_ref());
     let family = schema
@@ -2179,7 +2201,7 @@ pub(crate) async fn build_turn_context(
     let compile_preview = compile_preview_section(
         handle
             .preview_compilation_for_prompt_inner(
-                project_model::NodeKey::global(node.clone()),
+                node_key.clone(),
                 live_prompt.to_owned(),
                 CancellationToken::new(),
             )
@@ -2440,9 +2462,7 @@ pub(crate) fn prompt_help_run_context(
             .semantic_snapshot()
             .ok()
             .and_then(|snapshot| {
-                snapshot
-                    .core()
-                    .row(node.as_str())
+                prompt_help_row(snapshot.core(), &node)
                     .and_then(|row| row.generation_prompt())
                     .map(str::to_owned)
             })
@@ -2491,7 +2511,10 @@ pub(crate) async fn validate_proposed_prompt(
         ));
     }
     let snapshot = handle.semantic_snapshot()?;
-    if let Err(diagnostics) = validate_generation_prompt_edit(snapshot.core(), node, prompt) {
+    let Some(node_key) = prompt_help_node_key(snapshot.core(), node) else {
+        return Err(app_error("app.prompt_help_target_missing"));
+    };
+    if let Err(diagnostics) = validate_generation_prompt_edit(snapshot.core(), &node_key, prompt) {
         for diagnostic in diagnostics {
             push_unique_diagnostic(&mut blocking, proposal_diagnostic_from(&diagnostic));
         }
@@ -2515,7 +2538,9 @@ pub(crate) async fn validate_proposed_prompt(
         let Ok(target) = parse_target(reference.text()) else {
             continue;
         };
-        if let Err(diagnostic) = resolve(snapshot.core(), &target) {
+        if let Err(diagnostic) =
+            project_model::resolve_in_scope(snapshot.core(), node_key.scope(), &target)
+        {
             let converted = PromptProposalDiagnostic::new(
                 diagnostic.code().as_str(),
                 diagnostic.severity().as_str(),
@@ -2529,7 +2554,7 @@ pub(crate) async fn validate_proposed_prompt(
     }
     let compile_result = handle
         .preview_compilation_for_prompt_inner(
-            project_model::NodeKey::global(node.clone()),
+            node_key,
             prompt.to_owned(),
             CancellationToken::new(),
         )
@@ -2586,7 +2611,7 @@ fn ensure_prompt_help_node(
     reject_locked: bool,
 ) -> Result<(), AppError> {
     let snapshot = handle.semantic_snapshot()?;
-    let Some(row) = snapshot.core().row(node.as_str()) else {
+    let Some(row) = prompt_help_row(snapshot.core(), node) else {
         return Err(app_error("app.prompt_help_target_missing"));
     };
     if row.category() != SymbolCategory::GenerationNode {
@@ -2618,7 +2643,7 @@ fn validate_target(
         return Ok(());
     }
     let snapshot = handle.semantic_snapshot()?;
-    let Some(row) = snapshot.core().row(node.as_str()) else {
+    let Some(row) = prompt_help_row(snapshot.core(), node) else {
         blocking.push(PromptProposalDiagnostic::new(
             "app.prompt_help_target_missing",
             "error",
@@ -2680,7 +2705,7 @@ impl AppHandle {
             let manager = AgentManager::for_handle(&handle)?;
             let (project_id, _, workspace_id, _) = manager.ensure_current_project()?;
             let snapshot = handle.semantic_snapshot()?;
-            let Some(row) = snapshot.core().row(node.as_str()) else {
+            let Some(row) = prompt_help_row(snapshot.core(), &node) else {
                 return Err(app_error("app.prompt_help_target_missing"));
             };
             if row.category() != SymbolCategory::GenerationNode {
@@ -2810,16 +2835,20 @@ impl AppHandle {
                 return Err(app_error("app.prompt_help_proposal_invalid"));
             }
             let semantic_snapshot = handle.semantic_snapshot()?;
-            let Some(row) = semantic_snapshot.core().row(node.as_str()) else {
+            let Some(row) = prompt_help_row(semantic_snapshot.core(), &node) else {
                 return Err(app_error("app.prompt_help_target_missing"));
             };
             let saved_prompt = row.generation_prompt().unwrap_or_default().to_owned();
             if saved_prompt != proposed_prompt {
                 let source = semantic_snapshot.text(row.file()).unwrap_or_default();
                 let expected_revision = workspace::FileRevision::from_bytes(source.as_bytes());
+                let node_key = project_model::NodeKey::new(
+                    row.scope().clone(),
+                    node.clone(),
+                );
                 update_semantic_generation_recipe_in_runtime(
                     &handle,
-                    node.clone(),
+                    node_key,
                     SemanticGenerationRecipeEdit::new().with_prompt(proposed_prompt),
                     expected_revision,
                 )
@@ -3073,7 +3102,7 @@ pub(crate) async fn freeze_prompt_help_context(
             return Ok(Some(frozen));
         }
     };
-    let row = snapshot.core().row(node.as_str());
+    let row = prompt_help_row(snapshot.core(), &node);
     let unavailable_reason = match row {
         None => Some("missing"),
         Some(row) if row.category() != SymbolCategory::GenerationNode => Some("missing"),

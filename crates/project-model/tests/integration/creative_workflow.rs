@@ -4,8 +4,8 @@ use std::sync::Arc;
 use project_model::{
     AdoptedDigestRecord, CanvasSelectionPrompt, CreativeDefaults, FileDelta, FreshnessInput,
     NodeCompileState, OutputVerification, RoughCutTimeline, SemanticSnapshot, SemanticUpdate,
-    ShotSourceKind, SourceFile, StalenessCause, SymbolId, build_entity_contact_sheet,
-    content_digest_hex, explain_staleness, parse_entity, parse_source, plan_run,
+    ShotSourceKind, SourceFile, StalenessCause, SymbolId, SymbolScope, build_entity_contact_sheet,
+    content_digest_hex, explain_staleness, parse_entity, parse_source, parse_source_in_scope, plan_run,
     summarize_cascade_impact, update_snapshot,
 };
 
@@ -18,7 +18,7 @@ fn source(path: &str, text: &str) -> SourceFile {
 }
 
 fn file_delta(path: &str, text: &str) -> FileDelta {
-    parse_source(source(path, text), None)
+    parse_source_in_scope(source(path, text), None, SymbolScope::Global)
 }
 
 fn symbol(value: &str) -> SymbolId {
@@ -56,15 +56,15 @@ fn project() -> SemanticSnapshot {
     let update = SemanticUpdate::new()
         .with_defaults(CreativeDefaults::default())
         .with_file(file_delta("entities/char_lin.xml", entity))
-        .with_file(file_delta("nodes/shot_01.xml", locked))
-        .with_file(file_delta("nodes/shot_02.xml", middle))
-        .with_file(file_delta("nodes/shot_03.xml", final_shot))
+        .with_file(file_delta("canvases/main/nodes/shot_01.xml", locked))
+        .with_file(file_delta("canvases/main/nodes/shot_02.xml", middle))
+        .with_file(file_delta("canvases/main/nodes/shot_03.xml", final_shot))
         .with_file(file_delta(
-            "results/shot_01.json",
+            "canvases/main/results/shot_01.json",
             r#"{"version":2,"node":"shot_01","src":"media/outputs/shot_01.png"}"#,
         ))
         .with_file(file_delta(
-            "results/shot_02.json",
+            "canvases/main/results/shot_02.json",
             r#"{"version":2,"node":"shot_02","src":"media/outputs/shot_02.png"}"#,
         ));
     update_snapshot(None, update)
@@ -110,7 +110,7 @@ fn entity_voice_binding_round_trips_through_entity_xml() {
 fn rough_cut_classifies_node_media_by_media_type() {
     let update = SemanticUpdate::new()
         .with_file(file_delta(
-            "nodes/shot_video.xml",
+            "canvases/main/nodes/shot_video.xml",
             r#"<image-gen id="shot_video" name="视频镜头">
   <params provider="studio" model="image-preview" />
   <prompt>雨夜街头</prompt>
@@ -118,11 +118,11 @@ fn rough_cut_classifies_node_media_by_media_type() {
 "#,
         ))
         .with_file(file_delta(
-            "results/shot_video.json",
+            "canvases/main/results/shot_video.json",
             r#"{"version":2,"node":"shot_video","src":"media/outputs/shot_video.mp4"}"#,
         ))
         .with_file(file_delta(
-            "nodes/shot_image.xml",
+            "canvases/main/nodes/shot_image.xml",
             r#"<image-gen id="shot_image" name="关键帧">
   <params provider="studio" model="image-preview" />
   <prompt>雨夜街头</prompt>
@@ -130,7 +130,7 @@ fn rough_cut_classifies_node_media_by_media_type() {
 "#,
         ))
         .with_file(file_delta(
-            "results/shot_image.json",
+            "canvases/main/results/shot_image.json",
             r#"{"version":2,"node":"shot_image","src":"media/outputs/shot_image.png"}"#,
         ));
     let snapshot = update_snapshot(None, update);
@@ -161,7 +161,7 @@ fn staleness_cascade_and_contact_sheet_use_dependencies_and_locks() {
     let final_shot = symbol("shot_03");
 
     assert!(snapshot.diagnostics("entities/char_lin.xml").is_empty());
-    assert!(snapshot.diagnostics("nodes/shot_03.xml").is_empty());
+    assert!(snapshot.diagnostics("canvases/main/nodes/shot_03.xml").is_empty());
 
     let snapshot = update_snapshot(
         Some(&snapshot),

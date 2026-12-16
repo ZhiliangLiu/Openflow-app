@@ -66,20 +66,19 @@ use crate::*;
 pub(crate) const MANIFEST_PATH_TEXT: &str = "openflow.toml";
 pub(crate) const INITIAL_CANVAS_PATH: &str = "canvases/main/canvas.json";
 const INITIAL_CANVAS_ID: &str = "main";
-const SOURCE_DIRECTORIES: [&str; 6] = [
+const SOURCE_DIRECTORIES: [&str; 4] = [
     "entities",
-    "nodes",
     "docs",
     "canvases",
-    "results",
     ".openflow/scratch",
 ];
-const PROJECT_DIRECTORIES: [&str; 14] = [
+const PROJECT_DIRECTORIES: [&str; 15] = [
     "entities",
-    "nodes",
     "docs",
-    "results",
     "canvases",
+    "canvases/main",
+    "canvases/main/nodes",
+    "canvases/main/results",
     "scenes",
     "media/imports",
     "media/outputs",
@@ -103,15 +102,10 @@ pub(crate) fn row_node_key(row: &project_model::SymbolRow) -> NodeKey {
 }
 
 pub(crate) fn parse_node_key_text(value: &str) -> Option<NodeKey> {
-    if let Some((scope, id)) = value.split_once("::") {
-        if let Ok(scope) = SymbolScope::parse(scope)
-            && let Ok(id) = SymbolId::parse(id)
-        {
-            return Some(NodeKey::new(scope, id));
-        }
-        return None;
-    }
-    SymbolId::parse(value).ok().map(NodeKey::global)
+    let (scope, id) = value.split_once("::")?;
+    let scope = SymbolScope::parse(scope).ok()?;
+    let id = SymbolId::parse(id).ok()?;
+    Some(NodeKey::new(scope, id))
 }
 
 fn is_os_metadata_name(name: &str) -> bool {
@@ -619,20 +613,11 @@ impl ProjectLocalState {
     }
 
     pub fn budget_ledger(&self) -> project_model::ProjectBudgetLedger {
-        let mut ledger: project_model::ProjectBudgetLedger = self
-            .value
+        self.value
             .get("creative_studio")
             .and_then(|s| s.get("budget_ledger"))
             .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
-        for entry in &mut ledger.entries {
-            if !entry.node_id.contains("::")
-                && let Ok(id) = SymbolId::parse(&entry.node_id)
-            {
-                entry.node_id = node_key_text(&NodeKey::global(id));
-            }
-        }
-        ledger
+            .unwrap_or_default()
     }
 
     pub fn set_budget_ledger(&mut self, ledger: &project_model::ProjectBudgetLedger) {
@@ -1043,10 +1028,21 @@ pub(crate) fn flattened_scope_snapshot(
     let mut update = SemanticUpdate::new();
     for (path, record) in &sources {
         let (source_scope, category) = project_model::classify_project_path(path);
-        let rewritten = if source_scope.is_global() {
+        let Some(text) = snapshot.text(path) else {
+            continue;
+        };
+        let delta = if source_scope.is_global() {
             match category {
                 project_model::SourceCategory::Entity
-                | project_model::SourceCategory::Document => path.clone(),
+                | project_model::SourceCategory::Document => {
+                    let workspace_path = WorkspacePath::parse(path)?;
+                    let (delta, _) = parse_delta(
+                        &workspace_path,
+                        &record.revision,
+                        text.as_bytes(),
+                    );
+                    delta
+                }
                 project_model::SourceCategory::Manifest => continue,
                 project_model::SourceCategory::GenerationNode
                 | project_model::SourceCategory::MediaOutput
@@ -1055,11 +1051,20 @@ pub(crate) fn flattened_scope_snapshot(
                 _ => continue,
             }
         } else if &source_scope == scope {
-            let leaf = path.rsplit('/').next().unwrap_or_default();
             match category {
-                project_model::SourceCategory::GenerationNode => format!("nodes/{leaf}"),
-                project_model::SourceCategory::MediaOutput
-                | project_model::SourceCategory::TextOutput => format!("results/{leaf}"),
+                project_model::SourceCategory::GenerationNode
+                | project_model::SourceCategory::MediaOutput
+                | project_model::SourceCategory::TextOutput => {
+                    project_model::parse_source_in_scope(
+                        project_model::SourceFile::new(
+                            path.clone(),
+                            record.revision.as_str().to_owned(),
+                            Arc::from(text.as_bytes()),
+                        ),
+                        None,
+                        SymbolScope::Global,
+                    )
+                }
                 project_model::SourceCategory::Entity
                 | project_model::SourceCategory::Document
                 | project_model::SourceCategory::Manifest
@@ -1069,11 +1074,6 @@ pub(crate) fn flattened_scope_snapshot(
         } else {
             continue;
         };
-        let Some(text) = snapshot.text(path) else {
-            continue;
-        };
-        let rewritten = WorkspacePath::parse(&rewritten)?;
-        let (delta, _) = parse_delta(&rewritten, &record.revision, text.as_bytes());
         update = update.with_file(delta);
     }
     Ok(update_snapshot(None, update))
@@ -2483,6 +2483,7 @@ impl AppHandle {
                         .plan_canvas_reference_rename(
                             &workspace,
                             &semantic,
+                            &SymbolScope::Global,
                             &from,
                             None,
                             &request.to,
@@ -3731,17 +3732,34 @@ impl AppHandle {
                 turn.as_ref(),
             )
             .await?;
+        let rename_scope = match &request {
+            SemanticRenameRequest::Rename { from, .. } => rename_scope(snapshot.core(), from),
+            SemanticRenameRequest::RepairLast { path, .. } => {
+                project_model::classify_project_path(path.as_str()).0
+            }
+        };
         let rekey = match &request {
             SemanticRenameRequest::Rename {
-                from: RenameSubject::Reference(target),
+                from,
                 to,
             } => {
-                let root = target.root().filter(|root| {
-                    target.members().is_empty()
-                        && *root != to
-                        && snapshot.row(root.as_str()).is_some_and(|row| {
-                            row.category() == project_model::SymbolCategory::GenerationNode
-                        })
+                let target = match from {
+                    RenameSubject::Reference(target)
+                    | RenameSubject::ScopedReference { target, .. } => Some(target),
+                    RenameSubject::Canvas(_) => None,
+                    _ => None,
+                };
+                let root = target.and_then(|target| {
+                    target.root().filter(|root| {
+                        target.members().is_empty()
+                            && *root != to
+                            && snapshot
+                                .core()
+                                .row_in_scope(&rename_scope, root.as_str())
+                                .is_some_and(|row| {
+                                    row.category() == project_model::SymbolCategory::GenerationNode
+                                })
+                    })
                 });
                 root.map(|root| (root.clone(), to.clone()))
             }
@@ -3761,27 +3779,32 @@ impl AppHandle {
                     None
                 }
             }
-            SemanticRenameRequest::Rename { .. } => None,
         };
         let prompt_help_move = match &request {
-            SemanticRenameRequest::Rename {
-                from: RenameSubject::Reference(target),
-                to,
-            } if target.members().is_empty() => target
-                .root()
-                .filter(|root| {
-                    *root != to
-                        && snapshot.row(root.as_str()).is_some_and(|row| {
-                            row.category() == project_model::SymbolCategory::GenerationNode
-                        })
-                })
-                .map(|root| (root.clone(), to.clone())),
-            SemanticRenameRequest::RepairLast { .. }
-            | SemanticRenameRequest::Rename { .. } => None,
+            SemanticRenameRequest::Rename { from, to } => {
+                let target = match from {
+                    RenameSubject::Reference(target)
+                    | RenameSubject::ScopedReference { target, .. } => Some(target),
+                    RenameSubject::Canvas(_) => None,
+                    _ => None,
+                };
+                target.filter(|target| target.members().is_empty()).and_then(|target| {
+                    target.root().filter(|root| {
+                        *root != to
+                            && snapshot
+                                .core()
+                                .row_in_scope(&rename_scope, root.as_str())
+                                .is_some_and(|row| {
+                                    row.category() == project_model::SymbolCategory::GenerationNode
+                                })
+                    })
+                }).map(|root| (root.clone(), to.clone()))
+            }
+            SemanticRenameRequest::RepairLast { .. } => None,
         };
         if let Some((from, to)) = rekey {
-            let from_key = NodeKey::global(from);
-            let to_key = NodeKey::global(to);
+            let from_key = NodeKey::new(rename_scope.clone(), from);
+            let to_key = NodeKey::new(rename_scope, to);
             crate::media_generation::rekey_generation_ownership(
                 &workspace,
                 &self.0.media,
@@ -3838,7 +3861,9 @@ impl AppHandle {
         } = *ctx;
         match from {
             RenameSubject::Canvas(canvas) => self.plan_canvas_rename(ctx, canvas, to, plan).await,
-            RenameSubject::Reference(target) => {
+            RenameSubject::Reference(target)
+            | RenameSubject::ScopedReference { target, .. } => {
+                let scope = rename_scope(snapshot.core(), from);
                 let root = target.root().cloned().ok_or_else(|| {
                     AgentEditError::Error(app_error("project_model.ref.root_missing"))
                 })?;
@@ -3847,15 +3872,18 @@ impl AppHandle {
                         "project_model.invalid_schema",
                     )));
                 }
-                let rename_plan = project_model::plan_rename(snapshot.core(), from, to)
+                let rename_plan = project_model::plan_rename_in(snapshot.core(), &scope, from, to)
                     .map_err(diagnostic_edit_error)?;
                 for file in rename_plan.files() {
                     add_file_text_edits(plan, file, snapshot)?;
                 }
                 if target.members().is_empty() {
-                    let definition = snapshot.row(root.as_str()).ok_or_else(|| {
-                        AgentEditError::Error(app_error("project_model.ref.root_missing"))
-                    })?;
+                    let definition = snapshot
+                        .core()
+                        .row_in_scope(&scope, root.as_str())
+                        .ok_or_else(|| {
+                            AgentEditError::Error(app_error("project_model.ref.root_missing"))
+                        })?;
                     let old_path =
                         WorkspacePath::parse(definition.file()).map_err(AgentEditError::from)?;
                     let new_path = renamed_path(&old_path, to).ok_or_else(|| {
@@ -3873,16 +3901,17 @@ impl AppHandle {
                         )));
                     }
                     plan.moves.insert(old_path.as_str().to_owned(), new_path);
-                    self.plan_result_moves(workspace, semantic, &root, to, cancel, plan)
+                    self.plan_result_moves(workspace, semantic, &scope, &root, to, cancel, plan)
                         .await?;
                     self.plan_canvas_reference_rename(
-                        workspace, semantic, &root, None, to, cancel, plan,
+                        workspace, semantic, &scope, &root, None, to, cancel, plan,
                     )
                     .await?;
                 } else {
                     self.plan_canvas_reference_rename(
                         workspace,
                         semantic,
+                        &scope,
                         &root,
                         Some(target.members()),
                         to,
@@ -4038,6 +4067,7 @@ impl AppHandle {
         &self,
         workspace: &Workspace,
         semantic: &Arc<SemanticProject>,
+        scope: &SymbolScope,
         root: &SymbolId,
         member_prefix: Option<&[SymbolId]>,
         to: &SymbolId,
@@ -4046,6 +4076,11 @@ impl AppHandle {
     ) -> Result<(), AgentEditError> {
         for path in source_paths(semantic) {
             if source_kind(&path) != Some(SemanticSourceKind::Canvas) {
+                continue;
+            }
+            if !scope.is_global()
+                && crate::semantic_canvas::canvas_scope(&path).as_ref() != Some(scope)
+            {
                 continue;
             }
             let content = workspace
@@ -4128,6 +4163,7 @@ impl AppHandle {
         &self,
         workspace: &Workspace,
         semantic: &Arc<SemanticProject>,
+        scope: &SymbolScope,
         root: &SymbolId,
         to: &SymbolId,
         cancel: &CancellationToken,
@@ -4135,6 +4171,11 @@ impl AppHandle {
     ) -> Result<(), AgentEditError> {
         for path in source_paths(semantic) {
             if source_kind(&path) != Some(SemanticSourceKind::Output) {
+                continue;
+            }
+            if crate::semantic_canvas::node_key_for_path(&path)
+                .is_none_or(|key| key.scope() != scope)
+            {
                 continue;
             }
             let stem = path
@@ -4249,17 +4290,23 @@ impl AppHandle {
         if current_revision != evidence.after_revision || current != evidence.after.as_ref() {
             return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
         }
-        let repairs = project_model::plan_reference_repair(snapshot.core(), &old_root, &new_root)
-            .map_err(diagnostic_edit_error)?;
+        let scope = project_model::classify_project_path(path.as_str()).0;
+        let repairs = project_model::plan_reference_repair_in(
+            snapshot.core(),
+            &scope,
+            &old_root,
+            &new_root,
+        )
+        .map_err(diagnostic_edit_error)?;
         for file in &repairs {
             add_file_text_edits(plan, file, snapshot)?;
         }
         self.plan_canvas_reference_rename(
-            workspace, semantic, &old_root, None, &new_root, cancel, plan,
+            workspace, semantic, &scope, &old_root, None, &new_root, cancel, plan,
         )
         .await?;
         if category == SemanticSourceKind::Node {
-            self.plan_result_moves(workspace, semantic, &old_root, &new_root, cancel, plan)
+            self.plan_result_moves(workspace, semantic, &scope, &old_root, &new_root, cancel, plan)
                 .await?;
         }
         let new_path = renamed_path(path, &new_root)
@@ -4743,6 +4790,37 @@ fn snapshot_has_path(semantic: &Arc<SemanticProject>, path: &WorkspacePath) -> b
         .snapshot_state()
         .sources
         .contains_key(path.as_str())
+}
+
+fn rename_scope(snapshot: &CoreSemanticSnapshot, from: &RenameSubject) -> SymbolScope {
+    match from {
+        RenameSubject::ScopedReference { scope, .. } => scope.clone(),
+        RenameSubject::Canvas(_) => SymbolScope::Global,
+        RenameSubject::Reference(target) => {
+            let Some(root) = target.root() else {
+                return SymbolScope::Global;
+            };
+            if snapshot.row(root.as_str()).is_some() {
+                return SymbolScope::Global;
+            }
+            let mut scopes = snapshot
+                .symbols()
+                .filter(|row| row.members().is_empty() && row.root() == root)
+                .map(|row| row.scope().clone())
+                .collect::<Vec<_>>();
+            scopes.sort();
+            scopes.dedup();
+            if scopes.len() == 1 {
+                scopes
+                    .into_iter()
+                    .next()
+                    .unwrap_or(SymbolScope::Global)
+            } else {
+                SymbolScope::Global
+            }
+        }
+        _ => SymbolScope::Global,
+    }
 }
 
 fn renamed_path(path: &WorkspacePath, id: &SymbolId) -> Option<WorkspacePath> {
@@ -5441,7 +5519,10 @@ mod tests {
         state.set_budget_ledger(&ledger);
 
         let digests = BTreeMap::from([(
-            "shot_01".to_string(),
+            project_model::NodeKey::new(
+                SymbolScope::Canvas(SymbolId::parse("main").expect("main")),
+                SymbolId::parse("shot_01").expect("shot"),
+            ),
             AdoptedDigestRecord {
                 prompt_digest: Some("prompt-digest".into()),
                 params_digest: Some("params-digest".into()),
@@ -5555,11 +5636,29 @@ mod tests {
             kind("entities/nested/a.xml"),
             Some(SemanticSourceKind::Entity)
         );
-        assert_eq!(kind("nodes/a.xml"), Some(SemanticSourceKind::Node));
         assert_eq!(kind("docs/a.md"), Some(SemanticSourceKind::Document));
-        assert_eq!(kind("canvases/a.json"), Some(SemanticSourceKind::Canvas));
-        assert_eq!(kind("results/a.json"), Some(SemanticSourceKind::Output));
-        assert_eq!(kind("results/a.md"), Some(SemanticSourceKind::Output));
+        assert_eq!(
+            kind("canvases/main/canvas.json"),
+            Some(SemanticSourceKind::Canvas)
+        );
+        assert_eq!(
+            kind("canvases/main/nodes/a.xml"),
+            Some(SemanticSourceKind::Node)
+        );
+        assert_eq!(
+            kind("canvases/main/results/a.json"),
+            Some(SemanticSourceKind::Output)
+        );
+        assert_eq!(
+            kind("canvases/main/results/a.md"),
+            Some(SemanticSourceKind::Output)
+        );
+        assert_eq!(
+            kind(".openflow/scratch/s1/nodes/a.xml"),
+            Some(SemanticSourceKind::Node)
+        );
+        assert_eq!(kind("nodes/a.xml"), None);
+        assert_eq!(kind("results/a.json"), None);
         assert_eq!(kind(".openflow/state.json"), None);
         assert_eq!(kind("media/imports/a.png"), None);
         assert_eq!(kind("entities/a.md"), None);

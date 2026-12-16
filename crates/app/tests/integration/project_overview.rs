@@ -37,15 +37,15 @@ async fn overview_rename_and_create_canvas() {
     assert!(common::semantic_manifest_text(&project).contains("name = \"Renamed\""));
     let created = handle
         .create_semantic_canvas(
-            SemanticCanvasCreation::new(common::path("canvases/second.json"), "second", "Second"),
+            SemanticCanvasCreation::new(common::path("canvases/second/canvas.json"), "second", "Second"),
             types::CancellationToken::new(),
         )
         .await
         .expect("create canvas");
-    assert_eq!(created.path(), &common::path("canvases/second.json"));
+    assert_eq!(created.path(), &common::path("canvases/second/canvas.json"));
     let error = handle
         .create_semantic_canvas(
-            SemanticCanvasCreation::new(common::path("canvases/second.json"), "second", "Second"),
+            SemanticCanvasCreation::new(common::path("canvases/second/canvas.json"), "second", "Second"),
             types::CancellationToken::new(),
         )
         .await

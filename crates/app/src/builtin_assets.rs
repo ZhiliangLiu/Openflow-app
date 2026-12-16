@@ -29,7 +29,7 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     BuiltinSkill {
         name: "protocol/entity",
         display_name: "Entity XML protocol",
-        description: "Openflow V2 entity XML schema under entities/*.xml: kinds, variants, media bindings, aliases, and validation rules.",
+        description: "Openflow V3 entity XML schema under entities/*.xml: kinds, variants, media bindings, aliases, and validation rules.",
         category: BuiltinSkillCategory::Protocol,
         location: "builtin://skills/protocol/entity/SKILL.md",
         content: include_str!("../../../resources/skills/protocol/entity/SKILL.md"),
@@ -37,7 +37,7 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     BuiltinSkill {
         name: "protocol/gen-node",
         display_name: "Generation node XML protocol",
-        description: "Openflow V2 generation node XML schema under nodes/*.xml: text-gen, image-gen, video-gen, audio-gen, params, inputs, prompt, and markers.",
+        description: "Openflow V3 generation node XML schema under canvases/<canvas>/nodes/*.xml and .openflow/scratch/<session>/nodes/*.xml: text-gen, image-gen, video-gen, audio-gen, params, inputs, prompt, and markers.",
         category: BuiltinSkillCategory::Protocol,
         location: "builtin://skills/protocol/gen-node/SKILL.md",
         content: include_str!("../../../resources/skills/protocol/gen-node/SKILL.md"),
@@ -45,7 +45,7 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     BuiltinSkill {
         name: "protocol/doc",
         display_name: "Document Markdown protocol",
-        description: "Openflow V2 document format under docs/*.md: YAML front matter, symbol IDs, heading anchors, and cross-references.",
+        description: "Openflow V3 document format under docs/*.md: YAML front matter, symbol IDs, heading anchors, and cross-references.",
         category: BuiltinSkillCategory::Protocol,
         location: "builtin://skills/protocol/doc/SKILL.md",
         content: include_str!("../../../resources/skills/protocol/doc/SKILL.md"),
@@ -53,7 +53,7 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     BuiltinSkill {
         name: "protocol/mentions",
         display_name: "Mentions and selectors protocol",
-        description: "Openflow V2 semantic reference syntax @{...}: symbol addresses, media paths, and #selectors.",
+        description: "Openflow V3 semantic reference syntax @{...}: symbol addresses, media paths, and #selectors.",
         category: BuiltinSkillCategory::Protocol,
         location: "builtin://skills/protocol/mentions/SKILL.md",
         content: include_str!("../../../resources/skills/protocol/mentions/SKILL.md"),
@@ -61,7 +61,7 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     BuiltinSkill {
         name: "protocol/canvas",
         display_name: "Canvas V2 view protocol",
-        description: "Openflow V2 pure-view canvas model under canvases/*.json: node types, layout tools, and separation from semantic data.",
+        description: "Openflow V3 pure-view canvas model under canvases/<canvas>/canvas.json: node types, layout tools, and separation from semantic data.",
         category: BuiltinSkillCategory::Protocol,
         location: "builtin://skills/protocol/canvas/SKILL.md",
         content: include_str!("../../../resources/skills/protocol/canvas/SKILL.md"),
@@ -69,7 +69,7 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     BuiltinSkill {
         name: "protocol/manifest",
         display_name: "Project manifest protocol",
-        description: "Openflow V2 project manifest schema in openflow.toml: schema_version, metadata, creative_defaults, and model_defaults.",
+        description: "Openflow V3 project manifest schema in openflow.toml: schema_version, metadata, creative_defaults, and model_defaults.",
         category: BuiltinSkillCategory::Protocol,
         location: "builtin://skills/protocol/manifest/SKILL.md",
         content: include_str!("../../../resources/skills/protocol/manifest/SKILL.md"),
@@ -85,7 +85,7 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     BuiltinSkill {
         name: "asset-design",
         display_name: "Asset design",
-        description: "Extract, define, and maintain reusable project entities (character, location, prop, style, voice) and their variants in Openflow V2.",
+        description: "Extract, define, and maintain reusable project entities (character, location, prop, style, voice) and their variants in Openflow V3.",
         category: BuiltinSkillCategory::Creative,
         location: "builtin://skills/asset-design/SKILL.md",
         content: include_str!("../../../resources/skills/asset-design/SKILL.md"),

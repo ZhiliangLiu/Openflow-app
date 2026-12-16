@@ -188,7 +188,7 @@ pub fn semantic_manifest_text(directory: &std::path::Path) -> String {
 }
 
 pub fn semantic_initial_canvas_text(directory: &std::path::Path) -> String {
-    std::fs::read_to_string(directory.join("canvases/main.json")).expect("initial canvas")
+    std::fs::read_to_string(directory.join("canvases/main/canvas.json")).expect("initial canvas")
 }
 
 pub fn copy_project_directory(source: &std::path::Path, target: &std::path::Path) {

@@ -1352,7 +1352,9 @@ impl AppHandle {
                 let node = SymbolId::parse(&node_id)
                     .map_err(|_| app_error("app.prompt_help_target_missing"))?;
                 let semantic_snapshot = handle.semantic_snapshot()?;
-                let Some(row) = semantic_snapshot.core().row(node.as_str()) else {
+                let Some(row) =
+                    crate::prompt_help::prompt_help_row(semantic_snapshot.core(), &node)
+                else {
                     return Err(app_error("app.prompt_help_target_missing"));
                 };
                 if row.category() != SymbolCategory::GenerationNode {

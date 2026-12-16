@@ -7,7 +7,7 @@ use canvas::{
     CanvasDocumentV2, CanvasError, CanvasNode, CanvasNodeData, CanvasPatch, CanvasSessionV2,
     MediaContent, MediaNodeKind, NodeId, ViewPatch, Viewport,
 };
-use project_model::{SymbolId, Target, resolve};
+use project_model::{NodeKey, SymbolId, SymbolScope, Target, resolve_in_scope};
 use types::CancellationToken;
 use workspace::{EntryType, FileRevision, Workspace, WorkspaceError, WorkspacePath};
 
@@ -64,11 +64,8 @@ pub(crate) fn node_path_in(
     scope: &project_model::SymbolScope,
     node: &SymbolId,
 ) -> Result<WorkspacePath, AppError> {
-    let path = match scope_directory(scope) {
-        Some(directory) => format!("{directory}/nodes/{node}.xml"),
-        None => format!("nodes/{node}.xml"),
-    };
-    WorkspacePath::parse(&path).map_err(AppError::from)
+    let directory = scope_directory(scope).ok_or_else(|| app_error("app.invalid_path"))?;
+    WorkspacePath::parse(&format!("{directory}/nodes/{node}.xml")).map_err(AppError::from)
 }
 
 pub(crate) fn result_path_in(
@@ -76,11 +73,9 @@ pub(crate) fn result_path_in(
     node: &SymbolId,
     extension: &str,
 ) -> Result<WorkspacePath, AppError> {
-    let path = match scope_directory(scope) {
-        Some(directory) => format!("{directory}/results/{node}.{extension}"),
-        None => format!("results/{node}.{extension}"),
-    };
-    WorkspacePath::parse(&path).map_err(AppError::from)
+    let directory = scope_directory(scope).ok_or_else(|| app_error("app.invalid_path"))?;
+    WorkspacePath::parse(&format!("{directory}/results/{node}.{extension}"))
+        .map_err(AppError::from)
 }
 
 pub(crate) fn result_paths_in(
@@ -98,10 +93,6 @@ pub(crate) fn result_path_for_key(
     extension: &str,
 ) -> Result<WorkspacePath, AppError> {
     result_path_in(key.scope(), key.id(), extension)
-}
-
-pub(crate) fn node_path_for_key(key: &project_model::NodeKey) -> Result<WorkspacePath, AppError> {
-    node_path_in(key.scope(), key.id())
 }
 
 pub(crate) fn node_key_for_path(path: &WorkspacePath) -> Option<project_model::NodeKey> {
@@ -241,6 +232,7 @@ impl SemanticCanvasReceipt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SemanticSymbolDeleteImpact {
+    key: NodeKey,
     symbol: SymbolId,
     display_name: String,
     reference_count: usize,
@@ -249,17 +241,22 @@ pub struct SemanticSymbolDeleteImpact {
 
 impl SemanticSymbolDeleteImpact {
     pub(crate) fn new(
-        symbol: SymbolId,
+        key: NodeKey,
         display_name: String,
         reference_count: usize,
         canvas_card_count: usize,
     ) -> Self {
         Self {
-            symbol,
+            symbol: key.id().clone(),
+            key,
             display_name,
             reference_count,
             canvas_card_count,
         }
+    }
+
+    pub fn key(&self) -> &NodeKey {
+        &self.key
     }
 
     pub fn symbol(&self) -> &SymbolId {
@@ -421,14 +418,14 @@ impl SemanticImageDropReceipt {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct SemanticInputBindingRequest {
-    node: project_model::SymbolId,
+    node: NodeKey,
     role: String,
     target: String,
 }
 
 impl SemanticInputBindingRequest {
     pub fn new(
-        node: project_model::SymbolId,
+        node: NodeKey,
         role: impl Into<String>,
         target: impl Into<String>,
     ) -> Self {
@@ -439,7 +436,7 @@ impl SemanticInputBindingRequest {
         }
     }
 
-    pub fn node(&self) -> &project_model::SymbolId {
+    pub fn node(&self) -> &NodeKey {
         &self.node
     }
 
@@ -455,14 +452,14 @@ impl SemanticInputBindingRequest {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct SemanticInputRemoval {
-    node: project_model::SymbolId,
+    node: NodeKey,
     roles: Vec<String>,
     address: String,
 }
 
 impl SemanticInputRemoval {
     pub fn new(
-        node: project_model::SymbolId,
+        node: NodeKey,
         roles: Vec<String>,
         address: impl Into<String>,
     ) -> Self {
@@ -473,7 +470,7 @@ impl SemanticInputRemoval {
         }
     }
 
-    pub fn node(&self) -> &project_model::SymbolId {
+    pub fn node(&self) -> &NodeKey {
         &self.node
     }
 
@@ -1202,12 +1199,13 @@ impl AppHandle {
             let mut pending = BTreeMap::<WorkspacePath, PendingBindingFile>::new();
             for request in &requests {
                 let row = snapshot
-                    .row(request.node.as_str())
+                    .core()
+                    .row_in_scope(request.node.scope(), request.node.id().as_str())
                     .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
                 if row.category() != project_model::SymbolCategory::GenerationNode {
                     return Err(app_error("project_model.ref.selector_forbidden"));
                 }
-                if row.root() != &request.node || !row.members().is_empty() {
+                if row.root() != request.node.id() || !row.members().is_empty() {
                     return Err(app_error("project_model.ref.selector_forbidden"));
                 }
                 let path = WorkspacePath::parse(row.file())?;
@@ -1238,7 +1236,8 @@ impl AppHandle {
                 ensure_role_allowed(file.kind, role)?;
                 let target = Target::parse(&request.target)
                     .map_err(|_| app_error("project_model.ref.unexpected_token"))?;
-                let resolved = resolve_binding_target(&snapshot, &target)?;
+                let resolved =
+                    resolve_binding_target(&snapshot, request.node.scope(), &target)?;
                 ensure_role_matches_target(role, &resolved, target.selector())?;
                 file.inputs = updated_inputs(&file.inputs, role, &request.target);
             }
@@ -1273,7 +1272,7 @@ impl AppHandle {
     )]
     pub(crate) async fn replace_semantic_generation_inputs(
         &self,
-        node: SymbolId,
+        node: NodeKey,
         replaced_roles: &[project_model::InputRole],
         managed_reference_targets: &[String],
         pending_roots: &[SymbolId],
@@ -1283,10 +1282,11 @@ impl AppHandle {
         cancel: &CancellationToken,
     ) -> Result<(Option<ProjectPatch>, Vec<project_model::InputBinding>), AppError> {
         let row = snapshot
-            .row(node.as_str())
+            .core()
+            .row_in_scope(node.scope(), node.id().as_str())
             .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
         if row.category() != project_model::SymbolCategory::GenerationNode
-            || row.root() != &node
+            || row.root() != node.id()
             || !row.members().is_empty()
         {
             return Err(app_error("project_model.ref.selector_forbidden"));
@@ -1344,7 +1344,7 @@ impl AppHandle {
                 .root()
                 .is_some_and(|root| pending_roots.iter().any(|pending| pending == root));
             if !pending {
-                let resolved = resolve_binding_target(snapshot, &target)?;
+                let resolved = resolve_binding_target(snapshot, node.scope(), &target)?;
                 ensure_role_matches_target(role, &resolved, target.selector())?;
             }
             inputs = updated_inputs(&inputs, role, &request.target);
@@ -1386,10 +1386,11 @@ impl AppHandle {
             let mut grouped: BTreeMap<WorkspacePath, Vec<SemanticInputRemoval>> = BTreeMap::new();
             for removal in removals {
                 let row = snapshot
-                    .row(removal.node().as_str())
+                    .core()
+                    .row_in_scope(removal.node().scope(), removal.node().id().as_str())
                     .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
                 if row.category() != project_model::SymbolCategory::GenerationNode
-                    || row.root() != removal.node()
+                    || row.root() != removal.node().id()
                     || !row.members().is_empty()
                 {
                     return Err(app_error("project_model.ref.selector_forbidden"));
@@ -1456,7 +1457,7 @@ impl AppHandle {
     }
     pub async fn semantic_symbol_delete_impact(
         &self,
-        symbol: &SymbolId,
+        symbol: &NodeKey,
     ) -> Result<SemanticSymbolDeleteImpact, AppError> {
         let handle = self.clone();
         let symbol = symbol.clone();
@@ -1465,17 +1466,23 @@ impl AppHandle {
             let (workspace, semantic) = handle.semantic_workspace()?;
             let snapshot = semantic.snapshot();
             let row = snapshot
-                .row(symbol.as_str())
+                .core()
+                .row_in_scope(symbol.scope(), symbol.id().as_str())
                 .ok_or_else(|| app_error("app.not_found"))?;
-            ensure_deletable_symbol(row, &symbol)?;
+            ensure_deletable_symbol(row, symbol.id())?;
             let display_name = row.display_name().to_owned();
             let reference_count = semantic_reference_count(snapshot.core(), &symbol);
             let canvases = scan_project_canvases(&workspace, &CancellationToken::new()).await?;
             let mut canvas_card_count = 0usize;
-            for (_, _, document) in &canvases {
+            for (canvas_path, _, document) in &canvases {
+                if !symbol.scope().is_global()
+                    && canvas_scope(canvas_path).as_ref() != Some(symbol.scope())
+                {
+                    continue;
+                }
                 for node in document.nodes() {
                     if let CanvasNodeData::Reference(view) = node.data()
-                        && canvas_reference_matches_symbol(view.target(), &symbol)
+                        && canvas_reference_matches_symbol(view.target(), symbol.id())
                     {
                         canvas_card_count += 1;
                     }
@@ -1494,7 +1501,7 @@ impl AppHandle {
     pub async fn delete_semantic_symbol_permanently(
         &self,
         epoch: ProjectEpoch,
-        symbol: SymbolId,
+        symbol: NodeKey,
         cancel: CancellationToken,
     ) -> Result<TransactionReceipt, AppError> {
         let handle = self.clone();
@@ -1508,9 +1515,10 @@ impl AppHandle {
             handle.validate_epoch(&semantic, Some(&epoch))?;
             let snapshot = semantic.snapshot();
             let row = snapshot
-                .row(symbol.as_str())
+                .core()
+                .row_in_scope(symbol.scope(), symbol.id().as_str())
                 .ok_or_else(|| app_error("app.not_found"))?;
-            ensure_deletable_symbol(row, &symbol)?;
+            ensure_deletable_symbol(row, symbol.id())?;
             let generation_node =
                 row.category() == project_model::SymbolCategory::GenerationNode;
             let file_path = WorkspacePath::parse(row.file())?;
@@ -1519,12 +1527,17 @@ impl AppHandle {
             let mut patches = vec![ProjectPatch::delete(file_path, revision)];
             let canvases = scan_project_canvases(&workspace, &cancel).await?;
             for (canvas_path, canvas_revision, document) in canvases {
+                if !symbol.scope().is_global()
+                    && canvas_scope(&canvas_path).as_ref() != Some(symbol.scope())
+                {
+                    continue;
+                }
                 let removals = document
                     .nodes()
                     .iter()
                     .filter_map(|node| match node.data() {
                         CanvasNodeData::Reference(view)
-                            if canvas_reference_matches_symbol(view.target(), &symbol) =>
+                            if canvas_reference_matches_symbol(view.target(), symbol.id()) =>
                         {
                             Some(ViewPatch::RemoveNode {
                                 node: node.id().clone(),
@@ -1542,7 +1555,9 @@ impl AppHandle {
                 .await?;
             drop(lane);
             if generation_node
-                && let Err(error) = handle.detach_prompt_help_session_in_runtime(&symbol).await
+                && let Err(error) = handle
+                    .detach_prompt_help_session_in_runtime(symbol.id())
+                    .await
             {
                 logging::warn!(
                     error.code = %error.code(),
@@ -1702,8 +1717,10 @@ impl AppHandle {
                 .collect::<BTreeSet<_>>();
             let new_id = project_model::generate_id(&trimmed, "canvas", &occupied);
             let new_path = canvas_path_for_id(&new_id)?;
-            if workspace.stat(&new_path).await?.is_some() {
-                return Err(app_error("app.conflict"));
+            match workspace.stat(&new_path).await {
+                Ok(Some(_)) => return Err(app_error("app.conflict")),
+                Ok(None) | Err(WorkspaceError::NotFound) => {}
+                Err(error) => return Err(error.into()),
             }
             let nodes = document
                 .nodes()
@@ -2355,12 +2372,14 @@ fn ensure_deletable_symbol(
 
 fn semantic_reference_count(
     snapshot: &project_model::SemanticSnapshot,
-    symbol: &SymbolId,
+    symbol: &NodeKey,
 ) -> usize {
     let mut seen = BTreeSet::new();
-    for row in snapshot.symbols().filter(|row| row.root() == symbol) {
-        let target = Target::symbol(symbol.clone(), row.members().to_vec());
-        for usage in snapshot.references(&target) {
+    for row in snapshot.symbols().filter(|row| {
+        row.root() == symbol.id() && row.scope() == symbol.scope()
+    }) {
+        let target = Target::symbol(symbol.id().clone(), row.members().to_vec());
+        for usage in snapshot.references_in(symbol.scope(), &target) {
             seen.insert((
                 usage.path().to_owned(),
                 usage.range().start,
@@ -2507,23 +2526,27 @@ fn selector_is_frame(selector: Option<project_model::SelectorValue>) -> bool {
 
 fn resolve_binding_target(
     snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
     target: &Target,
 ) -> Result<project_model::ResolvedTarget, AppError> {
-    let failure = match resolve(snapshot.core(), target) {
+    let failure = match resolve_in_scope(snapshot.core(), scope, target) {
         Ok(resolved) => return Ok(resolved),
         Err(diagnostic) => diagnostic,
     };
     let pending_video_frame = failure.code().as_str() == "project_model.ref.media_missing"
         && selector_is_frame(target.selector())
         && target.root().is_some_and(|root| {
-            snapshot.core().row(root.as_str()).is_some_and(|row| {
-                row.category() == project_model::SymbolCategory::GenerationNode
-                    && row.generation_kind() == Some(project_model::GenerationKind::Video)
-            })
+            snapshot
+                .core()
+                .row_in_scope(scope, root.as_str())
+                .is_some_and(|row| {
+                    row.category() == project_model::SymbolCategory::GenerationNode
+                        && row.generation_kind() == Some(project_model::GenerationKind::Video)
+                })
         });
     if pending_video_frame && let Some(root) = target.root().cloned() {
         let base = Target::symbol(root, target.members().to_vec());
-        if let Ok(resolved) = resolve(snapshot.core(), &base)
+        if let Ok(resolved) = resolve_in_scope(snapshot.core(), scope, &base)
             && resolved.generation_kind() == Some(project_model::GenerationKind::Video)
             && resolved.media().is_none()
         {
@@ -2703,7 +2726,7 @@ mod tests {
             .create_semantic_project(NewSemanticProject::new(directory, "Canvas Test"))
             .await
             .expect("create project");
-        let canvas = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+        let canvas = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
         (harness, handle, canvas)
     }
 
@@ -2741,50 +2764,65 @@ mod tests {
         let (_harness, handle, _canvas) = start_project().await;
         let shot_xml = "<video-gen id=\"shot\" name=\"街景\">\n  <params model=\"image-preview\" provider=\"studio\" />\n  <prompt>雨夜街道。</prompt>\n</video-gen>\n";
         let talk_xml = "<text-gen id=\"talk\" name=\"旁白\">\n  <params model=\"text-preview\" provider=\"studio\" />\n  <prompt>@{shot}</prompt>\n</text-gen>\n";
-        write_new(&handle, "nodes/shot.xml", shot_xml).await;
-        write_new(&handle, "nodes/talk.xml", talk_xml).await;
+        write_new(&handle, "canvases/main/nodes/shot.xml", shot_xml).await;
+        write_new(&handle, "canvases/main/nodes/talk.xml", talk_xml).await;
         handle
             .refresh_semantic_snapshot()
             .await
             .expect("refresh snapshot");
         let main_json = r#"{"openflowCanvas":true,"version":2,"id":"main","name":"Canvas Test","nodes":[{"id":"ref-1","type":"ref","position":{"x":10,"y":20},"data":{"target":"shot"}},{"id":"ref-2","type":"ref","position":{"x":30,"y":40},"data":{"target":"shot#first"}},{"id":"note-1","type":"note","position":{"x":0,"y":0},"data":{"text":"keep"}}]}"#;
         let scene_json = r#"{"openflowCanvas":true,"version":2,"id":"scene","name":"Scene","nodes":[{"id":"ref-3","type":"ref","position":{"x":5,"y":6},"data":{"target":"shot"}}]}"#;
-        overwrite_canvas(&handle, "canvases/main.json", main_json).await;
-        write_new(&handle, "canvases/scene.json", scene_json).await;
+        overwrite_canvas(&handle, "canvases/main/canvas.json", main_json).await;
+        write_new(&handle, "canvases/scene/canvas.json", scene_json).await;
         let shot = SymbolId::parse("shot").expect("symbol");
+        let shot_key = NodeKey::new(
+            SymbolScope::Canvas(SymbolId::parse("main").expect("main")),
+            shot.clone(),
+        );
         let impact = handle
-            .semantic_symbol_delete_impact(&shot)
+            .semantic_symbol_delete_impact(&shot_key)
             .await
             .expect("delete impact");
         assert_eq!(impact.symbol(), &shot);
         assert_eq!(impact.display_name(), "街景");
         assert_eq!(impact.reference_count(), 1);
-        assert_eq!(impact.canvas_card_count(), 3);
+        assert_eq!(impact.canvas_card_count(), 2);
         let epoch = handle.project_epoch().expect("epoch");
         handle
-            .delete_semantic_symbol_permanently(epoch, shot, CancellationToken::new())
+            .delete_semantic_symbol_permanently(epoch, shot_key, CancellationToken::new())
             .await
             .expect("delete symbol");
         assert!(
             handle
-                .read_project_file(&WorkspacePath::parse("nodes/shot.xml").expect("path"))
+                .read_project_file(
+                    &WorkspacePath::parse("canvases/main/nodes/shot.xml").expect("path"),
+                )
                 .await
                 .is_err()
         );
-        let main_after = read_text(&handle, "canvases/main.json").await;
+        let main_after = read_text(&handle, "canvases/main/canvas.json").await;
         assert!(!main_after.contains("\"ref-1\""));
         assert!(!main_after.contains("\"ref-2\""));
         assert!(main_after.contains("\"note-1\""));
-        let scene_after = read_text(&handle, "canvases/scene.json").await;
-        assert!(!scene_after.contains("\"ref-3\""));
+        let scene_after = read_text(&handle, "canvases/scene/canvas.json").await;
+        assert!(scene_after.contains("\"ref-3\""));
         handle
             .undo_project()
             .await
             .expect("undo")
             .expect("undo step");
-        assert_eq!(read_text(&handle, "nodes/shot.xml").await, shot_xml);
-        assert_eq!(read_text(&handle, "canvases/main.json").await, main_json);
-        assert_eq!(read_text(&handle, "canvases/scene.json").await, scene_json);
+        assert_eq!(
+            read_text(&handle, "canvases/main/nodes/shot.xml").await,
+            shot_xml
+        );
+        assert_eq!(
+            read_text(&handle, "canvases/main/canvas.json").await,
+            main_json
+        );
+        assert_eq!(
+            read_text(&handle, "canvases/scene/canvas.json").await,
+            scene_json
+        );
     }
 
     #[tokio::test]

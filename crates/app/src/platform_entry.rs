@@ -444,7 +444,21 @@ impl AppHandle {
                 Some(revision) => WriteMode::Overwrite {
                     expected: Some(revision),
                 },
-                None => WriteMode::CreateNew,
+                None => {
+                    if let Some(parent) = path.parent()
+                        && !parent.as_str().is_empty()
+                    {
+                        let exists = match workspace.stat(&parent).await {
+                            Ok(Some(_)) => true,
+                            Ok(None) | Err(workspace::WorkspaceError::NotFound) => false,
+                            Err(error) => return Err(error.into()),
+                        };
+                        if !exists {
+                            workspace.create_directory(&parent).await?;
+                        }
+                    }
+                    WriteMode::CreateNew
+                }
             };
             let written_len = text.len() as u64;
             let revision = workspace.write(&path, text.as_bytes(), mode).await?;

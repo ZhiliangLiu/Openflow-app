@@ -88,7 +88,7 @@ fn codes(snapshot: &SemanticSnapshot, path: &str) -> Vec<&'static str> {
 }
 
 #[test]
-fn path_classification_covers_all_scopes_and_legacy_paths() {
+fn path_classification_covers_all_scopes_and_rejects_legacy_paths() {
     let canvas = scope_canvas("main");
     let scratch = scope_scratch("session_1");
     assert_eq!(
@@ -105,15 +105,15 @@ fn path_classification_covers_all_scopes_and_legacy_paths() {
     );
     assert_eq!(
         classify_path("nodes/shot01.xml"),
-        (SymbolScope::Global, SourceCategory::GenerationNode)
+        (SymbolScope::Global, SourceCategory::Opaque)
     );
     assert_eq!(
         classify_path("results/shot01.json"),
-        (SymbolScope::Global, SourceCategory::MediaOutput)
+        (SymbolScope::Global, SourceCategory::Opaque)
     );
     assert_eq!(
         classify_path("results/shot01.md"),
-        (SymbolScope::Global, SourceCategory::TextOutput)
+        (SymbolScope::Global, SourceCategory::Opaque)
     );
     assert_eq!(
         classify_path("canvases/main/nodes/group/shot01.xml"),
@@ -374,10 +374,6 @@ fn scoped_completion_lists_global_and_same_scope_rows_only() {
         SemanticUpdate::new()
             .with_file(file_delta("entities/hero.xml", &entity_xml("hero")))
             .with_file(file_delta(
-                "nodes/legacy.xml",
-                &node_xml("legacy", "legacy"),
-            ))
-            .with_file(file_delta(
                 "canvases/canvas-a/nodes/shot01.xml",
                 &node_xml("shot01", "a"),
             ))
@@ -402,13 +398,11 @@ fn scoped_completion_lists_global_and_same_scope_rows_only() {
         CompletionQuery::new("@{", 2, 50),
     ));
     assert!(scoped.contains(&"hero".to_owned()));
-    assert!(scoped.contains(&"legacy".to_owned()));
     assert!(scoped.contains(&"shot01".to_owned()));
     assert!(!scoped.contains(&"onlyb".to_owned()));
     assert!(!scoped.contains(&"scratch01".to_owned()));
     let global = addresses(complete(&snapshot, CompletionQuery::new("@{", 2, 50)));
     assert!(global.contains(&"hero".to_owned()));
-    assert!(global.contains(&"legacy".to_owned()));
     assert!(!global.contains(&"shot01".to_owned()));
     assert!(!global.contains(&"onlyb".to_owned()));
     assert!(!global.contains(&"scratch01".to_owned()));

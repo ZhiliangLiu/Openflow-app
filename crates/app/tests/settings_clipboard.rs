@@ -220,7 +220,7 @@ fn semantic_clipboard_copy_paste_undo_expired_and_cross_project_rules() {
             .await
             .expect("import media");
 
-        let canvas = common_path("canvases/main.json");
+        let canvas = common_path("canvases/main/canvas.json");
         let view = handle
             .open_semantic_canvas(&canvas)
             .await

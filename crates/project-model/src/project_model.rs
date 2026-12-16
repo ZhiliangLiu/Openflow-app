@@ -24,7 +24,7 @@ pub use compiler::{
     ParameterValueType, PromptPart, ReferenceEffect, ResolvedMedia, ResolvedTarget, SelectorLabel,
     SlotSource, SlotTransform, SourceCategory, TextPromptPolicy, TypedParams, classify_path,
     classify_project_path, compile, compile_for_preview, compile_prompt_for_preview,
-    compile_with_mode, parse_source, reference_effect, resolve, resolve_in_scope, update_snapshot,
+    compile_with_mode, parse_source, parse_source_in_scope, reference_effect, resolve, resolve_in_scope, update_snapshot,
 };
 pub use contracts::*;
 pub use creative_ops::{

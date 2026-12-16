@@ -54,6 +54,13 @@ fn symbol(value: &str) -> SymbolId {
     SymbolId::parse(value).expect("symbol")
 }
 
+fn node_key(value: &str) -> app::NodeKey {
+    app::NodeKey::new(
+        app::SymbolScope::Canvas(symbol("main")),
+        symbol(value),
+    )
+}
+
 fn path(value: &str) -> WorkspacePath {
     WorkspacePath::parse(value).expect("workspace path")
 }
@@ -177,7 +184,7 @@ async fn pose_adoption_writes_entity_channels_and_binds_image_node() {
         portrait_png([170, 82, 48, 255]),
     )
     .await;
-    write_text(&handle, "nodes/shot.xml", IMAGE_NODE_XML).await;
+    write_text(&handle, "canvases/main/nodes/shot.xml", IMAGE_NODE_XML).await;
     handle
         .refresh_semantic_snapshot()
         .await
@@ -204,7 +211,7 @@ async fn pose_adoption_writes_entity_channels_and_binds_image_node() {
         OrbitCamera::default(),
         export_size,
     )
-    .with_target_image_node(symbol("shot"))
+    .with_target_image_node(node_key("shot"))
     .with_depth_control(true);
     let receipt = handle
         .pose_adopt_to_image_node(request, CancellationToken::new())
@@ -266,7 +273,7 @@ async fn pose_adoption_writes_entity_channels_and_binds_image_node() {
             .any(|pin| pin.joint == SkeletonJoint::HandRight)
     );
 
-    let node_xml = String::from_utf8(read_bytes(&handle, &path("nodes/shot.xml")).await)
+    let node_xml = String::from_utf8(read_bytes(&handle, &path("canvases/main/nodes/shot.xml")).await)
         .expect("node xml text");
     assert!(node_xml.contains("role=\"control-pose\" target=\"pose_duo/render\""));
     assert!(node_xml.contains("role=\"control-depth\" target=\"pose_duo/depth\""));
@@ -285,13 +292,13 @@ async fn pose_adoption_writes_entity_channels_and_binds_image_node() {
             .is_empty()
     );
     assert!(
-        snapshot.diagnostics("nodes/shot.xml").is_empty(),
+        snapshot.diagnostics("canvases/main/nodes/shot.xml").is_empty(),
         "{:?}",
-        snapshot.diagnostics("nodes/shot.xml")
+        snapshot.diagnostics("canvases/main/nodes/shot.xml")
     );
 
     let loaded = handle
-        .pose_load_for_image_node(symbol("shot"), CancellationToken::new())
+        .pose_load_for_image_node(node_key("shot"), CancellationToken::new())
         .await
         .expect("load adopted pose")
         .expect("adopted pose document");
@@ -327,7 +334,7 @@ async fn pose_adoption_composes_two_slot_reference_sheet() {
         portrait_png([170, 82, 48, 255]),
     )
     .await;
-    write_text(&handle, "nodes/shot.xml", IMAGE_NODE_XML).await;
+    write_text(&handle, "canvases/main/nodes/shot.xml", IMAGE_NODE_XML).await;
     handle
         .refresh_semantic_snapshot()
         .await
@@ -356,7 +363,7 @@ async fn pose_adoption_composes_two_slot_reference_sheet() {
         custom_camera,
         PreviewSize::new(384, 384).expect("export size"),
     )
-    .with_target_image_node(symbol("shot"))
+    .with_target_image_node(node_key("shot"))
     .with_depth_control(true)
     .with_composite_sheet(true);
     let receipt = handle
@@ -387,7 +394,7 @@ async fn pose_adoption_composes_two_slot_reference_sheet() {
     assert!(entity_xml.contains("variant id=\"sheet\""));
     assert!(entity_xml.contains("media/imports/pose_sheet-sheet.png"));
 
-    let node_xml = String::from_utf8(read_bytes(&handle, &path("nodes/shot.xml")).await)
+    let node_xml = String::from_utf8(read_bytes(&handle, &path("canvases/main/nodes/shot.xml")).await)
         .expect("node xml text");
     assert!(node_xml.contains("role=\"reference-image\" target=\"pose_sheet/sheet\""));
     assert!(node_xml.contains("role=\"control-pose\" target=\"pose_sheet/render\""));
@@ -404,13 +411,13 @@ async fn pose_adoption_composes_two_slot_reference_sheet() {
             .is_empty()
     );
     assert!(
-        snapshot.diagnostics("nodes/shot.xml").is_empty(),
+        snapshot.diagnostics("canvases/main/nodes/shot.xml").is_empty(),
         "{:?}",
-        snapshot.diagnostics("nodes/shot.xml")
+        snapshot.diagnostics("canvases/main/nodes/shot.xml")
     );
 
     let reloaded = handle
-        .pose_load_for_image_node(symbol("shot"), CancellationToken::new())
+        .pose_load_for_image_node(node_key("shot"), CancellationToken::new())
         .await
         .expect("reload sheet pose")
         .expect("sheet pose document");
@@ -440,7 +447,7 @@ async fn repeated_adoption_replaces_single_value_controls_without_duplicates() {
         portrait_png([170, 82, 48, 255]),
     )
     .await;
-    write_text(&handle, "nodes/shot.xml", IMAGE_NODE_XML).await;
+    write_text(&handle, "canvases/main/nodes/shot.xml", IMAGE_NODE_XML).await;
     handle
         .refresh_semantic_snapshot()
         .await
@@ -448,7 +455,7 @@ async fn repeated_adoption_replaces_single_value_controls_without_duplicates() {
 
     handle
         .bind_semantic_generation_input(
-            SemanticInputBindingRequest::new(symbol("shot"), "style-reference", "linxiao"),
+            SemanticInputBindingRequest::new(node_key("shot"), "style-reference", "linxiao"),
             CancellationToken::new(),
         )
         .await
@@ -462,7 +469,7 @@ async fn repeated_adoption_replaces_single_value_controls_without_duplicates() {
         OrbitCamera::default(),
         PreviewSize::new(256, 256).expect("export size"),
     )
-    .with_target_image_node(symbol("shot"));
+    .with_target_image_node(node_key("shot"));
     handle
         .pose_adopt_to_image_node(first_request, CancellationToken::new())
         .await
@@ -476,13 +483,13 @@ async fn repeated_adoption_replaces_single_value_controls_without_duplicates() {
         OrbitCamera::default(),
         PreviewSize::new(256, 256).expect("export size"),
     )
-    .with_target_image_node(symbol("shot"));
+    .with_target_image_node(node_key("shot"));
     handle
         .pose_adopt_to_image_node(second_request, CancellationToken::new())
         .await
         .expect("second adoption");
 
-    let node_xml = String::from_utf8(read_bytes(&handle, &path("nodes/shot.xml")).await)
+    let node_xml = String::from_utf8(read_bytes(&handle, &path("canvases/main/nodes/shot.xml")).await)
         .expect("node xml text");
     assert_eq!(
         node_xml
@@ -517,14 +524,14 @@ async fn repeated_adoption_replaces_single_value_controls_without_duplicates() {
         OrbitCamera::default(),
         PreviewSize::new(256, 256).expect("export size"),
     )
-    .with_target_image_node(symbol("shot"))
+    .with_target_image_node(node_key("shot"))
     .with_composite_sheet(true);
     handle
         .pose_adopt_to_image_node(sheet_request, CancellationToken::new())
         .await
         .expect("switch to two-slot sheet");
 
-    let switched_xml = String::from_utf8(read_bytes(&handle, &path("nodes/shot.xml")).await)
+    let switched_xml = String::from_utf8(read_bytes(&handle, &path("canvases/main/nodes/shot.xml")).await)
         .expect("switched node xml text");
     assert!(switched_xml.contains("role=\"control-pose\" target=\"pose_repeat/render\""));
     assert!(switched_xml.contains("role=\"reference-image\" target=\"pose_repeat/sheet\""));
@@ -534,7 +541,7 @@ async fn repeated_adoption_replaces_single_value_controls_without_duplicates() {
     assert!(switched_xml.contains("role=\"style-reference\" target=\"linxiao\""));
 
     let loaded_sheet = handle
-        .pose_load_for_image_node(symbol("shot"), CancellationToken::new())
+        .pose_load_for_image_node(node_key("shot"), CancellationToken::new())
         .await
         .expect("reload switched sheet")
         .expect("sheet document");
@@ -547,14 +554,14 @@ async fn repeated_adoption_replaces_single_value_controls_without_duplicates() {
         OrbitCamera::default(),
         PreviewSize::new(256, 256).expect("export size"),
     )
-    .with_target_image_node(symbol("shot"))
+    .with_target_image_node(node_key("shot"))
     .with_composite_sheet(false);
     handle
         .pose_adopt_to_image_node(standard_again, CancellationToken::new())
         .await
         .expect("switch back to standard mode");
     let loaded_standard = handle
-        .pose_load_for_image_node(symbol("shot"), CancellationToken::new())
+        .pose_load_for_image_node(node_key("shot"), CancellationToken::new())
         .await
         .expect("reload switched standard")
         .expect("standard document");
@@ -575,7 +582,7 @@ async fn pose_adoption_rejects_missing_character_before_writing_orphan_files() {
         portrait_png([52, 92, 160, 255]),
     )
     .await;
-    write_text(&handle, "nodes/shot.xml", IMAGE_NODE_XML).await;
+    write_text(&handle, "canvases/main/nodes/shot.xml", IMAGE_NODE_XML).await;
     handle
         .refresh_semantic_snapshot()
         .await
@@ -591,7 +598,7 @@ async fn pose_adoption_rejects_missing_character_before_writing_orphan_files() {
         OrbitCamera::default(),
         PreviewSize::new(256, 256).expect("export size"),
     )
-    .with_target_image_node(symbol("shot"));
+    .with_target_image_node(node_key("shot"));
     let result = handle
         .pose_adopt_to_image_node(request, CancellationToken::new())
         .await;
@@ -625,14 +632,14 @@ async fn pose_adoption_does_not_commit_assets_when_node_binding_fails() {
         portrait_png([170, 82, 48, 255]),
     )
     .await;
-    write_text(&handle, "nodes/shot.xml", IMAGE_NODE_XML).await;
+    write_text(&handle, "canvases/main/nodes/shot.xml", IMAGE_NODE_XML).await;
     handle
         .refresh_semantic_snapshot()
         .await
         .expect("refresh snapshot");
 
     std::fs::write(
-        temp.path().join("pose-studio/nodes/shot.xml"),
+        temp.path().join("pose-studio/canvases/main/nodes/shot.xml"),
         b"<image-gen id=\"shot\"",
     )
     .expect("corrupt node");
@@ -644,7 +651,7 @@ async fn pose_adoption_does_not_commit_assets_when_node_binding_fails() {
         OrbitCamera::default(),
         PreviewSize::new(256, 256).expect("export size"),
     )
-    .with_target_image_node(symbol("shot"));
+    .with_target_image_node(node_key("shot"));
     let result = handle
         .pose_adopt_to_image_node(request, CancellationToken::new())
         .await;
@@ -684,7 +691,7 @@ async fn pose_adoption_undoes_assets_and_binding_in_one_step() {
         portrait_png([170, 82, 48, 255]),
     )
     .await;
-    write_text(&handle, "nodes/shot.xml", IMAGE_NODE_XML).await;
+    write_text(&handle, "canvases/main/nodes/shot.xml", IMAGE_NODE_XML).await;
     handle
         .refresh_semantic_snapshot()
         .await
@@ -697,7 +704,7 @@ async fn pose_adoption_undoes_assets_and_binding_in_one_step() {
         OrbitCamera::default(),
         PreviewSize::new(256, 256).expect("export size"),
     )
-    .with_target_image_node(symbol("shot"));
+    .with_target_image_node(node_key("shot"));
     let receipt = handle
         .pose_adopt_to_image_node(request, CancellationToken::new())
         .await
@@ -727,7 +734,7 @@ async fn pose_adoption_undoes_assets_and_binding_in_one_step() {
             .await
             .is_err()
     );
-    let node_xml = String::from_utf8(read_bytes(&handle, &path("nodes/shot.xml")).await)
+    let node_xml = String::from_utf8(read_bytes(&handle, &path("canvases/main/nodes/shot.xml")).await)
         .expect("node xml text");
     assert!(!node_xml.contains("control-pose"));
     assert!(node_xml.contains("stand in a corridor"));
@@ -761,14 +768,14 @@ async fn pose_adoption_preserves_unmanaged_reference_images() {
         portrait_png([30, 30, 30, 255]),
     )
     .await;
-    write_text(&handle, "nodes/shot.xml", IMAGE_NODE_XML).await;
+    write_text(&handle, "canvases/main/nodes/shot.xml", IMAGE_NODE_XML).await;
     handle
         .refresh_semantic_snapshot()
         .await
         .expect("refresh snapshot");
     handle
         .bind_semantic_generation_input(
-            SemanticInputBindingRequest::new(symbol("shot"), "reference-image", "backdrop"),
+            SemanticInputBindingRequest::new(node_key("shot"), "reference-image", "backdrop"),
             CancellationToken::new(),
         )
         .await
@@ -781,13 +788,13 @@ async fn pose_adoption_preserves_unmanaged_reference_images() {
         OrbitCamera::default(),
         PreviewSize::new(256, 256).expect("export size"),
     )
-    .with_target_image_node(symbol("shot"));
+    .with_target_image_node(node_key("shot"));
     handle
         .pose_adopt_to_image_node(request, CancellationToken::new())
         .await
         .expect("adopt pose");
 
-    let node_xml = String::from_utf8(read_bytes(&handle, &path("nodes/shot.xml")).await)
+    let node_xml = String::from_utf8(read_bytes(&handle, &path("canvases/main/nodes/shot.xml")).await)
         .expect("node xml text");
     assert!(node_xml.contains("role=\"reference-image\" target=\"backdrop\""));
     assert!(node_xml.contains("role=\"reference-image\" target=\"linxiao\""));
@@ -826,7 +833,7 @@ async fn pose_adoption_rejects_models_without_pose_slots() {
         portrait_png([170, 82, 48, 255]),
     )
     .await;
-    write_text(&handle, "nodes/shot.xml", IMAGE_NODE_XML).await;
+    write_text(&handle, "canvases/main/nodes/shot.xml", IMAGE_NODE_XML).await;
     handle
         .refresh_semantic_snapshot()
         .await
@@ -839,7 +846,7 @@ async fn pose_adoption_rejects_models_without_pose_slots() {
         OrbitCamera::default(),
         PreviewSize::new(256, 256).expect("export size"),
     )
-    .with_target_image_node(symbol("shot"));
+    .with_target_image_node(node_key("shot"));
     let error = handle
         .pose_adopt_to_image_node(request, CancellationToken::new())
         .await
@@ -851,7 +858,7 @@ async fn pose_adoption_rejects_models_without_pose_slots() {
             .await
             .is_err()
     );
-    let node_xml = String::from_utf8(read_bytes(&handle, &path("nodes/shot.xml")).await)
+    let node_xml = String::from_utf8(read_bytes(&handle, &path("canvases/main/nodes/shot.xml")).await)
         .expect("node xml text");
     assert!(!node_xml.contains("control-pose"));
 
@@ -878,7 +885,7 @@ async fn pose_adoption_rejects_stale_project_after_switch_during_export() {
         portrait_png([170, 82, 48, 255]),
     )
     .await;
-    write_text(&handle, "nodes/shot.xml", IMAGE_NODE_XML).await;
+    write_text(&handle, "canvases/main/nodes/shot.xml", IMAGE_NODE_XML).await;
     handle
         .refresh_semantic_snapshot()
         .await
@@ -907,7 +914,7 @@ async fn pose_adoption_rejects_stale_project_after_switch_during_export() {
         portrait_png([170, 82, 48, 255]),
     )
     .await;
-    write_text(&handle, "nodes/shot.xml", IMAGE_NODE_XML).await;
+    write_text(&handle, "canvases/main/nodes/shot.xml", IMAGE_NODE_XML).await;
     handle
         .refresh_semantic_snapshot()
         .await
@@ -926,7 +933,7 @@ async fn pose_adoption_rejects_stale_project_after_switch_during_export() {
         OrbitCamera::default(),
         PreviewSize::new(256, 256).expect("export size"),
     )
-    .with_target_image_node(symbol("shot"));
+    .with_target_image_node(node_key("shot"));
     let adopting = {
         let handle = handle.clone();
         tokio::spawn(async move {
@@ -952,7 +959,7 @@ async fn pose_adoption_rejects_stale_project_after_switch_during_export() {
             .await
             .is_err()
     );
-    let node_xml = String::from_utf8(read_bytes(&handle, &path("nodes/shot.xml")).await)
+    let node_xml = String::from_utf8(read_bytes(&handle, &path("canvases/main/nodes/shot.xml")).await)
         .expect("node xml text");
     assert!(!node_xml.contains("control-pose"));
 

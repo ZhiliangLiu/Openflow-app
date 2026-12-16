@@ -675,7 +675,7 @@ async fn list_and_find_accept_dot_as_the_project_root() {
     let recorded = server.recorded_requests();
     assert!(recorded[1].contains("scenes/"));
     assert!(!recorded[1].contains("tool arguments are invalid"));
-    assert!(recorded[2].contains("canvases/main.json"));
+    assert!(recorded[2].contains("canvases/main/canvas.json"));
     assert!(!recorded[2].contains("tool arguments are invalid"));
     app.shutdown().await.expect("shutdown");
 }
@@ -710,7 +710,7 @@ async fn file_tools_protect_paths_and_manifest_fields() {
             "call-results",
             "write",
             json!({
-                "path": "results/cover.xml",
+                "path": "canvases/main/results/cover.xml",
                 "content": "secret",
                 "expectedRevision": null
             }),
@@ -776,7 +776,7 @@ async fn file_tools_protect_paths_and_manifest_fields() {
     let selection = configure_provider(&handle, &server.base_url).await;
     run_agent(&handle, selection).await;
     assert!(!directory.join(".agent/secret.txt").exists());
-    assert!(!directory.join("results/cover.xml").exists());
+    assert!(!directory.join("canvases/main/results/cover.xml").exists());
     assert!(!directory.join(".openflow/cache/state.json").exists());
     assert!(
         !std::fs::read_dir(&directory)
@@ -868,7 +868,7 @@ async fn rename_checks_unopened_canvases_and_concurrent_sources() {
                     None,
                 ))
                 .with_patch(ProjectPatch::write(
-                    workspace_path("canvases/extra.json"),
+                    workspace_path("canvases/extra/canvas.json"),
                     canvas.as_bytes().to_vec(),
                     None,
                 )),
@@ -884,7 +884,7 @@ async fn rename_checks_unopened_canvases_and_concurrent_sources() {
     assert!(renamed.contains("@{hero2/serene}"));
     assert!(renamed.contains("@{hero2/calmish}"));
     let renamed_canvas =
-        std::fs::read_to_string(directory.join("canvases/extra.json")).expect("canvas");
+        std::fs::read_to_string(directory.join("canvases/extra/canvas.json")).expect("canvas");
     assert!(renamed_canvas.contains("@{hero2/serene}"));
     assert!(renamed_canvas.contains("@{hero2/calmish}"));
     assert!(renamed_canvas.contains("\"activeVariant\": \"serene\""));
@@ -1236,7 +1236,7 @@ async fn project_description_and_cards_freeze_at_send() {
     assert_eq!(output.outcome(), &RunOutcome::Completed);
     let requests = server.recorded_requests();
     assert_eq!(requests.len(), 1);
-    assert!(requests[0].contains("V2: entities/*.xml"));
+    assert!(requests[0].contains("V3: entities/*.xml"));
     let (overview, cards) = project_data_from_request(&requests[0]);
     assert_eq!(overview["name"], Value::from("Frozen Send"));
     let description = overview["description"].as_str().unwrap_or_default();
@@ -1365,7 +1365,7 @@ async fn replay_add_node_ref_copy_and_repair_root_id() {
             "call-cover",
             "write",
             json!({
-                "path": "nodes/cover.xml",
+                "path": "canvases/main/nodes/cover.xml",
                 "content": cover,
                 "expectedRevision": null
             }),
@@ -1374,7 +1374,7 @@ async fn replay_add_node_ref_copy_and_repair_root_id() {
             "call-copy",
             "write",
             json!({
-                "path": "nodes/cover-copy.xml",
+                "path": "canvases/main/nodes/cover-copy.xml",
                 "content": cover,
                 "expectedRevision": null
             }),
@@ -1383,7 +1383,7 @@ async fn replay_add_node_ref_copy_and_repair_root_id() {
             "call-fix-copy",
             "write",
             json!({
-                "path": "nodes/cover-copy.xml",
+                "path": "canvases/main/nodes/cover-copy.xml",
                 "content": cover_copy,
                 "expectedRevision": cover_revision.as_str()
             }),
@@ -1391,7 +1391,7 @@ async fn replay_add_node_ref_copy_and_repair_root_id() {
         sse_tool_call_response(
             "call-copy-diagnostics",
             "semantic_query",
-            json!({"diagnosticsPath": "nodes/cover-copy.xml"}),
+            json!({"diagnosticsPath": "canvases/main/nodes/cover-copy.xml"}),
         ),
         sse_tool_call_response(
             "call-read-lantern",
@@ -1445,24 +1445,21 @@ async fn replay_add_node_ref_copy_and_repair_root_id() {
     assert_eq!(server.count(), 8);
     let recorded = server.recorded_requests();
     assert!(recorded[2].contains("duplicate_id"));
-    assert!(recorded[4].contains("nodes/cover-copy.xml"));
+    assert!(recorded[4].contains("canvases/main/nodes/cover-copy.xml"));
     assert!(recorded[6].contains("repairLast entities/lantern.xml"));
     assert!(recorded[7].contains("renamed in transaction"));
-    let cover_text = std::fs::read_to_string(directory.join("nodes/cover.xml")).expect("cover");
+    let cover_text = std::fs::read_to_string(directory.join("canvases/main/nodes/cover.xml")).expect("cover");
     assert!(cover_text.contains("@{lantern2/lit}"));
-    let copy_text = std::fs::read_to_string(directory.join("nodes/cover-copy.xml")).expect("copy");
+    let copy_text = std::fs::read_to_string(directory.join("canvases/main/nodes/cover-copy.xml")).expect("copy");
     assert!(copy_text.contains("id=\"cover2\""));
     assert!(copy_text.contains("@{lantern2/lit}"));
     let doc = std::fs::read_to_string(directory.join("docs/script.md")).expect("doc");
     assert!(doc.contains("@{lantern2/lit}"));
     assert!(!directory.join("entities/lantern.xml").exists());
     assert!(directory.join("entities/lantern2.xml").exists());
-    assert!(
-        std::fs::read_dir(directory.join("results"))
-            .expect("results")
-            .next()
-            .is_none()
-    );
+    if let Ok(mut results) = std::fs::read_dir(directory.join("canvases/main/results")) {
+        assert!(results.next().is_none());
+    }
     assert!(
         std::fs::read_dir(directory.join(".openflow/tasks"))
             .expect("tasks")

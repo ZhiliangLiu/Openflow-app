@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use agent::ModelStream;
 use chrono::{SecondsFormat, Utc};
 use futures::future::BoxFuture;
-use project_model::{GenerationKind, NodeKey, SymbolScope};
+use project_model::{GenerationKind, NodeKey, SymbolCategory, SymbolScope};
 use providers::{
     GeneratedMedia, InlineAssetDelivery, MediaCheckpoint, MediaClient, MediaProviderConfig,
     MediaProviderPlugin, MediaSource, MediaType, MessageBlock, ProviderError, ProviderRegistry,
@@ -2439,11 +2439,15 @@ async fn read_output_source(
 
 async fn output_owner_conflict(
     workspace: &Workspace,
+    scope: &SymbolScope,
     node: &str,
     source: &str,
     cancel: &CancellationToken,
 ) -> Result<bool, AppError> {
-    let directory = WorkspacePath::parse("results")?;
+    let directory = crate::semantic_canvas::scope_directory(scope)
+        .map(|directory| format!("{directory}/results"))
+        .ok_or_else(|| app_error("app.invalid_path"))?;
+    let directory = WorkspacePath::parse(&directory)?;
     let entries = match workspace.list(&directory).await {
         Ok(entries) => entries,
         Err(WorkspaceError::NotFound) => return Ok(false),
@@ -3594,7 +3598,15 @@ impl AppHandle {
         } else {
             let extension = extension_for_mime(&candidate.mime_type);
             let output_path = semantic_output_path(&node, &candidate.hash, extension)?;
-            if output_owner_conflict(&workspace, &node, output_path.as_str(), &cancel).await? {
+            if output_owner_conflict(
+                &workspace,
+                request.node().scope(),
+                &node,
+                output_path.as_str(),
+                &cancel,
+            )
+            .await?
+            {
                 return Err(app_error("project_model.output_owner_conflict"));
             }
             match workspace.read(&output_path, &cancel).await {
@@ -4020,7 +4032,15 @@ impl AppHandle {
         }
         let extension = extension_for_mime(&mime_type);
         let output_path = semantic_output_path(&node_name, &sha256_hex, extension)?;
-        if output_owner_conflict(&workspace, &node_name, output_path.as_str(), &cancel).await? {
+        if output_owner_conflict(
+            &workspace,
+            node.scope(),
+            &node_name,
+            output_path.as_str(),
+            &cancel,
+        )
+        .await?
+        {
             return Err(app_error("project_model.output_owner_conflict"));
         }
         let outputs_dir = WorkspacePath::parse("media/outputs")?;
@@ -4139,8 +4159,14 @@ impl AppHandle {
         let (workspace, semantic) = self.semantic_workspace()?;
         let snapshot = semantic.snapshot();
         let node = adoption.node();
+        let symbol = SymbolId::parse(node).map_err(|_| app_error("app.not_found"))?;
         let row = snapshot
-            .row(node)
+            .symbols()
+            .find(|row| {
+                row.root() == &symbol
+                    && row.members().is_empty()
+                    && row.category() == SymbolCategory::GenerationNode
+            })
             .ok_or_else(|| app_error("app.not_found"))?;
         if row.generation_kind().is_none() {
             return Err(app_error("app.not_found"));
@@ -4148,6 +4174,9 @@ impl AppHandle {
         if row.generation_locked() {
             return Err(app_error("app.node_locked"));
         }
+        let result_paths = crate::semantic_canvas::result_paths_in(row.scope(), &symbol)?;
+        let result_json = result_paths[0].clone();
+        let result_markdown = result_paths[1].clone();
         let source = WorkspacePath::parse(adoption.source())?;
         if !source.as_str().starts_with("media/imports/") {
             return Err(app_error("app.migration_adoption_invalid"));
@@ -4160,8 +4189,6 @@ impl AppHandle {
                 other => other.into(),
             })?;
         let (bytes, _) = content.into_parts();
-        let result_json = WorkspacePath::parse(&format!("results/{node}.json"))?;
-        let result_markdown = WorkspacePath::parse(&format!("results/{node}.md"))?;
         let existing_output = read_output_source(&workspace, &result_json, &cancel).await?;
         if let Some((_, owner, _)) = &existing_output
             && owner != node
@@ -4177,7 +4204,15 @@ impl AppHandle {
                 }
                 let hash = blake3::hash(&bytes).to_hex().to_string();
                 let output_path = semantic_output_path(node, &hash, extension)?;
-                if output_owner_conflict(&workspace, node, output_path.as_str(), &cancel).await? {
+                if output_owner_conflict(
+                    &workspace,
+                    row.scope(),
+                    node,
+                    output_path.as_str(),
+                    &cancel,
+                )
+                .await?
+                {
                     return Err(app_error("project_model.output_owner_conflict"));
                 }
                 match workspace.read(&output_path, &cancel).await {
@@ -4418,7 +4453,7 @@ async fn current_revision(
 ) -> Result<Option<FileRevision>, AppError> {
     match workspace.stat(path).await {
         Ok(Some(info)) if info.entry_type() == EntryType::File => {}
-        Ok(_) => return Ok(None),
+        Ok(_) | Err(WorkspaceError::NotFound) => return Ok(None),
         Err(error) => return Err(error.into()),
     }
     let content = workspace.read(path, cancel).await?;

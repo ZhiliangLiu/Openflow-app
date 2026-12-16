@@ -72,7 +72,7 @@ async fn mention_queries_use_the_semantic_canvas_and_project_sessions() {
         .create_semantic_project(NewSemanticProject::new(directory, "Mentions"))
         .await
         .expect("create semantic project");
-    let canvas = common::path("canvases/main.json");
+    let canvas = common::path("canvases/main/canvas.json");
     handle
         .write_project_file(&common::path("entities/linxiao.xml"), ENTITY_XML, None)
         .await
@@ -183,7 +183,7 @@ async fn mention_queries_use_the_semantic_canvas_and_project_sessions() {
     let card = frozen
         .cards()
         .iter()
-        .find(|card| card["id"] == "canvas:canvases/main.json#c1")
+        .find(|card| card["id"] == "canvas:canvases/main/canvas.json#c1")
         .expect("mention card");
     assert_eq!(card["category"], "entity");
     let error = handle
@@ -211,7 +211,7 @@ async fn every_canvas_node_kind_resolves_to_a_typed_mention() {
         .create_semantic_project(NewSemanticProject::new(directory, "Node mentions"))
         .await
         .expect("create semantic project");
-    let canvas = common::path("canvases/main.json");
+    let canvas = common::path("canvases/main/canvas.json");
     handle
         .write_project_file(&common::path("entities/linxiao.xml"), ENTITY_XML, None)
         .await

@@ -419,7 +419,7 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
             "call-node",
             "write",
             json!({
-                "path": "nodes/scene-01.xml",
+                "path": "canvases/main/nodes/scene-01.xml",
                 "content": NODE,
                 "expectedRevision": null
             }),
@@ -428,7 +428,7 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
             "call-node-image",
             "write",
             json!({
-                "path": "nodes/rainy-night-inn.xml",
+                "path": "canvases/main/nodes/rainy-night-inn.xml",
                 "content": IMAGE_NODE,
                 "expectedRevision": null
             }),
@@ -446,7 +446,7 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
             "call-canvas",
             "write",
             json!({
-                "path": "canvases/main.json",
+                "path": "canvases/main/canvas.json",
                 "content": CANVAS,
                 "expectedRevision": null
             }),
@@ -533,10 +533,10 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
     );
     for path in [
         "entities/linxiao.xml",
-        "nodes/scene-01.xml",
-        "nodes/rainy-night-inn.xml",
+        "canvases/main/nodes/scene-01.xml",
+        "canvases/main/nodes/rainy-night-inn.xml",
         "docs/opening.md",
-        "canvases/main.json",
+        "canvases/main/canvas.json",
     ] {
         assert!(
             target.join(path).exists(),
@@ -591,7 +591,7 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
     );
 
     let media_record: Value = serde_json::from_slice(
-        &std::fs::read(target.join("results/rainy-night-inn.json")).expect("media output record"),
+        &std::fs::read(target.join("canvases/main/results/rainy-night-inn.json")).expect("media output record"),
     )
     .expect("parse media output record");
     assert_eq!(media_record["version"], json!(2));
@@ -605,20 +605,27 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
         adopted_media
     );
     assert_eq!(
-        std::fs::read(target.join("results/scene-01.md")).expect("adopted text output"),
+        std::fs::read(target.join("canvases/main/results/scene-01.md")).expect("adopted text output"),
         adopted_text
     );
-    assert!(!target.join("results/scene-01.json").exists());
-    assert!(!target.join("results/rainy-night-inn.md").exists());
+    assert!(!target.join("canvases/main/results/scene-01.json").exists());
+    assert!(!target.join("canvases/main/results/rainy-night-inn.md").exists());
     let snapshot = handle.semantic_snapshot().expect("semantic snapshot");
-    let media_node = app::SymbolId::parse("rainy-night-inn").expect("media node");
-    let text_node = app::SymbolId::parse("scene-01").expect("text node");
+    let main_scope = app::SymbolScope::Canvas(app::SymbolId::parse("main").expect("main"));
+    let media_node = app::NodeKey::new(
+        main_scope.clone(),
+        app::SymbolId::parse("rainy-night-inn").expect("media node"),
+    );
+    let text_node = app::NodeKey::new(
+        main_scope,
+        app::SymbolId::parse("scene-01").expect("text node"),
+    );
     assert_eq!(
-        snapshot.freshness(&media_node),
+        snapshot.core().freshness_in(&media_node),
         Some(app::Freshness::UnverifiedOutput)
     );
     assert_eq!(
-        snapshot.freshness(&text_node),
+        snapshot.core().freshness_in(&text_node),
         Some(app::Freshness::UnverifiedOutput)
     );
     let task_records = target.join(".openflow/tasks");
@@ -849,7 +856,7 @@ async fn strict_open_refuses_legacy_markers_without_writing() {
         .expect_err("legacy canvas file is refused");
     assert_eq!(error.code().as_str(), "project_model.legacy_project");
     handle
-        .open_semantic_canvas(&WorkspacePath::parse("canvases/main.json").expect("path"))
+        .open_semantic_canvas(&WorkspacePath::parse("canvases/main/canvas.json").expect("path"))
         .await
         .expect("valid canvas still opens");
     app.shutdown().await.expect("shutdown");
@@ -971,7 +978,7 @@ async fn legacy_migration_validation_surfaces_unparseable_canvas_sources() {
     let temp = TempDir::new().expect("temp");
     let (_app, handle) = common::start_app(&temp).await;
     let (_project, directory) = common::create_semantic_project(&handle, &temp, "project").await;
-    std::fs::write(directory.join("canvases/main.json"), b"not json").expect("invalid canvas");
+    std::fs::write(directory.join("canvases/main/canvas.json"), b"not json").expect("invalid canvas");
     let validation = handle
         .legacy_migration_validation(&[])
         .await
@@ -982,7 +989,7 @@ async fn legacy_migration_validation_surfaces_unparseable_canvas_sources() {
             .iter()
             .any(
                 |diagnostic| diagnostic.code() == "app.migration_source_invalid"
-                    && diagnostic.path() == "canvases/main.json"
+                    && diagnostic.path() == "canvases/main/canvas.json"
             ),
         "an unreadable canvas source must not be skipped silently: {:?}",
         validation.diagnostics()
@@ -998,7 +1005,7 @@ async fn legacy_migration_validation_requires_confirmation_for_unreadable_source
     let canvas = format!(
         r#"{{"openflowCanvas":true,"version":2,"id":"main","name":"Main","nodes":[],"edges":[],"padding":"{padding}"}}"#
     );
-    std::fs::write(directory.join("canvases/main.json"), canvas).expect("oversized canvas");
+    std::fs::write(directory.join("canvases/main/canvas.json"), canvas).expect("oversized canvas");
     let validation = handle
         .legacy_migration_validation(&[])
         .await
@@ -1006,7 +1013,7 @@ async fn legacy_migration_validation_requires_confirmation_for_unreadable_source
     assert!(
         validation.omissions().iter().any(|omission| {
             omission.code() == "app.migration_source_unreadable"
-                && omission.path() == "canvases/main.json"
+                && omission.path() == "canvases/main/canvas.json"
         }),
         "a source beyond the read limit must need confirmation: {:?}",
         validation.omissions()

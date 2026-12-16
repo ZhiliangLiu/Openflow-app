@@ -30,6 +30,13 @@ const PROVIDER: &str = "scripted-ledger";
 const MODEL: &str = "image-1";
 const NODE: &str = "hero";
 
+fn node_key(value: &str) -> app::NodeKey {
+    app::NodeKey::new(
+        app::SymbolScope::Canvas(SymbolId::parse("main").expect("canvas")),
+        SymbolId::parse(value).expect("node"),
+    )
+}
+
 enum GenerateAction {
     Complete(Vec<u8>),
     Accepted(String),
@@ -253,7 +260,7 @@ async fn write_node(handle: &AppHandle, node: &str, prompt: &str) {
     let xml = format!(
         "<image-gen id=\"{node}\" name=\"{node}\"><params provider=\"{PROVIDER}\" model=\"{MODEL}\" /><prompt>{prompt}</prompt></image-gen>"
     );
-    let path = WorkspacePath::parse(&format!("nodes/{node}.xml")).expect("node path");
+    let path = WorkspacePath::parse(&format!("canvases/main/nodes/{node}.xml")).expect("node path");
     let expected = handle
         .semantic_source_revision(&path)
         .expect("source revision lookup");
@@ -275,7 +282,7 @@ async fn write_text_node(handle: &AppHandle, node: &str) {
     let xml = format!(
         "<text-gen id=\"{node}\" name=\"{node}\"><params provider=\"scripted-text\" model=\"text-1\" /><prompt>write a line</prompt></text-gen>"
     );
-    let path = WorkspacePath::parse(&format!("nodes/{node}.xml")).expect("node path");
+    let path = WorkspacePath::parse(&format!("canvases/main/nodes/{node}.xml")).expect("node path");
     let expected = handle
         .semantic_source_revision(&path)
         .expect("source revision lookup");
@@ -297,7 +304,7 @@ async fn write_locked_node(handle: &AppHandle, node: &str) {
     let xml = format!(
         "<image-gen id=\"{node}\" name=\"{node}\" locked=\"true\"><params provider=\"{PROVIDER}\" model=\"{MODEL}\" /><prompt>locked prompt</prompt></image-gen>"
     );
-    let path = WorkspacePath::parse(&format!("nodes/{node}.xml")).expect("node path");
+    let path = WorkspacePath::parse(&format!("canvases/main/nodes/{node}.xml")).expect("node path");
     let expected = handle
         .semantic_source_revision(&path)
         .expect("source revision lookup");
@@ -390,7 +397,7 @@ async fn take_ownership_is_bound_to_project_node_and_content() {
     let task = TaskId::new();
     let takes = handle
         .semantic_generation_execute_media_for_test(
-            SymbolId::parse(NODE).expect("node"),
+            node_key(NODE),
             task.clone(),
             image_request(),
         )
@@ -405,7 +412,7 @@ async fn take_ownership_is_bound_to_project_node_and_content() {
         .adopt_semantic_take(
             AdoptSemanticTake::new(
                 epoch.clone(),
-                SymbolId::parse("hero-copy").expect("copy node"),
+                node_key("hero-copy"),
                 take_id.clone(),
                 version,
             ),
@@ -423,7 +430,7 @@ async fn take_ownership_is_bound_to_project_node_and_content() {
         .adopt_semantic_take(
             AdoptSemanticTake::new(
                 epoch.clone(),
-                SymbolId::parse(NODE).expect("node"),
+                node_key(NODE),
                 take_id.clone(),
                 version,
             ),
@@ -443,7 +450,7 @@ async fn take_ownership_is_bound_to_project_node_and_content() {
     .expect("write forged record");
     assert!(
         handle
-            .semantic_candidate_takes(SymbolId::parse(NODE).expect("node"))
+            .semantic_candidate_takes(node_key(NODE))
             .expect("candidate task")
             .result()
             .await
@@ -466,7 +473,7 @@ async fn take_ownership_is_bound_to_project_node_and_content() {
         .await
         .expect("open relocated project");
     let relocated = handle
-        .semantic_candidate_takes(SymbolId::parse(NODE).expect("node"))
+        .semantic_candidate_takes(node_key(NODE))
         .expect("candidate task")
         .result()
         .await
@@ -476,7 +483,7 @@ async fn take_ownership_is_bound_to_project_node_and_content() {
         .adopt_semantic_take(
             AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
-                SymbolId::parse(NODE).expect("node"),
+                node_key(NODE),
                 take_id.clone(),
                 handle.semantic_snapshot().expect("snapshot").version(),
             ),
@@ -488,9 +495,9 @@ async fn take_ownership_is_bound_to_project_node_and_content() {
         receipt
             .paths()
             .iter()
-            .any(|path| path.as_str().contains("results/hero"))
+            .any(|path| path.as_str().contains("canvases/main/results/hero"))
     );
-    let result_text = std::fs::read_to_string(moved.join("results/hero.json")).expect("result");
+    let result_text = std::fs::read_to_string(moved.join("canvases/main/results/hero.json")).expect("result");
     assert!(result_text.contains("\"node\": \"hero\""));
 
     handle.close_project().await.expect("close relocated");
@@ -504,7 +511,7 @@ async fn take_ownership_is_bound_to_project_node_and_content() {
     );
     assert!(
         handle
-            .semantic_candidate_takes(SymbolId::parse(NODE).expect("node"))
+            .semantic_candidate_takes(node_key(NODE))
             .expect("candidate task")
             .result()
             .await
@@ -515,7 +522,7 @@ async fn take_ownership_is_bound_to_project_node_and_content() {
         .adopt_semantic_take(
             AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
-                SymbolId::parse(NODE).expect("node"),
+                node_key(NODE),
                 take_id,
                 handle.semantic_snapshot().expect("snapshot").version(),
             ),
@@ -537,7 +544,7 @@ async fn candidate_arrival_is_durable_and_never_changes_results() {
     let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
     let (directory, _) = create_project(&handle, &temp, "durable").await;
     write_node(&handle, NODE, "durable prompt").await;
-    let node = SymbolId::parse(NODE).expect("node");
+    let node = node_key(NODE);
     let task = TaskId::new();
 
     let execute = tokio::spawn({
@@ -553,7 +560,7 @@ async fn candidate_arrival_is_durable_and_never_changes_results() {
     tokio::time::timeout(Duration::from_secs(10), provider.resume_entered.notified())
         .await
         .expect("provider accepted the paid submission");
-    assert!(!directory.join("results/hero.json").exists());
+    assert!(!directory.join("canvases/main/results/hero.json").exists());
     assert!(
         handle
             .semantic_candidate_takes(node.clone())
@@ -569,7 +576,7 @@ async fn candidate_arrival_is_durable_and_never_changes_results() {
     gate.notify_one();
     let takes = execute.await.expect("execute task").expect("execution");
     assert_eq!(takes.len(), 1);
-    assert!(!directory.join("results/hero.json").exists());
+    assert!(!directory.join("canvases/main/results/hero.json").exists());
     let ready = record_value(&handle, &task).await;
     assert_eq!(ready["state"], "ready");
     assert_eq!(ready["provider"]["providerId"], PROVIDER);
@@ -642,10 +649,10 @@ async fn candidate_arrival_is_durable_and_never_changes_results() {
         )
         .await
         .expect("adopt candidate");
-    let result_path = WorkspacePath::parse("results/hero.json").expect("result path");
+    let result_path = WorkspacePath::parse("canvases/main/results/hero.json").expect("result path");
     assert!(receipt.paths().contains(&result_path));
-    assert!(directory.join("results/hero.json").is_file());
-    let adopted = std::fs::read_to_string(directory.join("results/hero.json")).expect("result");
+    assert!(directory.join("canvases/main/results/hero.json").is_file());
+    let adopted = std::fs::read_to_string(directory.join("canvases/main/results/hero.json")).expect("result");
     assert!(adopted.contains("media/outputs/hero-"));
     let adopted_source = adopted
         .split('"')
@@ -661,7 +668,7 @@ async fn candidate_arrival_is_durable_and_never_changes_results() {
         .await
         .expect("undo")
         .expect("undo step");
-    assert!(!directory.join("results/hero.json").exists());
+    assert!(!directory.join("canvases/main/results/hero.json").exists());
     assert!(!directory.join(adopted_source).exists());
     assert_eq!(
         handle
@@ -678,7 +685,7 @@ async fn candidate_arrival_is_durable_and_never_changes_results() {
         .await
         .expect("redo")
         .expect("redo step");
-    assert!(directory.join("results/hero.json").is_file());
+    assert!(directory.join("canvases/main/results/hero.json").is_file());
 
     let mut stale_adopted = record_value(&handle, &task).await;
     assert_eq!(stale_adopted["candidates"][0]["adopted"].as_bool(), Some(true));
@@ -712,7 +719,7 @@ async fn concurrent_run_and_restart_never_submit_a_paid_attempt_twice() {
     let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
     let (directory, _) = create_project(&handle, &temp, "concurrent").await;
     write_node(&handle, NODE, "concurrent prompt").await;
-    let node = SymbolId::parse(NODE).expect("node");
+    let node = node_key(NODE);
 
     let task = TaskId::new();
     let first = handle
@@ -882,7 +889,7 @@ async fn reopening_a_project_reports_interrupted_attempts_as_unknown() {
     let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
     let (directory, _) = create_project(&handle, &temp, "interrupted").await;
     write_node(&handle, NODE, "interrupted prompt").await;
-    let node = SymbolId::parse(NODE).expect("node");
+    let node = node_key(NODE);
 
     let task = TaskId::new();
     let gate = Arc::new(tokio::sync::Notify::new());
@@ -946,7 +953,7 @@ async fn a_changed_provider_identity_refuses_delivery_without_resubmitting() {
     let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
     let (_, _) = create_project(&handle, &temp, "identity").await;
     write_node(&handle, NODE, "identity prompt").await;
-    let node = SymbolId::parse(NODE).expect("node");
+    let node = node_key(NODE);
     let task = TaskId::new();
     handle
         .semantic_generation_execute_media_for_test(node.clone(), task.clone(), image_request())
@@ -974,7 +981,7 @@ async fn adoption_rejects_changed_baseline_and_external_output_owner_conflict() 
     let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
     let (directory, _) = create_project(&handle, &temp, "baseline").await;
     write_node(&handle, NODE, "baseline prompt").await;
-    let node = SymbolId::parse(NODE).expect("node");
+    let node = node_key(NODE);
     let task = TaskId::new();
     let launch_version = handle.semantic_snapshot().expect("snapshot").version();
     let takes = handle
@@ -1018,7 +1025,7 @@ async fn adoption_rejects_changed_baseline_and_external_output_owner_conflict() 
     let record = record_value(&handle, &task).await;
     let hash = candidate_hash(&record);
     let target = format!("media/outputs/{NODE}-{}.png", &hash[..12]);
-    let other_path = WorkspacePath::parse("results/other.json").expect("other path");
+    let other_path = WorkspacePath::parse("canvases/main/results/other.json").expect("other path");
     handle
         .commit_project_edit(
             ProjectTransaction::new(epoch.clone()).with_patch(ProjectPatch::write(
@@ -1047,8 +1054,8 @@ async fn adoption_rejects_changed_baseline_and_external_output_owner_conflict() 
         "project_model.output_owner_conflict"
     );
     assert!(!directory.join(&target).exists());
-    assert!(!directory.join("results/hero.json").exists());
-    let other_bytes = std::fs::read(directory.join("results/other.json")).expect("other record");
+    assert!(!directory.join("canvases/main/results/hero.json").exists());
+    let other_bytes = std::fs::read(directory.join("canvases/main/results/other.json")).expect("other record");
     handle
         .commit_project_edit(
             ProjectTransaction::new(epoch.clone()).with_patch(ProjectPatch::delete(
@@ -1073,10 +1080,10 @@ async fn adoption_rejects_changed_baseline_and_external_output_owner_conflict() 
         confirmed
             .paths()
             .iter()
-            .any(|path| path.as_str() == "results/hero.json")
+            .any(|path| path.as_str() == "canvases/main/results/hero.json")
     );
     let first_source =
-        std::fs::read_to_string(directory.join("results/hero.json")).expect("first adoption");
+        std::fs::read_to_string(directory.join("canvases/main/results/hero.json")).expect("first adoption");
     let first_source = first_source
         .split('"')
         .find(|part| part.starts_with("media/outputs/hero-"))
@@ -1116,10 +1123,10 @@ async fn adoption_rejects_changed_baseline_and_external_output_owner_conflict() 
         second
             .paths()
             .iter()
-            .any(|path| path.as_str() == "results/hero.json")
+            .any(|path| path.as_str() == "canvases/main/results/hero.json")
     );
     let second_text =
-        std::fs::read_to_string(directory.join("results/hero.json")).expect("second adoption");
+        std::fs::read_to_string(directory.join("canvases/main/results/hero.json")).expect("second adoption");
     assert_ne!(
         second_text
             .split('"')
@@ -1136,14 +1143,14 @@ async fn adoption_rejects_changed_baseline_and_external_output_owner_conflict() 
         .await
         .expect("undo")
         .expect("undo step");
-    let undone = std::fs::read_to_string(directory.join("results/hero.json")).expect("undone");
+    let undone = std::fs::read_to_string(directory.join("canvases/main/results/hero.json")).expect("undone");
     assert!(undone.contains(&first_source));
     handle
         .redo_project()
         .await
         .expect("redo")
         .expect("redo step");
-    let redone = std::fs::read_to_string(directory.join("results/hero.json")).expect("redone");
+    let redone = std::fs::read_to_string(directory.join("canvases/main/results/hero.json")).expect("redone");
     assert!(redone.contains("media/outputs/hero-"));
     app.shutdown().await.expect("shutdown");
 }
@@ -1165,7 +1172,7 @@ async fn uncommitted_superseded_output_enters_trash_and_undo_restores_it() {
     let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
     let (directory, _) = create_project(&handle, &temp, "superseded").await;
     write_node(&handle, NODE, "superseded prompt").await;
-    let node = SymbolId::parse(NODE).expect("node");
+    let node = node_key(NODE);
     let epoch = handle.project_epoch().expect("epoch");
 
     let first_takes = handle
@@ -1185,7 +1192,7 @@ async fn uncommitted_superseded_output_enters_trash_and_undo_restores_it() {
         .await
         .expect("first adoption");
     let first_source = adopted_media_source(
-        &std::fs::read_to_string(directory.join("results/hero.json")).expect("first result"),
+        &std::fs::read_to_string(directory.join("canvases/main/results/hero.json")).expect("first result"),
     );
     assert!(directory.join(&first_source).is_file());
 
@@ -1225,7 +1232,7 @@ async fn uncommitted_superseded_output_enters_trash_and_undo_restores_it() {
     .expect("candidate event");
     assert_eq!(event_candidates.len(), 2);
     let second_source = adopted_media_source(
-        &std::fs::read_to_string(directory.join("results/hero.json")).expect("second result"),
+        &std::fs::read_to_string(directory.join("canvases/main/results/hero.json")).expect("second result"),
     );
     assert_ne!(first_source, second_source);
     assert!(!directory.join(&first_source).exists());
@@ -1260,7 +1267,7 @@ async fn uncommitted_superseded_output_enters_trash_and_undo_restores_it() {
     assert!(directory.join(&first_source).is_file());
     assert!(!directory.join(&second_source).exists());
     assert!(
-        std::fs::read_to_string(directory.join("results/hero.json"))
+        std::fs::read_to_string(directory.join("canvases/main/results/hero.json"))
             .expect("undone result")
             .contains(&first_source)
     );
@@ -1282,7 +1289,7 @@ async fn adoption_of_a_locked_node_is_refused() {
     let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
     let (directory, _) = create_project(&handle, &temp, "locked").await;
     write_locked_node(&handle, NODE).await;
-    let node = SymbolId::parse(NODE).expect("node");
+    let node = node_key(NODE);
     let takes = handle
         .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
         .await
@@ -1300,7 +1307,7 @@ async fn adoption_of_a_locked_node_is_refused() {
         .await
         .expect_err("locked nodes need an unlock first");
     assert_eq!(error.code().as_str(), "app.node_locked");
-    assert!(!directory.join("results/hero.json").exists());
+    assert!(!directory.join("canvases/main/results/hero.json").exists());
     app.shutdown().await.expect("shutdown");
 }
 
@@ -1333,7 +1340,7 @@ async fn text_generation_is_delivered_and_adopted_through_the_model_stream() {
                     None,
                 ),
                 ProjectPatch::write(
-                    WorkspacePath::parse("results/line.json").expect("old record"),
+                    WorkspacePath::parse("canvases/main/results/line.json").expect("old record"),
                     b"{\n  \"version\": 2,\n  \"node\": \"line\",\n  \"src\": \"media/outputs/line-old.png\"\n}\n".to_vec(),
                     None,
                 ),
@@ -1342,7 +1349,7 @@ async fn text_generation_is_delivered_and_adopted_through_the_model_stream() {
         )
         .await
         .expect("previous media output");
-    let node = SymbolId::parse("line").expect("node");
+    let node = node_key("line");
     let task = TaskId::new();
     let takes = handle
         .semantic_generation_execute_text_for_test(
@@ -1376,10 +1383,10 @@ async fn text_generation_is_delivered_and_adopted_through_the_model_stream() {
         .await
         .expect("text adoption");
     assert_eq!(
-        std::fs::read_to_string(directory.join("results/line.md")).expect("text result"),
+        std::fs::read_to_string(directory.join("canvases/main/results/line.md")).expect("text result"),
         "the written line"
     );
-    assert!(!directory.join("results/line.json").exists());
+    assert!(!directory.join("canvases/main/results/line.json").exists());
     assert!(!directory.join("media/outputs/line-old.png").exists());
     let page = trash_page(&handle).await;
     assert_eq!(page.entries().len(), 1);
@@ -1389,8 +1396,8 @@ async fn text_generation_is_delivered_and_adopted_through_the_model_stream() {
         .await
         .expect("undo")
         .expect("undo step");
-    assert!(!directory.join("results/line.md").exists());
-    assert!(directory.join("results/line.json").is_file());
+    assert!(!directory.join("canvases/main/results/line.md").exists());
+    assert!(directory.join("canvases/main/results/line.json").is_file());
     assert!(directory.join("media/outputs/line-old.png").is_file());
     handle
         .redo_project()
@@ -1398,10 +1405,10 @@ async fn text_generation_is_delivered_and_adopted_through_the_model_stream() {
         .expect("redo")
         .expect("redo step");
     assert_eq!(
-        std::fs::read_to_string(directory.join("results/line.md")).expect("redone text result"),
+        std::fs::read_to_string(directory.join("canvases/main/results/line.md")).expect("redone text result"),
         "the written line"
     );
-    assert!(!directory.join("results/line.json").exists());
+    assert!(!directory.join("canvases/main/results/line.json").exists());
     assert!(!directory.join("media/outputs/line-old.png").exists());
     harness.shutdown().await.expect("shutdown");
 }
@@ -1424,7 +1431,7 @@ async fn checked_adoption_tolerates_an_unrelated_snapshot_refresh() {
     let temp = tempfile::tempdir().expect("temp");
     let (directory, _) = create_project(&handle, &temp, "unrelated-refresh").await;
     write_text_node(&handle, "line").await;
-    let node = SymbolId::parse("line").expect("node");
+    let node = node_key("line");
     let takes = handle
         .semantic_generation_execute_text_for_test(
             node.clone(),
@@ -1467,7 +1474,7 @@ async fn checked_adoption_tolerates_an_unrelated_snapshot_refresh() {
         .await
         .expect("unrelated refresh does not stale the candidate");
     assert_eq!(
-        std::fs::read_to_string(directory.join("results/line.md")).expect("text result"),
+        std::fs::read_to_string(directory.join("canvases/main/results/line.md")).expect("text result"),
         "the written line"
     );
     harness.shutdown().await.expect("shutdown");
@@ -1500,7 +1507,7 @@ async fn checked_adoption_rejects_a_changed_output_baseline() {
     let temp = tempfile::tempdir().expect("temp");
     let (directory, _) = create_project(&handle, &temp, "output-baseline").await;
     write_text_node(&handle, "line").await;
-    let node = SymbolId::parse("line").expect("node");
+    let node = node_key("line");
     let first_takes = handle
         .semantic_generation_execute_text_for_test(
             node.clone(),
@@ -1524,7 +1531,7 @@ async fn checked_adoption_rejects_a_changed_output_baseline() {
         )
         .await
         .expect("first adoption");
-    let first_result = std::fs::read(directory.join("results/line.md")).expect("first result");
+    let first_result = std::fs::read(directory.join("canvases/main/results/line.md")).expect("first result");
     let second_takes = handle
         .semantic_generation_execute_text_for_test(
             node.clone(),
@@ -1536,7 +1543,7 @@ async fn checked_adoption_rejects_a_changed_output_baseline() {
         .await
         .expect("second text generation");
     assert_eq!(second_takes.len(), 1);
-    std::fs::write(directory.join("results/line.md"), b"external result").expect("change output");
+    std::fs::write(directory.join("canvases/main/results/line.md"), b"external result").expect("change output");
     let stale = handle
         .adopt_semantic_take(
             AdoptSemanticTake::new(
@@ -1550,7 +1557,7 @@ async fn checked_adoption_rejects_a_changed_output_baseline() {
         .await
         .expect_err("a changed output baseline rejects checked adoption");
     assert_eq!(stale.code().as_str(), "project_model.stale_plan");
-    std::fs::write(directory.join("results/line.md"), &first_result).expect("restore output");
+    std::fs::write(directory.join("canvases/main/results/line.md"), &first_result).expect("restore output");
     handle
         .adopt_semantic_take(
             AdoptSemanticTake::new(
@@ -1564,7 +1571,7 @@ async fn checked_adoption_rejects_a_changed_output_baseline() {
         .await
         .expect("restored output baseline adopts");
     assert_eq!(
-        std::fs::read_to_string(directory.join("results/line.md")).expect("second result"),
+        std::fs::read_to_string(directory.join("canvases/main/results/line.md")).expect("second result"),
         "the second line"
     );
     harness.shutdown().await.expect("shutdown");
@@ -1578,12 +1585,12 @@ async fn stale_adoption_keeps_an_unbaselined_other_result_file() {
     let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
     let (directory, _) = create_project(&handle, &temp, "other-result").await;
     write_node(&handle, NODE, "other result prompt").await;
-    let node = SymbolId::parse(NODE).expect("node");
+    let node = node_key(NODE);
     let takes = handle
         .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
         .await
         .expect("execute");
-    std::fs::write(directory.join("results/hero.md"), b"external markdown").expect("other result");
+    std::fs::write(directory.join("canvases/main/results/hero.md"), b"external markdown").expect("other result");
     handle
         .refresh_semantic_snapshot()
         .await
@@ -1602,9 +1609,9 @@ async fn stale_adoption_keeps_an_unbaselined_other_result_file() {
         )
         .await
         .expect("stale adoption succeeds");
-    assert!(directory.join("results/hero.json").is_file());
+    assert!(directory.join("canvases/main/results/hero.json").is_file());
     assert_eq!(
-        std::fs::read(directory.join("results/hero.md")).expect("other result kept"),
+        std::fs::read(directory.join("canvases/main/results/hero.md")).expect("other result kept"),
         b"external markdown".to_vec()
     );
     app.shutdown().await.expect("shutdown");
@@ -1618,13 +1625,13 @@ async fn stale_adoption_cannot_overwrite_a_result_changed_since_the_baseline() {
     let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
     let (directory, _) = create_project(&handle, &temp, "changed-result").await;
     write_node(&handle, NODE, "changed result prompt").await;
-    let node = SymbolId::parse(NODE).expect("node");
+    let node = node_key(NODE);
     let takes = handle
         .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
         .await
         .expect("execute");
     let external = "{\n  \"version\": 2,\n  \"node\": \"hero\",\n  \"src\": \"media/outputs/external.png\"\n}\n";
-    std::fs::write(directory.join("results/hero.json"), external).expect("external result");
+    std::fs::write(directory.join("canvases/main/results/hero.json"), external).expect("external result");
     let error = handle
         .adopt_semantic_take(
             AdoptSemanticTake::new(
@@ -1640,7 +1647,7 @@ async fn stale_adoption_cannot_overwrite_a_result_changed_since_the_baseline() {
         .expect_err("a changed result baseline rejects the write");
     assert_eq!(error.code().as_str(), "project_model.stale_plan");
     assert_eq!(
-        std::fs::read_to_string(directory.join("results/hero.json")).expect("external result"),
+        std::fs::read_to_string(directory.join("canvases/main/results/hero.json")).expect("external result"),
         external
     );
     app.shutdown().await.expect("shutdown");
@@ -1654,7 +1661,7 @@ async fn running_task_inputs_keep_media_out_of_the_trash() {
     let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
     let (directory, _) = create_project(&handle, &temp, "active-inputs").await;
     write_node(&handle, NODE, "active prompt").await;
-    let node = SymbolId::parse(NODE).expect("node");
+    let node = node_key(NODE);
     let task = TaskId::new();
     handle
         .semantic_generation_execute_media_for_test(node, task.clone(), image_request())
@@ -1711,7 +1718,7 @@ async fn purging_keeps_media_that_running_tasks_still_need() {
     let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
     let (_directory, _) = create_project(&handle, &temp, "purge-inputs").await;
     write_node(&handle, NODE, "purge prompt").await;
-    let node = SymbolId::parse(NODE).expect("node");
+    let node = node_key(NODE);
     let task = TaskId::new();
     handle
         .semantic_generation_execute_media_for_test(node, task.clone(), image_request())
@@ -1789,7 +1796,7 @@ async fn corrupt_task_record_does_not_block_media_trash() {
     let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
     let (directory, _) = create_project(&handle, &temp, "corrupt-record").await;
     write_node(&handle, NODE, "protected prompt").await;
-    let node = SymbolId::parse(NODE).expect("node");
+    let node = node_key(NODE);
     let task = TaskId::new();
     handle
         .semantic_generation_execute_media_for_test(node, task.clone(), image_request())
@@ -1883,7 +1890,7 @@ async fn legacy_migration_adoption_writes_managed_results() {
         .expect("adopt legacy output");
 
     let record =
-        std::fs::read_to_string(directory.join(format!("results/{NODE}.json"))).expect("result");
+        std::fs::read_to_string(directory.join(format!("canvases/main/results/{NODE}.json"))).expect("result");
     assert!(record.contains("media/outputs/"));
     let outputs = std::fs::read_dir(directory.join("media/outputs")).expect("outputs");
     assert_eq!(outputs.count(), 1);
@@ -1897,7 +1904,7 @@ async fn legacy_checkpoint_with_empty_identity_resumes_without_resubmitting() {
     let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
     let (_, _) = create_project(&handle, &temp, "legacy-checkpoint").await;
     write_node(&handle, NODE, "legacy checkpoint prompt").await;
-    let node = SymbolId::parse(NODE).expect("node");
+    let node = node_key(NODE);
 
     let accepted_task = TaskId::new();
     let poll_gate = Arc::new(tokio::sync::Notify::new());

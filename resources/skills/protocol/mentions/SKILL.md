@@ -1,6 +1,6 @@
 ---
 name: protocol/mentions
-description: 'Openflow V2 semantic reference syntax @{...}: symbol addresses, media paths, and #selectors.'
+description: 'Openflow V3 semantic reference syntax @{...}: symbol addresses, media paths, and #selectors.'
 metadata:
   version: "2.0.0"
   displayName: Mentions and selectors protocol
@@ -46,7 +46,7 @@ Append `#<selector>` to force a specific projection:
 
 ## Prompt Authoring
 
-- Inside Openflow `nodes/*.xml` always hand-write semantic `@{...}` references (`@{node-id}`, `@{entity-id}`, `@{entity/variant}`) and let the compiler render model-native markers. Never hand-write `{{ref 1}}`, `<Picture 1>`, `<Video 1>`, `<Audio 2>`, `<image1>`, `<<<image_1>>>`, `Image 1`, or `图1` in the XML source.
+- Inside Openflow `canvases/<canvas>/nodes/*.xml` always hand-write semantic `@{...}` references (`@{node-id}`, `@{entity-id}`, `@{entity/variant}`) and let the compiler render model-native markers. Never hand-write `{{ref 1}}`, `<Picture 1>`, `<Video 1>`, `<Audio 2>`, `<image1>`, `<<<image_1>>>`, `Image 1`, or `图1` in the XML source.
 - The compiler translates semantic references to the model's native syntax: Seedance `{{ref N}}`, MiniMax H3 `<Picture N>` / `<Video N>` / `<Audio N>`, Qwen Image 2.1 `<imageN>`, Kling `<<<image_N>>>`, Google Nano Banana `Image N`, and clean semantic text for Google Gemini Omni / Veo. Numbering is 1-based in attachment order.
 - When an upstream image, video, or audio generation node or an entity is referenced inline in a narrative `<prompt>`, write it directly as `@{su-bai-village}` (for example `Same face as @{su-bai-village}, now older with white hair`). Do not duplicate it in `<inputs>` and do not use `#output` on inline narrative references.
 - Reserve `<inputs><ref role="..." target="..." /></inputs>` for structural/non-narrative slots: `first-frame`, `last-frame`, `control-pose`, `inpaint-mask`, `control-depth`, `style-reference`, `background-audio`, `lip-sync-audio`, and other explicit input roles. Use `role="sequence"` only for narrative/storyboard ordering with no frame passed.

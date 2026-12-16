@@ -8,16 +8,11 @@ use crate::app_error;
 pub(crate) const ADOPTION_BINDING_VERSION: u32 = 1;
 pub(crate) const ADOPTION_BINDING_DIRECTORY: &str = ".openflow/tasks/adoptions";
 
-fn default_scope() -> String {
-    "global".to_owned()
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AdoptedNodeBinding {
     pub(crate) version: u32,
     pub(crate) project_id: String,
     pub(crate) node_id: String,
-    #[serde(default = "default_scope")]
     pub(crate) scope: String,
     pub(crate) task_id: String,
     pub(crate) output_index: u32,
@@ -30,10 +25,6 @@ pub(crate) struct AdoptedNodeBinding {
 impl AdoptedNodeBinding {
     pub(crate) fn path_for_key(key: &NodeKey) -> Result<WorkspacePath, AppError> {
         let path = match key.scope() {
-            SymbolScope::Global => format!(
-                "{ADOPTION_BINDING_DIRECTORY}/{}.json",
-                key.id().as_str()
-            ),
             SymbolScope::Canvas(canvas) => format!(
                 "{ADOPTION_BINDING_DIRECTORY}/canvas/{canvas}/{}.json",
                 key.id().as_str()
@@ -42,22 +33,14 @@ impl AdoptedNodeBinding {
                 "{ADOPTION_BINDING_DIRECTORY}/scratch/{session}/{}.json",
                 key.id().as_str()
             ),
+            SymbolScope::Global => return Err(app_error("app.invalid_path")),
             _ => return Err(app_error("app.semantic_transaction_invalid")),
         };
         WorkspacePath::parse(&path).map_err(Into::into)
     }
 
-    pub(crate) fn path_for_node(node: &SymbolId) -> Result<WorkspacePath, AppError> {
-        Self::path_for_key(&NodeKey::global(node.clone()))
-    }
-
     pub(crate) fn scope(&self) -> SymbolScope {
         SymbolScope::parse(&self.scope).unwrap_or(SymbolScope::Global)
-    }
-
-    pub(crate) fn key(&self) -> Option<NodeKey> {
-        let id = SymbolId::parse(&self.node_id).ok()?;
-        Some(NodeKey::new(self.scope(), id))
     }
 
     pub(crate) fn is_valid_for(&self, project_id: &ProjectId, key: &NodeKey) -> bool {
@@ -77,7 +60,6 @@ pub(crate) fn key_from_path(path: &str) -> Option<NodeKey> {
     let stem = rest.strip_suffix(".json")?;
     let parts = stem.split('/').collect::<Vec<_>>();
     match parts.as_slice() {
-        [id] => Some(NodeKey::global(SymbolId::parse(id).ok()?)),
         ["canvas", canvas, id] => Some(NodeKey::new(
             SymbolScope::Canvas(SymbolId::parse(canvas).ok()?),
             SymbolId::parse(id).ok()?,

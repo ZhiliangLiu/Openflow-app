@@ -30,7 +30,7 @@ async fn harness_starts_records_ports_and_shuts_down() {
         ))
         .await
         .expect("create project");
-    let canvas = WorkspacePath::parse("canvases/main.json").expect("canvas");
+    let canvas = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas");
     handle.reveal_project_entry(&canvas).await.expect("reveal");
     assert_eq!(harness.ports().revealed_paths().len(), 1);
     handle.open_url("https://example.com").await.expect("url");

@@ -19,7 +19,7 @@ const RELEASE: &str = "holder-release";
 const CLOSED: &str = "holder-closed";
 const SHARED: &str = "shared";
 const OWN: &str = "own";
-const CANVAS: &str = "canvases/main.json";
+const CANVAS: &str = "canvases/main/canvas.json";
 const CHILD_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[tokio::test]

@@ -372,17 +372,18 @@ async fn master_route_entrypoints() {
     assert!(!project.join("folder/renamed.txt").exists());
     assert_eq!(
         handle
-            .delete_project_entry(&path("canvases/main.json"), false)
+            .delete_project_entry(&path("canvases/main/canvas.json"), false)
             .await
             .expect_err("cannot delete last valid canvas")
             .code()
             .as_str(),
         "app.last_canvas"
     );
-    assert!(project.join("canvases/main.json").exists());
+    assert!(project.join("canvases/main/canvas.json").exists());
 
+    fs::create_dir_all(project.join("canvases/second")).expect("second canvas directory");
     fs::write(
-        project.join("canvases/second.json"),
+        project.join("canvases/second/canvas.json"),
         CanvasDocumentV2::new("second".to_owned(), "Second".to_owned())
             .expect("second canvas")
             .to_bytes()
@@ -390,12 +391,13 @@ async fn master_route_entrypoints() {
     )
     .expect("second canvas file");
     handle
-        .delete_project_entry(&path("canvases/main.json"), false)
+        .delete_project_entry(&path("canvases/main/canvas.json"), false)
         .await
         .expect("delete first canvas when second exists");
-    assert!(!project.join("canvases/main.json").exists());
+    assert!(!project.join("canvases/main/canvas.json").exists());
+    fs::create_dir_all(project.join("canvases/folder")).expect("folder canvas directory");
     fs::write(
-        project.join("canvases/folder.json"),
+        project.join("canvases/folder/canvas.json"),
         CanvasDocumentV2::new("folder".to_owned(), "Folder".to_owned())
             .expect("folder canvas")
             .to_bytes()
@@ -404,12 +406,12 @@ async fn master_route_entrypoints() {
     .expect("folder canvas file");
     fs::create_dir_all(project.join("canvases/nested")).expect("nested canvas directory");
     fs::rename(
-        project.join("canvases/folder.json"),
-        project.join("canvases/nested/folder.json"),
+        project.join("canvases/folder/canvas.json"),
+        project.join("canvases/nested/canvas.json"),
     )
     .expect("move canvas");
     handle
-        .delete_project_entry(&path("canvases/second.json"), false)
+        .delete_project_entry(&path("canvases/second/canvas.json"), false)
         .await
         .expect("delete the second canvas");
     assert_eq!(
@@ -421,5 +423,5 @@ async fn master_route_entrypoints() {
             .as_str(),
         "app.last_canvas"
     );
-    assert!(project.join("canvases/nested/folder.json").exists());
+    assert!(project.join("canvases/nested/canvas.json").exists());
 }

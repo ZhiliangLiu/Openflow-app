@@ -305,7 +305,7 @@ impl SubgraphRecipe {
             xml.push_str(&format!("</{}>\n", node.kind));
 
             drafts.push(InstantiatedNodeDraft {
-                relative_path: format!("nodes/{node_id}.xml"),
+                relative_path: format!("canvases/main/nodes/{node_id}.xml"),
                 node_id,
                 xml_content: xml,
                 canvas_x: origin_x + node.offset_x,

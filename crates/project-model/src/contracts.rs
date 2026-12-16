@@ -2576,7 +2576,7 @@ mod tests {
             category: SymbolCategory::GenerationNode,
             display_name: "Shot".to_owned(),
             aliases: Vec::new(),
-            file: "nodes/shot.xml".to_owned(),
+            file: "canvases/main/nodes/shot.xml".to_owned(),
             revision: "rev".to_owned(),
             definition: 0..8,
             search: SearchForms::default(),

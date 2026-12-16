@@ -1,19 +1,19 @@
 ---
 name: protocol/canvas
-description: 'Openflow V2 pure-view canvas model under canvases/*.json: node types, layout tools, and separation from semantic data.'
+description: 'Openflow V3 pure-view canvas model under canvases/<canvas>/canvas.json: node types, layout tools, and separation from semantic data.'
 metadata:
   version: "2.0.0"
   displayName: Canvas V2 view protocol
   author: Openflow
 ---
 
-# Canvas V2 View Protocol (`canvases/*.json`)
+# Canvas V2 View Protocol (`canvases/<canvas>/canvas.json`)
 
 ## Pure-View Constraints
 
 - Root fields: `openflowCanvas: true`, `version: 2`, `id`, `name`, optional `aliases`, and `nodes`. No other root fields are allowed.
-- `canvases/*.json` stores canvas identity and node layout only.
-- Semantic entities, docs, and generation recipes live in `entities/`, `docs/`, and `nodes/`.
+- `canvases/<canvas>/canvas.json` stores canvas identity and node layout only.
+- Semantic entities, docs, and generation recipes live in `entities/`, `docs/`, and `canvases/<canvas>/nodes/`.
 - Viewport belongs to app-local project state and is changed with `setCanvasViewport`, not written to canvas JSON.
 - Dependency edges between semantic nodes are projected automatically from XML `<inputs>` and `@{...}` references. Canvas files have no semantic edge list.
 

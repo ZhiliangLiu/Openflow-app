@@ -164,12 +164,19 @@ async fn create_project(handle: &AppHandle, temp: &tempfile::TempDir, name: &str
     directory
 }
 
+fn node_key(value: &str) -> app::NodeKey {
+    app::NodeKey::new(
+        app::SymbolScope::Canvas(SymbolId::parse("main").expect("canvas")),
+        SymbolId::parse(value).expect("node"),
+    )
+}
+
 async fn write_image_node(handle: &AppHandle, provider: &str, model: &str, prompt: &str) {
     let epoch = handle.project_epoch().expect("epoch");
     let xml = format!(
         "<image-gen id=\"{NODE}\" name=\"{NODE}\"><params provider=\"{provider}\" model=\"{model}\" /><prompt>{prompt}</prompt></image-gen>"
     );
-    let path = WorkspacePath::parse(&format!("nodes/{NODE}.xml")).expect("node path");
+    let path = WorkspacePath::parse(&format!("canvases/main/nodes/{NODE}.xml")).expect("node path");
     let expected = handle
         .semantic_source_revision(&path)
         .expect("source revision lookup");
@@ -525,7 +532,7 @@ async fn fixture_quote_generates_a_staged_three_megabyte_candidate() {
     configure_provider(&handle, settings, Some(FIXTURE_SECRET.to_owned())).await;
     let directory = create_project(&handle, &temp, "fixture-e2e").await;
     write_image_node(&handle, PROVIDER, IMAGE_MODEL, "fixture prompt").await;
-    let node = SymbolId::parse(NODE).expect("node");
+    let node = node_key(NODE);
 
     let quote = handle
         .plan_semantic_run(vec![node.clone()])
@@ -607,7 +614,7 @@ async fn deferred_generate_retries_within_the_readiness_budget() {
     configure_provider(&handle, settings, Some(FIXTURE_SECRET.to_owned())).await;
     create_project(&handle, &temp, "fixture-deferred").await;
     write_image_node(&handle, PROVIDER, IMAGE_MODEL, "fixture prompt").await;
-    let node = SymbolId::parse(NODE).expect("node");
+    let node = node_key(NODE);
     let task = TaskId::new();
 
     let takes = handle
@@ -633,7 +640,7 @@ async fn failed_candidate_delivery_recovers_from_the_result_checkpoint() {
     install_and_configure(&handle, &temp, &server.base_url).await;
     let directory = create_project(&handle, &temp, "fixture-recovery").await;
     write_image_node(&handle, PROVIDER, IMAGE_MODEL, "fixture prompt").await;
-    let node = SymbolId::parse(NODE).expect("node");
+    let node = node_key(NODE);
     let task = TaskId::new();
     let blocker = directory.join(format!(
         ".openflow/tasks/candidates/{NODE}-{}-0.png",
@@ -703,7 +710,7 @@ async fn disabling_the_plugin_mid_resume_keeps_the_result_unknown() {
     install_and_configure(&handle, &temp, &server.base_url).await;
     create_project(&handle, &temp, "fixture-ambiguous").await;
     write_image_node(&handle, PROVIDER, IMAGE_MODEL, "fixture prompt").await;
-    let node = SymbolId::parse(NODE).expect("node");
+    let node = node_key(NODE);
     let task = TaskId::new();
 
     let execute = tokio::spawn({
@@ -771,7 +778,7 @@ async fn fixture_http_upload_carries_exact_reference_bytes_and_downloads_the_sta
     install_and_configure(&handle, &temp, &server.base_url).await;
     let directory = create_project(&handle, &temp, "fixture-http").await;
     write_image_node(&handle, PROVIDER, IMAGE_MODEL, "fixture prompt").await;
-    let node = SymbolId::parse(NODE).expect("node");
+    let node = node_key(NODE);
     let task = TaskId::new();
     let reference = b"raw reference body".to_vec();
 
@@ -863,7 +870,7 @@ async fn legacy_media_provider_compatibility_uses_the_same_adapter() {
 
     create_project(&handle, &temp, "legacy-e2e").await;
     write_image_node(&handle, LEGACY_PROVIDER, "fake-image", "legacy prompt").await;
-    let node = SymbolId::parse(NODE).expect("node");
+    let node = node_key(NODE);
     let quote = handle
         .plan_semantic_run(vec![node.clone()])
         .expect("plan handle")
@@ -966,7 +973,7 @@ async fn malformed_catalog_and_unknown_staging_leave_stable_failures() {
     .await;
     create_project(&handle, &temp, "fixture-token").await;
     write_image_node(&handle, PROVIDER, IMAGE_MODEL, "fixture prompt").await;
-    let node = SymbolId::parse(NODE).expect("node");
+    let node = node_key(NODE);
     let task = TaskId::new();
     let error = handle
         .semantic_generation_execute_media_for_test(

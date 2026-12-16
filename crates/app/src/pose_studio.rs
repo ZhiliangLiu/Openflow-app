@@ -130,7 +130,7 @@ pub struct PoseAdoptionRequest {
     scene: PoseScene,
     camera: OrbitCamera,
     export_size: PreviewSize,
-    target_image_node: Option<SymbolId>,
+    target_image_node: Option<project_model::NodeKey>,
     bind_depth_control: bool,
     compose_two_slot_reference_sheet: bool,
 }
@@ -155,7 +155,7 @@ impl PoseAdoptionRequest {
         }
     }
 
-    pub fn with_target_image_node(mut self, node: SymbolId) -> Self {
+    pub fn with_target_image_node(mut self, node: project_model::NodeKey) -> Self {
         self.target_image_node = Some(node);
         self
     }
@@ -190,7 +190,7 @@ impl PoseAdoptionRequest {
         self.export_size
     }
 
-    pub fn target_image_node(&self) -> Option<&SymbolId> {
+    pub fn target_image_node(&self) -> Option<&project_model::NodeKey> {
         self.target_image_node.as_ref()
     }
 
@@ -614,7 +614,7 @@ impl AppHandle {
 
     pub async fn pose_load_for_image_node(
         &self,
-        target_node: SymbolId,
+        target_node: project_model::NodeKey,
         cancel: CancellationToken,
     ) -> Result<Option<LoadedPoseDocument>, AppError> {
         let handle = self.clone();
@@ -623,11 +623,14 @@ impl AppHandle {
             let epoch = handle.project_epoch()?;
             let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
             let snapshot = semantic.snapshot();
-            let Some(row) = snapshot.row(target_node.as_str()) else {
+            let Some(row) = snapshot
+                .core()
+                .row_in_scope(target_node.scope(), target_node.id().as_str())
+            else {
                 return Ok(None);
             };
             if row.category() != project_model::SymbolCategory::GenerationNode
-                || row.root() != &target_node
+                || row.root() != target_node.id()
                 || !row.members().is_empty()
                 || row.generation_kind() != Some(project_model::GenerationKind::Image)
             {
@@ -682,15 +685,16 @@ impl AppHandle {
 
 fn validate_adoption_targets(
     scene: &PoseScene,
-    target_image_node: Option<&SymbolId>,
+    target_image_node: Option<&project_model::NodeKey>,
     snapshot: &crate::SemanticSnapshot,
 ) -> Result<(), AppError> {
     if let Some(target_node) = target_image_node {
         let row = snapshot
-            .row(target_node.as_str())
+            .core()
+            .row_in_scope(target_node.scope(), target_node.id().as_str())
             .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
         if row.category() != project_model::SymbolCategory::GenerationNode
-            || row.root() != target_node
+            || row.root() != target_node.id()
             || !row.members().is_empty()
             || row.generation_kind() != Some(project_model::GenerationKind::Image)
         {
@@ -733,14 +737,15 @@ fn character_reference_target(reference: &str) -> Option<String> {
 fn validate_model_bindings(
     handle: &AppHandle,
     snapshot: &crate::SemanticSnapshot,
-    node: &SymbolId,
+    node: &project_model::NodeKey,
     inputs: &[project_model::InputBinding],
 ) -> Result<(), AppError> {
     let Some(provider) = handle.0.ports.semantic_media_provider().cloned() else {
         return Ok(());
     };
     let row = snapshot
-        .row(node.as_str())
+        .core()
+        .row_in_scope(node.scope(), node.id().as_str())
         .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
     let Some(kind) = row.generation_kind() else {
         return Ok(());

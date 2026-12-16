@@ -29,7 +29,7 @@ const MAXIMUM_REBASE_SCALARS: usize = 1_000_000;
 const MAXIMUM_REBASE_EDITS: usize = 4_000;
 const MAXIMUM_TRACE_CELLS: usize = 8_000_000;
 const CONFLICT_FRAGMENT_CHARACTERS: usize = 120;
-const RESERVED_ROOT_SEGMENTS: [&str; 4] = [".git", ".agent", ".openflow", "results"];
+const RESERVED_ROOT_SEGMENTS: [&str; 3] = [".git", ".agent", ".openflow"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -896,6 +896,15 @@ impl WorkingSet {
         if RESERVED_ROOT_SEGMENTS
             .iter()
             .any(|reserved| lowered == *reserved)
+        {
+            return Err(ApplyFailure::Error(app_error(
+                "project_model.protected_path",
+            )));
+        }
+        let segments = text.split('/').collect::<Vec<_>>();
+        if segments.len() >= 4
+            && segments[0].eq_ignore_ascii_case("canvases")
+            && segments[2].eq_ignore_ascii_case("results")
         {
             return Err(ApplyFailure::Error(app_error(
                 "project_model.protected_path",

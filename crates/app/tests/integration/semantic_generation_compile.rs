@@ -252,6 +252,13 @@ impl MediaProviderPlugin for FakeProvider {
     }
 }
 
+fn node_key(value: &str) -> app::NodeKey {
+    app::NodeKey::new(
+        app::SymbolScope::Canvas(SymbolId::parse("main").expect("canvas")),
+        SymbolId::parse(value).expect("node"),
+    )
+}
+
 async fn start_with_ports(temp: &tempfile::TempDir, ports: PlatformPorts) -> (App, AppHandle) {
     let data = temp.path().join("data");
     let install = temp.path().join("install");
@@ -316,7 +323,7 @@ async fn create_project(
     temp: &tempfile::TempDir,
     provider: &str,
     model: &str,
-) -> (SymbolId, PathBuf) {
+) -> (app::NodeKey, PathBuf) {
     let directory = temp.path().join("project");
     std::fs::create_dir_all(&directory).expect("project directory");
     handle
@@ -355,7 +362,7 @@ async fn create_project(
     );
     handle
         .write_project_file(
-            &ParsedPath::parse("nodes/hero.xml").expect("node path"),
+            &ParsedPath::parse("canvases/main/nodes/hero.xml").expect("node path"),
             &node,
             None,
         )
@@ -366,7 +373,7 @@ async fn create_project(
         .await
         .expect("refresh snapshot");
     (
-        SymbolId::parse("hero").expect("node symbol"),
+        node_key("hero"),
         directory.join("media/imports/pic.png"),
     )
 }
@@ -423,7 +430,7 @@ async fn create_video_project(
     temp: &tempfile::TempDir,
     provider: &str,
     model: &str,
-) -> (SymbolId, PathBuf) {
+) -> (app::NodeKey, PathBuf) {
     let directory = temp.path().join("project");
     std::fs::create_dir_all(&directory).expect("project directory");
     handle
@@ -450,7 +457,7 @@ async fn create_video_project(
     );
     handle
         .write_project_file(
-            &ParsedPath::parse("nodes/source.xml").expect("source path"),
+            &ParsedPath::parse("canvases/main/nodes/source.xml").expect("source path"),
             &source,
             None,
         )
@@ -465,7 +472,7 @@ async fn create_video_project(
     );
     handle
         .write_project_file(
-            &ParsedPath::parse("nodes/timed.xml").expect("node path"),
+            &ParsedPath::parse("canvases/main/nodes/timed.xml").expect("node path"),
             &node,
             None,
         )
@@ -473,7 +480,7 @@ async fn create_video_project(
         .expect("write node");
     handle
         .write_project_file(
-            &ParsedPath::parse("results/source.json").expect("result path"),
+            &ParsedPath::parse("canvases/main/results/source.json").expect("result path"),
             r#"{"version":2,"node":"source","src":"media/outputs/source-1.mp4"}"#,
             None,
         )
@@ -484,7 +491,7 @@ async fn create_video_project(
         .await
         .expect("refresh snapshot");
     (
-        SymbolId::parse("timed").expect("node symbol"),
+        node_key("timed"),
         directory.join("media/outputs/source-1.mp4"),
     )
 }
@@ -494,7 +501,7 @@ async fn create_text_project(
     temp: &tempfile::TempDir,
     provider: &str,
     model: &str,
-) -> SymbolId {
+) -> app::NodeKey {
     let directory = temp.path().join("project");
     std::fs::create_dir_all(&directory).expect("project directory");
     handle
@@ -513,7 +520,7 @@ async fn create_text_project(
     );
     handle
         .write_project_file(
-            &ParsedPath::parse("nodes/script.xml").expect("node path"),
+            &ParsedPath::parse("canvases/main/nodes/script.xml").expect("node path"),
             &node,
             None,
         )
@@ -523,7 +530,7 @@ async fn create_text_project(
         .refresh_semantic_snapshot()
         .await
         .expect("refresh snapshot");
-    SymbolId::parse("script").expect("node symbol")
+    node_key("script")
 }
 
 async fn create_audio_project(
@@ -531,7 +538,7 @@ async fn create_audio_project(
     temp: &tempfile::TempDir,
     provider: &str,
     model: &str,
-) -> SymbolId {
+) -> app::NodeKey {
     let directory = temp.path().join("project");
     std::fs::create_dir_all(&directory).expect("project directory");
     handle
@@ -550,7 +557,7 @@ async fn create_audio_project(
     );
     handle
         .write_project_file(
-            &ParsedPath::parse("nodes/voice.xml").expect("node path"),
+            &ParsedPath::parse("canvases/main/nodes/voice.xml").expect("node path"),
             &node,
             None,
         )
@@ -560,7 +567,7 @@ async fn create_audio_project(
         .refresh_semantic_snapshot()
         .await
         .expect("refresh snapshot");
-    SymbolId::parse("voice").expect("node symbol")
+    node_key("voice")
 }
 
 fn ready(prepared: PreparedSemanticGeneration) -> app::PreparedSemanticRequest {
@@ -697,7 +704,7 @@ async fn semantic_model_schema_exposes_parameters_defaults_ranges_and_enums() {
         schema.prompt_slot_syntax(),
         &providers::PromptSlotSyntax::image_index()
     );
-    let missing = SymbolId::parse("missing").expect("missing symbol");
+    let missing = node_key("missing");
     let error = handle
         .semantic_model_schema(missing)
         .await
@@ -883,7 +890,7 @@ async fn preview_compilation_binds_pending_upstream_and_execution_rejects_it() {
 "#;
     handle
         .write_project_file(
-            &ParsedPath::parse("nodes/follow.xml").expect("node path"),
+            &ParsedPath::parse("canvases/main/nodes/follow.xml").expect("node path"),
             follow,
             None,
         )
@@ -893,7 +900,7 @@ async fn preview_compilation_binds_pending_upstream_and_execution_rejects_it() {
         .refresh_semantic_snapshot()
         .await
         .expect("refresh snapshot");
-    let node = SymbolId::parse("follow").expect("follow symbol");
+    let node = node_key("follow");
     let preview = handle
         .preview_compilation(node.clone())
         .expect("preview handle")

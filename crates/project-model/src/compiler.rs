@@ -100,17 +100,8 @@ pub fn classify_path(path: &str) -> (SymbolScope, SourceCategory) {
     if path.starts_with("entities/") && path.ends_with(".xml") {
         return (SymbolScope::Global, SourceCategory::Entity);
     }
-    if path.starts_with("nodes/") && path.ends_with(".xml") {
-        return (SymbolScope::Global, SourceCategory::GenerationNode);
-    }
     if path.starts_with("docs/") && path.ends_with(".md") {
         return (SymbolScope::Global, SourceCategory::Document);
-    }
-    if path.starts_with("results/") && path.ends_with(".json") {
-        return (SymbolScope::Global, SourceCategory::MediaOutput);
-    }
-    if path.starts_with("results/") && path.ends_with(".md") {
-        return (SymbolScope::Global, SourceCategory::TextOutput);
     }
     if let Some(rest) = path.strip_prefix("canvases/")
         && let Some((canvas, tail)) = rest.split_once('/')
@@ -165,6 +156,22 @@ fn source_category(path: &str) -> SourceCategory {
 }
 
 pub fn parse_source(file: SourceFile, markdown: Option<MarkdownSourceView>) -> FileDelta {
+    parse_source_with_scope(file, markdown, None)
+}
+
+pub fn parse_source_in_scope(
+    file: SourceFile,
+    markdown: Option<MarkdownSourceView>,
+    scope: SymbolScope,
+) -> FileDelta {
+    parse_source_with_scope(file, markdown, Some(scope))
+}
+
+fn parse_source_with_scope(
+    file: SourceFile,
+    markdown: Option<MarkdownSourceView>,
+    scope_override: Option<SymbolScope>,
+) -> FileDelta {
     let path = file.path.clone();
     let revision = file.revision.clone();
     let Ok(decoded) = std::str::from_utf8(&file.bytes) else {
@@ -183,7 +190,8 @@ pub fn parse_source(file: SourceFile, markdown: Option<MarkdownSourceView>) -> F
         return FileDelta::invalid(path, revision, vec![diagnostic]);
     };
     let text: Arc<str> = Arc::from(decoded);
-    let (scope, category) = classify_path(&path);
+    let (classified_scope, category) = classify_path(&path);
+    let scope = scope_override.unwrap_or(classified_scope);
     let source = match category {
         SourceCategory::Entity => parse_entity_source(&path, &revision, &text),
         SourceCategory::GenerationNode => parse_node_source(&path, &revision, &text, &scope),
@@ -200,6 +208,22 @@ pub fn parse_source(file: SourceFile, markdown: Option<MarkdownSourceView>) -> F
         }
         Err(diagnostics) => FileDelta::invalid(path, revision, diagnostics),
     }
+}
+
+fn file_scope(snapshot: &SemanticSnapshot, path: &str) -> SymbolScope {
+    if let Some(addresses) = snapshot.rows_by_file.get(path)
+        && let Some(row) = addresses
+            .iter()
+            .filter_map(|address| snapshot.rows.get(address))
+            .find(|row| row.members.is_empty())
+            .or_else(|| addresses.iter().filter_map(|address| snapshot.rows.get(address)).next())
+    {
+        return row.scope.clone();
+    }
+    if let Some(key) = snapshot.output_files.get(path) {
+        return key.scope().clone();
+    }
+    SymbolScope::Global
 }
 
 fn strip_bom(text: &str) -> (&str, usize) {
@@ -1430,7 +1454,7 @@ fn graph_signature(snapshot: &SemanticSnapshot) -> u64 {
         }
     };
     for (path, usages) in &snapshot.raw_usages {
-        let source_scope = classify_path(path).0;
+        let source_scope = file_scope(snapshot, path);
         mix(path.as_bytes());
         if let Some(owner) = snapshot.rows_by_file.get(path).and_then(|addresses| {
             addresses
@@ -1614,7 +1638,7 @@ fn resolve_file_usages(snapshot: &mut SemanticSnapshot, path: &str) {
         .map(|file| file.revision.clone())
         .unwrap_or_default();
     let raw = snapshot.raw_usages.get(path).cloned().unwrap_or_default();
-    let source_scope = classify_path(path).0;
+    let source_scope = file_scope(snapshot, path);
     let previous = snapshot.file_usages.remove(path).unwrap_or_default();
     remove_usage_index(snapshot, path, &previous);
     remove_unresolved_index(snapshot, path);
@@ -1865,7 +1889,7 @@ fn rebuild_cross_diagnostics(snapshot: &mut SemanticSnapshot) {
         let Some(usages) = snapshot.raw_usages.get(row.file()) else {
             continue;
         };
-        let source_scope = classify_path(row.file()).0;
+        let source_scope = file_scope(snapshot, row.file());
         let mut invalid_paths = BTreeSet::new();
         for usage in usages {
             let Some(root) = usage.target.root() else {
@@ -1913,7 +1937,7 @@ fn rebuild_cross_diagnostics(snapshot: &mut SemanticSnapshot) {
 fn rebuild_graph(snapshot: &mut SemanticSnapshot) {
     let mut graph = DependencyGraph::default();
     for (path, usages) in &snapshot.raw_usages {
-        let source_scope = classify_path(path).0;
+        let source_scope = file_scope(snapshot, path);
         let owner = snapshot.rows_by_file.get(path).and_then(|addresses| {
             addresses
                 .iter()
@@ -6704,7 +6728,7 @@ fn collect_consumed_references(
 
 #[cfg(test)]
 mod tests {
-    use super::{ParameterRule, ParameterValueType, parse_source, update_snapshot};
+    use super::{ParameterRule, ParameterValueType, parse_source, parse_source_in_scope, update_snapshot};
     use crate::contracts::{DiagnosticCode, SemanticUpdate, SourceFile};
     use std::sync::Arc;
 
@@ -6759,13 +6783,14 @@ mod tests {
         assert_eq!(entity_fix.replacement(), "&amp;");
 
         let node_source = "\u{feff}<image-gen id=\"poster\" name=\"Poster\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>a < b</prompt>\n</image-gen>\n";
-        let node_delta = parse_source(
+        let node_delta = parse_source_in_scope(
             SourceFile::new(
-                "nodes/poster.xml".to_owned(),
+                "canvases/main/nodes/poster.xml".to_owned(),
                 "r1".to_owned(),
                 Arc::from(node_source.as_bytes()),
             ),
             None,
+            crate::contracts::SymbolScope::Global,
         );
         let node_diagnostic = node_delta
             .diagnostics()
@@ -6783,21 +6808,23 @@ mod tests {
     #[test]
     fn mixed_media_and_text_outputs_do_not_emit_spurious_src_conflict() {
         let media_json = r#"{"version":2,"node":"shot02","src":"media/outputs/shot02.png"}"#;
-        let media_delta = parse_source(
+        let media_delta = parse_source_in_scope(
             SourceFile::new(
-                "results/shot02.json".to_owned(),
+                "canvases/main/results/shot02.json".to_owned(),
                 "r1".to_owned(),
                 Arc::from(media_json.as_bytes()),
             ),
             None,
+            crate::contracts::SymbolScope::Global,
         );
-        let text_delta = parse_source(
+        let text_delta = parse_source_in_scope(
             SourceFile::new(
-                "results/shot02.md".to_owned(),
+                "canvases/main/results/shot02.md".to_owned(),
                 "r1".to_owned(),
                 Arc::from("generated text\n".as_bytes()),
             ),
             None,
+            crate::contracts::SymbolScope::Global,
         );
         let snapshot = update_snapshot(
             None,
@@ -6805,7 +6832,7 @@ mod tests {
                 .with_file(media_delta)
                 .with_file(text_delta),
         );
-        let text_diagnostics = snapshot.diagnostics("results/shot02.md");
+        let text_diagnostics = snapshot.diagnostics("canvases/main/results/shot02.md");
         assert_eq!(text_diagnostics.len(), 1);
         assert_eq!(
             text_diagnostics[0].code(),
@@ -6813,7 +6840,7 @@ mod tests {
         );
         assert_eq!(text_diagnostics[0].field(), Some("node"));
 
-        let media_diagnostics = snapshot.diagnostics("results/shot02.json");
+        let media_diagnostics = snapshot.diagnostics("canvases/main/results/shot02.json");
         assert_eq!(media_diagnostics.len(), 1);
         assert_eq!(
             media_diagnostics[0].code(),
@@ -6821,25 +6848,27 @@ mod tests {
         );
         assert_eq!(media_diagnostics[0].field(), Some("node"));
 
-        let shared_first = parse_source(
+        let shared_first = parse_source_in_scope(
             SourceFile::new(
-                "results/shot03.json".to_owned(),
+                "canvases/main/results/shot03.json".to_owned(),
                 "r1".to_owned(),
                 Arc::from(
                     r#"{"version":2,"node":"shot03","src":"media/outputs/shared.png"}"#.as_bytes(),
                 ),
             ),
             None,
+            crate::contracts::SymbolScope::Global,
         );
-        let shared_second = parse_source(
+        let shared_second = parse_source_in_scope(
             SourceFile::new(
-                "results/shot04.json".to_owned(),
+                "canvases/main/results/shot04.json".to_owned(),
                 "r1".to_owned(),
                 Arc::from(
                     r#"{"version":2,"node":"shot04","src":"media/outputs/shared.png"}"#.as_bytes(),
                 ),
             ),
             None,
+            crate::contracts::SymbolScope::Global,
         );
         let shared_snapshot = update_snapshot(
             None,
@@ -6847,7 +6876,7 @@ mod tests {
                 .with_file(shared_first)
                 .with_file(shared_second),
         );
-        let shared_diagnostics = shared_snapshot.diagnostics("results/shot04.json");
+        let shared_diagnostics = shared_snapshot.diagnostics("canvases/main/results/shot04.json");
         assert_eq!(shared_diagnostics.len(), 1);
         assert_eq!(
             shared_diagnostics[0].code(),

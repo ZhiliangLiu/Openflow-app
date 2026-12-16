@@ -91,7 +91,7 @@ Asset library: put assets into the library first and keep one copy; the canvas k
 - The art-style note node at the top, the asset area below it; one area per episode, arranged from left to right by episode number, with shot cards on the left and video nodes on the right inside the area. When split across multiple canvases, the episode canvas likewise has shot cards on the left and video nodes on the right.
 - Place each shot card beside its video node in sequence. Keep shot cards and the style node available for review. Wire only inputs the generation actually uses, since connected text can be appended to the generation prompt.
 - When content grows, separate it by area and zoom out to view; do not split the canvas yourself; split only when the user says so.
-- Create one shot card per finalized prompt by mounting the generation node as a `ref`; when the card also needs readable prompt text, add a `note` node with the complete text in `data.text`. The generation recipe under `nodes/` is the source of truth. Follow [saving finalized work](methods/canvasAndDelivery.md#6-saving-finalized-work) for saving, timing, and verification.
+- Create one shot card per finalized prompt by mounting the generation node as a `ref`; when the card also needs readable prompt text, add a `note` node with the complete text in `data.text`. The generation recipe under `canvases/<canvas>/nodes/` is the source of truth. Follow [saving finalized work](methods/canvasAndDelivery.md#6-saving-finalized-work) for saving, timing, and verification.
 
 ## 3. Naming
 

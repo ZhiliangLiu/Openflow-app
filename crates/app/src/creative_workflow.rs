@@ -859,9 +859,14 @@ impl AppHandle {
         let snapshot = self.semantic_snapshot()?;
         let target_row = snapshot
             .core()
-            .row(&spec.target_node)
-            .filter(|row| row.category() == SymbolCategory::GenerationNode)
+            .symbols()
+            .find(|row| {
+                row.root().as_str() == spec.target_node
+                    && row.category() == SymbolCategory::GenerationNode
+                    && row.members().is_empty()
+            })
             .ok_or_else(|| app_error("project_model.matrix.invalid"))?;
+        let target_scope = target_row.scope().clone();
         let default_provider = target_row
             .generation_params()
             .and_then(|params| params.provider())
@@ -881,9 +886,9 @@ impl AppHandle {
 
         for cell in &cells {
             let node_id = matrix_variant_node_id(&target_node, cell.index, &batch_id);
-            SymbolId::parse(&node_id).map_err(|_| app_error("project_model.matrix.invalid"))?;
-            let rel_path = format!("nodes/{node_id}.xml");
-            let ws_path = WorkspacePath::parse(&rel_path)?;
+            let symbol_id =
+                SymbolId::parse(&node_id).map_err(|_| app_error("project_model.matrix.invalid"))?;
+            let ws_path = crate::semantic_canvas::node_path_in(&target_scope, &symbol_id)?;
             if !paths.insert(ws_path.as_str().to_owned()) {
                 return Err(app_error("project_model.matrix.duplicate_cell"));
             }
@@ -936,7 +941,7 @@ impl AppHandle {
             .iter()
             .map(|node_id| {
                 SymbolId::parse(node_id)
-                    .map(project_model::NodeKey::global)
+                    .map(|symbol| project_model::NodeKey::new(target_scope.clone(), symbol))
                     .map_err(|_| app_error("project_model.matrix.invalid"))
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -1207,14 +1212,6 @@ fn budget_reservations(local: &ProjectLocalState) -> Vec<BudgetReservation> {
         .and_then(|value| serde_json::from_value::<Vec<BudgetReservation>>(value.clone()).ok())
         .unwrap_or_default()
         .into_iter()
-        .map(|mut reservation| {
-            if !reservation.node_id.contains("::")
-                && let Ok(id) = SymbolId::parse(&reservation.node_id)
-            {
-                reservation.node_id = crate::semantic::node_key_text(&project_model::NodeKey::global(id));
-            }
-            reservation
-        })
         .filter(|reservation| reservation.runtime_nonce.as_deref() == Some(active_nonce))
         .collect()
 }

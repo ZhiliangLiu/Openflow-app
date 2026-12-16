@@ -2,7 +2,7 @@
 
 The format of a Seedance video prompt: block order, labels, reference binding, shot markers, lock sentences, capacity and multi-segment joining. This document covers format only, not how each shot's picture is decided.
 
-Inside Openflow `nodes/*.xml`, always write `@{...}` semantic references in `<prompt>` (never hand-write `{{ref N}}`); Openflow compiles them to the `{{ref N}}` markers shown in the compiled prompt. For multi-segment long takes beyond 15 seconds, clean handover frames and brick-by-brick continuity, read [long-video-chaining](../../../../long-video-chaining/SKILL.md).
+Inside Openflow `canvases/<canvas>/nodes/*.xml`, always write `@{...}` semantic references in `<prompt>` (never hand-write `{{ref N}}`); Openflow compiles them to the `{{ref N}}` markers shown in the compiled prompt. For multi-segment long takes beyond 15 seconds, clean handover frames and brick-by-brick continuity, read [long-video-chaining](../../../../long-video-chaining/SKILL.md).
 
 ## 1. Writing conventions
 

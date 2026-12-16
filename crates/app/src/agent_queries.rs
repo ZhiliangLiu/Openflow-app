@@ -820,7 +820,7 @@ fn asset_type_for_mime(mime: &str) -> AssetType {
     }
 }
 
-pub(crate) const CHEAT_SHEET: &str = "V2: entities/*.xml, nodes/*.xml, docs/*.md, canvases/*.json (layout only, no semantic edges), openflow.toml. Use @{id} IDs; exactly one <variant id=\"default\">. read_skill protocol/* before edits. semantic_query, write with expectedRevision, fix diagnostics.";
+pub(crate) const CHEAT_SHEET: &str = "V3: entities/*.xml, docs/*.md, canvases/<c>/canvas.json, canvases/<c>/{nodes/*.xml,results/*}, .openflow/scratch/<s>/{nodes,results}, openflow.toml. Use @{id} IDs; one <variant id=\"default\">. read_skill protocol/* first. semantic_query; write with expectedRevision; fix diagnostics.";
 const MAX_CARD_DESCRIPTION_BYTES: usize = 512;
 const MAX_CARD_TEXT_BYTES: usize = 2_000;
 const MAX_CARDS: usize = 20;

@@ -38,7 +38,7 @@ async fn creative_studio_state_persists_to_the_project_local_state_file() {
 
     handle
         .record_budget_spend(SpendEntry {
-            node_id: "shot_01".into(),
+            node_id: node_key("shot_01").to_string(),
             take_id: "take-1".into(),
             category: SpendCategory::Video,
             cost_cents: 240,
@@ -48,7 +48,7 @@ async fn creative_studio_state_persists_to_the_project_local_state_file() {
         .expect("budget spend");
     handle
         .save_adopted_digest(
-            "shot_01".into(),
+            node_key("shot_01"),
             AdoptedDigestRecord {
                 prompt_digest: Some("prompt".into()),
                 params_digest: Some("params".into()),
@@ -72,7 +72,7 @@ async fn creative_studio_state_persists_to_the_project_local_state_file() {
         serde_json::json!(240)
     );
     assert_eq!(
-        state["creative_studio"]["adopted_digests"]["shot_01"]["prompt_digest"],
+        state["creative_studio"]["adopted_digests"][&node_key("shot_01").to_string()]["prompt_digest"],
         serde_json::json!("prompt")
     );
     assert_eq!(
@@ -85,7 +85,7 @@ async fn creative_studio_state_persists_to_the_project_local_state_file() {
     assert_eq!(
         local
             .adopted_digests()
-            .get("shot_01")
+            .get(&node_key("shot_01"))
             .and_then(|record| record.prompt_digest.as_deref()),
         Some("prompt")
     );
@@ -100,7 +100,7 @@ async fn creative_studio_state_persists_to_the_project_local_state_file() {
     assert_eq!(
         reopened
             .adopted_digests()
-            .get("shot_01")
+            .get(&node_key("shot_01"))
             .and_then(|record| record.params_digest.as_deref()),
         Some("params")
     );
@@ -217,6 +217,13 @@ fn instantiate_recipe() -> InstantiatedSubgraph {
     recipe()
         .instantiate("ep01", &BTreeMap::new(), 0.0, 0.0)
         .expect("instantiate")
+}
+
+fn node_key(value: &str) -> app::NodeKey {
+    app::NodeKey::new(
+        app::SymbolScope::Canvas(SymbolId::parse("main").expect("canvas")),
+        SymbolId::parse(value).expect("node"),
+    )
 }
 
 const CREATIVE_PROVIDER: &str = "studio";
@@ -378,7 +385,7 @@ async fn write_image_node(handle: &AppHandle, node_id: &str) {
     let xml = format!(
         "<image-gen id=\"{node_id}\" name=\"{node_id}\"><params provider=\"{CREATIVE_PROVIDER}\" model=\"{CREATIVE_MODEL}\" /><prompt>{node_id} prompt</prompt></image-gen>"
     );
-    let path = WorkspacePath::parse(&format!("nodes/{node_id}.xml")).expect("node path");
+    let path = WorkspacePath::parse(&format!("canvases/main/nodes/{node_id}.xml")).expect("node path");
     let epoch = handle.project_epoch().expect("epoch");
     handle
         .commit_project_edit(
@@ -408,7 +415,7 @@ async fn matrix_shoot_dispatches_unique_batches_and_settles_actual_cost() {
         .await
         .expect("create semantic project");
 
-    let target_path = WorkspacePath::parse("nodes/shot_01.xml").expect("target path");
+    let target_path = WorkspacePath::parse("canvases/main/nodes/shot_01.xml").expect("target path");
     let target_xml = r#"<image-gen id="shot_01" name="Matrix Target"><params provider="studio" model="image-preview" /><prompt>Rainy neon alley</prompt></image-gen>"#;
     let epoch = handle.project_epoch().expect("epoch");
     let tx = app::ProjectTransaction::new(epoch).with_patch(app::ProjectPatch::write(
@@ -457,9 +464,9 @@ async fn matrix_shoot_dispatches_unique_batches_and_settles_actual_cost() {
     assert_eq!(provider.generate_calls(), 2);
 
     let p1 =
-        WorkspacePath::parse(&format!("nodes/{}.xml", dispatched.created_nodes[0])).expect("path1");
+        WorkspacePath::parse(&format!("canvases/main/nodes/{}.xml", dispatched.created_nodes[0])).expect("path1");
     let p2 =
-        WorkspacePath::parse(&format!("nodes/{}.xml", dispatched.created_nodes[1])).expect("path2");
+        WorkspacePath::parse(&format!("canvases/main/nodes/{}.xml", dispatched.created_nodes[1])).expect("path2");
     assert!(handle.read_project_file(&p1).await.is_ok());
     assert!(handle.read_project_file(&p2).await.is_ok());
     let matrix_xml = String::from_utf8(
@@ -481,7 +488,7 @@ async fn matrix_shoot_dispatches_unique_batches_and_settles_actual_cost() {
     assert_eq!(matrix_xml.matches("seed=").count(), 1);
     for node_id in &dispatched.created_nodes {
         let takes = handle
-            .semantic_candidate_takes(SymbolId::parse(node_id).expect("node"))
+            .semantic_candidate_takes(node_key(node_id))
             .expect("candidate task")
             .result()
             .await
@@ -521,7 +528,7 @@ async fn matrix_shoot_dispatches_unique_batches_and_settles_actual_cost() {
     assert!(
         handle
             .read_project_file(
-                &WorkspacePath::parse(&format!("nodes/{}.xml", repeated.created_nodes[0]))
+                &WorkspacePath::parse(&format!("canvases/main/nodes/{}.xml", repeated.created_nodes[0]))
                     .expect("repeated path")
             )
             .await
@@ -553,7 +560,7 @@ async fn matrix_shoot_selected_cells_create_only_selected_variants() {
         .await
         .expect("create semantic project");
 
-    let target_path = WorkspacePath::parse("nodes/shot_01.xml").expect("target path");
+    let target_path = WorkspacePath::parse("canvases/main/nodes/shot_01.xml").expect("target path");
     let target_xml = r#"<image-gen id="shot_01" name="Matrix Target"><params provider="studio" model="image-preview" /><prompt>Rainy neon alley</prompt></image-gen>"#;
     let epoch = handle.project_epoch().expect("epoch");
     let tx = app::ProjectTransaction::new(epoch).with_patch(app::ProjectPatch::write(
@@ -621,7 +628,7 @@ async fn matrix_shoot_creates_variants_without_charging_when_generation_is_unava
         ))
         .await
         .expect("create semantic project");
-    let target_path = WorkspacePath::parse("nodes/shot_01.xml").expect("target path");
+    let target_path = WorkspacePath::parse("canvases/main/nodes/shot_01.xml").expect("target path");
     let target_xml = r#"<image-gen id="shot_01" name="Matrix Target"><params provider="studio" model="image-preview" /><prompt>Rainy neon alley</prompt></image-gen>"#;
     let epoch = handle.project_epoch().expect("epoch");
     handle
@@ -691,7 +698,7 @@ async fn concurrent_creative_state_writes_keep_every_update() {
         async move {
             handle
                 .record_budget_spend(SpendEntry {
-                    node_id: format!("shot_{index}"),
+                    node_id: node_key(&format!("shot_{index}")).to_string(),
                     take_id: format!("take-{index}"),
                     category: SpendCategory::Image,
                     cost_cents: 10,
@@ -700,7 +707,7 @@ async fn concurrent_creative_state_writes_keep_every_update() {
                 .await?;
             handle
                 .save_adopted_digest(
-                    format!("shot_{index}"),
+                    node_key(&format!("shot_{index}")),
                     AdoptedDigestRecord {
                         prompt_digest: Some(format!("prompt-{index}")),
                         params_digest: None,
@@ -760,7 +767,7 @@ async fn budget_reservation_survives_a_concurrent_canvas_viewport_write() {
         }
     };
     let viewport = handle.set_semantic_canvas_viewport(
-        WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+        WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path"),
         Viewport::new(12.0, 24.0, 1.5).expect("viewport"),
     );
     futures::future::try_join(reserve, viewport)
@@ -774,7 +781,7 @@ async fn budget_reservation_survives_a_concurrent_canvas_viewport_write() {
     );
     assert_eq!(
         local
-            .viewport("canvases/main.json")
+            .viewport("canvases/main/canvas.json")
             .map(|viewport| viewport.zoom()),
         Some(1.5)
     );
@@ -813,10 +820,7 @@ async fn cascade_rerun_reserves_real_quotes_and_serializes_concurrent_runs() {
 
     let both = handle
         .rerun_stale_unlocked_nodes(
-            vec![
-                SymbolId::parse("shot_a").expect("a"),
-                SymbolId::parse("shot_b").expect("b"),
-            ],
+            vec![node_key("shot_a"), node_key("shot_b")],
             true,
         )
         .await
@@ -828,7 +832,7 @@ async fn cascade_rerun_reserves_real_quotes_and_serializes_concurrent_runs() {
         let handle = handle.clone();
         async move {
             handle
-                .rerun_stale_unlocked_nodes(vec![SymbolId::parse("shot_a").expect("a")], true)
+                .rerun_stale_unlocked_nodes(vec![node_key("shot_a")], true)
                 .await
         }
     });
@@ -836,7 +840,7 @@ async fn cascade_rerun_reserves_real_quotes_and_serializes_concurrent_runs() {
         let handle = handle.clone();
         async move {
             handle
-                .rerun_stale_unlocked_nodes(vec![SymbolId::parse("shot_b").expect("b")], true)
+                .rerun_stale_unlocked_nodes(vec![node_key("shot_b")], true)
                 .await
         }
     });

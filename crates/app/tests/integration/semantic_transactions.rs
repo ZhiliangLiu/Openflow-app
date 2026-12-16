@@ -71,10 +71,11 @@ async fn creation_writes_canonical_manifest_directories_and_initial_canvas() {
     );
     for directory_name in [
         "entities",
-        "nodes",
         "docs",
-        "results",
         "canvases",
+        "canvases/main",
+        "canvases/main/nodes",
+        "canvases/main/results",
         "scenes",
         "media/imports",
         "media/outputs",
@@ -82,6 +83,7 @@ async fn creation_writes_canonical_manifest_directories_and_initial_canvas() {
         ".openflow/cache",
         ".openflow/tasks",
         ".openflow/sessions",
+        ".openflow/scratch",
         ".openflow/attachments",
     ] {
         assert!(
@@ -90,7 +92,7 @@ async fn creation_writes_canonical_manifest_directories_and_initial_canvas() {
         );
     }
     assert!(directory.join(".git").is_dir());
-    assert!(directory.join("canvases/main.json").is_file());
+    assert!(directory.join("canvases/main/canvas.json").is_file());
     let manifest = std::fs::read_to_string(directory.join(MANIFEST)).expect("manifest");
     let parsed = project_model::parse_manifest(&manifest, "fixture");
     let manifest = parsed.value().expect("valid manifest");
@@ -103,7 +105,7 @@ async fn creation_writes_canonical_manifest_directories_and_initial_canvas() {
     );
     assert_eq!(snapshot.core().version(), snapshot.version());
     assert_eq!(snapshot.manifest().id().as_str(), project_id);
-    assert!(snapshot.text("canvases/main.json").is_some());
+    assert!(snapshot.text("canvases/main/canvas.json").is_some());
     app.shutdown().await.expect("shutdown");
 }
 
@@ -396,8 +398,8 @@ async fn multi_file_edits_publish_events_and_undo_across_formats() {
     let epoch = handle.project_epoch().expect("epoch");
     let entity_path = WorkspacePath::parse("entities/hero.xml").expect("path");
     let markdown_path = WorkspacePath::parse("docs/script.md").expect("path");
-    let canvas_path = WorkspacePath::parse("canvases/main.json").expect("path");
-    let canvas_revision = source_revision(&handle, "canvases/main.json");
+    let canvas_path = WorkspacePath::parse("canvases/main/canvas.json").expect("path");
+    let canvas_revision = source_revision(&handle, "canvases/main/canvas.json");
     let entity = b"<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc /></variant></entity>".to_vec();
     let markdown = b"---\nid: script\nkind: script\nname: Script\n---\n\n@{hero}\n".to_vec();
     let transaction = ProjectTransaction::new(epoch)
@@ -436,7 +438,7 @@ async fn multi_file_edits_publish_events_and_undo_across_formats() {
         std::fs::read(directory.join("docs/script.md")).expect("markdown"),
         markdown
     );
-    let canvas = std::fs::read_to_string(directory.join("canvases/main.json")).expect("canvas");
+    let canvas = std::fs::read_to_string(directory.join("canvases/main/canvas.json")).expect("canvas");
     assert!(canvas.contains("hello"));
     let mut sequences = Vec::new();
     let mut snapshot_versions = Vec::new();
@@ -482,7 +484,7 @@ async fn multi_file_edits_publish_events_and_undo_across_formats() {
     assert_eq!(undone.paths().len(), 3);
     assert!(!directory.join("entities/hero.xml").exists());
     assert!(!directory.join("docs/script.md").exists());
-    let canvas = std::fs::read_to_string(directory.join("canvases/main.json")).expect("canvas");
+    let canvas = std::fs::read_to_string(directory.join("canvases/main/canvas.json")).expect("canvas");
     assert!(!canvas.contains("hello"));
     app.shutdown().await.expect("shutdown");
 }
