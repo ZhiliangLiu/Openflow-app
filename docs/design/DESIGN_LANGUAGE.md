@@ -118,7 +118,7 @@ The custom palette import format requires exactly 30 tokens (`library/theme/src/
 | Token | Derived from | Usage |
 | --- | --- | --- |
 | **NEW** `border.strong` | `border.default` mixed 35% toward `text.muted` | Interactive card hover border, switch off-state track border, segmented control track border |
-| **NEW** `AppTheme::border_control()` | 25% `border.default` mixed with 75% `text.muted` in sRGB, then `raise_contrast(..., [surface.sunken, surface.panel, surface.raised], 3.0, mode)` | Resting stroke of Input, Textarea, and Select (1 px in both styles); built-in values are Graphite Light `#888888` / Dark `#787878`, Paper Light `#8F8577` / Dark `#81786B`, Tide Light `#7E8B9D` / Dark `#6E7A92` |
+| **NEW** `AppTheme::border_control()` | 25% `border.default` mixed with 75% `text.muted` in sRGB, then `raise_contrast(..., [surface.sunken, surface.panel, surface.raised], 3.0, mode)` | Resting stroke of Input, Textarea, Select, NumberField, and SelectTrigger (1 px in both styles); built-in values are Graphite Light `#888888` / Dark `#787878`, Paper Light `#8F8577` / Dark `#81786B`, Tide Light `#7E8B9D` / Dark `#6E7A92` |
 | **NEW** `border.hairline` | `text.primary` at Light 7% / Dark 8% opacity | Row dividers inside a surface, table header bottom line |
 | **NEW** `accent.glow` | `accent.default` at 14% opacity | Glow under active canvas connections, outer glow of selected nodes |
 | **NEW** `AppTheme::home_background() -> Hsla` | Solid `surface.canvas` mixed 65% toward `surface.panel` in Light; mixed 20% toward `surface.raised` in Dark | Populated Home page background; shell panels, node cards, and the workspace canvas keep `surface.panel`, `surface.node`, and `surface.canvas` |

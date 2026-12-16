@@ -10,7 +10,6 @@ use app::{
 };
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::Size as ComponentSize;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::menu::DropdownMenu;
