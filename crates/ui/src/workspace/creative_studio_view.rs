@@ -3156,26 +3156,32 @@ impl CreativeStudioPanel {
                 .flex_wrap()
                 .items_center()
                 .gap(space.control_gap);
-            for node_id in &anchor.linked_nodes {
-                let target = node_id.clone();
-                let highlighted = self.state.highlighted_canvas_nodes.contains(node_id);
+            for node in &anchor.linked_nodes {
+                let node_id = node.id().as_str().to_owned();
+                let target = node.qualified_address();
+                let highlighted = self.state.highlighted_canvas_nodes.contains(&node_id);
                 let (display_name, is_generation_node) = self
                     .app_state
                     .read(cx)
                     .semantic_snapshot()
-                    .and_then(|snapshot| snapshot.row(node_id))
+                    .and_then(|snapshot| {
+                        snapshot
+                            .core()
+                            .row_in_scope(node.scope(), node.id().as_str())
+                            .or_else(|| snapshot.core().row(node.id().as_str()))
+                    })
                     .map(|row| {
                         let name = row.display_name().trim();
                         (
                             if name.is_empty() {
-                                humanize_identifier(node_id)
+                                humanize_identifier(node_id.as_str())
                             } else {
                                 name.to_owned()
                             },
                             row.category() == SymbolCategory::GenerationNode,
                         )
                     })
-                    .unwrap_or_else(|| (humanize_identifier(node_id), false));
+                    .unwrap_or_else(|| (humanize_identifier(node_id.as_str()), false));
                 let label = if is_generation_node {
                     t!(
                         "studio.script_sync.focus_shot",
@@ -3203,7 +3209,7 @@ impl CreativeStudioPanel {
                     .selected(highlighted)
                     .tooltip(tooltip)
                     .on_change(cx.processor(move |_, _: bool, _, cx| {
-                        cx.emit(CreativeStudioEvent::SelectCanvasNode(target.clone()));
+                        cx.emit(CreativeStudioEvent::SelectCanvasNode(node_id.clone()));
                     })),
                 );
             }

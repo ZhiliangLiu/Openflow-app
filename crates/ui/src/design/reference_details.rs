@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::base::{h_flex, v_flex};
@@ -321,6 +322,7 @@ pub struct ReferenceDetailsState {
     source: String,
     anchor: ReferenceAnchor,
     cursor: ReferenceEditCursor,
+    reverse_link_range: Option<Range<usize>>,
 }
 
 impl ReferenceDetailsState {
@@ -329,6 +331,7 @@ impl ReferenceDetailsState {
             source: source.into(),
             anchor,
             cursor: ReferenceEditCursor::default(),
+            reverse_link_range: None,
         }
     }
 
@@ -441,6 +444,7 @@ pub struct ReferenceDetailsPanel {
     id: ElementId,
     content: ReferenceDetailsContent,
     on_jump: Option<Rc<ReferenceJumpAction>>,
+    on_reverse_link: Option<Rc<ReferenceJumpAction>>,
     edit: Option<(ReferenceEditOptions, ReferenceEditCursor)>,
     on_edit: Option<Rc<ReferenceEditAction>>,
 }
@@ -451,6 +455,7 @@ impl ReferenceDetailsPanel {
             id: id.into(),
             content: content.clone(),
             on_jump: None,
+            on_reverse_link: None,
             edit: None,
             on_edit: None,
         }
@@ -458,6 +463,14 @@ impl ReferenceDetailsPanel {
 
     pub fn on_jump(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_jump = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_reverse_link(
+        mut self,
+        handler: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_reverse_link = Some(Rc::new(handler));
         self
     }
 
@@ -588,6 +601,12 @@ impl RenderOnce for ReferenceDetailsPanel {
                     .on_click(move |_, window, cx| (handler.as_ref())(window, cx))
                     .into_any_element()
             });
+        let fix_button = self.on_reverse_link.clone().map(|handler| {
+            action_button("reference-details-link-from-shot", true, cx)
+                .label(t!("doc.reference.fix.link_from_shot"))
+                .on_click(move |_, window, cx| (handler.as_ref())(window, cx))
+                .into_any_element()
+        });
         let category = self.content.category.as_ref().map(|category| {
             Tag::new()
                 .outline()
@@ -711,6 +730,7 @@ impl RenderOnce for ReferenceDetailsPanel {
                                             ),
                                     ),
                             )
+                            .children(fix_button)
                             .children(button),
                     ),
             )
@@ -722,6 +742,7 @@ impl RenderOnce for ReferenceDetailsPanel {
 pub enum ReferenceDetailsEvent {
     Jump { source: String },
     Edit { source: String, replacement: String },
+    ReverseLink { source: String, range: Range<usize> },
     Dismissed { source: String, restore_focus: bool },
     AnchorLost { source: String },
 }
@@ -772,6 +793,13 @@ impl ReferenceDetails {
         self.focus_handle.focus(window, cx);
         self.watch_anchor(cx);
         cx.notify();
+    }
+
+    pub fn offer_reverse_link(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        if let Some(state) = self.state.as_mut() {
+            state.reverse_link_range = Some(range);
+            cx.notify();
+        }
     }
 
     pub fn retarget(
@@ -888,6 +916,15 @@ impl ReferenceDetails {
             self.state = None;
             cx.emit(ReferenceDetailsEvent::Jump { source });
         }
+        cx.notify();
+    }
+
+    fn reverse_link(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        let Some(state) = self.state.as_ref() else {
+            return;
+        };
+        let source = state.source.clone();
+        cx.emit(ReferenceDetailsEvent::ReverseLink { source, range });
         cx.notify();
     }
 
@@ -1036,10 +1073,16 @@ impl EventEmitter<ReferenceDetailsEvent> for ReferenceDetails {}
 
 impl Render for ReferenceDetails {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some((cursor, anchor)) = self
+        let Some((cursor, anchor, reverse_link_range)) = self
             .state
             .as_ref()
-            .map(|state| (state.cursor(), state.anchor().clone()))
+            .map(|state| {
+                (
+                    state.cursor(),
+                    state.anchor().clone(),
+                    state.reverse_link_range.clone(),
+                )
+            })
         else {
             return div().into_any_element();
         };
@@ -1062,6 +1105,14 @@ impl Render for ReferenceDetails {
             Rc::new(move |_: &mut Window, cx: &mut App| {
                 if let Some(details) = details.upgrade() {
                     details.update(cx, |details, cx| details.jump(cx));
+                }
+            }) as Rc<ReferenceJumpAction>
+        });
+        let reverse_handler = reverse_link_range.map(|range| {
+            let details = cx.entity().downgrade();
+            Rc::new(move |_: &mut Window, cx: &mut App| {
+                if let Some(details) = details.upgrade() {
+                    details.update(cx, |details, cx| details.reverse_link(range.clone(), cx));
                 }
             }) as Rc<ReferenceJumpAction>
         });
@@ -1102,6 +1153,10 @@ impl Render for ReferenceDetails {
             Some(handler) => ReferenceDetailsPanel::new("reference-details-panel", &content)
                 .on_jump(move |window, cx| (handler.as_ref())(window, cx)),
             None => ReferenceDetailsPanel::new("reference-details-panel", &content),
+        };
+        let panel = match reverse_handler {
+            Some(handler) => panel.on_reverse_link(move |window, cx| (handler.as_ref())(window, cx)),
+            None => panel,
         };
         let panel = match options {
             Some(options) => {

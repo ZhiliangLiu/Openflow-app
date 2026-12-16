@@ -386,7 +386,7 @@ impl CreativeStudioState {
             .script_canvas_index
             .nodes_for_cursor(doc_path, byte_offset)
             .into_iter()
-            .map(str::to_string)
+            .map(|node| node.id().as_str().to_owned())
             .collect();
     }
 
@@ -640,7 +640,7 @@ pub fn default_matrix_spec(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use project_model::SymbolId;
+    use project_model::{DocumentShotAnchor, NodeKey, SymbolId};
 
     fn lightbox_takes() -> Vec<LightboxTake> {
         vec![
@@ -810,22 +810,25 @@ mod tests {
 
     #[test]
     fn script_cursor_sync_highlights_linked_nodes() {
-        let mut documents = BTreeMap::new();
-        documents.insert(
-            "docs/ep01.md".to_owned(),
-            "# Shot 1\nUse @{shot_01} for establishing.\n\n# Shot 2\nCut to @{shot_02#first}.\n"
-                .to_owned(),
-        );
-        let known_nodes = std::collections::BTreeSet::from(["shot_01".into(), "shot_02".into()]);
+        let node = |id: &str| NodeKey::global(SymbolId::parse(id).expect("node id"));
         let mut studio = CreativeStudioState::new();
-        studio.script_canvas_index =
-            app::CreativeWorkflowService::build_script_canvas_index(&documents, &known_nodes);
+        studio.script_canvas_index = ScriptCanvasLinkIndex::from_anchors(vec![
+            DocumentShotAnchor {
+                doc_path: "docs/ep01.md".to_owned(),
+                heading: "Shot 1".to_owned(),
+                byte_range: 0..30,
+                linked_nodes: vec![node("shot_01")],
+            },
+            DocumentShotAnchor {
+                doc_path: "docs/ep01.md".to_owned(),
+                heading: "Shot 2".to_owned(),
+                byte_range: 30..59,
+                linked_nodes: vec![node("shot_02")],
+            },
+        ]);
         studio.sync_from_script_cursor("docs/ep01.md", 2);
         assert_eq!(studio.highlighted_canvas_nodes, vec!["shot_01"]);
-        let shot_two = documents["docs/ep01.md"]
-            .find("# Shot 2")
-            .expect("heading offset");
-        studio.sync_from_script_cursor("docs/ep01.md", shot_two);
+        studio.sync_from_script_cursor("docs/ep01.md", 30);
         assert_eq!(studio.highlighted_canvas_nodes, vec!["shot_02"]);
     }
 

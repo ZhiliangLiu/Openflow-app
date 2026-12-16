@@ -146,6 +146,12 @@ semantic_diagnostics.project_model.ref.numeric_overflow:
 semantic_diagnostics.project_model.ref.root_missing:
   en: 'The referenced object was not found'
   zh-CN: '找不到引用的对象'
+semantic_diagnostics.project_model.ref.scope_violation:
+  en: 'The referenced object is outside the current scope'
+  zh-CN: '引用的对象不在当前作用域内'
+semantic_diagnostics.project_model.ref.shadowed:
+  en: 'The reference is shadowed by a local object'
+  zh-CN: '引用被当前作用域内的本地对象遮蔽'
 semantic_diagnostics.project_model.ref.root_ambiguous:
   en: 'The reference matches more than one object'
   zh-CN: '引用匹配到多个对象'

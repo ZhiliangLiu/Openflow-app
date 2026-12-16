@@ -305,6 +305,9 @@ doc.reference.details.unavailable:
 doc.reference.jump:
   en: 'Jump to definition'
   zh-CN: '跳转到定义'
+doc.reference.fix.link_from_shot:
+  en: 'Link from the shot instead'
+  zh-CN: '改为由镜头引用本段'
 doc.reference.open_chip:
   en: 'Open %{name} (%{modifier}-click)'
   zh-CN: '打开“%{name}”（按住 %{modifier} 点击）'

@@ -678,6 +678,7 @@ impl SemanticInspector {
                     inspector.restore_reference_focus_without_reveal(source.clone(), window, cx);
                     inspector.clear_tracked_reference(cx);
                 }
+                ReferenceDetailsEvent::ReverseLink { .. } => {}
             },
         );
         let name_input = cx.new(|cx| {

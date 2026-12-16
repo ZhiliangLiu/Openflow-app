@@ -1,9 +1,13 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
-use crate::contracts::{Diagnostic, DiagnosticCode, Severity, SymbolId};
+use crate::contracts::{
+    Diagnostic, DiagnosticCode, NodeKey, RelatedLocation, SemanticSnapshot, Severity,
+    SymbolCategory, SymbolId, SymbolRow, SymbolScope, TextEdit, UsageOrigin,
+};
+use crate::language::FileTextEdits;
 use crate::schema::{
     GenerationKind, escape_xml_attribute, escape_xml_text, is_generation_parameter_name,
 };
@@ -410,46 +414,39 @@ fn recipe_error(code: &'static str, field: &str, expected: &str) -> Diagnostic {
     .with_expected(expected)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentShotAnchor {
     pub doc_path: String,
     pub heading: String,
     pub byte_range: Range<usize>,
-    pub linked_nodes: Vec<String>,
+    pub linked_nodes: Vec<NodeKey>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScriptCanvasLinkIndex {
     anchors: Vec<DocumentShotAnchor>,
-    node_to_anchors: BTreeMap<String, Vec<usize>>,
+    node_to_anchors: BTreeMap<NodeKey, Vec<usize>>,
 }
 
 impl ScriptCanvasLinkIndex {
-    pub fn build(documents: &BTreeMap<String, String>, known_nodes: &BTreeSet<String>) -> Self {
+    pub fn build(snapshot: &SemanticSnapshot) -> Self {
+        let documents = document_links(snapshot);
+        let nodes = generation_node_links(snapshot);
+        build_link_index(&documents, &nodes)
+    }
+
+    pub fn from_anchors(anchors: Vec<DocumentShotAnchor>) -> Self {
         let mut index = Self::default();
-        for (doc_path, content) in documents {
-            let sections = split_markdown_sections(content);
-            for (heading, range) in sections {
-                let slice = &content[range.clone()];
-                let linked_nodes = extract_matching_refs(slice, known_nodes);
-                if linked_nodes.is_empty() {
-                    continue;
-                }
-                let anchor_idx = index.anchors.len();
-                for node in &linked_nodes {
-                    index
-                        .node_to_anchors
-                        .entry(node.clone())
-                        .or_default()
-                        .push(anchor_idx);
-                }
-                index.anchors.push(DocumentShotAnchor {
-                    doc_path: doc_path.clone(),
-                    heading,
-                    byte_range: range,
-                    linked_nodes,
-                });
+        for anchor in anchors {
+            let anchor_index = index.anchors.len();
+            for node in &anchor.linked_nodes {
+                index
+                    .node_to_anchors
+                    .entry(node.clone())
+                    .or_default()
+                    .push(anchor_index);
             }
+            index.anchors.push(anchor);
         }
         index
     }
@@ -458,108 +455,62 @@ impl ScriptCanvasLinkIndex {
         &self.anchors
     }
 
-    pub fn nodes_for_cursor(&self, doc_path: &str, byte_offset: usize) -> Vec<&str> {
+    pub fn nodes_for_cursor(&self, doc_path: &str, byte_offset: usize) -> Vec<&NodeKey> {
         self.anchors
             .iter()
             .rev()
-            .find(|a| {
-                a.doc_path == doc_path
-                    && byte_offset >= a.byte_range.start
-                    && byte_offset <= a.byte_range.end
+            .find(|anchor| {
+                anchor.doc_path == doc_path
+                    && byte_offset >= anchor.byte_range.start
+                    && byte_offset <= anchor.byte_range.end
             })
-            .map(|a| a.linked_nodes.iter().map(String::as_str).collect())
+            .map(|anchor| anchor.linked_nodes.iter().collect())
             .unwrap_or_default()
     }
 
-    pub fn anchors_for_node(&self, node_id: &str) -> Vec<&DocumentShotAnchor> {
+    pub fn anchors_for_node(&self, node: &NodeKey) -> Vec<&DocumentShotAnchor> {
         self.node_to_anchors
-            .get(node_id)
+            .get(node)
             .map(|indices| {
                 indices
                     .iter()
-                    .filter_map(|&idx| self.anchors.get(idx))
+                    .filter_map(|&index| self.anchors.get(index))
                     .collect()
             })
             .unwrap_or_default()
     }
 }
 
-fn split_markdown_sections(content: &str) -> Vec<(String, Range<usize>)> {
-    let mut headings: Vec<(String, usize)> = Vec::new();
-    let mut offset = 0usize;
-    let mut active_fence: Option<(u8, usize)> = None;
-    for line in content.split_inclusive('\n') {
-        let line_body = line
-            .strip_suffix("\r\n")
-            .or_else(|| line.strip_suffix('\n'))
-            .unwrap_or(line);
-        let trimmed = line_body.trim_start();
-        let fence_byte = trimmed.as_bytes().first().copied();
-        if let Some((open_byte, open_len)) = active_fence {
-            if fence_byte == Some(open_byte) {
-                let run_len = trimmed
-                    .bytes()
-                    .take_while(|&byte| byte == open_byte)
-                    .count();
-                if run_len >= open_len && trimmed[run_len..].trim().is_empty() {
-                    active_fence = None;
-                }
-            }
-            offset += line.len();
-            continue;
-        }
-        if matches!(fence_byte, Some(b'`' | b'~'))
-            && let Some(marker) = fence_byte
-        {
-            let run_len = trimmed.bytes().take_while(|&byte| byte == marker).count();
-            if run_len >= 3 && (marker != b'`' || !trimmed[run_len..].contains('`')) {
-                active_fence = Some((marker, run_len));
-                offset += line.len();
-                continue;
-            }
-        }
-        let hashes = trimmed.bytes().take_while(|&byte| byte == b'#').count();
-        if (1..=6).contains(&hashes) && matches!(trimmed.as_bytes().get(hashes), Some(b' ' | b'\t'))
-        {
-            let title = trimmed[hashes..].trim().to_string();
-            if !title.is_empty() {
-                headings.push((title, offset));
-            }
-        }
-        offset += line.len();
-    }
-
-    if headings.is_empty() {
-        return vec![("Document".to_string(), 0..content.len())];
-    }
-
-    let mut sections = Vec::with_capacity(headings.len() + 1);
-    if headings[0].1 > 0 {
-        sections.push(("Document".to_string(), 0..headings[0].1));
-    }
-    for i in 0..headings.len() {
-        let start = headings[i].1;
-        let end = headings.get(i + 1).map(|h| h.1).unwrap_or(content.len());
-        sections.push((headings[i].0.clone(), start..end));
-    }
-    sections
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DocumentAnchorSpec {
+    target: String,
+    heading: String,
+    byte_range: Range<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct ParsedDocumentSection {
-    heading: String,
-    byte_range: Range<usize>,
-    extracted_references: Vec<String>,
+struct NodeLinkSpec {
+    node: NodeKey,
+    targets: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct DocumentLinkState {
+    revision: String,
+    anchors: Vec<DocumentAnchorSpec>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct NodeLinkState {
+    revision: String,
+    links: Vec<NodeLinkSpec>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IncrementalScriptCanvasIndex {
-    sections_by_document: BTreeMap<String, Vec<ParsedDocumentSection>>,
-    anchors_by_document: BTreeMap<String, Vec<DocumentShotAnchor>>,
-    reference_to_documents: HashMap<String, BTreeSet<String>>,
-    known_nodes: BTreeSet<String>,
-    parsed_document_count: u64,
-    resolved_document_count: u64,
+    documents: BTreeMap<String, DocumentLinkState>,
+    nodes: BTreeMap<String, NodeLinkState>,
+    link_index: ScriptCanvasLinkIndex,
 }
 
 impl IncrementalScriptCanvasIndex {
@@ -567,259 +518,614 @@ impl IncrementalScriptCanvasIndex {
         Self::default()
     }
 
-    pub fn from_documents(
-        documents: &BTreeMap<String, String>,
-        known_nodes: &BTreeSet<String>,
-    ) -> Self {
-        let mut index = Self {
-            known_nodes: known_nodes.clone(),
-            ..Self::default()
-        };
-        for (document_path, content) in documents {
-            index.upsert_document_with_current_nodes(document_path, content);
-        }
+    pub fn from_snapshot(snapshot: &SemanticSnapshot) -> Self {
+        let mut index = Self::default();
+        index.update_snapshot(snapshot);
         index
     }
 
-    pub fn update_document(
-        &mut self,
-        path: &str,
-        text: &str,
-        known_nodes: &BTreeSet<String>,
-    ) {
-        if self.known_nodes != *known_nodes {
-            self.update_known_nodes(known_nodes);
-        }
-        self.upsert_document_with_current_nodes(path, text);
-    }
-
-    pub fn remove_document(&mut self, path: &str) {
-        if let Some(previous_sections) = self.sections_by_document.remove(path) {
-            for section in previous_sections {
-                for reference in section.extracted_references {
-                    let remove_entry =
-                        if let Some(documents) = self.reference_to_documents.get_mut(&reference) {
-                            documents.remove(path);
-                            documents.is_empty()
-                        } else {
-                            false
-                        };
-                    if remove_entry {
-                        self.reference_to_documents.remove(&reference);
-                    }
+    pub fn update_snapshot(&mut self, snapshot: &SemanticSnapshot) -> bool {
+        let mut document_revisions = BTreeMap::new();
+        let mut node_revisions = BTreeMap::new();
+        for row in snapshot.symbols() {
+            match row.category() {
+                SymbolCategory::Document | SymbolCategory::Section => {
+                    document_revisions
+                        .entry(row.file().to_owned())
+                        .or_insert_with(|| row.revision().to_owned());
                 }
+                SymbolCategory::GenerationNode => {
+                    node_revisions
+                        .entry(row.file().to_owned())
+                        .or_insert_with(|| row.revision().to_owned());
+                }
+                SymbolCategory::Project
+                | SymbolCategory::Entity
+                | SymbolCategory::Variant
+                | SymbolCategory::Media
+                | SymbolCategory::TimeMarker => {}
             }
         }
-        self.anchors_by_document.remove(path);
-    }
-
-    pub fn update_known_nodes(&mut self, known_nodes: &BTreeSet<String>) {
-        let mut affected_documents = BTreeSet::new();
-        for node_id in self.known_nodes.symmetric_difference(known_nodes) {
-            if let Some(documents) = self.reference_to_documents.get(node_id) {
-                for document_path in documents {
-                    affected_documents.insert(document_path.clone());
-                }
+        let mut changed = false;
+        self.documents.retain(|path, _| {
+            let keep = document_revisions.contains_key(path);
+            changed |= !keep;
+            keep
+        });
+        for (path, revision) in &document_revisions {
+            let stale = self
+                .documents
+                .get(path)
+                .is_none_or(|state| &state.revision != revision);
+            if stale {
+                self.documents.insert(
+                    path.clone(),
+                    DocumentLinkState {
+                        revision: revision.clone(),
+                        anchors: document_anchor_specs(snapshot, path),
+                    },
+                );
+                changed = true;
             }
         }
-        self.known_nodes = known_nodes.clone();
-        for document_path in affected_documents {
-            self.resolve_document(&document_path);
+        self.nodes.retain(|path, _| {
+            let keep = node_revisions.contains_key(path);
+            changed |= !keep;
+            keep
+        });
+        for (path, revision) in &node_revisions {
+            let stale = self
+                .nodes
+                .get(path)
+                .is_none_or(|state| &state.revision != revision);
+            if stale {
+                self.nodes.insert(
+                    path.clone(),
+                    NodeLinkState {
+                        revision: revision.clone(),
+                        links: node_link_specs(snapshot, path),
+                    },
+                );
+                changed = true;
+            }
         }
+        if changed {
+            let documents = self
+                .documents
+                .iter()
+                .map(|(path, state)| (path.clone(), state.anchors.clone()))
+                .collect();
+            let nodes = self
+                .nodes
+                .iter()
+                .map(|(path, state)| (path.clone(), state.links.clone()))
+                .collect();
+            self.link_index = build_link_index(&documents, &nodes);
+        }
+        changed
+    }
+
+    pub fn anchors(&self) -> &[DocumentShotAnchor] {
+        self.link_index.anchors()
     }
 
     pub fn cursor_anchor(&self, path: &str, offset: usize) -> Option<&DocumentShotAnchor> {
-        let anchors = self.anchors_by_document.get(path)?;
+        let anchors = self
+            .link_index
+            .anchors()
+            .iter()
+            .filter(|anchor| anchor.doc_path == path)
+            .collect::<Vec<_>>();
         let partition_index = anchors.partition_point(|anchor| anchor.byte_range.start <= offset);
         let candidate_index = partition_index.checked_sub(1)?;
         let candidate = anchors.get(candidate_index)?;
-        (offset <= candidate.byte_range.end).then_some(candidate)
+        (offset <= candidate.byte_range.end).then_some(*candidate)
     }
 
-    pub fn nodes_for_cursor(&self, path: &str, offset: usize) -> Vec<&str> {
+    pub fn nodes_for_cursor(&self, path: &str, offset: usize) -> Vec<&NodeKey> {
         self.cursor_anchor(path, offset)
-            .map(|anchor| anchor.linked_nodes.iter().map(String::as_str).collect())
+            .map(|anchor| anchor.linked_nodes.iter().collect())
             .unwrap_or_default()
     }
 
-    pub fn anchors_for_document(&self, path: &str) -> &[DocumentShotAnchor] {
-        self.anchors_by_document
-            .get(path)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+    pub fn anchors_for_document(&self, path: &str) -> Vec<&DocumentShotAnchor> {
+        self.link_index
+            .anchors()
+            .iter()
+            .filter(|anchor| anchor.doc_path == path)
+            .collect()
     }
 
     pub fn first_anchor_for_document(&self, path: &str) -> Option<&DocumentShotAnchor> {
-        self.anchors_by_document.get(path).and_then(|anchors| anchors.first())
+        self.link_index
+            .anchors()
+            .iter()
+            .find(|anchor| anchor.doc_path == path)
     }
 
-    pub fn anchors_for_node(&self, node_id: &str) -> Vec<&DocumentShotAnchor> {
-        if !self.known_nodes.contains(node_id) {
-            return Vec::new();
-        }
-        let Some(documents) = self.reference_to_documents.get(node_id) else {
-            return Vec::new();
-        };
-        let mut matched = Vec::new();
-        for document_path in documents {
-            if let Some(anchors) = self.anchors_by_document.get(document_path) {
-                for anchor in anchors {
-                    if anchor.linked_nodes.iter().any(|linked| linked == node_id) {
-                        matched.push(anchor);
-                    }
-                }
-            }
-        }
-        matched
+    pub fn first_document_path(&self) -> Option<&str> {
+        self.documents.keys().next().map(String::as_str)
     }
 
-    pub fn document_paths_for_reference(&self, target: &str) -> Option<&BTreeSet<String>> {
-        self.reference_to_documents.get(target)
-    }
-
-    pub fn parsed_document_count(&self) -> u64 {
-        self.parsed_document_count
-    }
-
-    pub fn resolved_document_count(&self) -> u64 {
-        self.resolved_document_count
+    pub fn anchors_for_node(&self, node: &NodeKey) -> Vec<&DocumentShotAnchor> {
+        self.link_index.anchors_for_node(node)
     }
 
     pub fn to_link_index(&self) -> ScriptCanvasLinkIndex {
-        let mut anchors = Vec::new();
-        let mut node_to_anchors: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        for document_anchors in self.anchors_by_document.values() {
-            for anchor in document_anchors {
-                let anchor_index = anchors.len();
-                for node in &anchor.linked_nodes {
-                    node_to_anchors
-                        .entry(node.clone())
-                        .or_default()
-                        .push(anchor_index);
-                }
-                anchors.push(anchor.clone());
-            }
-        }
-        ScriptCanvasLinkIndex {
-            anchors,
-            node_to_anchors,
-        }
-    }
-
-    fn upsert_document_with_current_nodes(&mut self, path: &str, text: &str) {
-        self.remove_document(path);
-        let parsed_sections = parse_document_sections(text);
-        self.parsed_document_count = self.parsed_document_count.saturating_add(1);
-        if !parsed_sections.is_empty() {
-            for section in &parsed_sections {
-                for reference in &section.extracted_references {
-                    self.reference_to_documents
-                        .entry(reference.clone())
-                        .or_default()
-                        .insert(path.to_owned());
-                }
-            }
-            self.sections_by_document
-                .insert(path.to_owned(), parsed_sections);
-        }
-        self.resolve_document(path);
-    }
-
-    fn resolve_document(&mut self, path: &str) {
-        self.resolved_document_count = self.resolved_document_count.saturating_add(1);
-        let Some(sections) = self.sections_by_document.get(path) else {
-            self.anchors_by_document.remove(path);
-            return;
-        };
-        let mut resolved = Vec::new();
-        for section in sections {
-            let linked_nodes = section
-                .extracted_references
-                .iter()
-                .filter(|reference| self.known_nodes.contains(reference.as_str()))
-                .cloned()
-                .collect::<Vec<_>>();
-            if !linked_nodes.is_empty() {
-                resolved.push(DocumentShotAnchor {
-                    doc_path: path.to_owned(),
-                    heading: section.heading.clone(),
-                    byte_range: section.byte_range.clone(),
-                    linked_nodes,
-                });
-            }
-        }
-        if resolved.is_empty() {
-            self.anchors_by_document.remove(path);
-        } else {
-            self.anchors_by_document.insert(path.to_owned(), resolved);
-        }
+        self.link_index.clone()
     }
 }
 
-fn parse_document_sections(content: &str) -> Vec<ParsedDocumentSection> {
-    let sections = split_markdown_sections(content);
-    let mut parsed = Vec::new();
-    for (heading, byte_range) in sections {
-        let Some(slice) = content.get(byte_range.clone()) else {
-            continue;
-        };
-        let extracted_references = extract_all_refs(slice);
-        if !extracted_references.is_empty() {
-            parsed.push(ParsedDocumentSection {
-                heading,
-                byte_range,
-                extracted_references,
+fn build_link_index(
+    documents: &BTreeMap<String, Vec<DocumentAnchorSpec>>,
+    nodes: &BTreeMap<String, Vec<NodeLinkSpec>>,
+) -> ScriptCanvasLinkIndex {
+    let mut nodes_by_target: BTreeMap<String, Vec<NodeKey>> = BTreeMap::new();
+    for links in nodes.values() {
+        for link in links {
+            for target in &link.targets {
+                let entries = nodes_by_target.entry(target.clone()).or_default();
+                if !entries.contains(&link.node) {
+                    entries.push(link.node.clone());
+                }
+            }
+        }
+    }
+    let mut anchors = Vec::new();
+    let mut node_to_anchors: BTreeMap<NodeKey, Vec<usize>> = BTreeMap::new();
+    for linked_nodes in nodes_by_target.values_mut() {
+        linked_nodes.sort();
+        linked_nodes.dedup();
+    }
+    for (doc_path, document_anchors) in documents {
+        for spec in document_anchors {
+            let Some(linked_nodes) = nodes_by_target.get(&spec.target) else {
+                continue;
+            };
+            if linked_nodes.is_empty() {
+                continue;
+            }
+            let anchor_index = anchors.len();
+            for node in linked_nodes {
+                node_to_anchors
+                    .entry(node.clone())
+                    .or_default()
+                    .push(anchor_index);
+            }
+            anchors.push(DocumentShotAnchor {
+                doc_path: doc_path.clone(),
+                heading: spec.heading.clone(),
+                byte_range: spec.byte_range.clone(),
+                linked_nodes: linked_nodes.clone(),
             });
         }
     }
-    parsed
+    ScriptCanvasLinkIndex {
+        anchors,
+        node_to_anchors,
+    }
 }
 
-fn extract_all_refs(text: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut seen = BTreeSet::new();
-    let bytes = text.as_bytes();
-    let mut index = 0usize;
-    while index + 2 < bytes.len() {
-        if bytes.get(index) == Some(&b'@') && bytes.get(index + 1) == Some(&b'{') {
-            if index > 0 && bytes.get(index - 1) == Some(&b'\\') {
-                index += 2;
+fn document_links(snapshot: &SemanticSnapshot) -> BTreeMap<String, Vec<DocumentAnchorSpec>> {
+    let mut files = BTreeSet::new();
+    for row in snapshot.symbols() {
+        if matches!(
+            row.category(),
+            SymbolCategory::Document | SymbolCategory::Section
+        ) {
+            files.insert(row.file().to_owned());
+        }
+    }
+    files
+        .into_iter()
+        .map(|path| {
+            let anchors = document_anchor_specs(snapshot, &path);
+            (path, anchors)
+        })
+        .filter(|(_, anchors)| !anchors.is_empty())
+        .collect()
+}
+
+fn document_anchor_specs(snapshot: &SemanticSnapshot, path: &str) -> Vec<DocumentAnchorSpec> {
+    let Some(text) = snapshot.text(path) else {
+        return Vec::new();
+    };
+    let mut rows = rows_for_file(snapshot, path)
+        .into_iter()
+        .filter(|row| {
+            matches!(
+                row.category(),
+                SymbolCategory::Document | SymbolCategory::Section
+            )
+        })
+        .collect::<Vec<_>>();
+    rows.sort_by_key(|row| match row.category() {
+        SymbolCategory::Document => (0usize, 0usize),
+        SymbolCategory::Section => (1, row.definition().start),
+        SymbolCategory::Project
+        | SymbolCategory::Entity
+        | SymbolCategory::Variant
+        | SymbolCategory::Media
+        | SymbolCategory::GenerationNode
+        | SymbolCategory::TimeMarker => (2, 0),
+    });
+    let section_starts = rows
+        .iter()
+        .filter(|row| row.category() == SymbolCategory::Section)
+        .map(|row| heading_line_start(text, row.definition()))
+        .collect::<Vec<_>>();
+    let mut section_index = 0usize;
+    let mut anchors = Vec::new();
+    for row in rows {
+        match row.category() {
+            SymbolCategory::Document => anchors.push(DocumentAnchorSpec {
+                target: row.address().to_owned(),
+                heading: row.display_name().to_owned(),
+                byte_range: 0..text.len(),
+            }),
+            SymbolCategory::Section => {
+                let start = section_starts.get(section_index).copied().unwrap_or(0);
+                section_index = section_index.saturating_add(1);
+                let end = section_starts
+                    .get(section_index)
+                    .copied()
+                    .unwrap_or(text.len())
+                    .max(start);
+                anchors.push(DocumentAnchorSpec {
+                    target: row.address().to_owned(),
+                    heading: row.display_name().to_owned(),
+                    byte_range: start..end,
+                });
+            }
+            SymbolCategory::Project
+            | SymbolCategory::Entity
+            | SymbolCategory::Variant
+            | SymbolCategory::Media
+            | SymbolCategory::GenerationNode
+            | SymbolCategory::TimeMarker => {}
+        }
+    }
+    anchors
+}
+
+fn generation_node_links(snapshot: &SemanticSnapshot) -> BTreeMap<String, Vec<NodeLinkSpec>> {
+    let mut links = BTreeMap::new();
+    for row in snapshot.generation_nodes() {
+        links
+            .entry(row.file().to_owned())
+            .or_insert_with(Vec::new)
+            .push(node_link_spec(snapshot, row));
+    }
+    links
+}
+
+fn node_link_specs(snapshot: &SemanticSnapshot, path: &str) -> Vec<NodeLinkSpec> {
+    rows_for_file(snapshot, path)
+        .into_iter()
+        .filter(|row| row.category() == SymbolCategory::GenerationNode)
+        .map(|row| node_link_spec(snapshot, row))
+        .collect()
+}
+
+fn node_link_spec(snapshot: &SemanticSnapshot, row: &SymbolRow) -> NodeLinkSpec {
+    let mut targets = BTreeSet::new();
+    if let Some(usages) = snapshot.file_usages.get(row.file()) {
+        for usage in usages {
+            if !matches!(usage.origin(), UsageOrigin::Prompt | UsageOrigin::Input)
+                || !usage.scope().is_global()
+            {
                 continue;
             }
-            let start = index + 2;
-            if let Some(remaining) = text.get(start..)
-                && let Some(relative_end) = remaining.find('}')
-            {
-                let Some(raw) = remaining.get(..relative_end) else {
-                    index += 2;
-                    continue;
-                };
-                if raw.contains('{') || raw.contains('\n') {
-                    index += 2;
-                    continue;
-                }
-                let root = raw.split(['/', '#']).next().unwrap_or("").trim();
-                if seen.insert(root.to_string()) {
-                    found.push(root.to_string());
-                }
-                index = start + relative_end + 1;
+            let Some(target_row) = snapshot.rows.get(usage.resolved_address()) else {
                 continue;
+            };
+            if matches!(
+                target_row.category(),
+                SymbolCategory::Document | SymbolCategory::Section
+            ) {
+                targets.insert(target_row.address().to_owned());
             }
         }
-        index += 1;
     }
-    found
+    NodeLinkSpec {
+        node: NodeKey::new(row.scope().clone(), row.root().clone()),
+        targets,
+    }
 }
 
-fn extract_matching_refs(text: &str, known_nodes: &BTreeSet<String>) -> Vec<String> {
-    extract_all_refs(text)
+fn rows_for_file<'a>(snapshot: &'a SemanticSnapshot, path: &str) -> Vec<&'a SymbolRow> {
+    snapshot
+        .rows_by_file
+        .get(path)
         .into_iter()
-        .filter(|root| known_nodes.contains(root.as_str()))
+        .flatten()
+        .filter_map(|address| snapshot.rows.get(address))
         .collect()
+}
+
+fn heading_line_start(text: &str, definition: &Range<usize>) -> usize {
+    let position = definition.start.min(text.len());
+    text.get(..position)
+        .and_then(|prefix| prefix.rfind('\n'))
+        .map_or(0, |index| index.saturating_add(1))
+}
+
+pub fn plan_reverse_script_link(
+    snapshot: &SemanticSnapshot,
+    doc_path: &str,
+    reference_range: Range<usize>,
+) -> Result<Vec<FileTextEdits>, Diagnostic> {
+    let Some(file) = snapshot.files.get(doc_path) else {
+        return Err(plan_error(
+            "project_model.ref.root_missing",
+            reference_range,
+            "",
+            "path",
+            "an open document",
+        ));
+    };
+    if !file.valid {
+        return Err(plan_error(
+            DiagnosticCode::INVALID_MARKDOWN.as_str(),
+            reference_range,
+            &file.revision,
+            "markdown",
+            "a valid document",
+        ));
+    }
+    let Some(text) = snapshot.text(doc_path) else {
+        return Err(plan_error(
+            "project_model.ref.root_missing",
+            reference_range,
+            &file.revision,
+            "path",
+            "an open document",
+        ));
+    };
+    if reference_range.start > reference_range.end || reference_range.end > text.len() {
+        return Err(plan_error(
+            DiagnosticCode::INVALID_SCHEMA.as_str(),
+            reference_range,
+            &file.revision,
+            "reference",
+            "a reference range inside the document",
+        ));
+    }
+    let Some(raw_usage) = snapshot
+        .raw_usages
+        .get(doc_path)
+        .and_then(|usages| {
+            usages
+                .iter()
+                .find(|usage| usage.range == reference_range)
+        })
+    else {
+        return Err(plan_error(
+            "project_model.ref.root_missing",
+            reference_range,
+            &file.revision,
+            "reference",
+            "a document reference at the requested range",
+        ));
+    };
+    if !text
+        .get(reference_range.clone())
+        .is_some_and(|source| source.starts_with("@{") && source.ends_with('}'))
+    {
+        return Err(plan_error(
+            DiagnosticCode::INVALID_SCHEMA.as_str(),
+            reference_range,
+            &file.revision,
+            "reference",
+            "a braced reference",
+        ));
+    }
+    let node = reverse_link_node(snapshot, &raw_usage.target, &reference_range, &file.revision)?;
+    let target = reverse_link_target(snapshot, doc_path, &reference_range, &file.revision)?;
+    let mut files = vec![FileTextEdits {
+        path: doc_path.to_owned(),
+        revision: file.revision.clone(),
+        edits: vec![TextEdit::new(reference_range.clone(), String::new())],
+    }];
+    if node_references(snapshot, &node, &target) {
+        return Ok(files);
+    }
+    let Some(row) = snapshot.row_in_scope(node.scope(), node.id().as_str()) else {
+        return Err(plan_error(
+            "project_model.ref.root_missing",
+            reference_range,
+            &file.revision,
+            "id",
+            "a generation node",
+        ));
+    };
+    let Some(node_text) = snapshot.text(row.file()) else {
+        return Err(plan_error(
+            "project_model.ref.root_missing",
+            reference_range,
+            &file.revision,
+            "path",
+            "an open generation node",
+        ));
+    };
+    let insertion = prompt_insertion_point(row, node_text).ok_or_else(|| {
+        plan_error(
+            DiagnosticCode::INVALID_SCHEMA.as_str(),
+            reference_range.clone(),
+            &file.revision,
+            "prompt",
+            "a generation node prompt",
+        )
+    })?;
+    let prompt_start = row
+        .details
+        .prompt_ranges
+        .first()
+        .map_or(insertion, |range| range.start);
+    let prompt_text = node_text
+        .get(prompt_start..insertion)
+        .unwrap_or_default();
+    let reference = escape_xml_text(&format!("@{{{target}}}"));
+    let addition = if prompt_text.is_empty() || prompt_text.ends_with(char::is_whitespace) {
+        reference
+    } else {
+        format!(" {reference}")
+    };
+    files.push(FileTextEdits {
+        path: row.file().to_owned(),
+        revision: row.revision().to_owned(),
+        edits: vec![TextEdit::new(insertion..insertion, addition)],
+    });
+    Ok(files)
+}
+
+fn reverse_link_node(
+    snapshot: &SemanticSnapshot,
+    target: &crate::contracts::Target,
+    reference_range: &Range<usize>,
+    revision: &str,
+) -> Result<NodeKey, Diagnostic> {
+    let Some(root) = target.root() else {
+        return Err(plan_error(
+            "project_model.ref.root_missing",
+            reference_range.clone(),
+            revision,
+            "id",
+            "a generation node reference",
+        ));
+    };
+    if let Ok(resolved) =
+        crate::compiler::resolve_internal_in_scope(snapshot, &SymbolScope::Global, target)
+    {
+        if resolved.category() != SymbolCategory::GenerationNode {
+            return Err(plan_error(
+                DiagnosticCode::INVALID_SCHEMA.as_str(),
+                reference_range.clone(),
+                revision,
+                "id",
+                "a generation node reference",
+            ));
+        }
+        return Ok(NodeKey::new(resolved.scope().clone(), root.clone()));
+    }
+    let candidates = snapshot
+        .generation_nodes()
+        .filter(|row| row.root() == root)
+        .collect::<Vec<_>>();
+    match candidates.as_slice() {
+        [] => Err(plan_error(
+            "project_model.ref.root_missing",
+            reference_range.clone(),
+            revision,
+            "id",
+            "a generation node reference",
+        )),
+        [row] => Ok(NodeKey::new(row.scope().clone(), row.root().clone())),
+        rows => {
+            let mut diagnostic = Diagnostic::new(
+                DiagnosticCode::new("project_model.ref.root_ambiguous"),
+                Severity::Error,
+                reference_range.clone(),
+                revision.to_owned(),
+            )
+            .with_field("id");
+            for row in rows {
+                diagnostic = diagnostic.with_related(RelatedLocation::in_file(
+                    row.file().to_owned(),
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                ));
+            }
+            Err(diagnostic)
+        }
+    }
+}
+
+fn reverse_link_target(
+    snapshot: &SemanticSnapshot,
+    doc_path: &str,
+    reference_range: &Range<usize>,
+    revision: &str,
+) -> Result<String, Diagnostic> {
+    let rows = rows_for_file(snapshot, doc_path);
+    let Some(document) = rows
+        .iter()
+        .find(|row| row.category() == SymbolCategory::Document)
+    else {
+        return Err(plan_error(
+            DiagnosticCode::INVALID_MARKDOWN.as_str(),
+            reference_range.clone(),
+            revision,
+            "front_matter",
+            "a document root",
+        ));
+    };
+    let target = rows
+        .iter()
+        .filter(|row| row.category() == SymbolCategory::Section)
+        .filter(|row| {
+            row.section_body().is_some_and(|body| {
+                body.start <= reference_range.start && reference_range.end <= body.end
+            })
+        })
+        .max_by_key(|row| row.definition().start)
+        .map_or_else(
+            || document.address().to_owned(),
+            |row| row.address().to_owned(),
+        );
+    Ok(target)
+}
+
+fn node_references(snapshot: &SemanticSnapshot, node: &NodeKey, target: &str) -> bool {
+    let Some(row) = snapshot.row_in_scope(node.scope(), node.id().as_str()) else {
+        return false;
+    };
+    snapshot.file_usages.get(row.file()).is_some_and(|usages| {
+        usages.iter().any(|usage| {
+            matches!(usage.origin(), UsageOrigin::Prompt | UsageOrigin::Input)
+                && usage.scope().is_global()
+                && usage.resolved_address() == target
+        })
+    })
+}
+
+fn prompt_insertion_point(row: &SymbolRow, text: &str) -> Option<usize> {
+    if let Some(range) = row.details.prompt_ranges.last() {
+        return Some(range.end.min(text.len()));
+    }
+    let open = text.find("<prompt")?;
+    let tag = text.get(open..)?;
+    let offset = tag.find('>')?;
+    Some(open.saturating_add(offset).saturating_add(1).min(text.len()))
+}
+
+fn plan_error(
+    code: &'static str,
+    range: Range<usize>,
+    revision: &str,
+    field: &str,
+    expected: &str,
+) -> Diagnostic {
+    Diagnostic::new(
+        DiagnosticCode::new(code),
+        Severity::Error,
+        range,
+        revision.to_owned(),
+    )
+    .with_field(field)
+    .with_expected(expected)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use crate::compiler::{parse_source, update_snapshot};
+    use crate::contracts::{
+        CreativeDefaults, FileDelta, MarkdownAnchor, MarkdownField, MarkdownFrontMatter,
+        MarkdownHeading, MarkdownSourceView, SemanticUpdate, SourceFile,
+    };
+
     use super::*;
 
     #[test]
@@ -961,192 +1267,375 @@ mod tests {
     }
 
     #[test]
-    fn script_canvas_link_index_maps_bidirectionally() {
-        let mut docs = BTreeMap::new();
-        docs.insert(
-            "docs/ep01.md".into(),
-            "# Shot 1\nUse @{shot_01} for establishing.\n\n# Shot 2\nCut to @{shot_02#first}.\n"
-                .into(),
-        );
-        let nodes = BTreeSet::from(["shot_01".into(), "shot_02".into()]);
-        let index = ScriptCanvasLinkIndex::build(&docs, &nodes);
+    fn script_canvas_link_index_maps_nodes_referencing_sections_and_doc_root() {
+        let snapshot = snapshot_with(vec![
+            script_delta(
+                "docs/ep01.md",
+                "script",
+                "# Shot 1 {#s01}\nOpening.\n\n# Shot 2 {#s02}\nCut.\n",
+            ),
+            node_delta(
+                "canvases/main/nodes/shot_01.xml",
+                "shot_01",
+                "Use @{script/s01}.",
+            ),
+            node_delta(
+                "nodes/shot_02.xml",
+                "shot_02",
+                "Later @{script/s02} and @{script}.",
+            ),
+        ]);
+        let index = ScriptCanvasLinkIndex::build(&snapshot);
+        let canvas = SymbolScope::Canvas(SymbolId::parse("main").expect("canvas id"));
+        let shot_01 = NodeKey::new(canvas, SymbolId::parse("shot_01").expect("node id"));
+        let shot_02 = NodeKey::global(SymbolId::parse("shot_02").expect("node id"));
+        let text = snapshot.text("docs/ep01.md").expect("script text");
 
-        assert_eq!(index.nodes_for_cursor("docs/ep01.md", 12), vec!["shot_01"]);
-        let shot_two_offset = docs["docs/ep01.md"].find("# Shot 2").expect("heading");
+        let shot_one = text.find("# Shot 1").expect("first heading");
         assert_eq!(
-            index.nodes_for_cursor("docs/ep01.md", shot_two_offset),
-            vec!["shot_02"]
+            index.nodes_for_cursor("docs/ep01.md", shot_one),
+            vec![&shot_01]
         );
-        let anchors = index.anchors_for_node("shot_02");
-        assert_eq!(anchors.len(), 1);
-        assert_eq!(anchors[0].heading, "Shot 2");
-    }
-
-    #[test]
-    fn script_canvas_link_index_skips_escaped_refs_fenced_headings_and_non_atx_hashes() {
-        let mut docs = BTreeMap::new();
-        docs.insert(
-            "docs/ep02.md".into(),
-            "# Real Heading
-```md
-# Fake Fenced Heading
-```
-~~~text
-## Fake Tilde Heading
-~~~
-#hashtag
-####### Seven
-Escaped \\@{shot_01} and real @{shot_02}.
-"
-            .into(),
+        let shot_two = text.find("# Shot 2").expect("second heading");
+        assert_eq!(
+            index.nodes_for_cursor("docs/ep01.md", shot_two),
+            vec![&shot_02]
         );
-        let nodes = BTreeSet::from(["shot_01".into(), "shot_02".into()]);
-        let index = ScriptCanvasLinkIndex::build(&docs, &nodes);
-
-        assert!(index.anchors_for_node("shot_01").is_empty());
-        let anchors = index.anchors_for_node("shot_02");
+        let anchors = index.anchors_for_node(&shot_01);
         assert_eq!(anchors.len(), 1);
-        assert_eq!(anchors[0].heading, "Real Heading");
+        assert_eq!(anchors[0].heading, "Shot 1");
+        assert_eq!(anchors[0].byte_range.start, shot_one);
+        let root_anchors = index.anchors_for_node(&shot_02);
+        assert_eq!(root_anchors.len(), 2);
+        assert_eq!(root_anchors[0].heading, "script");
+        assert_eq!(root_anchors[1].heading, "Shot 2");
     }
 
     fn assert_incremental_matches_full(
         incremental: &IncrementalScriptCanvasIndex,
-        documents: &BTreeMap<String, String>,
-        known_nodes: &BTreeSet<String>,
+        snapshot: &SemanticSnapshot,
     ) {
-        let full = ScriptCanvasLinkIndex::build(documents, known_nodes);
+        let full = ScriptCanvasLinkIndex::build(snapshot);
         assert_eq!(incremental.to_link_index(), full);
-        for (document_path, content) in documents {
+        let document_paths = snapshot
+            .symbols()
+            .filter(|row| row.category() == SymbolCategory::Document)
+            .map(|row| row.file().to_owned())
+            .collect::<BTreeSet<_>>();
+        for document_path in document_paths {
+            let Some(content) = snapshot.text(&document_path) else {
+                continue;
+            };
             for offset in 0..=content.len() {
                 assert_eq!(
-                    incremental.nodes_for_cursor(document_path, offset),
-                    full.nodes_for_cursor(document_path, offset),
+                    incremental.nodes_for_cursor(&document_path, offset),
+                    full.nodes_for_cursor(&document_path, offset),
                     "cursor mismatch at {document_path}:{offset}"
                 );
             }
         }
-        for node_id in known_nodes {
+        for row in snapshot.generation_nodes() {
+            let key = NodeKey::new(row.scope().clone(), row.root().clone());
             assert_eq!(
-                incremental.anchors_for_node(node_id),
-                full.anchors_for_node(node_id),
-                "node anchors mismatch for {node_id}"
+                incremental.anchors_for_node(&key),
+                full.anchors_for_node(&key),
+                "node anchors mismatch for {key}"
             );
         }
     }
 
     #[test]
     fn incremental_script_canvas_index_matches_full_build_across_edits_and_node_changes() {
-        let mut documents = BTreeMap::new();
-        documents.insert(
-            "docs/ep01.md".to_owned(),
-            "# Intro
-Unresolved @{shot_future}.
-# Shot 1
-Use @{shot_01}.
-# Shot 2
-Use @{shot_02#first}.
-"
-                .to_owned(),
+        let first = snapshot_with(vec![
+            script_delta(
+                "docs/ep01.md",
+                "script",
+                "# Shot 1 {#s01}\nOpening.\n\n# Shot 2 {#s02}\nCut.\n",
+            ),
+            script_delta(
+                "docs/ep02.md",
+                "side",
+                "# Scene A {#a}\nScene.\n",
+            ),
+            node_delta(
+                "canvases/main/nodes/shot_01.xml",
+                "shot_01",
+                "Use @{script/s01}.",
+            ),
+            node_delta(
+                "nodes/shot_02.xml",
+                "shot_02",
+                "Later @{script/s02}.",
+            ),
+        ]);
+        let mut incremental = IncrementalScriptCanvasIndex::from_snapshot(&first);
+        assert_incremental_matches_full(&incremental, &first);
+
+        let second = update_snapshot(
+            Some(&first),
+            SemanticUpdate::new()
+                .with_file(script_delta_rev(
+                    "docs/ep01.md",
+                    "script",
+                    "# Shot 1 {#s01}\nOpening.\n\n# Shot 2 {#s02}\nCut.\n# Shot 3 {#s03}\nHot.\n",
+                    "rev-2",
+                ))
+                .with_file(node_delta_rev(
+                    "canvases/main/nodes/shot_01.xml",
+                    "shot_01",
+                    "Now @{side/a}.",
+                    "rev-2",
+                ))
+                .with_file(node_delta_rev(
+                    "nodes/shot_03.xml",
+                    "shot_03",
+                    "New @{script/s03}.",
+                    "rev-2",
+                )),
         );
-        documents.insert(
-            "docs/ep02.md".to_owned(),
-            "# Scene A
-Only @{shot_03}.
-# Empty
-No refs here.
-# Scene B
-Link @{shot_01} and @{shot_02}.
-"
-                .to_owned(),
+        assert!(incremental.update_snapshot(&second));
+        assert_incremental_matches_full(&incremental, &second);
+
+        let third = update_snapshot(
+            Some(&second),
+            SemanticUpdate::new()
+                .with_file(FileDelta::remove("nodes/shot_02.xml".to_owned()))
+                .with_file(FileDelta::remove("docs/ep02.md".to_owned())),
         );
-        let mut known_nodes = BTreeSet::from(["shot_01".to_owned(), "shot_02".to_owned()]);
-
-        let mut incremental = IncrementalScriptCanvasIndex::from_documents(&documents, &known_nodes);
-        assert_eq!(incremental.parsed_document_count(), 2);
-        assert_eq!(incremental.resolved_document_count(), 2);
-        assert_incremental_matches_full(&incremental, &documents, &known_nodes);
-
-        assert!(
-            incremental
-                .document_paths_for_reference("shot_future")
-                .is_some_and(|paths| paths.contains("docs/ep01.md"))
-        );
-
-        let updated_ep01 = "# Intro
-Now @{shot_future} and @{shot_01}.
-# Shot 2
-Use @{shot_02}.
-".to_owned();
-        documents.insert("docs/ep01.md".to_owned(), updated_ep01.clone());
-        incremental.update_document("docs/ep01.md", &updated_ep01, &known_nodes);
-        assert_eq!(incremental.parsed_document_count(), 3);
-        assert_eq!(incremental.resolved_document_count(), 3);
-        assert_incremental_matches_full(&incremental, &documents, &known_nodes);
-
-        known_nodes.insert("shot_future".to_owned());
-        incremental.update_known_nodes(&known_nodes);
-        assert_eq!(incremental.parsed_document_count(), 3);
-        assert_eq!(incremental.resolved_document_count(), 4);
-        assert_incremental_matches_full(&incremental, &documents, &known_nodes);
-
-        known_nodes.remove("shot_02");
-        known_nodes.insert("shot_02_renamed".to_owned());
-        incremental.update_known_nodes(&known_nodes);
-        assert_eq!(incremental.parsed_document_count(), 3);
-        assert_incremental_matches_full(&incremental, &documents, &known_nodes);
-
-        known_nodes.insert("shot_03".to_owned());
-        incremental.update_known_nodes(&known_nodes);
-        assert_eq!(incremental.parsed_document_count(), 3);
-        assert_incremental_matches_full(&incremental, &documents, &known_nodes);
-
-        documents.remove("docs/ep02.md");
-        incremental.remove_document("docs/ep02.md");
-        assert!(incremental.document_paths_for_reference("shot_03").is_none());
-        assert_incremental_matches_full(&incremental, &documents, &known_nodes);
+        assert!(incremental.update_snapshot(&third));
+        assert_incremental_matches_full(&incremental, &third);
+        assert!(!incremental.update_snapshot(&third));
     }
 
     #[test]
-    fn incremental_script_canvas_index_preserves_shared_boundary_later_match_wins() {
-        let content = "# First
-@{shot_a}
-# Second
-@{shot_b}
-# Gap
-no link
-# Third
-@{shot_c}
-";
-        let mut documents = BTreeMap::new();
-        documents.insert("docs/script.md".to_owned(), content.to_owned());
-        let known_nodes = BTreeSet::from([
-            "shot_a".to_owned(),
-            "shot_b".to_owned(),
-            "shot_c".to_owned(),
+    fn plan_reverse_script_link_moves_an_old_doc_reference_into_the_node_prompt() {
+        let snapshot = snapshot_with(vec![
+            script_delta(
+                "docs/script.md",
+                "script",
+                "# Shot 1 {#s01}\n@{shot} stays.\n",
+            ),
+            node_delta(
+                "canvases/main/nodes/shot.xml",
+                "shot",
+                "continues",
+            ),
         ]);
+        let doc = snapshot.text("docs/script.md").expect("script text");
+        let start = doc.find("@{shot}").expect("reference");
+        let reference_range = start..start + "@{shot}".len();
+        let files = plan_reverse_script_link(&snapshot, "docs/script.md", reference_range.clone())
+            .expect("reverse link plan");
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].path(), "docs/script.md");
+        assert_eq!(files[0].revision(), "rev-1");
+        assert_eq!(files[0].edits().len(), 1);
+        assert_eq!(files[0].edits()[0].range(), &reference_range);
+        assert_eq!(files[0].edits()[0].replacement(), "");
+        assert_eq!(files[1].path(), "canvases/main/nodes/shot.xml");
+        assert_eq!(files[1].revision(), "rev-1");
+        assert_eq!(files[1].edits().len(), 1);
+        let node = snapshot
+            .text("canvases/main/nodes/shot.xml")
+            .expect("node text");
+        assert_eq!(
+            files[1].edits()[0].range(),
+            &(node.find("</prompt>").expect("prompt close")..node.find("</prompt>").expect("prompt close"))
+        );
+        assert_eq!(files[1].edits()[0].replacement(), " @{script/s01}");
+    }
 
-        let incremental = IncrementalScriptCanvasIndex::from_documents(&documents, &known_nodes);
-        let full = ScriptCanvasLinkIndex::build(&documents, &known_nodes);
+    #[test]
+    fn plan_reverse_script_link_skips_the_node_edit_when_the_section_is_already_linked() {
+        let snapshot = snapshot_with(vec![
+            script_delta(
+                "docs/script.md",
+                "script",
+                "# Shot 1 {#s01}\n@{shot} stays.\n",
+            ),
+            node_delta(
+                "canvases/main/nodes/shot.xml",
+                "shot",
+                "continues @{script/s01}",
+            ),
+        ]);
+        let doc = snapshot.text("docs/script.md").expect("script text");
+        let start = doc.find("@{shot}").expect("reference");
+        let files = plan_reverse_script_link(
+            &snapshot,
+            "docs/script.md",
+            start..start + "@{shot}".len(),
+        )
+        .expect("reverse link plan");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path(), "docs/script.md");
+    }
 
-        let second_boundary = content.find("# Second").expect("second heading");
+    #[test]
+    fn plan_reverse_script_link_uses_the_doc_root_outside_anchored_sections() {
+        let snapshot = snapshot_with(vec![
+            script_delta(
+                "docs/script.md",
+                "script",
+                "@{shot} opens the scene.\n\n# Shot 1 {#s01}\nBody.\n",
+            ),
+            node_delta(
+                "nodes/shot.xml",
+                "shot",
+                "",
+            ),
+        ]);
+        let doc = snapshot.text("docs/script.md").expect("script text");
+        let start = doc.find("@{shot}").expect("reference");
+        let files = plan_reverse_script_link(
+            &snapshot,
+            "docs/script.md",
+            start..start + "@{shot}".len(),
+        )
+        .expect("reverse link plan");
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[1].edits()[0].replacement(), "@{script}");
+        let node = snapshot.text("nodes/shot.xml").expect("node text");
         assert_eq!(
-            incremental.nodes_for_cursor("docs/script.md", second_boundary),
-            vec!["shot_b"]
+            files[1].edits()[0].range().start,
+            node.find("<prompt>").expect("prompt open") + "<prompt>".len()
         );
-        assert_eq!(
-            incremental.cursor_anchor("docs/script.md", second_boundary).map(|anchor| anchor.heading.as_str()),
-            Some("Second")
-        );
+    }
 
-        let gap_boundary = content.find("# Gap").expect("gap heading");
-        assert_eq!(
-            incremental.nodes_for_cursor("docs/script.md", gap_boundary),
-            full.nodes_for_cursor("docs/script.md", gap_boundary)
-        );
-        assert_eq!(
-            incremental.nodes_for_cursor("docs/script.md", gap_boundary + 4),
-            Vec::<&str>::new()
-        );
-        assert_incremental_matches_full(&incremental, &documents, &known_nodes);
+    fn source(path: &str, text: &str, revision: &str) -> SourceFile {
+        SourceFile::new(
+            path.to_owned(),
+            revision.to_owned(),
+            Arc::from(text.as_bytes()),
+        )
+    }
+
+    fn snapshot_with(files: Vec<FileDelta>) -> SemanticSnapshot {
+        let mut update = SemanticUpdate::new().with_defaults(CreativeDefaults::default());
+        for file in files {
+            update = update.with_file(file);
+        }
+        update_snapshot(None, update)
+    }
+
+    fn range_after(text: &str, prefix: &str, value: &str) -> Range<usize> {
+        let start = text
+            .find(&format!("{prefix}{value}"))
+            .expect("the fixture contains the value")
+            + prefix.len();
+        start..start + value.len()
+    }
+
+    fn script_delta(path: &str, doc_id: &str, body: &str) -> FileDelta {
+        script_delta_rev(path, doc_id, body, "rev-1")
+    }
+
+    fn script_delta_rev(
+        path: &str,
+        doc_id: &str,
+        body: &str,
+        revision: &str,
+    ) -> FileDelta {
+        let text = format!("---\nid: {doc_id}\nkind: script\nname: {doc_id}\n---\n\n{body}");
+        let front_matter = MarkdownFrontMatter::new()
+            .with_id(MarkdownField::new(
+                doc_id,
+                range_after(&text, "id: ", doc_id),
+            ))
+            .with_kind(MarkdownField::new(
+                "script",
+                range_after(&text, "kind: ", "script"),
+            ))
+            .with_name(MarkdownField::new(
+                doc_id,
+                range_after(&text, "name: ", doc_id),
+            ));
+        let body_start = text.find(body).expect("fixture contains the body");
+        let mut parsed_headings = Vec::new();
+        let mut offset = 0usize;
+        for line in body.split_inclusive('\n') {
+            let line_start = body_start + offset;
+            let line_body = line
+                .strip_suffix("\r\n")
+                .or_else(|| line.strip_suffix('\n'))
+                .unwrap_or(line);
+            if let Some(rest) = line_body.strip_prefix("# ") {
+                let line_len = line_body.len();
+                let visible_end = if let Some(anchor_start) = rest.find("{#") {
+                    let token = &rest[anchor_start..];
+                    let anchor_range =
+                        line_start + 2 + anchor_start..line_start + 2 + anchor_start + token.len();
+                    let id = token
+                        .strip_prefix("{#")
+                        .and_then(|value| value.strip_suffix('}'))
+                        .expect("fixture anchor id");
+                    let id_range = anchor_range.start + 2..anchor_range.end - 1;
+                    let text_end = line_start + 2 + anchor_start.saturating_sub(1);
+                    Some((id.to_owned(), anchor_range, id_range, line_start + 2..text_end))
+                } else {
+                    None
+                };
+                let (anchor_id, anchor_range, id_range, text_range) = match visible_end {
+                    Some((id, anchor_range, id_range, text_range)) => {
+                        (Some(id), Some(anchor_range), Some(id_range), text_range)
+                    }
+                    None => (None, None, None, line_start + 2..line_start + 2 + rest.len()),
+                };
+                parsed_headings.push((
+                    line_start,
+                    line_start..line_start + line_len,
+                    text_range,
+                    anchor_id,
+                    anchor_range,
+                    id_range,
+                ));
+            }
+            offset += line.len();
+        }
+        let headings = parsed_headings
+            .iter()
+            .enumerate()
+            .map(|(index, (start, range, text_range, anchor_id, anchor_range, id_range))| {
+                let end = parsed_headings
+                    .get(index + 1)
+                    .map_or(text.len(), |(next_start, ..)| *next_start);
+                let anchor = anchor_id.as_ref().map(|id| {
+                    MarkdownAnchor::new(
+                        id.clone(),
+                        anchor_range.clone().expect("anchor range"),
+                        id_range.clone().expect("anchor id range"),
+                    )
+                });
+                MarkdownHeading::new(
+                    1,
+                    range.clone(),
+                    text_range.clone(),
+                    *start..end,
+                    anchor,
+                )
+            })
+            .collect::<Vec<_>>();
+        let view = MarkdownSourceView::new(revision)
+            .with_front_matter(front_matter)
+            .with_headings(headings)
+            .with_scannable_ranges(vec![body_start..text.len()]);
+        parse_source(source(path, &text, revision), Some(view))
+    }
+
+    fn node_xml(node_id: &str, prompt: &str) -> String {
+        format!(
+            "<image-gen id=\"{node_id}\" name=\"{node_id}\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>{prompt}</prompt>\n</image-gen>\n"
+        )
+    }
+
+    fn node_delta(path: &str, node_id: &str, prompt: &str) -> FileDelta {
+        node_delta_rev(path, node_id, prompt, "rev-1")
+    }
+
+    fn node_delta_rev(path: &str, node_id: &str, prompt: &str, revision: &str) -> FileDelta {
+        parse_source(
+            source(path, &node_xml(node_id, prompt), revision),
+            None,
+        )
     }
 }

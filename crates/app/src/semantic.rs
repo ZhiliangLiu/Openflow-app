@@ -2513,6 +2513,49 @@ impl AppHandle {
         .await
     }
 
+    pub async fn apply_reverse_script_link(
+        &self,
+        doc_path: WorkspacePath,
+        reference_range: Range<usize>,
+        cancel: CancellationToken,
+    ) -> Result<TransactionReceipt, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let (_project_id, _workspace, semantic) = handle.transaction_target(None)?;
+            let lane = semantic.lane.lock().await;
+            let snapshot = semantic.snapshot();
+            let files = project_model::plan_reverse_script_link(
+                snapshot.core(),
+                doc_path.as_str(),
+                reference_range,
+            )
+            .map_err(diagnostic_edit_error)
+            .map_err(AgentEditError::into_app_error)?;
+            let mut plan = RenamePlanFiles::default();
+            for file in &files {
+                add_file_text_edits(&mut plan, file, &snapshot)
+                    .map_err(AgentEditError::into_app_error)?;
+            }
+            let patches = plan
+                .files
+                .into_values()
+                .map(|planned| {
+                    let bytes = apply_planned_edits(&planned.observed, &planned.edits)?;
+                    Ok(ProjectPatch::write(
+                        planned.path,
+                        bytes,
+                        Some(planned.revision),
+                    ))
+                })
+                .collect::<Result<Vec<_>, AppError>>()?;
+            let transaction = ProjectTransaction::default().with_patches(patches);
+            let receipt = handle.commit_locked(transaction, cancel).await?;
+            drop(lane);
+            Ok(receipt)
+        })
+        .await
+    }
+
     pub async fn select_semantic_image_files(&self) -> Result<Option<Vec<PathBuf>>, AppError> {
         let handle = self.clone();
         self.on_runtime(async move {
