@@ -2442,7 +2442,7 @@ impl SemanticCanvasPanel {
         let run_bar_phase = run_bar.read(cx).phase();
         let thumbnail_cache = Self::thumbnail_cache(&app_state, cx);
         let thumbnail_observation = cx.observe(&thumbnail_cache, |this, _, cx| {
-            this.remeasure_for_thumbnail_metadata(cx);
+            this.remeasure_stale_nodes(cx);
             cx.notify();
         });
         let run_bar_observation = cx.observe(&run_bar, |this, run_bar, cx| {
@@ -2451,6 +2451,7 @@ impl SemanticCanvasPanel {
                 this.run_bar_phase = phase;
                 cx.notify();
             }
+            this.remeasure_stale_nodes(cx);
         });
         let viewport = saved_viewport(&app_state, &path, cx);
         let mut panel = Self {
@@ -2559,6 +2560,7 @@ impl SemanticCanvasPanel {
                     this.refresh_plugin_statuses(cx);
                 }
                 AppStateEvent::TasksUpdated => {
+                    this.remeasure_stale_nodes(cx);
                     cx.notify();
                 }
                 AppStateEvent::ProjectsListChanged
@@ -2581,16 +2583,60 @@ impl SemanticCanvasPanel {
                 this.snapshot_version = version;
                 this.refresh_from_snapshot(cx);
             }
+            this.remeasure_stale_nodes(cx);
         });
         self._subscriptions.push(snapshot);
     }
 
-    fn card_size_signature(&self, card: &SemanticCard, cx: &App) -> u64 {
-        let cache = self.thumbnail_cache.read(cx);
-        card_size_signature_with_aspect(card, plain_image_aspect(card, &cache))
+    fn active_generation(&self, card: &SemanticCard, cx: &App) -> Option<ActiveGeneration> {
+        let symbol = card
+            .address()
+            .and_then(|address| SymbolId::parse(address).ok())?;
+        let state = self.app_state.read(cx);
+        if let Some(snapshot) = state.active_generation_task(&symbol) {
+            let progress = snapshot
+                .progress()
+                .and_then(|progress| progress.fraction())
+                .map(|fraction| fraction as f32);
+            let stage = snapshot
+                .progress()
+                .and_then(|progress| progress.stage())
+                .map(crate::i18n::localize_stage)
+                .filter(|stage| !stage.is_empty())
+                .map(SharedString::from);
+            return Some(ActiveGeneration {
+                status: GenerationStatus::from_task_state(snapshot.state()),
+                elapsed: snapshot.elapsed(Instant::now()),
+                progress,
+                stage,
+            });
+        }
+        if state.node_is_generating(&symbol) {
+            return Some(ActiveGeneration {
+                status: GenerationStatus::Queued,
+                elapsed: Duration::ZERO,
+                progress: None,
+                stage: None,
+            });
+        }
+        self.run_bar
+            .read(cx)
+            .node_is_generating(&symbol)
+            .then(|| ActiveGeneration {
+                status: GenerationStatus::Running,
+                elapsed: Duration::ZERO,
+                progress: None,
+                stage: None,
+            })
     }
 
-    fn remeasure_for_thumbnail_metadata(&mut self, cx: &mut Context<Self>) {
+    fn card_size_signature(&self, card: &SemanticCard, cx: &App) -> u64 {
+        let generating = self.active_generation(card, cx).is_some();
+        let cache = self.thumbnail_cache.read(cx);
+        card_size_signature_with_aspect(card, plain_image_aspect(card, &cache), generating)
+    }
+
+    fn remeasure_stale_nodes(&mut self, cx: &mut Context<Self>) {
         let stale = self
             .projection
             .cards()
@@ -2607,7 +2653,7 @@ impl SemanticCanvasPanel {
         if stale.is_empty() {
             return;
         }
-        self.graph.update(cx, |graph, cx| {
+        let changed = self.graph.update(cx, |graph, cx| {
             let mut changed = false;
             for id in &stale {
                 changed |= graph.invalidate_node_size(id);
@@ -2615,7 +2661,11 @@ impl SemanticCanvasPanel {
             if changed {
                 cx.notify();
             }
+            changed
         });
+        if changed {
+            cx.notify();
+        }
     }
 
     fn effective_document(&self) -> Option<CanvasDocumentV2> {
@@ -2760,7 +2810,7 @@ impl SemanticCanvasPanel {
         let run_bar_phase = run_bar.read(cx).phase();
         let thumbnail_cache = Self::thumbnail_cache(&app_state, cx);
         let thumbnail_observation = cx.observe(&thumbnail_cache, |this, _, cx| {
-            this.remeasure_for_thumbnail_metadata(cx);
+            this.remeasure_stale_nodes(cx);
             cx.notify();
         });
         let run_bar_observation = cx.observe(&run_bar, |this, run_bar, cx| {
@@ -2769,6 +2819,7 @@ impl SemanticCanvasPanel {
                 this.run_bar_phase = phase;
                 cx.notify();
             }
+            this.remeasure_stale_nodes(cx);
         });
         let mut panel = Self {
             app_state,
@@ -5741,19 +5792,11 @@ impl SemanticCanvasPanel {
                     && size.width >= 0.0
                     && size.height >= 0.0
                 {
-                    let signature = {
-                        let cache = self.thumbnail_cache.read(cx);
-                        NodeId::parse(id.as_str())
-                            .ok()
-                            .and_then(|node_id| self.projection.card(&node_id))
-                            .map(|card| {
-                                card_size_signature_with_aspect(
-                                    card,
-                                    plain_image_aspect(card, &cache),
-                                )
-                            })
-                            .unwrap_or_default()
-                    };
+                    let signature = NodeId::parse(id.as_str())
+                        .ok()
+                        .and_then(|node_id| self.projection.card(&node_id))
+                        .map(|card| self.card_size_signature(card, cx))
+                        .unwrap_or_default();
                     self.node_sizes.insert(id.clone(), (size, signature));
                 }
                 self.graph.update(cx, |graph, cx| {
@@ -5913,46 +5956,7 @@ impl SemanticCanvasPanel {
             let layout = panel.upgrade().and_then(|panel| {
                 panel.read_with(cx, |panel, cx| {
                     let card = panel.projection.card(&node_id).cloned()?;
-                    let symbol = card
-                        .address()
-                        .and_then(|address| SymbolId::parse(address).ok());
-                    let active_generation = symbol.as_ref().and_then(|symbol| {
-                        let state = panel.app_state.read(cx);
-                        if let Some(snapshot) = state.active_generation_task(symbol) {
-                            let progress = snapshot
-                                .progress()
-                                .and_then(|progress| progress.fraction())
-                                .map(|fraction| fraction as f32);
-                            let stage = snapshot
-                                .progress()
-                                .and_then(|progress| progress.stage())
-                                .map(crate::i18n::localize_stage)
-                                .filter(|stage| !stage.is_empty())
-                                .map(SharedString::from);
-                            return Some(ActiveGeneration {
-                                status: GenerationStatus::from_task_state(snapshot.state()),
-                                elapsed: snapshot.elapsed(Instant::now()),
-                                progress,
-                                stage,
-                            });
-                        }
-                        if state.node_is_generating(symbol) {
-                            return Some(ActiveGeneration {
-                                status: GenerationStatus::Queued,
-                                elapsed: Duration::ZERO,
-                                progress: None,
-                                stage: None,
-                            });
-                        }
-                        panel.run_bar.read(cx).node_is_generating(symbol).then(|| {
-                            ActiveGeneration {
-                                status: GenerationStatus::Running,
-                                elapsed: Duration::ZERO,
-                                progress: None,
-                                stage: None,
-                            }
-                        })
-                    });
+                    let active_generation = panel.active_generation(&card, cx);
                     let generating = active_generation.is_some();
                     let theme = cx.global::<AppTheme>();
                     let metrics = card_metrics(theme, crate::design::text_scale(cx));
@@ -7524,6 +7528,8 @@ fn semantic_card_element(
         .relative()
         .w(px(width))
         .min_w_0()
+        .overflow_hidden()
+        .rounded(px(f32::from(theme.style.radius.md) * metrics.scale))
         .drag_over::<SemanticLibraryDrag>(|style, _, _, cx| drop_highlight(style, cx))
         .when(card.generation().is_some(), |card_element| {
             card_element.on_drop(move |value: &SemanticLibraryDrag, _, cx| {
@@ -7634,10 +7640,14 @@ fn semantic_card_element(
 
 #[cfg(test)]
 fn card_size_signature(card: &SemanticCard) -> u64 {
-    card_size_signature_with_aspect(card, None)
+    card_size_signature_with_aspect(card, None, false)
 }
 
-fn card_size_signature_with_aspect(card: &SemanticCard, aspect: Option<f32>) -> u64 {
+fn card_size_signature_with_aspect(
+    card: &SemanticCard,
+    aspect: Option<f32>,
+    generating: bool,
+) -> u64 {
     let mut hasher = DefaultHasher::new();
     (card.card_type() as u8).hash(&mut hasher);
     card.title().as_ref().hash(&mut hasher);
@@ -7653,6 +7663,8 @@ fn card_size_signature_with_aspect(card: &SemanticCard, aspect: Option<f32>) -> 
         .map(|kind| kind.as_str())
         .hash(&mut hasher);
     card.media_empty().hash(&mut hasher);
+    generating.hash(&mut hasher);
+    card_has_thumbnail(card, generating).hash(&mut hasher);
     aspect
         .filter(|aspect| aspect.is_finite() && *aspect > 0.0)
         .map(f32::to_bits)
@@ -8499,7 +8511,8 @@ mod tests {
         SemanticInspectorTarget, SemanticProjection, accepted_media_paths, canvas_after_patches,
         card_category, card_concept, card_content, card_metrics, card_preview_media, card_size,
         edge_highlight_color,
-        card_size_signature, card_title_lines, coalesce_move_patches, generation_preview,
+        card_size_signature, card_size_signature_with_aspect, card_title_lines,
+        coalesce_move_patches, generation_preview,
         group_bounds, local_position, locate_card, media_asset_type, media_preview_path,
         menu_anchor, preview_prompt_drop, projection_edge_label, projection_graph_edge,
         selection_roots, stepped_zoom, world_positions,
@@ -9342,6 +9355,106 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn remeasure_invalidates_generation_card_size_across_task_changes(
+        cx: &mut TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Canvas")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let empty =
+            CanvasDocumentV2::new("main".to_owned(), "Main".to_owned()).expect("empty canvas");
+        let panel = cx.update(|cx| {
+            cx.new(|cx| {
+                SemanticCanvasPanel::build(
+                    state.clone(),
+                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    empty,
+                    None,
+                    cx,
+                )
+            })
+        });
+        let card_id = NodeId::parse("generation-card").expect("node id");
+        let symbol = SymbolId::parse("shot").expect("symbol");
+        let mut card = projection_card(
+            &card_id,
+            "Shot",
+            SemanticCardType::Reference,
+            Some(SemanticGenerationCategory::Image),
+        );
+        card.address = Some(symbol.as_str().to_owned());
+        let graph_id = node_graph::NodeId::new(card_id.as_str());
+        let measured = node_graph::Size::new(256.0, 420.0);
+        panel.update(cx, |panel, cx| {
+            panel.projection = canvas_projection(vec![card.clone()], Vec::new());
+            let signature = panel.card_size_signature(&card, cx);
+            panel.node_sizes.insert(graph_id.clone(), (measured, signature));
+            panel.rebuild_graph(cx);
+        });
+        let node = cx
+            .update(|cx| panel.read(cx).graph.read(cx).node(&graph_id).cloned())
+            .expect("graph node");
+        assert_eq!(node.size, Some(measured));
+        assert!(!node.size_is_provisional);
+
+        state.update(cx, |state, cx| {
+            state.begin_generation_start(symbol.clone(), cx);
+        });
+        let node = cx
+            .update(|cx| panel.read(cx).graph.read(cx).node(&graph_id).cloned())
+            .expect("graph node");
+        assert!(node.size_is_provisional);
+
+        panel.update(cx, |panel, cx| {
+            let signature = panel.card_size_signature(&card, cx);
+            panel.node_sizes.insert(graph_id.clone(), (measured, signature));
+            let changed = panel.graph.update(cx, |graph, cx| {
+                let changed = graph.set_node_measured_size(&graph_id, measured);
+                if changed {
+                    cx.notify();
+                }
+                changed
+            });
+            assert!(changed);
+        });
+        let task = app::TaskId::new();
+        state.update(cx, |state, cx| {
+            state.register_generation_task(symbol.clone(), task.clone(), cx);
+        });
+        let node = cx
+            .update(|cx| panel.read(cx).graph.read(cx).node(&graph_id).cloned())
+            .expect("graph node");
+        assert!(!node.size_is_provisional);
+
+        state.update(cx, |state, cx| {
+            state.clear_generation_task(&symbol, &task, cx);
+        });
+        let node = cx
+            .update(|cx| panel.read(cx).graph.read(cx).node(&graph_id).cloned())
+            .expect("graph node");
+        assert!(node.size_is_provisional);
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
     fn dragging_a_card_persists_the_new_order_and_raises_it(cx: &mut TestAppContext) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -9866,6 +9979,27 @@ mod tests {
             generation_preview(None, true, true),
             GenerationPreview::Hidden
         );
+    }
+
+    #[test]
+    fn card_size_signature_follows_generation_state() {
+        for category in [
+            SemanticGenerationCategory::Image,
+            SemanticGenerationCategory::Video,
+            SemanticGenerationCategory::Audio,
+        ] {
+            let card = projection_card(
+                &NodeId::parse("generation-card").expect("node id"),
+                "Generation",
+                SemanticCardType::Reference,
+                Some(category),
+            );
+            let idle = card_size_signature_with_aspect(&card, None, false);
+            let generating = card_size_signature_with_aspect(&card, None, true);
+            let finished = card_size_signature_with_aspect(&card, None, false);
+            assert_ne!(idle, generating, "{category:?}");
+            assert_eq!(finished, idle, "{category:?}");
+        }
     }
 
     #[test]
