@@ -1357,8 +1357,8 @@ mod tests {
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _,
-        TestAppContext, VisualTestContext, Window, div,
+        AppContext as _, Context, IntoElement, Render, Styled as _, TestAppContext,
+        VisualTestContext, Window, div,
     };
     use theme::{ThemePreference, ThemeRegistry};
 

@@ -860,9 +860,7 @@ mod tests {
 
     use app::test_support::TestAppHarness;
     use gpui_kit::component::Root;
-    use gpui_kit::{
-        AppContext as _, IntoElement, Render, TestAppContext, VisualTestContext, Window, div,
-    };
+    use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext};
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::PluginsView;
