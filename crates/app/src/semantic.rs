@@ -62,10 +62,17 @@ use crate::project_trash::stage_entity_media_trash;
 use crate::*;
 
 pub(crate) const MANIFEST_PATH_TEXT: &str = "openflow.toml";
-const INITIAL_CANVAS_PATH: &str = "canvases/main.json";
+pub(crate) const INITIAL_CANVAS_PATH: &str = "canvases/main/canvas.json";
 const INITIAL_CANVAS_ID: &str = "main";
-const SOURCE_DIRECTORIES: [&str; 5] = ["entities", "nodes", "docs", "canvases", "results"];
-const PROJECT_DIRECTORIES: [&str; 13] = [
+const SOURCE_DIRECTORIES: [&str; 6] = [
+    "entities",
+    "nodes",
+    "docs",
+    "canvases",
+    "results",
+    ".openflow/scratch",
+];
+const PROJECT_DIRECTORIES: [&str; 14] = [
     "entities",
     "nodes",
     "docs",
@@ -78,6 +85,7 @@ const PROJECT_DIRECTORIES: [&str; 13] = [
     ".openflow/cache",
     ".openflow/tasks",
     ".openflow/sessions",
+    ".openflow/scratch",
     ".openflow/attachments",
 ];
 const PROJECT_FILE_DIRECTORIES: [&str; 1] = [".openflow/trash"];
@@ -801,9 +809,18 @@ impl ProjectLocalState {
     pub fn rename_canvas(&mut self, from: &str, to: &str) {
         self.rename_canvas_key(from, to);
         if !from.contains('/') && !to.contains('/') {
-            let from_path = format!("canvases/{from}.json");
-            let to_path = format!("canvases/{to}.json");
-            self.rename_canvas_key(&from_path, &to_path);
+            for (from_path, to_path) in [
+                (
+                    format!("canvases/{from}.json"),
+                    format!("canvases/{to}.json"),
+                ),
+                (
+                    format!("canvases/{from}/canvas.json"),
+                    format!("canvases/{to}/canvas.json"),
+                ),
+            ] {
+                self.rename_canvas_key(&from_path, &to_path);
+            }
         }
     }
 
@@ -3835,8 +3852,8 @@ impl AppHandle {
                 "project_model.ref.root_missing",
             )));
         };
-        let new_path = renamed_path(&path, to)
-            .ok_or_else(|| AgentEditError::Error(app_error("project_model.invalid_schema")))?;
+        let new_path = crate::semantic_canvas::canvas_path_for_id(to)
+            .map_err(AgentEditError::from)?;
         if semantic.source_revision(&new_path).is_some()
             || workspace
                 .stat(&new_path)
@@ -3866,16 +3883,47 @@ impl AppHandle {
                 "project_model.invalid_schema",
             )));
         }
-        plan.files.insert(
-            path.as_str().to_owned(),
-            PlannedFile {
-                path: path.clone(),
-                revision,
-                observed,
-                edits,
-            },
-        );
-        plan.moves.insert(path.as_str().to_owned(), new_path);
+        let old_directory = path
+            .as_str()
+            .rsplit_once('/')
+            .map(|(directory, _)| directory)
+            .ok_or_else(|| AgentEditError::Error(app_error("project_model.invalid_schema")))?;
+        let new_directory = format!("canvases/{to}");
+        let directory_path = WorkspacePath::parse(old_directory).map_err(AgentEditError::from)?;
+        let files = directory_files(workspace, &directory_path, cancel)
+            .await
+            .map_err(AgentEditError::from)?;
+        for file in files {
+            let relative = file
+                .as_str()
+                .strip_prefix(&format!("{old_directory}/"))
+                .ok_or_else(|| AgentEditError::Error(app_error("project_model.invalid_schema")))?
+                .to_owned();
+            let target = WorkspacePath::parse(&format!("{new_directory}/{relative}"))
+                .map_err(AgentEditError::from)?;
+            if workspace
+                .stat(&target)
+                .await
+                .map_err(AgentEditError::from)?
+                .is_some()
+            {
+                return Err(AgentEditError::Error(app_error(
+                    "project_model.duplicate_id",
+                )));
+            }
+            if file == path {
+                plan.files.insert(
+                    path.as_str().to_owned(),
+                    PlannedFile {
+                        path: path.clone(),
+                        revision: revision.clone(),
+                        observed: Arc::clone(&observed),
+                        edits: edits.clone(),
+                    },
+                );
+            }
+            plan.moves.insert(file.as_str().to_owned(), target);
+        }
         Ok(())
     }
 
@@ -4550,6 +4598,34 @@ fn apply_planned_edits(
     Ok(result.into_bytes())
 }
 
+async fn directory_files(
+    workspace: &Workspace,
+    directory: &WorkspacePath,
+    cancel: &CancellationToken,
+) -> Result<Vec<WorkspacePath>, AppError> {
+    let mut files = Vec::new();
+    let mut queue = vec![directory.clone()];
+    while let Some(current) = queue.pop() {
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        let entries = match workspace.list(&current).await {
+            Ok(entries) => entries,
+            Err(WorkspaceError::NotFound) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        for entry in entries {
+            match entry.entry_type() {
+                EntryType::Directory => queue.push(entry.path().clone()),
+                EntryType::File => files.push(entry.path().clone()),
+                _ => {}
+            }
+        }
+    }
+    files.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+    Ok(files)
+}
+
 fn source_paths(semantic: &Arc<SemanticProject>) -> Vec<WorkspacePath> {
     semantic
         .snapshot_state()
@@ -5076,14 +5152,19 @@ pub(crate) fn source_kind(path: &WorkspacePath) -> Option<SemanticSourceKind> {
     if text == MANIFEST_PATH_TEXT {
         return Some(SemanticSourceKind::Manifest);
     }
-    let (prefix, _) = text.split_once('/')?;
-    let extension = text.rsplit_once('.').map(|(_, extension)| extension)?;
-    match prefix {
-        "entities" if extension == "xml" => Some(SemanticSourceKind::Entity),
-        "nodes" if extension == "xml" => Some(SemanticSourceKind::Node),
-        "docs" if extension == "md" => Some(SemanticSourceKind::Document),
-        "canvases" if extension == "json" => Some(SemanticSourceKind::Canvas),
-        "results" if extension == "json" || extension == "md" => Some(SemanticSourceKind::Output),
+    if crate::semantic_canvas::canvas_scope(path).is_some() {
+        return Some(SemanticSourceKind::Canvas);
+    }
+    let (_, category) = project_model::classify_project_path(text);
+    match category {
+        project_model::SourceCategory::Entity => Some(SemanticSourceKind::Entity),
+        project_model::SourceCategory::GenerationNode => Some(SemanticSourceKind::Node),
+        project_model::SourceCategory::Document => Some(SemanticSourceKind::Document),
+        project_model::SourceCategory::Manifest => Some(SemanticSourceKind::Manifest),
+        project_model::SourceCategory::MediaOutput | project_model::SourceCategory::TextOutput => {
+            Some(SemanticSourceKind::Output)
+        }
+        project_model::SourceCategory::Opaque => None,
         _ => None,
     }
 }

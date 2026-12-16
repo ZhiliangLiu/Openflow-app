@@ -24,6 +24,92 @@ const MAX_MEDIA_NODE_VIDEO_BYTES: usize = 1024 * 1024 * 1024;
 const MAX_MEDIA_NODE_AUDIO_BYTES: usize = 512 * 1024 * 1024;
 
 pub const MOUNT_ROW_STEP: f64 = 288.0;
+pub(crate) const CANVAS_FILE_NAME: &str = "canvas.json";
+
+pub(crate) fn canvas_scope(path: &WorkspacePath) -> Option<project_model::SymbolScope> {
+    let rest = path.as_str().strip_prefix("canvases/")?;
+    let (canvas, tail) = rest.split_once('/')?;
+    if tail != CANVAS_FILE_NAME {
+        return None;
+    }
+    let canvas = SymbolId::parse(canvas).ok()?;
+    Some(project_model::SymbolScope::Canvas(canvas))
+}
+
+pub(crate) fn canvas_id(scope: &project_model::SymbolScope) -> Option<&SymbolId> {
+    match scope {
+        project_model::SymbolScope::Canvas(canvas) => Some(canvas),
+        project_model::SymbolScope::Global | project_model::SymbolScope::Scratch(_) => None,
+        _ => None,
+    }
+}
+
+pub(crate) fn scope_directory(scope: &project_model::SymbolScope) -> Option<String> {
+    match scope {
+        project_model::SymbolScope::Global => None,
+        project_model::SymbolScope::Canvas(canvas) => Some(format!("canvases/{canvas}")),
+        project_model::SymbolScope::Scratch(session) => Some(format!(".openflow/scratch/{session}")),
+        _ => None,
+    }
+}
+
+pub(crate) fn canvas_path_for_id(canvas: &SymbolId) -> Result<WorkspacePath, AppError> {
+    WorkspacePath::parse(&format!("canvases/{canvas}/{CANVAS_FILE_NAME}")).map_err(AppError::from)
+}
+
+pub(crate) fn node_path_in(
+    scope: &project_model::SymbolScope,
+    node: &SymbolId,
+) -> Result<WorkspacePath, AppError> {
+    let path = match scope_directory(scope) {
+        Some(directory) => format!("{directory}/nodes/{node}.xml"),
+        None => format!("nodes/{node}.xml"),
+    };
+    WorkspacePath::parse(&path).map_err(AppError::from)
+}
+
+pub(crate) fn result_path_in(
+    scope: &project_model::SymbolScope,
+    node: &SymbolId,
+    extension: &str,
+) -> Result<WorkspacePath, AppError> {
+    let path = match scope_directory(scope) {
+        Some(directory) => format!("{directory}/results/{node}.{extension}"),
+        None => format!("results/{node}.{extension}"),
+    };
+    WorkspacePath::parse(&path).map_err(AppError::from)
+}
+
+pub(crate) fn result_paths_in(
+    scope: &project_model::SymbolScope,
+    node: &SymbolId,
+) -> Result<[WorkspacePath; 2], AppError> {
+    Ok([
+        result_path_in(scope, node, "json")?,
+        result_path_in(scope, node, "md")?,
+    ])
+}
+
+pub(crate) fn result_path_for_key(
+    key: &project_model::NodeKey,
+    extension: &str,
+) -> Result<WorkspacePath, AppError> {
+    result_path_in(key.scope(), key.id(), extension)
+}
+
+pub(crate) fn node_path_for_key(key: &project_model::NodeKey) -> Result<WorkspacePath, AppError> {
+    node_path_in(key.scope(), key.id())
+}
+
+pub(crate) fn node_key_for_path(path: &WorkspacePath) -> Option<project_model::NodeKey> {
+    let text = path.as_str();
+    let leaf = text.rsplit('/').next()?;
+    let stem = leaf.rsplit_once('.')?.0;
+    let id = SymbolId::parse(stem).ok()?;
+    let scope = project_model::classify_project_path(text).0;
+    let key = project_model::NodeKey::new(scope, id);
+    Some(key)
+}
 
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -592,13 +678,9 @@ impl AppHandle {
         creation: SemanticCanvasCreation,
         cancel: CancellationToken,
     ) -> Result<SemanticCanvasView, AppError> {
-        if !creation.path.as_str().starts_with("canvases/")
-            || !creation
-                .path
-                .as_str()
-                .to_ascii_lowercase()
-                .ends_with(".json")
-        {
+        let canvas = SymbolId::parse(&creation.id).map_err(|_| app_error("app.invalid_path"))?;
+        let expected = canvas_path_for_id(&canvas)?;
+        if creation.path != expected {
             return Err(app_error("app.invalid_path"));
         }
         let document = CanvasDocumentV2::new(creation.id.clone(), creation.name.clone())?;
@@ -1688,12 +1770,7 @@ pub(crate) async fn resolve_canvas_path(
                 queue.push(entry.path().clone());
                 continue;
             }
-            if !entry
-                .path()
-                .as_str()
-                .to_ascii_lowercase()
-                .ends_with(".json")
-            {
+            if canvas_scope(entry.path()).is_none() {
                 continue;
             }
             let Ok(content) = workspace
@@ -1772,12 +1849,7 @@ async fn scan_project_canvases(
                 queue.push(entry.path().clone());
                 continue;
             }
-            if !entry
-                .path()
-                .as_str()
-                .to_ascii_lowercase()
-                .ends_with(".json")
-            {
+            if canvas_scope(entry.path()).is_none() {
                 continue;
             }
             if cancel.is_cancelled() {
