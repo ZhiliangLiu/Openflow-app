@@ -1232,6 +1232,7 @@ fn apply_delta(
     snapshot: &mut SemanticSnapshot,
     delta: FileDelta,
     impacted: &mut BTreeSet<NodeKey>,
+    changed_roots: &mut BTreeSet<NodeKey>,
 ) {
     let path = delta.path.clone();
     let old_roots = roots_of_file(snapshot, &path);
@@ -1239,6 +1240,26 @@ fn apply_delta(
     if let Some(owner) = snapshot.output_files.get(&path) {
         impacted.insert(owner.clone());
     }
+    let new_roots = match &delta.content {
+        crate::contracts::DeltaContent::Valid(source) => source
+            .rows
+            .iter()
+            .filter(|row| row.members.is_empty())
+            .map(SymbolRow::node_key)
+            .collect::<BTreeSet<_>>(),
+        crate::contracts::DeltaContent::Invalid(_) | crate::contracts::DeltaContent::Removed => {
+            BTreeSet::new()
+        }
+    };
+    let mut candidates = old_roots.into_iter().collect::<BTreeSet<_>>();
+    candidates.extend(new_roots);
+    let before = candidates
+        .into_iter()
+        .map(|key| {
+            let existed = snapshot.root_rows.contains_key(&key);
+            (key, existed)
+        })
+        .collect::<Vec<_>>();
     match delta.content {
         crate::contracts::DeltaContent::Removed => {
             remove_file(snapshot, &path);
@@ -1309,6 +1330,11 @@ fn apply_delta(
                     .insert(key.clone(), output.clone());
                 snapshot.output_files.insert(path.clone(), key);
             }
+        }
+    }
+    for (key, existed) in before {
+        if existed != snapshot.root_rows.contains_key(&key) {
+            changed_roots.insert(key);
         }
     }
 }
@@ -1497,6 +1523,7 @@ pub fn update_snapshot(
         snapshot.defaults = defaults;
     }
     let mut impacted = BTreeSet::new();
+    let mut changed_roots = BTreeSet::new();
     let mut changed_paths = Vec::new();
     let fact_paths = facts
         .iter()
@@ -1504,7 +1531,7 @@ pub fn update_snapshot(
         .collect::<Vec<_>>();
     for delta in files {
         changed_paths.push(delta.path.clone());
-        apply_delta(&mut snapshot, delta, &mut impacted);
+        apply_delta(&mut snapshot, delta, &mut impacted, &mut changed_roots);
     }
     if !facts.is_empty() {
         let entries = Arc::make_mut(&mut snapshot.facts);
@@ -1538,11 +1565,19 @@ pub fn update_snapshot(
                 }
             }
         }
+    }
+    if !changed_roots.is_empty() {
+        let changed_ids = changed_roots
+            .iter()
+            .map(NodeKey::id)
+            .collect::<BTreeSet<_>>();
         for (path, usages) in &snapshot.raw_usages {
-            if usages
-                .iter()
-                .any(|usage| usage.target.root() == Some(key.id()))
-            {
+            if usages.iter().any(|usage| {
+                usage
+                    .target
+                    .root()
+                    .is_some_and(|root| changed_ids.contains(root))
+            }) {
                 affected.insert(path.clone());
             }
         }
