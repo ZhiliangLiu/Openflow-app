@@ -248,6 +248,7 @@ impl RenderOnce for PageScaffold {
             .w_full()
             .min_w_0()
             .gap(layout.section_gap)
+            .pb(layout.page_padding_bottom)
             .when(!scrollable, |column| column.flex_1().min_h_0())
             .children(self.children)
             .into_any_element();
@@ -270,7 +271,6 @@ impl RenderOnce for PageScaffold {
         v_flex()
             .size_full()
             .pt(padding_top)
-            .pb(layout.page_padding_bottom)
             .px(padding_x)
             .gap(layout.section_gap)
             .when_some(hero.or(header), |page, header| {
