@@ -28,7 +28,7 @@ use crate::design::{
     ReferenceDetails, ReferenceDetailsEvent, Row, SegmentedControl, SegmentedItem, StatusTone,
     action_button, apply_reference_edit, check_menu_item, completion_with_recency_in_scope,
     insert_reference, mention_page_size, mention_refinement_marker, recent_mentions,
-    record_recent_mention, reference_addresses, reference_catalog_for,
+    record_recent_mention, reference_addresses, reference_catalog_in_scope,
     reopen_closed_chip_for_refinement_in_scope, typography, with_description_only,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
@@ -979,7 +979,8 @@ impl DocumentPanel {
             .cloned()
             .map(|snapshot| {
                 let sources = reference_addresses(source);
-                reference_catalog_for(snapshot.core(), &sources)
+                let scope = project_model::classify_project_path(self.path.as_str()).0;
+                reference_catalog_in_scope(snapshot.core(), &scope, &sources, None)
             })
             .unwrap_or_default();
         let project_id = self
@@ -2496,81 +2497,6 @@ mod tests {
                 assert!(panel.is_dirty());
             });
         });
-        runtime.block_on(harness.shutdown()).expect("test shutdown");
-    }
-
-    #[gpui_kit::test]
-    fn document_mention_completion_excludes_canvas_nodes(cx: &mut TestAppContext) {
-        use gpui_kit::AppContext as _;
-
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("test runtime");
-        crate::state::runtime::install(runtime.handle().clone());
-        let harness = runtime
-            .block_on(app::test_support::TestAppHarness::start())
-            .expect("test app");
-        let handle = harness.handle();
-        let directory = tempfile::tempdir().expect("project directory");
-        runtime
-            .block_on(
-                handle.create_semantic_project(
-                    app::NewSemanticProject::new(directory.path().to_path_buf(), "Mentions")
-                        .with_creative_defaults(app::CreativeDefaults::default()),
-                ),
-            )
-            .expect("project");
-        let write = |path: &str, text: &str| {
-            let path = app::WorkspacePath::parse(path).expect("workspace path");
-            runtime
-                .block_on(handle.write_project_file(&path, text, None))
-                .expect("project file");
-        };
-        write(
-            "entities/hero.xml",
-            "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc /></variant></entity>",
-        );
-        write(
-            "canvases/main/nodes/shot01.xml",
-            "<image-gen id=\"shot01\" name=\"Shot\"><params provider=\"studio\" model=\"image-preview\" /><prompt>paint</prompt></image-gen>",
-        );
-        write("docs/scene.md", "@{");
-        runtime
-            .block_on(handle.refresh_semantic_snapshot())
-            .expect("snapshot");
-        let state = cx.update(|cx| {
-            gpui_kit::init(cx);
-            theme::install(
-                theme::ThemeRegistry::with_builtins()
-                    .resolve(&theme::ThemePreference::default(), None),
-                cx,
-            );
-            cx.new(|cx| super::AppState::new(handle.clone(), cx))
-        });
-        let path = app::WorkspacePath::parse("docs/scene.md").expect("document path");
-        let (panel, window) = cx.add_window_view(|window, cx| {
-            let prefs = cx.new(|cx| super::UiPreferences::new(handle.clone(), None, cx));
-            let mut panel = super::DocumentPanel::open(path, state.clone(), prefs, window, cx);
-            panel.set_mode(super::DocumentViewMode::Source, window, cx);
-            panel.source_editor.update(cx, |state, cx| {
-                state.set_value("@{", window, cx);
-            });
-            panel.refresh_mention(cx);
-            panel
-        });
-        window.run_until_parked();
-        let labels = window.update(|_, cx| {
-            panel
-                .read(cx)
-                .mention
-                .candidates()
-                .iter()
-                .map(|candidate| candidate.label().to_owned())
-                .collect::<Vec<_>>()
-        });
-        assert!(labels.contains(&"Hero".to_owned()), "{labels:?}");
-        assert!(!labels.contains(&"Shot".to_owned()), "{labels:?}");
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 

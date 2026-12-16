@@ -63,7 +63,7 @@ use crate::design::{
     completion_with_recency_in_scope, contain_vertical_scroll, format_diagnostic,
     format_diagnostic_error, link_button, mention_page_size, mention_refinement_marker,
     persistent_scroll_handle, recent_mentions, record_recent_mention, canvas_image_candidates,
-    reference_addresses, reference_at_offset, reference_catalog_for_canvas,
+    reference_addresses, reference_at_offset, reference_catalog_in_scope,
     reopen_closed_chip_for_refinement_in_scope, typography, with_description_only,
 };
 use crate::settings::{SettingsChoice, choice_select, is_select_confirm};
@@ -1171,15 +1171,17 @@ impl SemanticInspector {
             }
         };
         let sources = reference_addresses(&display.source);
+        let scope = self.generation_node_scope(cx);
+        let canvas = match &scope {
+            app::SymbolScope::Canvas(canvas) => self
+                .current_canvas
+                .as_deref()
+                .filter(|document| document.id() == canvas.as_str()),
+            _ => None,
+        };
         let catalog = snapshot
             .as_ref()
-            .map(|snapshot| {
-                reference_catalog_for_canvas(
-                    snapshot.core(),
-                    &sources,
-                    self.current_canvas.as_deref(),
-                )
-            })
+            .map(|snapshot| reference_catalog_in_scope(snapshot.core(), &scope, &sources, canvas))
             .unwrap_or_default();
         let project_id = snapshot
             .as_ref()
@@ -10044,7 +10046,7 @@ impl SemanticInspector {
                 .filter(|document| document.id() == canvas.as_str()),
             _ => None,
         };
-        let catalog = reference_catalog_for_canvas(snapshot.core(), &sources, canvas);
+        let catalog = reference_catalog_in_scope(snapshot.core(), &scope, &sources, canvas);
         editor.update(cx, |editor, cx| {
             editor.set_reference_project(project_id);
             editor.set_references(catalog, cx);

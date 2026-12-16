@@ -147,7 +147,7 @@ Toggle the left panel with `Cmd/Ctrl+B` (when focus is outside the Rich Text Edi
 | `Assets` | Project-scoped media asset status entry point; the empty state offers `Open Asset Library` to manage and import global media files from the top-level `Assets` page. |
 | `Skills` | Built-in and custom AI skills available to the Assistant. |
 | `Templates` | `Drafting` and `Fragment` templates across `Built-in`, `Global`, and `Project` scopes with side preview. |
-| `Library` | Semantic index of all project entities, generation nodes, and documents. |
+| `Library` | Semantic index of the project's global entities and documents. |
 
 Right-click a file or folder to select it and open its menu. Press `F2` to rename it. Save becomes available when you enter a valid, different name.
 

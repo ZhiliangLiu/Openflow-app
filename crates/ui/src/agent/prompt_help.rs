@@ -35,7 +35,7 @@ use crate::design::icons::{Concept, concept};
 use crate::design::mention_picker::{
     MentionCandidateKind, MentionPicker, MentionState, canvas_image_candidates,
     completion_with_recency_in_scope, format_diagnostic_parts, mention_refinement_marker,
-    reference_addresses, reference_catalog_for_canvas,
+    reference_addresses, reference_catalog_in_scope,
     reopen_closed_chip_for_refinement_in_scope, with_description_only,
 };
 use crate::design::reference_details::AttachedOverlay;
@@ -1691,10 +1691,12 @@ impl PromptHelpBar {
         };
         let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
         let sources = reference_addresses(input.read(cx).source_text());
+        let scope = self.mention_scope(cx);
+        let canvas = self.canvas_for_scope(&scope);
         let catalog = snapshot
             .as_ref()
             .map(|snapshot| {
-                reference_catalog_for_canvas(snapshot.core(), &sources, self.canvas.as_deref())
+                reference_catalog_in_scope(snapshot.core(), &scope, &sources, canvas)
             })
             .unwrap_or_default();
         let project_id = snapshot

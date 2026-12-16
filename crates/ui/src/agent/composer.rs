@@ -30,8 +30,9 @@ use crate::design::{
     action_button, action_button_sized, apply_mention, check_menu_item,
     completion_with_recency_in_scope, contain_vertical_scroll, insert_reference,
     mention_page_size, mention_refinement_marker, recent_mentions, record_recent_mention,
-    reference_addresses, reference_catalog_for, reopen_closed_chip_for_refinement_in_scope,
-    text_scale, typography, with_description_only,
+    reference_addresses, reference_catalog_in_scope,
+    reopen_closed_chip_for_refinement_in_scope, text_scale, typography,
+    with_description_only,
 };
 use crate::format;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
@@ -998,9 +999,10 @@ impl Composer {
             return;
         };
         let snapshot = self.snapshot.clone();
+        let scope = self.mention_scope(cx);
         let catalog = snapshot.as_ref().map(|snapshot| {
             let sources = reference_addresses(input.read(cx).source_text());
-            reference_catalog_for(snapshot.core(), &sources)
+            reference_catalog_in_scope(snapshot.core(), &scope, &sources, None)
         });
         let project_id = snapshot
             .as_ref()

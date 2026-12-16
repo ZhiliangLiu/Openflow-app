@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 use project_model::{
     CompletionQuery, Diagnostic, ResolvedTarget, SelectorValue, SemanticSnapshot, SymbolCategory,
-    SymbolId, SymbolScope, Target, TargetAddress, complete, resolve, resolve_in_scope,
+    SymbolId, SymbolScope, Target, TargetAddress, complete_in_scope, resolve_in_scope,
     selector_text,
 };
 use rust_i18n::t;
@@ -140,13 +140,13 @@ impl ReferenceEditOptions {
         if resolve_in_scope(snapshot, scope, &target).is_err() {
             return Self::default();
         }
-        let entity = entity_draft(snapshot, &target);
+        let entity = entity_draft(snapshot, scope, &target);
         let mut options = Self::default();
         if let Some(draft) = entity.as_ref() {
-            options.variant = variant_choices(snapshot, draft);
-            options.media = media_choices(snapshot, draft);
+            options.variant = variant_choices(snapshot, scope, draft);
+            options.media = media_choices(snapshot, scope, draft);
         }
-        options.selector = selector_choices(snapshot, &target, entity.as_ref());
+        options.selector = selector_choices(snapshot, scope, &target, entity.as_ref());
         options
     }
 
@@ -1386,9 +1386,13 @@ fn join_address(
     value
 }
 
-fn resolve_value(snapshot: &SemanticSnapshot, value: &str) -> Option<ResolvedTarget> {
+fn resolve_value(
+    snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
+    value: &str,
+) -> Option<ResolvedTarget> {
     let target = Target::parse(value).ok()?;
-    resolve(snapshot, &target).ok()
+    resolve_in_scope(snapshot, scope, &target).ok()
 }
 
 #[derive(Clone)]
@@ -1399,11 +1403,15 @@ struct EntityDraft {
     selector: Option<SelectorValue>,
 }
 
-fn entity_draft(snapshot: &SemanticSnapshot, target: &Target) -> Option<EntityDraft> {
+fn entity_draft(
+    snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
+    target: &Target,
+) -> Option<EntityDraft> {
     let TargetAddress::Symbol { root, .. } = target.address() else {
         return None;
     };
-    let root_row = snapshot.resolve_row(root.as_str())?;
+    let root_row = snapshot.resolve_row_in_scope(scope, root.as_str())?;
     if root_row.category() != SymbolCategory::Entity {
         return None;
     }
@@ -1421,6 +1429,7 @@ fn entity_draft(snapshot: &SemanticSnapshot, target: &Target) -> Option<EntityDr
 
 fn resolved_entity(
     snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
     draft: &EntityDraft,
 ) -> Option<(String, ResolvedTarget)> {
     let value = join_address(
@@ -1429,22 +1438,27 @@ fn resolved_entity(
         draft.media.as_ref(),
         draft.selector,
     );
-    if let Some(resolved) = resolve_value(snapshot, &value) {
+    if let Some(resolved) = resolve_value(snapshot, scope, &value) {
         return Some((value, resolved));
     }
     let without_selector = join_address(&draft.root, &draft.variant, draft.media.as_ref(), None);
-    if let Some(resolved) = resolve_value(snapshot, &without_selector) {
+    if let Some(resolved) = resolve_value(snapshot, scope, &without_selector) {
         return Some((without_selector, resolved));
     }
     let without_media = join_address(&draft.root, &draft.variant, None, None);
-    resolve_value(snapshot, &without_media).map(|resolved| (without_media, resolved))
+    resolve_value(snapshot, scope, &without_media).map(|resolved| (without_media, resolved))
 }
 
-fn variant_choices(snapshot: &SemanticSnapshot, draft: &EntityDraft) -> Vec<ReferenceEditChoice> {
+fn variant_choices(
+    snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
+    draft: &EntityDraft,
+) -> Vec<ReferenceEditChoice> {
     let mut rows = snapshot
         .symbols()
         .filter(|row| {
-            row.category() == SymbolCategory::Variant
+            row.scope().is_global()
+                && row.category() == SymbolCategory::Variant
                 && row.root() == &draft.root
                 && row.members().len() == 1
         })
@@ -1469,10 +1483,13 @@ fn variant_choices(snapshot: &SemanticSnapshot, draft: &EntityDraft) -> Vec<Refe
             candidate.variant = variant.clone();
             candidate.media = draft.media.clone().filter(|media| {
                 snapshot
-                    .resolve_row(&format!("{}/{}/{}", draft.root, variant, media))
+                    .resolve_row_in_scope(
+                        scope,
+                        &format!("{}/{}/{}", draft.root, variant, media),
+                    )
                     .is_some_and(|row| row.category() == SymbolCategory::Media)
             });
-            let (value, _) = resolved_entity(snapshot, &candidate)?;
+            let (value, _) = resolved_entity(snapshot, scope, &candidate)?;
             let selected = draft.variant == variant;
             let label = row.display_name().to_owned();
             Some(
@@ -1483,11 +1500,16 @@ fn variant_choices(snapshot: &SemanticSnapshot, draft: &EntityDraft) -> Vec<Refe
         .collect()
 }
 
-fn media_choices(snapshot: &SemanticSnapshot, draft: &EntityDraft) -> Vec<ReferenceEditChoice> {
+fn media_choices(
+    snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
+    draft: &EntityDraft,
+) -> Vec<ReferenceEditChoice> {
     let mut rows = snapshot
         .symbols()
         .filter(|row| {
-            row.category() == SymbolCategory::Media
+            row.scope().is_global()
+                && row.category() == SymbolCategory::Media
                 && row.root() == &draft.root
                 && row.members().len() == 2
                 && row.members().first() == Some(&draft.variant)
@@ -1500,7 +1522,7 @@ fn media_choices(snapshot: &SemanticSnapshot, draft: &EntityDraft) -> Vec<Refere
     let mut choices = Vec::with_capacity(rows.len() + 1);
     let mut without_media = draft.clone();
     without_media.media = None;
-    if let Some((value, _)) = resolved_entity(snapshot, &without_media) {
+    if let Some((value, _)) = resolved_entity(snapshot, scope, &without_media) {
         let label = t!("doc.reference.edit.no_media").into_owned();
         choices.push(
             ReferenceEditChoice::new(
@@ -1518,7 +1540,7 @@ fn media_choices(snapshot: &SemanticSnapshot, draft: &EntityDraft) -> Vec<Refere
         };
         let mut candidate = draft.clone();
         candidate.media = Some(media.clone());
-        let Some((value, _)) = resolved_entity(snapshot, &candidate) else {
+        let Some((value, _)) = resolved_entity(snapshot, scope, &candidate) else {
             continue;
         };
         let selected = draft.media.as_ref() == Some(media);
@@ -1533,6 +1555,7 @@ fn media_choices(snapshot: &SemanticSnapshot, draft: &EntityDraft) -> Vec<Refere
 
 fn selector_choices(
     snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
     target: &Target,
     entity: Option<&EntityDraft>,
 ) -> Vec<ReferenceEditChoice> {
@@ -1540,7 +1563,7 @@ fn selector_choices(
         Some(draft) => join_address(&draft.root, &draft.variant, draft.media.as_ref(), None),
         None => target.address_text(),
     };
-    if resolve_value(snapshot, &base_value).is_none() {
+    if resolve_value(snapshot, scope, &base_value).is_none() {
         return Vec::new();
     }
     let mut choices = Vec::new();
@@ -1556,7 +1579,11 @@ fn selector_choices(
         .with_accessibility_label(option_label(ReferenceEditField::Selector, &none_label)),
     );
     let query = format!("@{{{base_value}#");
-    let completions = complete(snapshot, CompletionQuery::new(&query, query.len(), 64));
+    let completions = complete_in_scope(
+        snapshot,
+        scope,
+        CompletionQuery::new(&query, query.len(), 64),
+    );
     for completion in completions {
         let Ok(candidate) = Target::parse(completion.canonical_address()) else {
             continue;
@@ -1568,7 +1595,7 @@ fn selector_choices(
             continue;
         }
         let value = format!("{base_value}#{}", selector_text(selector));
-        let Some(candidate_resolved) = resolve_value(snapshot, &value) else {
+        let Some(candidate_resolved) = resolve_value(snapshot, scope, &value) else {
             continue;
         };
         let Some(label) = candidate_resolved
@@ -1591,7 +1618,7 @@ fn selector_choices(
         && !choices.iter().any(ReferenceEditChoice::selected)
     {
         let value = format!("{base_value}#{}", selector_text(current));
-        if let Some(candidate_resolved) = resolve_value(snapshot, &value)
+        if let Some(candidate_resolved) = resolve_value(snapshot, scope, &value)
             && let Some(label) = candidate_resolved
                 .selector_label()
                 .map(selector_label_text)

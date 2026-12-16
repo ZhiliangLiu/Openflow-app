@@ -1265,15 +1265,27 @@ pub fn reference_catalog_for_canvas(
     sources: &[String],
     canvas: Option<&app::CanvasDocumentV2>,
 ) -> ReferenceCatalog {
+    reference_catalog_in_scope(snapshot, &SymbolScope::Global, sources, canvas)
+}
+
+pub fn reference_catalog_in_scope(
+    snapshot: &project_model::SemanticSnapshot,
+    scope: &SymbolScope,
+    sources: &[String],
+    canvas: Option<&app::CanvasDocumentV2>,
+) -> ReferenceCatalog {
     let canvas_media_names = canvas_media_names(canvas);
     let mut spans = Vec::new();
     let mut seen = HashSet::new();
-    for row in snapshot.symbols() {
+    for row in snapshot
+        .symbols()
+        .filter(|row| row.scope().is_global() || row.scope() == scope)
+    {
         let source = format!("@{{{}}}", row.address());
         if !seen.insert(source.clone()) {
             continue;
         }
-        let display = resolved_display_with_canvas(snapshot, &source, &canvas_media_names)
+        let display = resolved_display_with_canvas(snapshot, scope, &source, &canvas_media_names)
             .unwrap_or_else(|| {
                 ReferenceDisplay::new(row.display_name())
                     .category(reference_category(row.category()))
@@ -1286,7 +1298,7 @@ pub fn reference_catalog_for_canvas(
         if !seen.insert(source.clone()) {
             continue;
         }
-        let display = resolved_display_with_canvas(snapshot, source, &canvas_media_names)
+        let display = resolved_display_with_canvas(snapshot, scope, source, &canvas_media_names)
             .unwrap_or_else(|| {
                 let address = reference_source_address(source).unwrap_or(source);
                 ReferenceDisplay::new(address)
@@ -1378,11 +1390,12 @@ fn resolved_display(
     snapshot: &project_model::SemanticSnapshot,
     source: &str,
 ) -> Option<ReferenceDisplay> {
-    resolved_display_with_canvas(snapshot, source, &HashMap::new())
+    resolved_display_with_canvas(snapshot, &SymbolScope::Global, source, &HashMap::new())
 }
 
 fn resolved_display_with_canvas(
     snapshot: &project_model::SemanticSnapshot,
+    scope: &SymbolScope,
     source: &str,
     canvas_media_names: &HashMap<String, String>,
 ) -> Option<ReferenceDisplay> {
@@ -1392,7 +1405,7 @@ fn resolved_display_with_canvas(
         .media_path()
         .and_then(|path| canvas_media_names.get(normalize_media_path(path)))
         .map(String::as_str);
-    let Ok(resolved) = resolve(snapshot, &target) else {
+    let Ok(resolved) = resolve_in_scope(snapshot, scope, &target) else {
         let name = canvas_name?;
         let selector = target.selector().map(selector_label_from_value);
         return Some(reference_display(
@@ -1407,7 +1420,7 @@ fn resolved_display_with_canvas(
             let name = if resolved.category() == SymbolCategory::Variant {
                 resolved
                     .source_symbol()
-                    .and_then(|root| snapshot.resolve_row(root.as_str()))
+                    .and_then(|root| snapshot.resolve_row_in_scope(scope, root.as_str()))
                     .map(|row| row.display_name().to_owned())
                     .unwrap_or_else(|| resolved.display_name().to_owned())
             } else {
