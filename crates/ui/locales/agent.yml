@@ -467,6 +467,9 @@ agent.tool.stderr:
 agent.tool.diff:
   en: 'Diff'
   zh-CN: '差异'
+agent.tool.command:
+  en: 'Command'
+  zh-CN: '命令'
 agent.tool.exit_status:
   en: 'Exit status: %{status}'
   zh-CN: '退出状态：%{status}'

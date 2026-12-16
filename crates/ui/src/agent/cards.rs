@@ -18,7 +18,7 @@ use crate::agent::markdown_block::{
     ChatTextSelectionHandle, render_markdown_block_with_selection, selectable_alert,
     styled_plain_text,
 };
-use crate::agent::tool_details::{SkillRead, ToolPresentation, fence_for};
+use crate::agent::tool_details::{SkillRead, ToolPresentation, fence_for, single_line_summary};
 use crate::agent::transcript::{TranscriptModel, readable_references_text};
 use crate::builtin_names::{builtin_skill_description, builtin_skill_name};
 use crate::design::icons::{Concept, concept, status};
@@ -741,8 +741,9 @@ pub(crate) fn render_tool_call(
             let display_name = tool_display_name(&tool.name);
             let target = presentation
                 .target
-                .clone()
-                .filter(|target| target.trim() != display_name.trim());
+                .as_deref()
+                .map(single_line_summary)
+                .filter(|target| !target.is_empty() && target.as_str() != display_name.trim());
             summary
                 .child(
                     typography(div().flex_shrink_0(), TypographyRole::Control, size, cx)
@@ -915,7 +916,7 @@ pub fn render_command_output(
         .map(|line| line.to_string())
         .collect::<Vec<_>>()
         .join("\n");
-    let command_text = command.to_owned();
+    let command_text = single_line_summary(command);
     let command_tooltip = command.to_owned();
     let command_clip = command.to_owned();
     let output_clip = body.clone();
