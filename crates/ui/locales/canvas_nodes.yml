@@ -282,8 +282,8 @@ workspace.inspector.generation.params:
   en: 'Parameters'
   zh-CN: '参数'
 workspace.inspector.generation.fixed_value:
-  en: 'Fixed value %{value}'
-  zh-CN: '固定值 %{value}'
+  en: 'Fixed to %{value}'
+  zh-CN: '固定为 %{value}'
 workspace.inspector.generation.schema_loading:
   en: 'Loading the model schema…'
   zh-CN: '正在读取模型参数结构…'
@@ -315,11 +315,11 @@ workspace.inspector.generation.prompt:
   en: 'Prompt'
   zh-CN: '提示词'
 workspace.inspector.generation.prompt_hint:
-  en: 'Type @ to reference a symbol. Ctrl/Cmd+Enter saves the recipe.'
-  zh-CN: '输入 @ 引用对象。Ctrl/Cmd+Enter 保存配方。'
+  en: 'Type @ to reference a symbol. %{shortcut} saves the recipe.'
+  zh-CN: '输入 @ 引用对象。%{shortcut} 保存配方。'
 workspace.inspector.generation.prompt_hint_short:
-  en: '@ reference · ⌘↵ save'
-  zh-CN: '@ 引用 · ⌘↵ 保存'
+  en: '@ reference · %{shortcut} save'
+  zh-CN: '@ 引用 · %{shortcut} 保存'
 workspace.inspector.generation.apply_hint:
   en: 'Saving writes the recipe file atomically.'
   zh-CN: '保存后会以事务方式写入配方文件。'
