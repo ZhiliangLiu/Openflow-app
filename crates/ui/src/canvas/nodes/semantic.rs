@@ -64,7 +64,7 @@ use crate::design::{
     SurfaceVariant, ToolbarSeparator, action_button, typography,
 };
 use crate::plugin_ui;
-use crate::state::{AppState, AppStateEvent, ErrorCenter};
+use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 use crate::workspace::semantic_library::{SemanticLibraryDrag, is_image_path};
 
 pub const MOUNT_STEP_X: f64 = app::MOUNT_ROW_STEP;
@@ -2314,6 +2314,7 @@ type CanvasThumbnails = Rc<RefCell<BTreeMap<NodeId, CanvasThumbnail>>>;
 
 pub struct SemanticCanvasPanel {
     app_state: Entity<AppState>,
+    prefs: Option<Entity<UiPreferences>>,
     path: WorkspacePath,
     document: Option<Arc<CanvasDocumentV2>>,
     revision: Option<app::FileRevision>,
@@ -2423,6 +2424,12 @@ impl SemanticCanvasPanel {
         )
     }
 
+    pub fn attach_preferences(&mut self, prefs: Entity<UiPreferences>, cx: &mut Context<Self>) {
+        let observation = cx.observe(&prefs, |_, _, cx| cx.notify());
+        self.prefs = Some(prefs);
+        self._subscriptions.push(observation);
+    }
+
     fn build(
         app_state: Entity<AppState>,
         path: WorkspacePath,
@@ -2451,6 +2458,7 @@ impl SemanticCanvasPanel {
         let viewport = saved_viewport(&app_state, &path, cx);
         let mut panel = Self {
             app_state,
+            prefs: None,
             path,
             document: Some(Arc::new(document)),
             revision,
@@ -2765,6 +2773,7 @@ impl SemanticCanvasPanel {
         });
         let mut panel = Self {
             app_state,
+            prefs: None,
             path,
             document: Some(Arc::new(document)),
             revision: None,
@@ -5781,6 +5790,17 @@ impl SemanticCanvasPanel {
         config.tool = node_graph::GraphTool::Select;
         config.viewport_duration = theme.style.motion.normal;
         config.viewport_easing = theme.style.motion.easing_move;
+        let (edge_mode, edge_color, edge_animated) = match self.prefs.as_ref() {
+            Some(prefs) => {
+                let prefs = prefs.read(cx);
+                (
+                    prefs.edge_color_mode().to_owned(),
+                    prefs.edge_color().to_owned(),
+                    prefs.edge_animation_enabled(),
+                )
+            }
+            None => ("theme".to_owned(), String::new(), true),
+        };
         let element = NodeGraph::new(
             ElementId::Name(format!("semantic-canvas-{}", self.path.as_str()).into()),
             graph,
@@ -5812,6 +5832,8 @@ impl SemanticCanvasPanel {
         .edge_presentation(
             EdgePresentation::new()
                 .with_visible(true)
+                .with_active_color(edge_highlight_color(&edge_mode, &edge_color, &theme))
+                .with_animated(edge_animated)
                 .with_reduced_motion(cx.reduce_motion()),
         )
         .node_category(move |id, cx| {
@@ -6404,6 +6426,14 @@ pub fn stepped_zoom(zoom: f32, steps: i32, min: f32, max: f32) -> f32 {
     let max = if max.is_finite() { max } else { 8.0 };
     let (min, max) = if min <= max { (min, max) } else { (max, min) };
     (zoom * ZOOM_STEP_FACTOR.powi(steps)).clamp(min, max)
+}
+
+fn edge_highlight_color(mode: &str, color: &str, theme: &AppTheme) -> Option<Hsla> {
+    match mode {
+        "none" => Some(theme.colors.canvas.edge),
+        "custom" => crate::state::preferences::parse_hex(color).map(Into::into),
+        _ => None,
+    }
 }
 
 fn minimap_required_width(theme: &AppTheme) -> f32 {
@@ -8245,6 +8275,7 @@ mod tests {
         SemanticCard, SemanticCardStatus, SemanticCardType, SemanticGenerationCategory,
         SemanticInspectorTarget, SemanticProjection, accepted_media_paths, canvas_after_patches,
         card_category, card_concept, card_content, card_metrics, card_preview_media, card_size,
+        edge_highlight_color,
         card_size_signature, card_title_lines, coalesce_move_patches, generation_preview,
         group_bounds, local_position, locate_card, media_asset_type, media_preview_path,
         menu_anchor, preview_prompt_drop, projection_edge_label, projection_graph_edge,
@@ -11028,4 +11059,22 @@ mod tests {
         assert!(first.samples_the_same_request(&same_revision));
         assert!(!first.samples_the_same_request(&updated_revision));
     }
+
+    #[test]
+    fn edge_highlight_color_follows_mode_and_preference() {
+        let theme = theme::ThemeRegistry::with_builtins()
+            .resolve(&theme::ThemePreference::default(), None);
+        assert_eq!(edge_highlight_color("theme", "#ff8800", &theme), None);
+        assert_eq!(
+            edge_highlight_color("none", "#ff8800", &theme),
+            Some(theme.colors.canvas.edge)
+        );
+        let custom = edge_highlight_color("custom", "#ff8800", &theme).expect("custom color");
+        let rgba: gpui_kit::Rgba = custom.into();
+        assert!((rgba.r - 255. / 255.).abs() < 0.01);
+        assert!((rgba.g - 136. / 255.).abs() < 0.01);
+        assert!(rgba.b.abs() < 0.01);
+        assert_eq!(edge_highlight_color("custom", "not-a-color", &theme), None);
+    }
+
 }

@@ -1098,7 +1098,7 @@ const LEGACY_DEFAULT_PRIMARY_COLOR: &str = "#409eff";
     clippy::disallowed_methods,
     reason = "A persisted accent color is stored as a hex string and parsed into an Rgba before any theme token can represent it."
 )]
-fn parse_hex(value: &str) -> Option<gpui_kit::Rgba> {
+pub(crate) fn parse_hex(value: &str) -> Option<gpui_kit::Rgba> {
     let value = value.trim().strip_prefix('#').unwrap_or(value.trim());
     if value.len() != 6 {
         return None;

@@ -136,19 +136,19 @@ logs.summary.slow:
   zh-CN: '%{count} 慢操作'
 logs.summary.slow_max:
   en: '%{count} slow (max %{max_ms}ms)'
-  zh-CN: '%{count} 慢操作 (峰值 %{max_ms}ms)'
+  zh-CN: '%{count} 慢操作（峰值 %{max_ms}ms）'
 logs.summary.sampled:
   en: 'Sampled'
   zh-CN: '已采样'
 logs.summary.top_errors:
   en: 'Top errors:'
-  zh-CN: '高频错误:'
+  zh-CN: '高频错误：'
 logs.summary.top_slow:
   en: 'Slowest:'
-  zh-CN: '最慢操作:'
+  zh-CN: '最慢操作：'
 logs.summary.pipeline_degraded:
   en: 'Pipeline degraded (dropped %{dropped}, write failures %{failures})'
-  zh-CN: '日志通道降级 (丢弃 %{dropped}，写入失败 %{failures})'
+  zh-CN: '日志通道降级（丢弃 %{dropped}，写入失败 %{failures}）'
 logs.detail.run_id:
   en: 'run_id'
   zh-CN: 'run_id'

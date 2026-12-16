@@ -1091,7 +1091,9 @@ impl WorkspaceShell {
         cx: &mut Context<Self>,
     ) {
         let app_state = self.app_state.clone();
+        let prefs = self.prefs.clone();
         let panel = cx.new(|cx| SemanticCanvasPanel::from_view(app_state, view, cx));
+        panel.update(cx, |panel, cx| panel.attach_preferences(prefs, cx));
         let subscription = subscribe_canvas_events(&panel, cx);
         let observation = cx.observe(&panel, |this, _, cx| {
             this.sync_inspector_canvas(cx);

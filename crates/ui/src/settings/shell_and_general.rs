@@ -20,7 +20,7 @@ use crate::design::icons::{Concept, concept};
 use crate::design::status::StatusTone;
 use crate::design::{
     AppDialog, AppSidebar, BrandBackdrop, ChoiceCard, ColorSwatch, DialogActions, DialogSize,
-    DialogVariant, EmptyState, EmptyStateVariant, Field, FormActions, FormActionsBand, InlineAlert,
+    DialogVariant, EmptyState, EmptyStateVariant, Field, FormActions, InlineAlert,
     InputField, NavItem, NavSection, PageScaffold, PageWidth, SectionHeader, SegmentedControl,
     SegmentedItem, SettingRow, Surface, SurfaceVariant, SwitchField, TextareaField, ThemePreview,
     action_button, link_button, typography,
@@ -207,6 +207,12 @@ fn accent_value_color(value: u32) -> Hsla {
     .into()
 }
 
+fn hex_color(hex: &str) -> Option<Hsla> {
+    let normalized = normalize_hex_color(hex)?;
+    let value = u32::from_str_radix(normalized.trim_start_matches('#'), 16).ok()?;
+    Some(accent_value_color(value))
+}
+
 fn accent_hex_of(color: Rgba) -> String {
     let channel = |value: f32| (value.clamp(0., 1.) * 255.).round() as u8;
     format!(
@@ -217,7 +223,7 @@ fn accent_hex_of(color: Rgba) -> String {
     )
 }
 
-fn normalize_accent_hex(input: &str) -> Option<String> {
+fn normalize_hex_color(input: &str) -> Option<String> {
     let digits = input.trim().strip_prefix('#')?;
     if digits.len() != 6
         || !digits
@@ -423,8 +429,8 @@ fn can_save_document(state: &DocumentState, dirty: bool, count: usize) -> bool {
     state.ready() && !state.saving && dirty && count <= MAX_PERSONALIZATION_CHARACTERS
 }
 
-fn can_delete_memory(state: &DocumentState) -> bool {
-    state.ready() && !state.saving
+fn can_delete_memory(state: &DocumentState, dirty: bool) -> bool {
+    state.ready() && !state.saving && (!state.saved.is_empty() || dirty)
 }
 
 fn can_save_developer(valid: bool, dirty: bool, loaded: bool, busy: bool) -> bool {
@@ -576,6 +582,9 @@ pub struct SettingsShell {
     accent_hex: Entity<InputState>,
     accent_shown: String,
     accent_invalid: bool,
+    edge_color_hex: Entity<InputState>,
+    edge_color_shown: String,
+    edge_color_invalid: bool,
     scale_slider: Entity<SliderState>,
     memory_enabled: bool,
     text_models: Entity<crate::settings::models::TextModelsPage>,
@@ -634,6 +643,12 @@ impl SettingsShell {
                 .placeholder(t!("settings.appearance.accent_placeholder").into_owned())
                 .default_value(accent_initial.clone())
         });
+        let edge_initial = prefs.read(cx).edge_color().to_owned();
+        let edge_color_hex = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("settings.appearance.accent_placeholder").into_owned())
+                .default_value(edge_initial.clone())
+        });
         let initial_scale = prefs.read(cx).font_scale();
         let scale_slider = cx.new(|_| {
             SliderState::new()
@@ -674,6 +689,9 @@ impl SettingsShell {
             accent_hex,
             accent_shown: accent_initial,
             accent_invalid: false,
+            edge_color_hex,
+            edge_color_shown: edge_initial,
+            edge_color_invalid: false,
             scale_slider,
             memory_enabled: true,
             text_models,
@@ -702,6 +720,7 @@ impl SettingsShell {
         };
         let preferences = shell.prefs.clone();
         let accent_input = shell.accent_hex.clone();
+        let edge_color_input = shell.edge_color_hex.clone();
         let scale_slider = shell.scale_slider.clone();
         let personalization_input = shell.personalization.clone();
         let memory_input = shell.memory.clone();
@@ -767,6 +786,23 @@ impl SettingsShell {
                     }
                     this.accent_shown = accent;
                 }
+                let edge_color = prefs.read(cx).edge_color().to_owned();
+                if edge_color != this.edge_color_shown
+                    && let Some(window) = cx.active_window()
+                {
+                    let input = edge_color_input.clone();
+                    let next = edge_color.clone();
+                    let outcome = window.update(cx, |_, window, cx| {
+                        input.update(cx, |input, cx| input.set_value(next, window, cx));
+                    });
+                    if let Err(error) = outcome {
+                        logging::warn!(
+                            reason = ?error,
+                            "settings edge color input window unavailable"
+                        );
+                    }
+                    this.edge_color_shown = edge_color;
+                }
                 cx.notify();
             }),
             cx.subscribe(&shell.personalization, |_, _, event: &InputEvent, cx| {
@@ -798,7 +834,7 @@ impl SettingsShell {
                     cx.notify();
                     return;
                 }
-                match normalize_accent_hex(&text) {
+                match normalize_hex_color(&text) {
                     Some(hex) => {
                         this.accent_invalid = false;
                         this.accent_shown = hex.clone();
@@ -807,6 +843,30 @@ impl SettingsShell {
                         });
                     }
                     None => this.accent_invalid = true,
+                }
+                cx.notify();
+            }),
+            cx.subscribe(&shell.edge_color_hex, |this, _, event: &InputEvent, cx| {
+                if !matches!(event, InputEvent::Change) {
+                    return;
+                }
+                let text = this.edge_color_hex.read(cx).value().to_string();
+                if text.trim().is_empty() {
+                    this.edge_color_invalid = true;
+                    cx.notify();
+                    return;
+                }
+                match normalize_hex_color(&text) {
+                    Some(hex) => {
+                        this.edge_color_invalid = false;
+                        this.edge_color_shown = hex.clone();
+                        this.prefs.update(cx, |prefs, cx| {
+                            prefs.set_edge_color(&hex, cx);
+                        });
+                    }
+                    None => {
+                        this.edge_color_invalid = true;
+                    }
                 }
                 cx.notify();
             }),
@@ -1538,6 +1598,7 @@ impl SettingsShell {
     }
 
     fn render_general(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
         let locale = self.prefs.read(cx).locale();
         let language = SegmentedControl::new("general-language", locale)
             .item(
@@ -1629,9 +1690,10 @@ impl SettingsShell {
         );
         let edge_mode = match self.prefs.read(cx).edge_color_mode() {
             "none" => "none",
+            "custom" => "custom",
             _ => "theme",
         };
-        let edge_control = SegmentedControl::new("general-edge-color", edge_mode)
+        let edge_segmented = SegmentedControl::new("general-edge-color", edge_mode)
             .item(
                 SegmentedItem::text("none", t!("settings.general.edge_none"))
                     .id("general-edge-none"),
@@ -1640,12 +1702,52 @@ impl SettingsShell {
                 SegmentedItem::text("theme", t!("settings.general.edge_theme"))
                     .id("general-edge-theme"),
             )
+            .item(
+                SegmentedItem::text("custom", t!("settings.general.edge_custom"))
+                    .id("general-edge-custom"),
+            )
             .on_change(cx.listener(|this, mode: &&'static str, _, cx| {
                 this.prefs.update(cx, |prefs, cx| {
                     prefs.set_edge_color_mode(mode, cx);
                 });
                 cx.notify();
             }));
+        let mut edge_row = h_flex()
+            .flex_wrap()
+            .items_center()
+            .gap(theme.style.space.control_gap)
+            .child(edge_segmented);
+        if edge_mode == "custom" {
+            let edge_label = t!("settings.general.edge_custom_aria").into_owned();
+            let edge_preview = hex_color(self.prefs.read(cx).edge_color())
+                .unwrap_or(theme.colors.canvas.edge_active);
+            edge_row = edge_row.child(
+                ColorSwatch::new("general-edge-color-swatch", edge_preview, edge_label.clone())
+                    .preview_only(true),
+            );
+            edge_row = edge_row.child(
+                InputField::new(&self.edge_color_hex)
+                    .invalid(self.edge_color_invalid)
+                    .aria_label(edge_label)
+                    .w(theme.style.layout.accent_input_width),
+            );
+        }
+        let mut edge_control = v_flex()
+            .min_w_0()
+            .gap(theme.style.space.field_detail_gap)
+            .child(edge_row);
+        if self.edge_color_invalid {
+            edge_control = edge_control.child(
+                typography(
+                    div().min_w_0(),
+                    TypographyRole::Caption,
+                    theme.style.default_size,
+                    cx,
+                )
+                .text_color(theme.colors.status.danger)
+                .child(t!("settings.general.edge_custom_invalid")),
+            );
+        }
         let preferences = general_card(
             "general-preferences-rows",
             "settings.general.preferences",
@@ -1871,9 +1973,24 @@ impl SettingsShell {
         let accent_error = self
             .accent_invalid
             .then(|| SharedString::from(t!("settings.appearance.accent_invalid").into_owned()));
-        let accent_field = Field::new(t!("settings.appearance.accent"))
-            .error(accent_error)
+        let mut accent_control = v_flex()
+            .min_w_0()
+            .gap(theme.style.space.field_detail_gap)
             .child(accent_group);
+        if let Some(error) = accent_error {
+            accent_control = accent_control.child(
+                typography(
+                    div().min_w_0(),
+                    TypographyRole::Caption,
+                    theme.style.default_size,
+                    cx,
+                )
+                .text_color(theme.colors.status.danger)
+                .child(error),
+            );
+        }
+        let accent_row =
+            SettingRow::new(t!("settings.appearance.accent")).control(accent_control);
         let reduce_motion = {
             let mut control = SegmentedControl::new("appearance-reduce-motion", self.reduce_motion);
             for (value, key) in REDUCE_MOTION_CHOICES {
@@ -1895,8 +2012,7 @@ impl SettingsShell {
         let startup_enabled = self.prefs.read(cx).startup_animation();
         let startup = on_switch_change(
             SwitchField::new("appearance-startup", startup_enabled)
-                .label(t!("settings.appearance.startup_anim"))
-                .divider(false),
+                .label(t!("settings.appearance.startup_anim")),
             cx,
             |this, enabled, cx| {
                 this.prefs.update(cx, |prefs, cx| {
@@ -1905,10 +2021,6 @@ impl SettingsShell {
                 cx.notify();
             },
         );
-        let divider = div()
-            .w_full()
-            .h(theme.style.border.divider_width)
-            .bg(theme.border_hairline());
         let mut defaults = ThemePreference::default();
         defaults.style = StyleTheme::Precision;
         defaults.palette = PaletteId::default();
@@ -1958,7 +2070,12 @@ impl SettingsShell {
         let display_rows = v_flex()
             .w_full()
             .min_w_0()
-            .child(SettingRow::new(t!("settings.appearance.scale")).control(scale_control))
+            .child(accent_row)
+            .child(
+                SettingRow::new(t!("settings.appearance.scale"))
+                    .description(t!("settings.appearance.scale_description"))
+                    .control(scale_control),
+            )
             .child(
                 SettingRow::new(t!("settings.appearance.motion"))
                     .description(t!("settings.appearance.motion_description"))
@@ -1969,9 +2086,7 @@ impl SettingsShell {
             .child(SectionHeader::new(t!(
                 "settings.appearance.display_section"
             )))
-            .child(accent_field)
             .child(display_rows)
-            .child(divider)
             .child(FormActions::new().secondary(reset));
         v_flex()
             .w_full()
@@ -2116,39 +2231,40 @@ impl SettingsShell {
                         .h(theme.style.layout.memory_textarea_height),
                 ));
         }
-        memory_card = memory_card.child(
-            FormActions::new()
-                .when(!memory_empty, |actions| {
-                    actions.leading(editor_status(memory_count, memory_note, cx))
-                })
-                .secondary(
-                    action_button("personalization-reload-memory", memory_reload, cx)
-                        .label(t!("shell.action.reload"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.request_reload(EditorTarget::Memory, window, cx);
-                        })),
-                )
-                .when(!memory_empty, |actions| {
-                    actions.primary(
+        if !memory_empty {
+            memory_card = memory_card.child(
+                FormActions::new()
+                    .leading(editor_status(memory_count, memory_note, cx))
+                    .secondary(
+                        action_button("personalization-reload-memory", memory_reload, cx)
+                            .label(t!("shell.action.reload"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.request_reload(EditorTarget::Memory, window, cx);
+                            })),
+                    )
+                    .primary(
                         action_button("personalization-save-memory", memory_save, cx)
+                            .primary()
                             .label(t!("settings.personalization.save_memory"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.save_document(EditorTarget::Memory, cx);
                             })),
-                    )
-                }),
-        );
-        let can_delete = can_delete_memory(&self.memory_state);
+                    ),
+            );
+        }
+        let can_delete = can_delete_memory(&self.memory_state, memory_dirty);
         let delete_reason = if self.memory_state.loading {
             Some(t!("settings.editor.loading").into_owned())
         } else if self.memory_state.failed {
             Some(t!("settings.editor.load_failed").into_owned())
         } else if self.memory_state.saving {
             Some(t!("settings.editor.saving").into_owned())
+        } else if self.memory_state.saved.is_empty() && !memory_dirty {
+            Some(t!("settings.personalization.delete_memory_empty").into_owned())
         } else {
             None
         };
-        let delete_description = match delete_reason {
+        let delete_description = match delete_reason.clone() {
             Some(reason) => format!(
                 "{reason} {}",
                 t!("settings.personalization.delete_memory_body")
@@ -2167,6 +2283,7 @@ impl SettingsShell {
                             .danger()
                             .outline()
                             .label(t!("settings.personalization.delete_memory_action"))
+                            .when_some(delete_reason, |button, reason| button.tooltip(reason))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.confirm_delete_memory(window, cx);
                             })),
@@ -2225,11 +2342,7 @@ impl SettingsShell {
             .child(SectionHeader::new(t!("settings.developer.system_prompt")))
             .child(
                 Field::new(t!("settings.developer.prompt_field"))
-                    .description(format!(
-                        "{} {}",
-                        t!("settings.developer.prompt_description"),
-                        "{{tools}}, {{guidelines}}, {{environment}}"
-                    ))
+                    .description(t!("settings.developer.prompt_description"))
                     .error(invalid.then(|| {
                         SharedString::from(
                             t!("settings.developer.prompt_placeholder_err").into_owned(),
@@ -2250,7 +2363,7 @@ impl SettingsShell {
             }
             card = card.child(alert);
         }
-        card.into_any_element()
+        card.child(self.developer_footer(cx)).into_any_element()
     }
 
     fn developer_footer(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2498,17 +2611,11 @@ impl SettingsShell {
     pub fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let section = self.current_section;
         let mut show_header = true;
-        let mut footer = None;
         let body = match section {
             SettingsSection::Appearance => self.render_appearance(window, cx),
             SettingsSection::General => self.render_general(cx),
             SettingsSection::Personalization => self.render_personalization(window, cx),
-            SettingsSection::Developer => {
-                if self.prefs.read(cx).developer_unlocked() {
-                    footer = Some(self.developer_footer(cx));
-                }
-                self.render_developer(window, cx)
-            }
+            SettingsSection::Developer => self.render_developer(window, cx),
             SettingsSection::About => self.render_about(window, cx),
             SettingsSection::TextModels => {
                 show_header = false;
@@ -2554,9 +2661,6 @@ impl SettingsShell {
             });
         } else if show_header {
             page = page.title(t!(section.title()).into_owned());
-        }
-        if let Some(footer) = footer {
-            page = page.footer(FormActionsBand::new(footer));
         }
         v_flex()
             .flex_1()
@@ -2676,7 +2780,7 @@ mod tests {
     use super::{
         DocumentState, EditorTarget, GENERAL_CARDS, REPOSITORY_URL, SettingsShell, UpdateControl,
         UpdateStatus, can_delete_memory, can_save_developer, can_save_document,
-        custom_accent_selected, downloading_summary_in, mode_preview, normalize_accent_hex,
+        custom_accent_selected, downloading_summary_in, mode_preview, normalize_hex_color,
         palette_candidate, row_divider, scale_from_slider, style_candidate, system_prompt_valid,
         update_control,
     };
@@ -2909,15 +3013,15 @@ mod tests {
 
     #[test]
     fn accent_hex_requires_a_leading_hash_and_six_digits() {
-        assert_eq!(normalize_accent_hex(&hex("6366F1")), Some(hex("6366f1")));
+        assert_eq!(normalize_hex_color(&hex("6366F1")), Some(hex("6366f1")));
         assert_eq!(
-            normalize_accent_hex(&format!("  {}  ", hex("18a17c"))),
+            normalize_hex_color(&format!("  {}  ", hex("18a17c"))),
             Some(hex("18a17c"))
         );
-        assert_eq!(normalize_accent_hex("6366f1"), None);
-        assert_eq!(normalize_accent_hex(&hex("6366f")), None);
-        assert_eq!(normalize_accent_hex(&hex("6366f1ff")), None);
-        assert_eq!(normalize_accent_hex(&hex("gggggg")), None);
+        assert_eq!(normalize_hex_color("6366f1"), None);
+        assert_eq!(normalize_hex_color(&hex("6366f")), None);
+        assert_eq!(normalize_hex_color(&hex("6366f1ff")), None);
+        assert_eq!(normalize_hex_color(&hex("gggggg")), None);
     }
 
     #[test]
@@ -3007,26 +3111,26 @@ mod tests {
     fn personalization_save_and_delete_follow_revision_and_existence() {
         let unloaded = DocumentState::loading();
         assert!(!can_save_document(&unloaded, true, 10));
-        assert!(!can_delete_memory(&unloaded));
+        assert!(!can_delete_memory(&unloaded, false));
         let loaded = loaded_state("", true);
         assert!(can_save_document(&loaded, true, 10));
         assert!(can_save_document(&loaded, true, 20_000));
         assert!(!can_save_document(&loaded, true, 20_001));
         assert!(!can_save_document(&loaded, false, 10));
-        assert!(can_delete_memory(&loaded));
+        assert!(!can_delete_memory(&loaded, false));
+        assert!(can_delete_memory(&loaded, true));
+        let saved = loaded_state("remembered", true);
+        assert!(can_delete_memory(&saved, false));
         let absent = loaded_state("", false);
-        assert!(
-            can_delete_memory(&absent),
-            "agent-saved entries can exist without a memory document"
-        );
+        assert!(!can_delete_memory(&absent, false));
         let mut failed = loaded_state("", true);
         failed.failed = true;
         assert!(!can_save_document(&failed, true, 10));
-        assert!(!can_delete_memory(&failed));
+        assert!(!can_delete_memory(&failed, false));
         let mut busy = loaded_state("text", true);
         busy.saving = true;
         assert!(!can_save_document(&busy, true, 10));
-        assert!(!can_delete_memory(&busy));
+        assert!(!can_delete_memory(&busy, false));
     }
 
     #[test]
@@ -3430,6 +3534,11 @@ mod tests {
             assert!(window.try_find("personalization-memory-empty").is_some());
             assert!(window.try_find("personalization-edit-memory").is_some());
             assert!(window.try_find("personalization-save-memory").is_none());
+            assert!(window.try_find("personalization-reload-memory").is_none());
+            assert_eq!(
+                window.find("personalization-delete-memory").disabled(),
+                Some(true)
+            );
             assert!(!shell.read(cx).memory_editing);
         });
 
@@ -3438,6 +3547,7 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("personalization-memory-empty").is_none());
             assert!(window.try_find("personalization-save-memory").is_some());
+            assert!(window.try_find("personalization-reload-memory").is_some());
             assert!(shell.read(cx).memory_editing);
             assert!(
                 shell
@@ -3834,12 +3944,74 @@ mod tests {
             "general-assets-expanded",
             "general-edge-animation",
             "general-edge-theme",
+            "general-edge-custom",
         ] {
             assert!(
                 window.update(|window, _| window.try_find(id).is_some()),
                 "{id}"
             );
         }
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn edge_custom_mode_writes_valid_hex_and_rejects_invalid_input(cx: &mut TestAppContext) {
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        cx.update(install_theme);
+        let (shell, prefs, window) =
+            open_shell(cx, handle.clone(), settings, SettingsSection::General);
+        wait_for_shell(&runtime, window, &shell, |shell, _| {
+            shell.personalization_state.ready() && shell.memory_state.ready()
+        });
+        window.update(|window, cx| window.render_frame(cx));
+        assert!(window.update(|_, _| window.try_find("general-edge-color-swatch").is_none()));
+        focus_and_activate(window, "general-edge-custom");
+        wait_for_setting(
+            &runtime,
+            window,
+            &handle,
+            &["settings", "general", "canvasEdgeColorMode"],
+            json!("custom"),
+        );
+        window.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            window.update(|_, cx| prefs.read(cx).edge_color_mode()),
+            "custom"
+        );
+        assert!(window.update(|_, _| window.try_find("general-edge-color-swatch").is_some()));
+        window.update(|window, cx| {
+            let input = shell.read(cx).edge_color_hex.read(cx).focus_handle(cx);
+            input.focus(window, cx);
+            window.render_frame(cx);
+            window.input("#12", cx);
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(shell.read(cx).edge_color_invalid);
+        });
+        window.update(|window, cx| {
+            shell
+                .read(cx)
+                .edge_color_hex
+                .update(cx, |input, cx| input.set_value("#ff8800".to_owned(), window, cx));
+        });
+        wait_for_setting(
+            &runtime,
+            window,
+            &handle,
+            &["settings", "general", "canvasEdgeColor"],
+            json!("#ff8800"),
+        );
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!shell.read(cx).edge_color_invalid);
+        });
+        assert_eq!(
+            window.update(|_, cx| prefs.read(cx).edge_color()),
+            "#ff8800"
+        );
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
