@@ -31,7 +31,7 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | Settings pages and the main interface use the same sidebar component, settings sections have icons, and the top is a "返回" (Back) row | AppSidebar |
 | Buttons and menu items no longer show the pointing-hand cursor | Remove `design.rs:296` `clickable` |
 | Modifier symbols are unified per platform (macOS `⌘`, others `Ctrl`), never mixed on one screen | Kit `Kbd` |
-| The narrow-window threshold changes from 900 to 1100 (the current value is below the minimum window width, so automatic collapse never triggers); under Compact the sidebar is an icon rail that overlays the content when expanded | `crate::layout` WindowClass, [Page Layout · Window Sizes](LAYOUT.md#window-sizes) |
+| The narrow-window threshold is 1100 (`crate::layout::WindowClass`); under Compact the sidebar is an icon rail that overlays the content when expanded | `crate::layout` WindowClass, [Page Layout · Window Sizes](LAYOUT.md#window-sizes) |
 | The bottom of the sidebar shows a task entry when background tasks exist, and a mini player when audio is playing | TaskCenterButton, MiniPlayer |
 | Concept icons unified: asset library `Images`, plugins `Puzzle`, Previz `Box`; settings sections "文本模型" (Text models) changes to `Cpu`, "媒体模型" (Media models) to `Clapperboard` | ConceptIcon, [Icons and Illustrations · Concepts and Icons](ICONOGRAPHY.md#concepts-and-icons) |
 | `F6` / `Shift+F6` cycle focus between regions; selected items in non-focused regions show as inactive selection | [Page Layout · Multi-Panel Focus](LAYOUT.md#multi-panel-focus) |
@@ -137,7 +137,7 @@ The wizard keeps three steps: Skip advances to the next step and finishes from t
 | --- | --- |
 | Remove the hard-coded 402-high empty box; when the environment lacks plugin support, show an InlineAlert Info explaining the reason and the Connectors alternative | InlineAlert, PageScaffold |
 | Keep the standard header and regular grid (minimum card width 280), with no feature row: the plugins page is the plain page among E1, contrasting with projects and assets | PageScaffold `Wide` |
-| Installed plugins sort by display name, then id; each card shows the badge, id and version, an enable switch and Configure when the plugin has a settings page | Surface, StatusBadge, `selection_switch` |
+| Installed plugins sort by display name, then id; each card shows the badge, id and version, an enable switch and Configure when the plugin has a settings page | Surface, StatusBadge, SwitchField |
 | Install names the package, id, first 16 digest characters with a copy action, and every canonical permission with its origins before any write; upgrade and digest-change warnings sit above the permission list | AppDialog, Field, InlineAlert |
 | Uninstall and permanent local-data deletion are separate destructive confirmations; permanent deletion is reachable only through the uninstall dialog's leading action | AppDialog Destructive, DialogActions |
 | Legacy JavaScript entries form a read-only group with an Incompatible badge and a migration-guide action | SectionHeader, StatusBadge, InlineAlert |

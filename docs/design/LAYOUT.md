@@ -17,24 +17,24 @@ The class is determined by the window content area width (`window.viewport_size(
 | Wide | 1600–2399 | Expanded 232 | 48 | Can show both, default width | Right side 300 |
 | Ultra | ≥ 2400 | Expanded 232 | 48, content column centered | Can show both, default width | Right side 300, centered together with the main column |
 
-- The narrow-window threshold in the current code is 900 (`crates/ui/src/shell/root.rs:130`), smaller than the 960 minimum window width (`crates/ui/src/ui.rs:128`), so automatic collapse never actually triggers (`root.rs:669-672`). Change the threshold to 1100, consistent with [Interaction Guidelines · Collapsing and Expanding](UX_GUIDELINES.md#collapsing-and-expanding).
+- The narrow-window threshold is 1100 (`crate::layout::WindowClass`), above the 960 minimum window width, so Compact automatically collapses the sidebar to the 52 icon rail, consistent with [Interaction Guidelines · Collapsing and Expanding](UX_GUIDELINES.md#collapsing-and-expanding).
 - A sidebar collapsed automatically while the window is Compact expands automatically when the window returns to Regular; a sidebar the user collapsed manually does not expand automatically as the window grows wider.
 
 ### Height Classes
 
 | Class | Window height | Rule |
 | --- | --- | --- |
-| Short | < 760 | Page top padding drops to **NEW** `layout.page_padding_top_compact` 24 (home 32); the home greeting drops from `Display` to `PageTitle`; Dialog max height = viewport height − 2 × 32, body scrolls, header and footer fixed; media viewer hides the bottom filmstrip |
+| Short | < 760 | Page top padding drops to **NEW** `layout.page_padding_top_compact` 24 (home 32); the home greeting drops from `Display` to `PageTitle`; Dialog top edge sits at `max(layout.page_padding_top 48, 15% of viewport height)` with bottom margin `layout.overlay_edge_margin` 24, the body scrolls, and the header and footer stay fixed; media viewer hides the bottom filmstrip |
 | Regular | ≥ 760 | Defaults |
 
 ### Minimum Size
 
-The minimum window is 960 × 700 ([Decided #12](DESIGN_LANGUAGE.md#decided); the current code value is 960 × 600, `ui.rs:128`, `shell/menu_and_window.rs:106-107`, changed in phase three). At 960 × 700 all of the following must hold at the same time:
+The minimum window is 960 × 700 ([Decided #12](DESIGN_LANGUAGE.md#decided); implemented in `crates/ui/src/ui.rs` and `shell/menu_and_window.rs`). At 960 × 700 all of the following must hold at the same time:
 
 - Workspace main area width ≥ 420 (`crates/ui/src/workspace/workspace.rs:47`), left panel 232 visible, AI sidebar collapsed automatically.
 - The 720 settings reading column displays fully with the 52 icon rail + 32 padding (52 + 32 + 720 + 32 = 836 < 960).
 - Asset page grid at least 3 columns, folder column hidden, details column appears as an overlay.
-- No Dialog exceeds the viewport; `dialog_lg` 560 + 2 × 24 margin < 960.
+- No Dialog exceeds the viewport: at 700 high the top edge is `max(48, 15% × 700)` = 105, the bottom margin is `overlay_edge_margin` 24, and the body scrolls when content is taller than the remaining height; `dialog_lg` 560 + 2 × 24 margin < 960.
 
 ### Responsive Approach
 
@@ -62,12 +62,12 @@ The minimum window is 960 × 700 ([Decided #12](DESIGN_LANGUAGE.md#decided); the
 | Global sidebar | Home, projects, assets, plugins, Previz (`Route::shows_home_sidebar`, `root.rs` test `home_sidebar_is_hidden_in_workspace_and_settings`) | 232, collapsed 52, drag 180–320 | L1 `surface.panel` | Structure in [Interaction Guidelines · Global Sidebar](UX_GUIDELINES.md#global-sidebar) |
 | Settings sidebar | Settings | 232, collapsed 52 under Compact | L1 | Same AppSidebar component as the global sidebar, with a Back row at the top |
 | Header | Non-workspace routes | Height follows content | Same background as the page | Structure in [Header Structure](#header-structure) |
-| Workspace top bar | Workspace | 44 | L1 | Breadcrumbs on the left, borderless save status in the center, search, More, Share and Run on the right |
-| Document tab strip | Workspace | 36 (`layout.workspace_tab_strip_height`) | L1 | Tabs scroll horizontally when they overflow, with a fixed More tabs menu at the far right; the active tab always scrolls into view |
-| Left panel | Workspace | 232, 180–420 (`workspace.rs:41-43`) | L1 | Tabs: Files, Outline, Assets, Skills, Templates, Library. The Library tab remembers its own width: default 280, range 220–420 |
+| Workspace top bar | Workspace | 44 (`layout.workspace_top_bar_height`) | L1 | Breadcrumbs on the left, borderless save status in the center, search, More, Share and Run as Medium 32 controls on the right |
+| Document tab strip | Workspace | 36 (`layout.workspace_tab_strip_height`) | L1 | Medium 32 document tabs scroll horizontally when they overflow, with a fixed labeled More tabs menu at the far right; the active tab always scrolls into view |
+| Left panel | Workspace | 232, 180–420 (`workspace.rs:41-43`) | L1 | Tabs: Files, Outline, Assets, Skills, Templates, Library. The file tree uses Small 28 toolbar controls: the search field shrinks with `min_w_0` beside four icon buttons, and the template tab stacks its search+refresh row above a full-width kind SegmentedControl at 180–232 px so nothing clips. The Library tab remembers its own width: default 280, range 220–420 |
 | Main area | Workspace | Fills, ≥ 420 | Canvas `surface.canvas`; document reading column on `surface.canvas` | Hosts the canvas or the document; split evenly when split |
 | Right panel | Workspace | 400, 320–640 (`workspace.rs:44-46`) | L1 | Inspector / Assistant tabs without underlines |
-| Status bar | Workspace | 24 (`workspace.rs:1303`) | L1, top edge `border.subtle` | Only global status: running task count, background task entry, connection status; no editable controls; separator ` · ` |
+| Status bar | Workspace | 24 (`layout.workspace_status_bar_height`) | L1, top edge `border.subtle` | Only global status: running task count, background task entry, connection status; the compact task trigger is fixed at 24 high with a 16 px icon; no editable controls; separator ` · ` |
 
 Between panels: Precision separates with 1 px `border.subtle` and `panel_gap` 0; Tactile uses `panel_gap` 8 and `panel_inset` 8 to make panels floating blocks (`library/theme/src/style.rs:43-45`, `:99-101`).
 
@@ -118,7 +118,7 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 ```
 
 - Content max width **NEW** `layout.browse_max_width` 1440, centered at Wide and above.
-- The folder column shows when the content area width ≥ 900 (`home/assets.rs:442-444`); the details column shows as a split when there is a selection and the content area width ≥ 1100, and at narrower widths appears as a right-side overlay (`Elevation::Panel`, dismissed with Esc or by clicking empty grid space).
+- The assets type strip uses Medium 32 `FilterChip`s in a wrapping flex row; at 960 the chips wrap onto a second row inside the header instead of overflowing or truncating. The folder column shows when the content area width ≥ 900 (`home/assets.rs:442-444`); the details column shows as a split when there is a selection and the content area width ≥ 1100, and at narrower widths appears as a right-side overlay (`Elevation::Panel`, dismissed with Esc or by clicking empty grid space).
 - Grid and list rules are in [Interaction Guidelines · Lists, Tables, and Cards](UX_GUIDELINES.md#lists-tables-and-cards) and [Media Presentation · Views and Density](MEDIA.md#views-and-density).
 
 ### C Detail
@@ -150,9 +150,9 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 
 ### F Canvas
 
-- The canvas fills the main area with no padding. Floating toolbars sit **NEW** `layout.canvas_edge_margin` 12 / 16 from the main area edges.
-- Fixed positions: toolbar top left (`crates/ui/src/canvas/panel.rs:879-880`), zoom bar bottom left (`:936-937`), minimap bottom right (168 × 104), selection action bar appears 8 above the selection, empty-canvas hint centered.
-- Floating elements do not overlap: the bottom-left zoom bar and the "Disconnect" button (`panel.rs:1264-1265`, bottom edge 72) are arranged vertically 12 apart.
+- The canvas fills the main area with no padding. Floating toolbars sit `layout.canvas_edge_margin` 12 / 16 from the main area edges.
+- Fixed positions: FloatingToolbar top left, ZoomBar bottom left (`min_width` `layout.zoom_bar_min_width` 166, height `layout.floating_toolbar_height` 44), minimap bottom right (168 × 104), selection action bar appears 8 above the selection, empty-canvas hint centered.
+- Floating elements do not overlap: the bottom-left ZoomBar occupies `floating_toolbar_height` and the selection action bar bottom offset is `canvas_edge_margin + floating_toolbar_height + canvas_edge_margin`, leaving 12 / 16 between the zoom bar top and the action bar above it; the bottom-right minimap and zoom stack stay clear of both.
 - Previz: the preview image takes priority, contained and centered in the available area at the selected aspect ratio (16:9, 9:16, 2.39:1, 1.85:1, 4:3, `home/home.rs:1406`), with controls on one row below the image.
 
 ### G Full-Screen Media Viewer

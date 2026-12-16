@@ -145,8 +145,10 @@ SegmentedControl::new("projects-view", self.view)
 | CheckboxField | Toggle checked, indeterminate and selected; click the label to confirm one hit area; toggle disabled. |
 | SwitchField | Click the label and description; press Space; toggle disabled and check the focus ring hugs the track. |
 | FilterChip | Click chips to move selection; toggle disabled; check selected and unselected token pairs. |
+| ToggleChip, ToggleGroup | Toggle chips and confirm the selected state, wrapping gap, and that disabled chips do not toggle. |
+| IconButton | Switch Ghost/Outline and toggle Selected; confirm Outline keeps the raised default surface, selected uses `state.selected` + `accent.text`, loading blocks activation, and the dropdown menu opens with its accessible label. |
 | Switch | Turn the switch off. The muted thumb and outlined sunken track remain visible against the panel. |
-| DialogActions | Toggle `primary_disabled` and open AppDialog. A disabled primary with `primary_disabled_reason(Some(reason))` has a caption, a hover tooltip and a keyboard focus stop that announces the reason. |
+| DialogActions | Toggle `primary_disabled` and open AppDialog. A disabled primary with `primary_disabled_reason(Some(reason))` has a caption, a hover tooltip and a keyboard focus stop that announces the reason; check the dialog tokens and the 20/14 alert density. |
 | InlineAlert | Clear Title and Detail to center the message and dismiss button. Add either to align them at the top. |
 | MediaFrame | Use the short filmstrip thumbnail with `show_state_copy(false)`, then enable the copy and compare placeholder states. |
 | SegmentedControl | Toggle `full_width` to compare a start-aligned track with equal-width segments across the parent; confirm the 38 px Medium track, 2 px item gap and exact sliding indicator. |
@@ -159,7 +161,6 @@ SegmentedControl::new("projects-view", self.view)
 | CountBadge | Enable RollingNumber and change the count from one digit to the capped value. The badge follows the current label width. |
 | Disclosure | Toggle `bordered`. The borderless summary sits flush with its container. |
 | ChoiceCard | Select either style with previews visible or hidden. The unselected option uses a sunken surface and 1 px hairline; the selected option uses a 2 px accent stroke without shifting content. |
-| DialogActions | Toggle `primary_disabled` and open AppDialog; check the dialog tokens and the 20/14 alert density. |
 | HeroHeader | Toggle the subtitle and compare both variants. The subtitle uses Body at the theme’s default size. |
 | NavSection | Toggle the Recent title and collapse the sidebar. Expanded titles align with the row icons. |
 
@@ -291,10 +292,10 @@ Size projection passes `Size::Size(metrics.icon / 0.75)` to Kit so the icon size
 | Item | Content |
 | --- | --- |
 | Purpose | Icon-only buttons: toolbars, row-end actions, close |
-| API | `IconButton::new(id, icon: IconName, label: SharedString)`, `.variant(IconButtonVariant::{Ghost, Outline})`, `.with_size(Size)`, `.selected()`, `.shortcut(&dyn Action)`, `.track_focus(&FocusHandle)`, `.confirming(icon).on_click(handler)`. For async actions, use `.on_click_with_confirmation(icon, handler)` and call `confirmation.confirm(window, cx)` on success. |
+| API | `IconButton::new(id, icon: IconName, label: SharedString)`, `.variant(IconButtonVariant::{Ghost, Outline})`, `.with_size(Size)`, `.selected()`, `.loading(bool)`, `.toggled(bool)`, `.tooltip(impl Into<SharedString>)`, `.shortcut(&dyn Action)`, `.track_focus(&FocusHandle)`, `.confirming(icon).on_click(handler)`, `.dropdown_menu(builder)`, `.on_open_change(handler)`. For async actions, use `.on_click_with_confirmation(icon, handler)` and call `confirmation.confirm(window, cx)` on success. `Ghost` uses Kit Ghost; `Outline` keeps the default Kit raised surface and border instead of calling `.outline()`; selected keeps the semantic selected flag and paints `state.selected` with `accent.text`. |
 | Tokens | `style.default_size` when unset; `size_metrics(size).button_height` / `icon`; `state.selected` / `accent.text` for selected; state overlays per the interaction guidelines |
 | Motion | Tactile press removes the Control shadow and scales the icon to 0.94, returning with `motion.fast`; Reduced Motion keeps only the shadow change. The confirmation icon swaps with scale and opacity over `motion.fast`, each confirmation restarts `motion.confirm_hold`, and unmounting the button cancels its timer. |
-| Replaces | `design.rs:59` `icon_button`, `design.rs:296` `clickable` (deleted; cursor becomes the default arrow), `canvas/panel.rs:1695` `tool_button` |
+| Replaces | The removed legacy icon-button and `clickable` helpers (cursor is the default arrow) and `canvas/panel.rs:1695` `tool_button` |
 
 #### MultiStateButton
 
@@ -334,7 +335,7 @@ Size projection passes `Size::Size(metrics.icon / 0.75)` to Kit so the icon size
 | Layout and tokens | Wraps Kit `TabBar`/`Tab` at the fixed theme default size (`Medium`): Solid uses Kit's 32 px `Tab` height, `surface.panel` bar, selected `surface.raised`, 1 px bottom divider; Underline uses Kit's 36 px height, 2 px `accent.default` selected underline, 1 px bottom divider, `text.primary` selected and `text.secondary` otherwise. Labels are explicit `TypographyRole::Button` 14/20 500 children with `aria_label` on the tab (never `Tab::label` for visible text); icons use `metrics.icon` (16); disabled uses `disabled_opacity()`. Kit paints the bottom divider from its projected `border.default` |
 | Overflow menu | `menu(true)` renders a trailing Small Ghost button with `Concept::More`, accessible label and tooltip from `menu_label` (default localized `design.tabs.more`); it opens a `PopupMenu` listing every item with selected checks and disabled state and invoking item `on_click` or `on_select`. It never renders an unlabeled caret |
 | Interactions | Prefix, suffix, `max_width`, horizontal scroll/reveal and `context_menu(index, menu, window, cx)` map to Kit; suffixes (close buttons, dirty dots) stay independent of the label; `on_select(index)` runs on non-middle clicks, while `TabItem::on_click` receives the full event (including middle click) |
-| Migration | Workspace document tabs and right panel tabs, file-tree tabs, inspector variant tabs and creative-studio drawer tabs all use `Tabs`; the old `tab_style` helper is removed |
+| Migration | Workspace document tabs and right panel tabs, file-tree tabs, inspector variant tabs and creative-studio drawer tabs all use `Tabs`; no screen keeps a local tab helper |
 
 #### Form and Selection Controls
 
@@ -388,7 +389,7 @@ Command rows and footer hints share Kit `Kbd` styling through `design::controls:
 
 Use `Field::id(id)` to reveal an error line in a single form container. The error fades in with `motion.fast` while its line expands with `motion.emphasis`. Increment `rejection_generation` on each rejected submission to shake the input slot while the label and error stay in place. Reduced motion keeps the error fade and expands the height immediately. Omit the motion ID for fields in virtualized rows.
 
-Tokens: `TypographyRole::FieldLabel`, `Caption`, `Body`; `style.space.section_gap`; `border.hairline()`. Replaces: `settings.rs:125` `field_label`, `:138` `field`, `:144` `caption`, `:156` `two_column_field` (the 84 px left label column is removed), `:177` `form_actions`, `:253/257` `detail_rows`/`detail_row`, `design.rs:452` `settings_row`, `design.rs:464` `settings_field`, `settings/shell_and_general.rs:128` `setting_row`, the label-value rows in `home/assets.rs:1433` and `agent/cards.rs:464` (read-only value rows use `Field` + `Body` text). `settings.rs:288` `input_field`, `:306` `textarea_field`, `design.rs:175` `input_style`, `:196` `textarea_style`, and `:225` `select_style` merge into Kit controls + the `apply_to_kit` projection, with error states driven by `Field::error`.
+Tokens: `TypographyRole::FieldLabel`, `Caption`, `Body`; `style.space.field_label_gap` 6, `field_detail_gap` 4, `field_gap` 12, `section_gap`; `border.hairline()`. Replaces the legacy settings field, form-action, detail-row, and settings-row helpers and the 84 px left label column; read-only value rows use `Field` with `Body` or `Code` text, and forms use the shared `InputField`, `TextareaField`, `SelectField`, `SelectTrigger`, `NumberField`, `CheckboxField`, `SwitchField`, and `FilterChip` controls with error states driven by `Field::error`.
 
 #### ChoiceCard and ColorSwatch
 
@@ -613,7 +614,7 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | Purpose | Attachments in inputs and messages; metadata in the details column and info column |
 | API | `AttachmentChip::new(id, attachment).on_remove(…)` (56 × 56 thumbnail for images, icon + name for other types); `MediaInfo::new(entry).provenance(Option<Provenance>)` |
 | Implementation | MediaInfo is based on Kit `DescriptionList` |
-| Replaces | The attachment chips in `home/home.rs:718-760`; `home/assets.rs:1236` `render_detail_body` and `:1433` `detail_row` |
+| Replaces | The attachment chips in `home/home.rs:718-760` and the ad hoc detail rows in `home/assets.rs:1236` |
 
 ### Expressiveness
 

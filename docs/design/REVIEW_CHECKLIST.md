@@ -6,14 +6,14 @@ Items marked **[machine-checked]** are checked by `crates/ui/tests/integration/s
 
 ## Tokens and Theme
 
-1. **[machine-checked]** No hard-coded colors, durations, corner radii, shadows, or font sizes; every value comes from a theme token or `crate::motion`. → [Component Interfaces · Interface Conventions](COMPONENTS.md#interface-conventions), [Design Language · Motion Tokens](DESIGN_LANGUAGE.md#motion-tokens)
+1. **[machine-checked]** No hard-coded colors, durations, corner radii, shadows, or font sizes; every value comes from a theme token or `crate::motion`. Medium is the default control size, inputs use the resting 1 px `border_control()` stroke with `border_strong()` hover and an inset focus ring, and inputs, textareas, selects, number fields, and SelectTrigger follow the shared field frame. → [Component Interfaces · Interface Conventions](COMPONENTS.md#interface-conventions), [Design Language · Motion Tokens](DESIGN_LANGUAGE.md#motion-tokens), [Design Spec · Inputs, Selection, and Folders](DESIGN_SPEC.md#inputs-selection-and-folders)
 2. **[machine-checked]** App code and shared components read only `AppTheme`, not `cx.theme()`. → [Design Language · Decided](DESIGN_LANGUAGE.md#decided) #11
 3. Switching style (Precision / Tactile), palette, and appearance needs no code changes; both Light and Dark screenshots have been reviewed. → [Design Language · Color](DESIGN_LANGUAGE.md#color)
 4. Accent color, gradients, and category colors stay within their respective budgets. → [Design Language · Roles and Budgets](DESIGN_LANGUAGE.md#roles-and-budgets), [Gradients](DESIGN_LANGUAGE.md#gradients)
 
 ## Components and Overlays
 
-5. Existing shared components are used; there is no hand-written control, row, card, empty state, or dialog that duplicates a shared component. New components go into `crates/ui/src/design/` first and are added to the component documentation. → [Component Interfaces · Shared Components](COMPONENTS.md#shared-components)
+5. Existing shared components are used; there is no hand-written control, row, card, empty state, or dialog that duplicates a shared component. New components go into `crates/ui/src/design/` first and are added to the component documentation. Fields use `InputField`, `TextareaField`, `SelectField`, `SelectTrigger`, and `NumberField`; checkboxes and switches use `CheckboxField` and `SwitchField`; buttons use `action_button`, `action_button_sized`, or `IconButton` with size chosen at construction. `IconButtonVariant::Outline` keeps the default Kit surface and selected controls use `state.selected` with `accent.text`. → [Component Interfaces · Shared Components](COMPONENTS.md#shared-components), [Buttons and Controls](COMPONENTS.md#buttons-and-controls), [Form and Selection Controls](COMPONENTS.md#form-and-selection-controls)
 6. **[machine-checked]** `.hover(` / `.active(` appear only in `crates/ui/src/design/`. → [Component Interfaces · Surface](COMPONENTS.md#surface)
 7. The overlay type is right (Tooltip / Popover / Toast / InlineAlert / Dialog / Sheet), with at most one modal layer; `Esc` closes the topmost layer and returns focus. → [Interaction Guidelines · Feedback and Overlays](UX_GUIDELINES.md#feedback-and-overlays-choose-the-lightest-surface-that-works), [Overlay Layers and Scrims](UX_GUIDELINES.md#overlay-layers-and-scrims)
 8. **[machine-checked]** Buttons, menu items, rows, and cards use the arrow cursor; only links use the pointing hand. → [Design Language · Cursors](DESIGN_LANGUAGE.md#cursors), [Decided](DESIGN_LANGUAGE.md#decided) #1
@@ -53,9 +53,10 @@ Items marked **[machine-checked]** are checked by `crates/ui/tests/integration/s
 ## Copy and Accessibility
 
 26. All visible text goes through `t!()`, with both `en` and `zh-CN`; terminology follows the glossary; numbers, sizes, and times go through `crate::format`. → [Copy and Formatting · Terminology](WRITING.md#terminology), [Data Formats](WRITING.md#data-formats)
-27. Interactive elements are keyboard reachable, focus rings are visible, and icon buttons have accessible names and Tooltips. → [Interaction Guidelines · Keyboard and Accessibility](UX_GUIDELINES.md#keyboard-and-accessibility)
+27. Interactive elements are keyboard reachable, focus rings are visible, and icon buttons have accessible names and Tooltips. CheckboxField and SwitchField label rows are one clickable hit area; read-only fields are static text skipped by Tab; pointer-interactive controls use Medium or Small, never XSmall. → [Interaction Guidelines · Keyboard and Accessibility](UX_GUIDELINES.md#keyboard-and-accessibility), [Selection Controls](UX_GUIDELINES.md#selection-controls)
 
 ## Verification
 
 28. Affected routes and overlays are re-screenshotted with `ui_snapshot`: Light / Dark, `zh-CN` / `en`, 1280 wide and 960 × 700, compared line by line against the screen goals. → [Screen Goals](SCREENS.md)
 29. `cargo test -p ui --test integration -- style_hygiene:: i18n::` passes; new exceptions are written into the test's exception list with the reason.
+30. **[machine-checked]** Pointer-interactive controls in screens and components use Medium or Small, never XSmall; XSmall is only for inline Kbd, Tag, count/rolling badges, and icons inside tags. → [Design Spec · Size Set](DESIGN_SPEC.md#size-set), [Interaction Guidelines · Selection Controls](UX_GUIDELINES.md#selection-controls), `style_hygiene::xsmall_control`

@@ -29,6 +29,7 @@ const CHECK_COMMENT: &str = "comment";
 const CHECK_STD_FS: &str = "std_fs";
 const CHECK_PRINT: &str = "print";
 const CHECK_MOD_RS: &str = "mod_rs";
+const CHECK_XSMALL_CONTROL: &str = "xsmall_control";
 
 const CONCEPT_ICONS: [&str; 41] = [
     "House",
@@ -75,6 +76,59 @@ const CONCEPT_ICONS: [&str; 41] = [
 ];
 
 const SUPERSEDED_ICONS: [&str; 2] = ["X", "Delete"];
+
+const XSMALL_MARKERS: [&str; 4] = [
+    ".xsmall()",
+    "Size::XSmall",
+    "ControlSize::XSmall",
+    "ComponentSize::XSmall",
+];
+
+const XSMALL_CONTROL_ROOTS: [&str; 35] = [
+    "action_button(",
+    "action_button_sized(",
+    "button_state(",
+    "link_button(",
+    "IconButton::new(",
+    "Button::new(",
+    "Tabs::new(",
+    "Tab::new(",
+    "TabBar::new(",
+    "TabItem::new(",
+    "SegmentedControl::new(",
+    "SearchField::new(",
+    "Input::new(",
+    "input_style(",
+    "InputField::new(",
+    "Textarea::new(",
+    "TextareaField::new(",
+    "textarea_style(",
+    "Select::new(",
+    "select_style(",
+    "SelectField::new(",
+    "SelectTrigger::new(",
+    "NumberField::new(",
+    "NumberInput::new(",
+    "Switch::new(",
+    "selection_switch(",
+    "SwitchField::new(",
+    "Checkbox::new(",
+    "CheckboxField::new(",
+    "ColorSwatch::new(",
+    "FilterChip::new(",
+    "ToggleChip::new(",
+    "ToggleGroup::new(",
+    "MultiStateButton::new(",
+    "HoldToConfirmButton::new(",
+];
+
+const XSMALL_ALLOWED_ROOTS: [&str; 5] = [
+    "Tag::",
+    "Kbd::",
+    "CountBadge::",
+    "RollingNumber::",
+    "Icon::",
+];
 
 const GRADIENT_OWNERS: [&str; 5] = [
     "src/design/generative_art.rs",
@@ -572,6 +626,111 @@ fn styles_interaction_state(line: &str) -> bool {
     code.contains(".hover(") || code.contains(".active(")
 }
 
+fn xsmall_marker_offsets(code: &str) -> Vec<usize> {
+    let mut offsets = Vec::new();
+    for marker in XSMALL_MARKERS {
+        offsets.extend(code.match_indices(marker).map(|(index, _)| index));
+    }
+    offsets.sort_unstable();
+    offsets
+}
+
+fn last_root_index(text: &str, root: &str) -> Option<usize> {
+    text.match_indices(root)
+        .filter(|(index, _)| {
+            *index == 0
+                || !text[..*index]
+                    .chars()
+                    .next_back()
+                    .is_some_and(contains_identifier_character)
+        })
+        .map(|(index, _)| index)
+        .last()
+}
+
+fn last_xsmall_root(text: &str) -> Option<(&'static str, bool)> {
+    let control = XSMALL_CONTROL_ROOTS
+        .iter()
+        .filter_map(|root| last_root_index(text, root).map(|index| (index, *root, true)))
+        .max_by_key(|(index, _, _)| *index);
+    let allowed = XSMALL_ALLOWED_ROOTS
+        .iter()
+        .filter_map(|root| last_root_index(text, root).map(|index| (index, *root, false)))
+        .max_by_key(|(index, _, _)| *index);
+    match (control, allowed) {
+        (Some(control), Some(allowed)) => {
+            if control.0 >= allowed.0 {
+                Some((control.1, control.2))
+            } else {
+                Some((allowed.1, allowed.2))
+            }
+        }
+        (Some(control), None) => Some((control.1, control.2)),
+        (None, Some(allowed)) => Some((allowed.1, allowed.2)),
+        (None, None) => None,
+    }
+}
+
+fn xsmall_chain_window(
+    code: &str,
+    lines: &[(usize, &str)],
+    position: usize,
+    offset: usize,
+) -> String {
+    let mut text = code[..offset].to_owned();
+    let mut index = position;
+    loop {
+        if let Some(semicolon) = text.rfind(';') {
+            return text[semicolon + 1..].to_owned();
+        }
+        if last_xsmall_root(&text).is_some() || index == 0 {
+            return text;
+        }
+        index -= 1;
+        let previous = code_only(lines[index].1);
+        let trimmed = previous.trim();
+        if trimmed.is_empty() {
+            return text;
+        }
+        if trimmed == "}" || trimmed.ends_with("};") {
+            return text;
+        }
+        if trimmed.ends_with('{') && !trimmed.starts_with('.') {
+            return match previous.rfind('{') {
+                Some(brace) => format!("{} {text}", &previous[brace + 1..]),
+                None => text,
+            };
+        }
+        text = format!("{previous} {text}");
+    }
+}
+
+fn contains_xsmall_control(
+    path: &str,
+    line: &str,
+    lines: &[(usize, &str)],
+    position: usize,
+) -> bool {
+    if path.starts_with("src/design/") {
+        return false;
+    }
+    let code = code_only(line);
+    xsmall_marker_offsets(&code).into_iter().any(|offset| {
+        let window = xsmall_chain_window(&code, lines, position, offset);
+        last_xsmall_root(&window).is_some_and(|(_, control)| control)
+    })
+}
+
+fn xsmall_control_lines(path: &str, lines: &[(usize, &str)]) -> Vec<usize> {
+    let mut found = Vec::new();
+    for (position, &(line_number, line)) in lines.iter().enumerate() {
+        if contains_xsmall_control(path, line, lines, position) {
+            found.push(line_number);
+        }
+    }
+    found
+}
+
 fn icon_names(line: &str) -> Vec<String> {
     let code = code_only(line);
     let mut names = Vec::new();
@@ -708,6 +867,9 @@ fn checks_for_line(
     }
     if !path.starts_with("src/design/") && contains_literal_type_size(line) {
         push_check(&mut checks, CHECK_TYPE_SIZE);
+    }
+    if contains_xsmall_control(path, line, lines, position) {
+        push_check(&mut checks, CHECK_XSMALL_CONTROL);
     }
     if reads_theme_directly(line) {
         push_check(&mut checks, CHECK_THEME_READ);
@@ -1023,6 +1185,64 @@ fn type_size_detection() {
     assert!(!contains_literal_type_size(
         ".text_color(colors.text.primary)"
     ));
+}
+
+#[test]
+fn xsmall_control_detection() {
+    assert_eq!(
+        xsmall_control_lines(
+            "src/home/home.rs",
+            &[(1, "action_button(id, enabled, cx).xsmall();")]
+        ),
+        vec![1]
+    );
+    assert_eq!(
+        xsmall_control_lines(
+            "src/workspace/workspace.rs",
+            &[
+                (10, "IconButton::new(id, icon, label)"),
+                (11, "    .with_size("),
+                (12, "        Size::XSmall,"),
+                (13, "    )"),
+            ]
+        ),
+        vec![12]
+    );
+    assert!(xsmall_control_lines(
+        "src/workspace/file_tree.rs",
+        &[(1, "Tag::new().with_size(Size::XSmall);")]
+    )
+    .is_empty());
+    assert!(xsmall_control_lines(
+        "src/agent/cards.rs",
+        &[(1, "Icon::new(icon).xsmall();")]
+    )
+    .is_empty());
+    assert!(xsmall_control_lines(
+        "src/workspace/workspace.rs",
+        &[(1, "IconButton::new(id, icon, label).with_size(Size::Small);")]
+    )
+    .is_empty());
+    assert_eq!(
+        xsmall_control_lines(
+            "src/home/home.rs",
+            &[(
+                1,
+                "IconButton::new(id, icon, label).with_size(ComponentSize::XSmall);"
+            )]
+        ),
+        vec![1]
+    );
+    assert!(xsmall_control_lines(
+        "src/design/choice.rs",
+        &[(1, "IconButton::new(id, icon, label).with_size(Size::XSmall);")]
+    )
+    .is_empty());
+    assert!(xsmall_control_lines(
+        "src/home/home.rs",
+        &[(1, "let size = Size::XSmall;")]
+    )
+    .is_empty());
 }
 
 #[test]

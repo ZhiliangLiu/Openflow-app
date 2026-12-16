@@ -48,6 +48,8 @@ Rules:
 | Switching sibling content within a page | Underline Tabs |
 | Open documents | Document tabs (solid rounded variant) |
 
+Pointer-interactive controls use `Size::Medium` (the default) or `Size::Small` in dense shell and panel rows; never `Size::XSmall` or `.xsmall()`. `XSmall` is reserved for inline `Kbd`, `Tag`, count/rolling badges, and icons inside tags, enforced by `style_hygiene::xsmall_control`. Form fields use the shared `InputField`, `TextareaField`, `SelectField`, `SelectTrigger`, and `NumberField` controls, and booleans use `CheckboxField` and `SwitchField`: the whole checkbox label/indicator row and switch label/description row is one clickable hit area, the checkbox indicator is 16 px at Medium (14 px Small) with a minimum 32/28 high hit row (square 32/28 when unlabeled), and the switch track is 36×20 Medium (28×16 Small) inside a 32/28 minimum row with Space toggling and the focus ring on the track or label-free row. SelectTrigger rotates its trailing chevron while open; SelectField owns its field frame but keeps a static chevron because `SelectState` exposes no open state.
+
 ## Overlay Layers and Scrims
 
 Layers from bottom to top:
@@ -96,6 +98,7 @@ The same event goes through only one channel. Error text first states the locali
 | Field width | Name, path, key, URL, multiline text: fill the column. Select: natural width, minimum 200, maximum 320. Numbers: 120 (with a unit suffix). Path row: the path input fills elastically with `min_w_0()`, the "选择…" (Choose…) button keeps its natural width, and wraps to the next row when narrow. |
 | Multiline | Values explicitly needing multiple lines (parameters, environment variables, prompts) use Textarea, at least 3 lines, never a single-line input. |
 | Placeholder text | An example value or format (`例如 npx -y @modelcontextprotocol/server` (for example npx -y @modelcontextprotocol/server)), not repeating the label. Empty optional numbers show "继承" (Inherit) or a unit hint. |
+| Field controls | Text inputs, textareas, number fields, selects, and menu triggers use the shared `InputField`, `TextareaField`, `NumberField`, `SelectField`, and `SelectTrigger` at `size_metrics(size).input_height` (32 Medium / 28 Small), `input_padding_x` 10, `radius.md`, `surface.sunken`, and a 1 px resting `border_control()` stroke in both styles; hover becomes `border_strong()`, focus uses a 2 px inset `border.focus` ring, invalid uses a 1 px `status.danger` stroke with `Field` error text, and disabled uses `state.hover` background with `text.muted` and no stroke. Select menus open from `SelectTrigger` (rotating chevron) or `SelectField` (static chevron limitation). |
 | Read-only values | Display with `Body` or Code text, not a disabled input. `InputField::read_only` and `read_only_value` render static non-focusable `Role::Label` text skipped by Tab order; empty values show `—`. |
 | Width cap | Page forms stay within the `layout.reading_width` 720 column; dialog forms fill the dialog's inner width. |
 
@@ -178,7 +181,7 @@ Rules:
 - When a table row is expandable: chevron at the row start, the expanded area indented to the second column's start, background `surface.sunken`, with a 2 px `border.default` vertical line on the left.
 - Collections over 200 rows use a virtual list (`uniform_list` or Kit `DataTable`), with selection kept by domain ID, not index.
 - Keep the project card `…` trigger visible on the current card and anchor the menu to it. Selected rows retain their trailing actions. Provide another route to commands revealed only on hover.
-- Density: Precision defaults to `Size::Small`, Tactile to `Size::Medium`; do not mix two row heights on the same page.
+- Density: both styles default to `Size::Medium`; use `Size::Small` only in dense shell or the panel positions that call for it, and do not mix two row heights on the same page.
 
 ## Interaction States
 
@@ -190,13 +193,13 @@ State priority: disabled > pressed > hover > default; selected is a persistent s
 | Outline / Default button | `raised` + `state.hover` | `raised` + `state.pressed`; drop the Control shadow | Outset focus ring | — | Same as above | Same as above |
 | Ghost / icon button | `state.hover` | `state.pressed` | Outset focus ring | Tool toggles: `state.selected` + `accent.text` | Same as above | Icon replaced with a Spinner |
 | Danger / DangerOutline | Base + `state.hover` | Base + `state.pressed` | Outset focus ring | — | Same as above | — |
-| Input, Select, Textarea | Stroke becomes `border.strong` | — | 2 px `border.focus` stroke (replacing the original stroke, no outset) | Select chevron flips when open | `state.hover` background, `text.muted` text, no stroke | Spinner at the tail |
+| Input, Select, Textarea | Resting 1 px `border_control()` in both styles; hover stroke becomes `border.strong()` | — | 2 px `border.focus` stroke (replacing the original stroke, no outset) | SelectTrigger chevron flips when open; SelectField chevron stays static | `state.hover` background, `text.muted` text, no stroke | Spinner at the tail |
 | List row, nav item, table row | `state.hover` | `state.pressed` | 2 px inset focus ring | `state.selected` + `accent.text` (navigation, tree) or background only (table) | `text.muted`, no hover | — |
 | Interactive card | Stroke `border.strong` + `Elevation::Node`; the hidden "…" appears | `state.pressed` overlay, shadow removed | Outset focus ring, radius +2 | 2 px `accent.default` stroke | Does not appear | Shimmer on the cover |
 | SegmentedControl | Unselected item `state.hover` | `state.pressed` | Outset focus ring on the selected item | `surface.raised` tinted by `state.selected` + Control shadow + `text.primary` 500; indicator slides | Entire control Kit-disabled | — |
 | Underline Tab | `text.primary` | — | Inset focus ring | 2 px `accent.default` underline + 500 | `text.muted` | — |
 | Menu item | `state.hover` | `state.pressed` | Keyboard highlight matches hover | Check mark | `text.muted`, no hover | — |
-| Switch / Checkbox / Radio | Track or box stroke `border.strong` | — | Outset focus ring | On state `accent.default`; thumb and check use `spring_control` | Kit disabled | — |
+| Switch / Checkbox / Radio | Track or box stroke `border.strong`; whole CheckboxField/SwitchField label row is clickable | — | Outset focus ring around the indicator row or switch track (row when label-free) | On state `accent.default`; thumb and check use `spring_control`; checkbox indicator 16/14, switch track 36×20/28×16 | Shared fields use `disabled_opacity()` once; hit row minimum height 32/28 | — |
 | Canvas node | Stroke `border.strong`, ports enlarge and appear | — | 2 px `border.focus` | 2 px `accent.default` stroke + `accent.glow` outer glow | — | Spinner 12 at the right of the header |
 | Canvas port | 9 px hollow highlight, `canvas.edge_active` stroke | — | — | While dragging a connection, connectable ports `accent.default`, non-connectable ports 35% opacity | — | — |
 | Canvas connection | 2 px, `canvas.edge_active` | — | — | Active: `accent.glow` glow | — | — |
