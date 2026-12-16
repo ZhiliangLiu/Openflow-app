@@ -17,7 +17,7 @@ use crate::runtime::{RuntimeInner, SessionState, UserMetadata};
 use crate::session::{SessionDocument, SessionEntry, now_iso};
 
 pub(crate) const PROJECT_CONTEXT_ENTRY: &str = "openflowProjectContext";
-pub(crate) const MAX_IMAGE_OFFLOAD_REBUILDS: usize = 8;
+pub(crate) const MAX_IMAGE_OFFLOAD_REBUILDS: usize = 4;
 const MAX_CHEAT_SHEET_BYTES: usize = 320;
 const MAX_PROJECT_CARDS: usize = 20;
 const MAX_PROJECT_DATA_BYTES: usize = 2_000;

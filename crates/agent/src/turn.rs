@@ -117,7 +117,8 @@ impl RuntimeInner {
                     if matches!(
                         &error,
                         providers::ProviderError::RequestTooLarge {
-                            budget: providers::RequestBudget::Images,
+                            budget: providers::RequestBudget::Images
+                                | providers::RequestBudget::Request,
                             ..
                         }
                     ) {
@@ -259,7 +260,8 @@ impl RuntimeInner {
                     if matches!(
                         &error,
                         providers::ProviderError::RequestTooLarge {
-                            budget: providers::RequestBudget::Images,
+                            budget: providers::RequestBudget::Images
+                                | providers::RequestBudget::Request,
                             ..
                         }
                     ) {

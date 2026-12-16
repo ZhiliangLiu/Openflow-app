@@ -1151,7 +1151,7 @@ async fn local_request_too_large_does_not_compact() {
     handle.start().unwrap();
     assert!(matches!(
         completed(&handle).await,
-        RunOutcome::Failed(error) if error.code() == "agent.provider_error"
+        RunOutcome::Failed(error) if error.code() == "agent.context_overflow"
     ));
     assert_eq!(model.calls(), 1);
 }
