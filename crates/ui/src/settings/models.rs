@@ -4079,6 +4079,12 @@ impl MediaModelsPage {
                 cx,
             ));
         }
+        if !supports_balance {
+            status_value = status_value.child(caption(
+                t!("models.media.balance_unsupported"),
+                cx,
+            ));
+        }
         let refresh_tooltip = if !ready {
             Some(t!("models.media.configure_first").into_owned())
         } else if !supports_balance {
@@ -4248,12 +4254,6 @@ impl MediaModelsPage {
                                                     }
                                                 })),
                                         )
-                                        .when(!supports_balance, |actions| {
-                                            actions.child(caption(
-                                                t!("models.media.balance_unsupported"),
-                                                cx,
-                                            ))
-                                        })
                                         .when_some(clear, |actions, clear| actions.child(clear)),
                                 ),
                             ),
