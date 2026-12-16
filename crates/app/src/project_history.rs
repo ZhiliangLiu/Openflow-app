@@ -29,8 +29,8 @@ const HISTORY_DEFAULT_LIMIT: usize = 50;
 const HISTORY_MAXIMUM_LIMIT: usize = 200;
 const MANUAL_TITLE_LIMIT: usize = 200;
 const TEXT_READ_LIMIT: u64 = 2 * 1024 * 1024;
-const MANAGED_DIRECTORIES: [&str; 7] = [
-    "entities", "nodes", "docs", "results", "canvases", "scenes", ".agent",
+const MANAGED_DIRECTORIES: [&str; 6] = [
+    "entities", "docs", "canvases", "scenes", ".agent", ".openflow/scratch",
 ];
 const MANAGED_ROOT_FILES: [&str; 2] = [".gitignore", "openflow.toml"];
 const TEXT_EXTENSIONS: [&str; 13] = [
@@ -660,11 +660,10 @@ fn is_managed_text_path(path: &WorkspacePath) -> bool {
     if MANAGED_ROOT_FILES.contains(&text) {
         return true;
     }
-    let mut segments = text.split('/');
-    let Some(directory) = segments.next() else {
-        return false;
-    };
-    if !MANAGED_DIRECTORIES.contains(&directory) || segments.next().is_none() {
+    if !MANAGED_DIRECTORIES
+        .iter()
+        .any(|directory| text.strip_prefix(directory).is_some_and(|rest| rest.starts_with('/')))
+    {
         return false;
     }
     match text.rsplit_once('.') {

@@ -1,13 +1,13 @@
 ---
 name: protocol/gen-node
-description: 'Openflow V2 generation node XML schema under nodes/*.xml: text-gen, image-gen, video-gen, audio-gen, params, inputs, prompt, and markers.'
+description: 'Openflow V3 generation node XML schema under canvases/<canvas>/nodes/*.xml and .openflow/scratch/<session>/nodes/*.xml: text-gen, image-gen, video-gen, audio-gen, params, inputs, prompt, and markers.'
 metadata:
   version: "2.0.0"
   displayName: Generation node XML protocol
   author: Openflow
 ---
 
-# Generation Node XML Protocol (`nodes/*.xml`)
+# Generation Node XML Protocol (`canvases/<canvas>/nodes/*.xml`)
 
 ## Schema
 

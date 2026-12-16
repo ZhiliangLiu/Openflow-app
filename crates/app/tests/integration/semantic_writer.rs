@@ -253,7 +253,7 @@ async fn file_tools_protect_paths_and_manifest_fields() {
         ".git/note.txt",
         ".agent/note.txt",
         ".openflow/note.txt",
-        "results/note.json",
+        "canvases/main/results/note.json",
         ".GIT/note.txt",
         ".OpenFlow/note.txt",
     ] {
@@ -513,7 +513,7 @@ async fn rename_checks_unopened_canvases_and_concurrent_sources() {
     let doc = "---\nid: script\nkind: script\nname: Script\n---\n\n@{hero} and @{hero/calm} and @{hero/calmish}\n";
     create_file(&handle, &epoch, "docs/script.md", doc.as_bytes()).await;
     let canvas = "{\n  \"openflowCanvas\": true,\n  \"version\": 2,\n  \"id\": \"extra\",\n  \"name\": \"Extra\",\n  \"nodes\": [\n    {\n      \"id\": \"ref1\",\n      \"type\": \"ref\",\n      \"position\": {\"x\": 10, \"y\": 20},\n      \"data\": {\"target\": \"@{hero/calm}\", \"view\": {\"activeVariant\": \"calm\"}}\n    },\n    {\n      \"id\": \"ref2\",\n      \"type\": \"ref\",\n      \"position\": {\"x\": 40, \"y\": 20},\n      \"data\": {\"target\": \"@{hero/calmish}\", \"view\": {\"activeVariant\": \"calm\"}}\n    }\n  ]\n}\n";
-    create_file(&handle, &epoch, "canvases/extra.json", canvas.as_bytes()).await;
+    create_file(&handle, &epoch, "canvases/extra/canvas.json", canvas.as_bytes()).await;
     let target = Target::symbol(SymbolId::parse("hero").expect("id"), Vec::new());
     handle
         .rename_symbol(
@@ -530,7 +530,7 @@ async fn rename_checks_unopened_canvases_and_concurrent_sources() {
     assert!(renamed_doc.contains("@{hero2/calm}"));
     assert!(renamed_doc.contains("@{hero2/calmish}"));
     let renamed_canvas =
-        std::fs::read_to_string(directory.join("canvases/extra.json")).expect("canvas");
+        std::fs::read_to_string(directory.join("canvases/extra/canvas.json")).expect("canvas");
     assert!(renamed_canvas.contains("@{hero2/calm}"));
     assert!(renamed_canvas.contains("\"activeVariant\": \"calm\""));
     let member = Target::symbol(
@@ -549,7 +549,7 @@ async fn rename_checks_unopened_canvases_and_concurrent_sources() {
     assert!(member_doc.contains("@{hero2/serene}"));
     assert!(member_doc.contains("@{hero2/calmish}"));
     let member_canvas =
-        std::fs::read_to_string(directory.join("canvases/extra.json")).expect("canvas");
+        std::fs::read_to_string(directory.join("canvases/extra/canvas.json")).expect("canvas");
     assert!(member_canvas.contains("@{hero2/serene}"));
     assert!(member_canvas.contains("@{hero2/calmish}"));
     assert!(member_canvas.contains("\"activeVariant\": \"serene\""));

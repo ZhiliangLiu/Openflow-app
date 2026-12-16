@@ -57,7 +57,7 @@ fn project_files() -> Vec<FileDelta> {
     }
     for index in 0..NODE_COUNT {
         files.push(source(
-            format!("nodes/shot{index:04}.xml"),
+            format!("canvases/main/nodes/shot{index:04}.xml"),
             &node_xml(index),
         ));
     }
@@ -204,7 +204,7 @@ fn main() -> std::io::Result<()> {
     )?;
 
     let changed_text = node_xml(0).replace("镜头0：", "镜头0：一个更长的更新文本，");
-    let changed = source("nodes/shot0000.xml".to_owned(), &changed_text);
+    let changed = source("canvases/main/nodes/shot0000.xml".to_owned(), &changed_text);
     let incremental_update = project_model::SemanticUpdate::new().with_file(changed);
     let mut incremental_durations = Vec::new();
     let mut current = snapshot.clone();
@@ -225,7 +225,7 @@ fn main() -> std::io::Result<()> {
 
     let bench_input = project_model::SemanticUpdate::new()
         .with_defaults(CreativeDefaults::default())
-        .with_file(source("nodes/bench.xml".to_owned(), &compile_node_xml()));
+        .with_file(source("canvases/main/nodes/bench.xml".to_owned(), &compile_node_xml()));
     let compile_snapshot = update_snapshot(Some(&snapshot), bench_input);
     let node = symbol("bench")?;
     let facts = MediaFacts::new();

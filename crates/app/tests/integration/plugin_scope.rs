@@ -177,7 +177,7 @@ async fn open_canvas_revision(handle: &AppHandle, canvas: &WorkspacePath) -> app
 }
 
 async fn write_generation_node(handle: &AppHandle) {
-    let path = WorkspacePath::parse("nodes/plugin_action.xml").expect("node path");
+    let path = WorkspacePath::parse("canvases/main/nodes/plugin_action.xml").expect("node path");
     let body = r#"<image-gen id="plugin_action" name="Plugin Action">
   <params provider="studio" model="image-preview" />
   <prompt>paint a plugin action node</prompt>
@@ -200,7 +200,7 @@ async fn project_switch_revokes_active_node_action_leases_and_clears_status() {
     let _ = common::create_semantic_project(&handle, &temp, "scope-a").await;
     write_generation_node(&handle).await;
     let (node, media) = generation_node(&handle);
-    let canvas = WorkspacePath::parse("canvases/main.json").expect("canvas");
+    let canvas = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas");
     let revision = open_canvas_revision(&handle, &canvas).await;
     let installed = install_bytes(
         &handle,
@@ -246,7 +246,7 @@ async fn project_close_revokes_node_leases_without_events_after_shutdown() {
     let _ = common::create_semantic_project(&handle, &temp, "close-scope").await;
     write_generation_node(&handle).await;
     let (node, media) = generation_node(&handle);
-    let canvas = WorkspacePath::parse("canvases/main.json").expect("canvas");
+    let canvas = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas");
     let revision = open_canvas_revision(&handle, &canvas).await;
     let installed = install_bytes(
         &handle,
@@ -282,7 +282,7 @@ async fn node_action_menu_requires_active_generation_node_read_grant_and_node_ty
     let _ = common::create_semantic_project(&handle, &temp, "actions").await;
     write_generation_node(&handle).await;
     let (node, media) = generation_node(&handle);
-    let canvas = WorkspacePath::parse("canvases/main.json").expect("canvas");
+    let canvas = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas");
     let revision = open_canvas_revision(&handle, &canvas).await;
     let settings = install_bytes(
         &handle,

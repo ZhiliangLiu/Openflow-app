@@ -1,6 +1,6 @@
 ---
 name: asset-design
-description: 'Extract, define, and maintain reusable project entities (character, location, prop, style, voice) and their variants in Openflow V2.'
+description: 'Extract, define, and maintain reusable project entities (character, location, prop, style, voice) and their variants in Openflow V3.'
 metadata:
   version: "2.0.0"
   displayName: Asset design
@@ -11,7 +11,7 @@ metadata:
 
 ## Scope
 
-Use for creating or updating project entities under `entities/*.xml` and reference sheet generation nodes under `nodes/*.xml` without running a full multi-episode production pipeline.
+Use for creating or updating project entities under `entities/*.xml` and reference sheet generation nodes under `canvases/<canvas>/nodes/*.xml` without running a full multi-episode production pipeline.
 
 ## Rules
 
@@ -31,7 +31,7 @@ Use for creating or updating project entities under `entities/*.xml` and referen
    - Prop: 2x2 sheet (front, right-side 90°, back, material detail close-up).
    - Keep story-specific text, numbers, license plates, and signs identical to the script; exclude watermarks or annotation labels.
 5. Confirm compute-consuming image generation batches with the user before triggering generation.
-6. Linking entity-reference generation nodes (`nodes/*.xml`) to entities (`entities/*.xml`):
+6. Linking entity-reference generation nodes (`canvases/<canvas>/nodes/*.xml`) to entities (`entities/*.xml`):
    - Always read `protocol/gen-node` and `protocol/mentions` before authoring entity-reference `<image-gen>` nodes.
    - Reuse the entity's description in `<prompt>` via `@{<entity>#desc}` (or `@{<entity>/<variant>#desc}` for non-default variants) instead of copying description text verbatim or using bare `@{<entity>}` (bare references consume the primary image and create self-read staleness when saving back).
    - For a non-default variant that should preserve the base identity of `default`, bind the default primary image in `<inputs>` using `<ref role="reference-image" target="<entity>/default#image" />` while keeping `@{<entity>/<variant>#desc}` in `<prompt>`.

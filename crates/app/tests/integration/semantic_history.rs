@@ -351,7 +351,7 @@ async fn prompt_references_keep_decoded_media_paths_out_of_the_trash() {
     write_new(&handle, "media/imports/escaped}name.png", escaped.clone()).await;
     write_new(
         &handle,
-        "nodes/prompted.xml",
+        "canvases/main/nodes/prompted.xml",
         br#"<video-gen id="prompted" name="prompted">
   <params provider="studio" model="video-preview" />
   <prompt>Use @{media:imports/referenced.mp4#first} and @{media:imports/escaped%7Dname.png}</prompt>

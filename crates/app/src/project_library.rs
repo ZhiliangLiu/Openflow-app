@@ -1115,7 +1115,11 @@ async fn validate_migration_adoptions(
             push_invalid_adoption(diagnostics, path);
             continue;
         }
-        let Some(row) = snapshot.row(node.as_str()) else {
+        let Some(row) = snapshot.core().symbols().find(|row| {
+            row.members().is_empty()
+                && row.root() == &node
+                && row.category() == project_model::SymbolCategory::GenerationNode
+        }) else {
             push_invalid_adoption(diagnostics, path);
             continue;
         };

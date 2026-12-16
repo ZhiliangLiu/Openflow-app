@@ -2094,8 +2094,9 @@ impl SemanticCanvasActions {
         drop: Point,
     ) -> Result<app::SemanticGenerationNodeReceipt, AppError> {
         let mount = app::SemanticCanvasMount::new(self.path.clone(), drop);
+        let target = app::SemanticNodeTarget::canvas(self.path.clone());
         self.handle
-            .create_generation_node(request, Some(mount), Default::default())
+            .create_generation_node(request, target, Some(mount), Default::default())
             .await
     }
 
@@ -2135,7 +2136,13 @@ impl SemanticCanvasActions {
         role: &str,
         target: &str,
     ) -> Result<(), AppError> {
-        let request = app::SemanticInputBindingRequest::new(node, role, target);
+        let scope = crate::state::app_state::canvas_scope_for_path(&self.path)
+            .ok_or_else(|| app_error("app.invalid_path"))?;
+        let request = app::SemanticInputBindingRequest::new(
+            app::NodeKey::new(scope, node),
+            role,
+            target,
+        );
         self.handle
             .bind_semantic_generation_input(request, Default::default())
             .await?;
@@ -2367,7 +2374,7 @@ pub struct SemanticCanvasPanel {
     run_bar: Entity<RunBar>,
     run_bar_phase: RunBarPhase,
     candidate_strip: Option<Entity<CandidateStrip>>,
-    candidate_node: Option<SymbolId>,
+    candidate_node: Option<app::NodeKey>,
     snap_to_grid: bool,
     focus_handle: FocusHandle,
     thumbnail_cache: Entity<ThumbnailCache>,
@@ -3627,6 +3634,8 @@ impl SemanticCanvasPanel {
     }
 
     fn sync_generation_targets(&mut self, cx: &mut Context<Self>) {
+        let scope = crate::state::app_state::canvas_scope_for_path(&self.path)
+            .unwrap_or(app::SymbolScope::Global);
         let mut selected = Vec::new();
         for id in self.selection.nodes() {
             if let Ok(id) = NodeId::parse(id.as_str())
@@ -3635,7 +3644,7 @@ impl SemanticCanvasPanel {
                 && let Some(address) = card.address()
                 && let Ok(symbol) = SymbolId::parse(address)
             {
-                selected.push(symbol);
+                selected.push(app::NodeKey::new(scope.clone(), symbol));
             }
         }
         let selection_targets = selected.clone();
@@ -3645,9 +3654,11 @@ impl SemanticCanvasPanel {
                 if card.generation().is_some()
                     && let Some(address) = card.address()
                     && let Ok(symbol) = SymbolId::parse(address)
-                    && !all.contains(&symbol)
                 {
-                    all.push(symbol);
+                    let key = app::NodeKey::new(scope.clone(), symbol);
+                    if !all.contains(&key) {
+                        all.push(key);
+                    }
                 }
             }
             all
@@ -3657,13 +3668,13 @@ impl SemanticCanvasPanel {
         self.run_bar
             .update(cx, |bar, cx| bar.set_targets(targets, cx));
         if selection_targets.len() == 1
-            && let Some(symbol) = selection_targets.first().cloned()
+            && let Some(key) = selection_targets.first().cloned()
         {
-            if self.candidate_node.as_ref() != Some(&symbol) {
+            if self.candidate_node.as_ref() != Some(&key) {
                 let app_state = self.app_state.clone();
                 self.candidate_strip =
-                    Some(cx.new(|cx| CandidateStrip::new(app_state, symbol.clone(), cx)));
-                self.candidate_node = Some(symbol);
+                    Some(cx.new(|cx| CandidateStrip::new(app_state, key.clone(), cx)));
+                self.candidate_node = Some(key);
             }
         } else {
             self.candidate_strip = None;
@@ -3687,7 +3698,7 @@ impl SemanticCanvasPanel {
         Point::new(f64::from(x), f64::from(y)).ok()
     }
 
-    fn viewport_center(&self) -> Option<Point> {
+    pub(crate) fn viewport_center(&self) -> Option<Point> {
         let (width, height) = self.surface_size.get()?;
         let x = (width / 2.0 - self.viewport.offset.x) / self.viewport.zoom;
         let y = (height / 2.0 - self.viewport.offset.y) / self.viewport.zoom;
@@ -4234,7 +4245,32 @@ impl SemanticCanvasPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let handle = self.app_state.read(cx).handle().clone();
+        let state = self.app_state.read(cx);
+        let Some(snapshot) = state.semantic_snapshot() else {
+            return;
+        };
+        let scoped = crate::state::app_state::canvas_scope_for_path(&self.path).and_then(|scope| {
+            snapshot
+                .core()
+                .row_in_scope(&scope, symbol.as_str())
+                .map(|_| app::NodeKey::new(scope.clone(), symbol.clone()))
+        });
+        let symbol = scoped
+            .or_else(|| {
+                snapshot
+                    .symbols()
+                    .find(|row| {
+                        row.root() == &symbol
+                            && row.members().is_empty()
+                            && matches!(
+                                row.category(),
+                                SymbolCategory::GenerationNode | SymbolCategory::Entity
+                            )
+                    })
+                    .map(|row| app::NodeKey::new(row.scope().clone(), symbol.clone()))
+            })
+            .unwrap_or_else(|| app::NodeKey::global(symbol.clone()));
+        let handle = state.handle().clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = handle.semantic_symbol_delete_impact(&symbol).await;
             if let Err(error) = this.update_in(cx, |panel, window, cx| match result {
@@ -4260,7 +4296,7 @@ impl SemanticCanvasPanel {
         let display_name = impact.display_name().to_owned();
         let references = crate::format::integer(impact.reference_count() as i64);
         let cards = crate::format::integer(impact.canvas_card_count() as i64);
-        let symbol = impact.symbol().clone();
+        let symbol = impact.key().clone();
         let panel = cx.weak_entity();
         let body = t!(
             "canvas.semantic.library_delete.body",
@@ -4311,7 +4347,7 @@ impl SemanticCanvasPanel {
 
     fn confirm_delete_from_library(
         &mut self,
-        symbol: SymbolId,
+        symbol: app::NodeKey,
         handle: AppHandle,
         epoch: app::ProjectEpoch,
         name: String,
@@ -5614,8 +5650,12 @@ impl SemanticCanvasPanel {
                     let Ok(node) = SymbolId::parse(address) else {
                         continue;
                     };
+                    let Some(scope) = crate::state::app_state::canvas_scope_for_path(&self.path)
+                    else {
+                        continue;
+                    };
                     removals.push(app::SemanticInputRemoval::new(
-                        node,
+                        app::NodeKey::new(scope, node),
                         line.roles().to_vec(),
                         line.address().to_owned(),
                     ));
@@ -11720,7 +11760,7 @@ mod tests {
             .expect("snapshot refreshed");
         let symbol = SymbolId::parse("hero").expect("symbol");
         let impact = runtime
-            .block_on(handle.semantic_symbol_delete_impact(&symbol))
+            .block_on(handle.semantic_symbol_delete_impact(&app::NodeKey::global(symbol.clone())))
             .expect("delete impact");
         assert_eq!(impact.display_name(), "Hero");
         assert_eq!(impact.canvas_card_count(), 1);

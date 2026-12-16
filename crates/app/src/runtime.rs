@@ -11,6 +11,7 @@ pub(crate) struct ClipboardEntry {
     pub(crate) token: String,
     pub(crate) source_project: String,
     pub(crate) source_directory: PathBuf,
+    pub(crate) source_scope: project_model::SymbolScope,
     pub(crate) clipboard: canvas::CanvasClipboard,
 }
 

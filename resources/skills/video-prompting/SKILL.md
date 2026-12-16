@@ -20,7 +20,7 @@ The format rules have one owner each. Read the matching file before writing and 
 
 Use one format per film; read the matching rule file before writing. The [H3 conversion table](../workflow/references/methods/formatRules/minimaxH3.md#1-when-to-choose-h3) covers what a switch loses.
 
-**Inside Openflow `nodes/*.xml`, always write `@{...}` semantic references in `<prompt>` and `<inputs>`**; never hand-write model-native tokens in the XML source. The compiler renders `@{...}` automatically: Seedance `{{ref N}}`, MiniMax H3 `<Picture N>` / `<Video N>` / `<Audio N>`, Qwen Image 2.1 `<imageN>`, Kling `<<<image_N>>>`, Google Nano Banana `Image N`, and clean semantic text for Google Gemini Omni / Veo. The worked examples below show the compiled model-facing text; Preview Compilation in the Inspector shows the exact translated prompt.
+**Inside Openflow `canvases/<canvas>/nodes/*.xml`, always write `@{...}` semantic references in `<prompt>` and `<inputs>`**; never hand-write model-native tokens in the XML source. The compiler renders `@{...}` automatically: Seedance `{{ref N}}`, MiniMax H3 `<Picture N>` / `<Video N>` / `<Audio N>`, Qwen Image 2.1 `<imageN>`, Kling `<<<image_N>>>`, Google Nano Banana `Image N`, and clean semantic text for Google Gemini Omni / Veo. The worked examples below show the compiled model-facing text; Preview Compilation in the Inspector shows the exact translated prompt.
 
 For continuous shots over 15s or multi-segment long takes, read [long-video-chaining](../long-video-chaining/SKILL.md) for handover frames, model FL2V vs R2V physics, and `sequence` vs `first-frame` wiring.
 
@@ -87,6 +87,6 @@ N/A
 
 ## Delivery check
 
-1. Save the complete prompt in its semantic file — `nodes/<id>.xml` for a generation recipe, or `docs/<id>.md` when the prompt is a standalone document — mount it on the canvas as a `ref`, and add a `note` with the same text in `data.text` only when a readable canvas card is needed. The semantic file stays the source of truth.
+1. Save the complete prompt in its semantic file — `canvases/<canvas>/nodes/<id>.xml` for a generation recipe, or `docs/<id>.md` when the prompt is a standalone document — mount it on the canvas as a `ref`, and add a `note` with the same text in `data.text` only when a readable canvas card is needed. The semantic file stays the source of truth.
 2. Run the self-check owned by the chosen format and report it line by line with a basis: [Seedance self-check](../workflow/references/methods/formatRules/seedance.md#13-pre-handover-self-check) and [H3 self-check](../workflow/references/methods/formatRules/minimaxH3.md#11-pre-handoff-self-check). Write "unchecked" for anything not verified; never write a vague "all passed".
 3. Confirm the delivered prompt still follows the rule file's block or key order, reference numbering, duration limits and fixed sentences, and that no analysis, revision notes or self-check lines leaked into the prompt body.

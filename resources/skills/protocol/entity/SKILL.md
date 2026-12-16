@@ -1,6 +1,6 @@
 ---
 name: protocol/entity
-description: 'Openflow V2 entity XML schema under entities/*.xml: kinds, variants, media bindings, aliases, and validation rules.'
+description: 'Openflow V3 entity XML schema under entities/*.xml: kinds, variants, media bindings, aliases, and validation rules.'
 metadata:
   version: "2.0.0"
   displayName: Entity XML protocol

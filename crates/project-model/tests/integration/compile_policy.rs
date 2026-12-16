@@ -4,9 +4,9 @@ use project_model::{
     MarkdownFrontMatter, MarkdownHeading, MarkdownSourceView, MediaFactEntry, MediaFacts,
     ModelSchema, NodeCompileState, OutputVerification, ParameterRule, ParameterValueType,
     PromptPart, ResolvedTarget, SemanticSnapshot, SemanticUpdate, Severity, SlotSource,
-    SourceFile, SymbolId, Target, TextPromptPolicy, compile, compile_for_preview,
+    SourceFile, SymbolId, SymbolScope, Target, TextPromptPolicy, compile, compile_for_preview,
     compile_prompt_for_preview, complete,
-    definition, hover, parse_source, plan_reference_repair, plan_rename, plan_run,
+    definition, hover, parse_source, parse_source_in_scope, plan_reference_repair, plan_rename, plan_run,
     reference_effect, resolve, update_snapshot,
 };
 use std::sync::Arc;
@@ -20,7 +20,7 @@ fn source(path: &str, text: &str) -> SourceFile {
 }
 
 fn file_delta(path: &str, text: &str) -> FileDelta {
-    parse_source(source(path, text), None)
+    parse_source_in_scope(source(path, text), None, SymbolScope::Global)
 }
 
 fn target(value: &str) -> Target {
@@ -257,12 +257,12 @@ fn standard_project() -> SemanticSnapshot {
         script_markdown(),
         script_view(),
     ));
-    update = update.with_file(file_delta("nodes/shot01.xml", node_xml()));
-    update = update.with_file(file_delta("nodes/shot02.xml", image_node_xml()));
-    update = update.with_file(file_delta("nodes/voice01.xml", audio_node_xml()));
-    update = update.with_file(file_delta("nodes/script01.xml", script_node_xml()));
+    update = update.with_file(file_delta("canvases/main/nodes/shot01.xml", node_xml()));
+    update = update.with_file(file_delta("canvases/main/nodes/shot02.xml", image_node_xml()));
+    update = update.with_file(file_delta("canvases/main/nodes/voice01.xml", audio_node_xml()));
+    update = update.with_file(file_delta("canvases/main/nodes/script01.xml", script_node_xml()));
     update = update.with_file(file_delta(
-        "results/shot02.json",
+        "canvases/main/results/shot02.json",
         r#"{"version":2,"node":"shot02","src":"media/outputs/shot02-1.png"}"#,
     ));
     update_snapshot(None, update)
@@ -276,7 +276,7 @@ fn symbol(value: &str) -> SymbolId {
 fn snapshot_resolves_members_and_collapses_the_base_variant() {
     let snapshot = standard_project();
     assert!(snapshot.diagnostics("docs/script.md").is_empty());
-    assert!(snapshot.diagnostics("nodes/shot01.xml").is_empty());
+    assert!(snapshot.diagnostics("canvases/main/nodes/shot01.xml").is_empty());
     let resolved = [
         "@{linxiao}",
         "@{linxiao/default}",
@@ -325,15 +325,15 @@ fn semantic_diagnostics_follow_the_dsl_rules() {
         script_markdown(),
         script_view(),
     ));
-    update = update.with_file(file_delta("nodes/probe.xml", &node));
-    update = update.with_file(file_delta("nodes/shot01.xml", node_xml()));
+    update = update.with_file(file_delta("canvases/main/nodes/probe.xml", &node));
+    update = update.with_file(file_delta("canvases/main/nodes/shot01.xml", node_xml()));
     let snapshot = update_snapshot(None, update);
-    let lines = reference_lines(&snapshot, "nodes/probe.xml").join("\n");
+    let lines = reference_lines(&snapshot, "canvases/main/nodes/probe.xml").join("\n");
     insta::with_settings!({snapshot_path => "../fixtures/compile_policy"}, {
         insta::assert_snapshot!("semantic_diagnostics", lines);
     });
     let codes = snapshot
-        .diagnostics("nodes/probe.xml")
+        .diagnostics("canvases/main/nodes/probe.xml")
         .iter()
         .map(|diagnostic| diagnostic.code().as_str().to_owned())
         .collect::<Vec<_>>();
@@ -788,7 +788,7 @@ fn compile_reports_invalid_creative_defaults() {
     let defaults = CreativeDefaults::default();
     let mut update = SemanticUpdate::new().with_defaults(defaults);
     update = update.with_file(file_delta("entities/inn.xml", location_xml()));
-    update = update.with_file(file_delta("nodes/shot02.xml", image_node_xml()));
+    update = update.with_file(file_delta("canvases/main/nodes/shot02.xml", image_node_xml()));
     let snapshot = update_snapshot(None, update);
     let strict = ModelSchema::new("studio", "image-preview")
         .with_capacity(1, 0, 0)
@@ -817,7 +817,7 @@ fn compile_pends_on_missing_media_facts_and_binds_frames_once_known() {
 "#;
     let mut update = SemanticUpdate::new();
     update = update.with_file(file_delta("entities/linxiao.xml", entity_xml()));
-    update = update.with_file(file_delta("nodes/cut.xml", node));
+    update = update.with_file(file_delta("canvases/main/nodes/cut.xml", node));
     let snapshot = update_snapshot(None, update);
     let pending = compile(
         &snapshot,
@@ -861,9 +861,9 @@ fn text_prompts_bind_images_only_when_vision_is_enabled() {
 "#;
     let update = SemanticUpdate::new()
         .with_file(file_delta("entities/linxiao.xml", entity_xml()))
-        .with_file(file_delta("nodes/plain.xml", plain))
-        .with_file(file_delta("nodes/vision.xml", vision))
-        .with_file(file_delta("nodes/explicit.xml", explicit));
+        .with_file(file_delta("canvases/main/nodes/plain.xml", plain))
+        .with_file(file_delta("canvases/main/nodes/vision.xml", vision))
+        .with_file(file_delta("canvases/main/nodes/explicit.xml", explicit));
     let snapshot = update_snapshot(None, update);
     let without_vision = compile(
         &snapshot,
@@ -902,7 +902,7 @@ fn explicit_entity_media_suppresses_the_implicit_entity_image_slot() {
                 "entities/linxiao.xml",
                 entity_with_alternate_media(),
             ))
-            .with_file(file_delta("nodes/frame.xml", node)),
+            .with_file(file_delta("canvases/main/nodes/frame.xml", node)),
     );
     let plan = ready_plan(&snapshot, "frame", &image_schema(), &MediaFacts::new());
     let prompt = compiled_prompt_text(&plan);
@@ -928,7 +928,7 @@ fn explicit_base_variant_media_suppresses_the_implicit_entity_image_slot() {
                 "entities/linxiao.xml",
                 entity_with_alternate_media(),
             ))
-            .with_file(file_delta("nodes/frame.xml", node)),
+            .with_file(file_delta("canvases/main/nodes/frame.xml", node)),
     );
     let plan = ready_plan(&snapshot, "frame", &image_schema(), &MediaFacts::new());
     let prompt = compiled_prompt_text(&plan);
@@ -954,7 +954,7 @@ fn explicit_image_selector_on_an_entity_is_not_suppressed() {
                 "entities/linxiao.xml",
                 entity_with_alternate_media(),
             ))
-            .with_file(file_delta("nodes/frame.xml", node)),
+            .with_file(file_delta("canvases/main/nodes/frame.xml", node)),
     );
     let plan = ready_plan(&snapshot, "frame", &image_schema(), &MediaFacts::new());
     let identities = plan
@@ -985,7 +985,7 @@ fn explicit_audio_media_does_not_suppress_the_implicit_entity_image_slot() {
                 "entities/linxiao.xml",
                 entity_with_alternate_media(),
             ))
-            .with_file(file_delta("nodes/clip.xml", node)),
+            .with_file(file_delta("canvases/main/nodes/clip.xml", node)),
     );
     let schema = video_schema().with_role(InputRole::LipSyncAudio);
     let plan = ready_plan(&snapshot, "clip", &schema, &MediaFacts::new());
@@ -1016,13 +1016,13 @@ fn graph_detects_cycles_and_plans_layers() {
 </video-gen>
 "#;
     let update = SemanticUpdate::new()
-        .with_file(file_delta("nodes/a.xml", first))
-        .with_file(file_delta("nodes/b.xml", second));
+        .with_file(file_delta("canvases/main/nodes/a.xml", first))
+        .with_file(file_delta("canvases/main/nodes/b.xml", second));
     let snapshot = update_snapshot(None, update);
     let cycle_codes = snapshot
-        .diagnostics("nodes/a.xml")
+        .diagnostics("canvases/main/nodes/a.xml")
         .iter()
-        .chain(snapshot.diagnostics("nodes/b.xml"))
+        .chain(snapshot.diagnostics("canvases/main/nodes/b.xml"))
         .filter(|diagnostic| diagnostic.code().as_str() == "dependency_cycle")
         .count();
     assert!(cycle_codes >= 2);
@@ -1033,8 +1033,8 @@ fn graph_detects_cycles_and_plans_layers() {
 </video-gen>
 "#;
     let update = SemanticUpdate::new()
-        .with_file(file_delta("nodes/a.xml", &first.replace("@{b}", "empty")))
-        .with_file(file_delta("nodes/c.xml", third));
+        .with_file(file_delta("canvases/main/nodes/a.xml", &first.replace("@{b}", "empty")))
+        .with_file(file_delta("canvases/main/nodes/c.xml", third));
     let snapshot = update_snapshot(Some(&snapshot), update);
     let layers = plan_run(&snapshot, &[symbol("c")]).expect("the graph is acyclic");
     let planned = layers
@@ -1112,7 +1112,7 @@ fn compile_deduplicates_references_and_falls_back_on_capacity() {
 "#;
     let mut update = SemanticUpdate::new();
     update = update.with_file(file_delta("entities/linxiao.xml", entity_xml()));
-    update = update.with_file(file_delta("nodes/repeat.xml", node));
+    update = update.with_file(file_delta("canvases/main/nodes/repeat.xml", node));
     let snapshot = update_snapshot(None, update);
     let plan = compile(
         &snapshot,
@@ -1140,7 +1140,7 @@ fn compile_deduplicates_references_and_falls_back_on_capacity() {
   <prompt>没有媒体</prompt>
 </image-gen>
 "#;
-    let update = SemanticUpdate::new().with_file(file_delta("nodes/needs.xml", missing));
+    let update = SemanticUpdate::new().with_file(file_delta("canvases/main/nodes/needs.xml", missing));
     let snapshot = update_snapshot(Some(&snapshot), update);
     let plan = compile(
         &snapshot,
@@ -1178,10 +1178,10 @@ fn preview_binds_pending_upstream_slots_while_execution_reports_them() {
 </image-gen>
 "#;
     let update = SemanticUpdate::new()
-        .with_file(file_delta("nodes/su-bai-village.xml", upstream))
-        .with_file(file_delta("nodes/same-face.xml", image_downstream))
-        .with_file(file_delta("nodes/turn.xml", video_downstream))
-        .with_file(file_delta("nodes/explicit.xml", explicit_downstream));
+        .with_file(file_delta("canvases/main/nodes/su-bai-village.xml", upstream))
+        .with_file(file_delta("canvases/main/nodes/same-face.xml", image_downstream))
+        .with_file(file_delta("canvases/main/nodes/turn.xml", video_downstream))
+        .with_file(file_delta("canvases/main/nodes/explicit.xml", explicit_downstream));
     let snapshot = update_snapshot(None, update);
     let image = match compile_for_preview(
         &snapshot,
@@ -1313,11 +1313,11 @@ fn explicit_inputs_report_distinct_role_media_and_output_diagnostics() {
 "#;
     let update = SemanticUpdate::new()
         .with_file(file_delta("entities/linxiao.xml", entity_xml()))
-        .with_file(file_delta("nodes/source.xml", source))
-        .with_file(file_delta("nodes/unsupported.xml", unsupported))
-        .with_file(file_delta("nodes/mismatch.xml", mismatch))
-        .with_file(file_delta("nodes/frame-mismatch.xml", frame_mismatch))
-        .with_file(file_delta("nodes/missing.xml", missing));
+        .with_file(file_delta("canvases/main/nodes/source.xml", source))
+        .with_file(file_delta("canvases/main/nodes/unsupported.xml", unsupported))
+        .with_file(file_delta("canvases/main/nodes/mismatch.xml", mismatch))
+        .with_file(file_delta("canvases/main/nodes/frame-mismatch.xml", frame_mismatch))
+        .with_file(file_delta("canvases/main/nodes/missing.xml", missing));
     let snapshot = update_snapshot(None, update);
     let diagnostic = |node: &str| match compile(
         &snapshot,
@@ -1364,8 +1364,8 @@ fn pending_upstream_with_incompatible_generation_kind_reports_incompatible_media
 </video-gen>
 "#;
     let update = SemanticUpdate::new()
-        .with_file(file_delta("nodes/still.xml", image_source))
-        .with_file(file_delta("nodes/clip.xml", consumer));
+        .with_file(file_delta("canvases/main/nodes/still.xml", image_source))
+        .with_file(file_delta("canvases/main/nodes/clip.xml", consumer));
     let snapshot = update_snapshot(None, update);
     let schema = video_schema();
     let facts = MediaFacts::new();
@@ -1402,10 +1402,10 @@ fn freshness_tracks_outputs_and_upstream_nodes() {
     let output_a = r#"{"version":2,"node":"a","src":"media/outputs/a-1.mp4"}"#;
     let output_c = r#"{"version":2,"node":"c","src":"media/outputs/c-1.mp4"}"#;
     let update = SemanticUpdate::new()
-        .with_file(file_delta("nodes/a.xml", first))
-        .with_file(file_delta("nodes/c.xml", second))
-        .with_file(file_delta("results/a.json", output_a))
-        .with_file(file_delta("results/c.json", output_c));
+        .with_file(file_delta("canvases/main/nodes/a.xml", first))
+        .with_file(file_delta("canvases/main/nodes/c.xml", second))
+        .with_file(file_delta("canvases/main/results/a.json", output_a))
+        .with_file(file_delta("canvases/main/results/c.json", output_c));
     let snapshot = update_snapshot(None, update);
     assert_eq!(
         snapshot.freshness(&symbol("a")),
@@ -1453,11 +1453,11 @@ fn self_references_report_a_dependency_cycle() {
   <prompt>@{loop}</prompt>
 </video-gen>
 "#;
-    let update = SemanticUpdate::new().with_file(file_delta("nodes/loop.xml", node));
+    let update = SemanticUpdate::new().with_file(file_delta("canvases/main/nodes/loop.xml", node));
     let snapshot = update_snapshot(None, update);
     assert!(
         snapshot
-            .diagnostics("nodes/loop.xml")
+            .diagnostics("canvases/main/nodes/loop.xml")
             .iter()
             .any(|diagnostic| { diagnostic.code().as_str() == "dependency_cycle" })
     );
@@ -1471,7 +1471,7 @@ fn self_references_report_a_dependency_cycle() {
 #[test]
 fn incremental_updates_only_re_resolve_affected_files() {
     let snapshot = standard_project();
-    let before = reference_lines(&snapshot, "nodes/shot02.xml");
+    let before = reference_lines(&snapshot, "canvases/main/nodes/shot02.xml");
     let update = SemanticUpdate::new().with_file(file_delta(
         "entities/linxiao.xml",
         &entity_xml()
@@ -1479,7 +1479,7 @@ fn incremental_updates_only_re_resolve_affected_files() {
             .replace("老年", "暮年"),
     ));
     let updated = update_snapshot(Some(&snapshot), update);
-    assert_eq!(reference_lines(&updated, "nodes/shot02.xml"), before);
+    assert_eq!(reference_lines(&updated, "canvases/main/nodes/shot02.xml"), before);
     let diagnostics = updated.diagnostics("docs/script.md");
     assert!(
         diagnostics
@@ -1490,7 +1490,7 @@ fn incremental_updates_only_re_resolve_affected_files() {
     let removed = update_snapshot(Some(&updated), removed);
     assert!(
         removed
-            .diagnostics("nodes/shot01.xml")
+            .diagnostics("canvases/main/nodes/shot01.xml")
             .iter()
             .any(|diagnostic| { diagnostic.code().as_str() == "project_model.ref.root_missing" })
     );
@@ -1505,10 +1505,10 @@ fn code_actions_retarget_a_misspelled_member() {
 "#;
     let update = SemanticUpdate::new()
         .with_file(file_delta("entities/linxiao.xml", entity_xml()))
-        .with_file(file_delta("nodes/typo.xml", node));
+        .with_file(file_delta("canvases/main/nodes/typo.xml", node));
     let snapshot = update_snapshot(None, update);
     let diagnostic = snapshot
-        .diagnostics("nodes/typo.xml")
+        .diagnostics("canvases/main/nodes/typo.xml")
         .iter()
         .find(|diagnostic| diagnostic.code().as_str() == "project_model.ref.member_missing")
         .expect("the misspelled member is reported");
@@ -1516,7 +1516,7 @@ fn code_actions_retarget_a_misspelled_member() {
     assert_eq!(repairs.len(), 1);
     let edits = repairs[0].edits();
     assert_eq!(edits.len(), 1);
-    assert_eq!(edits[0].path(), "nodes/typo.xml");
+    assert_eq!(edits[0].path(), "canvases/main/nodes/typo.xml");
     assert_eq!(edits[0].edits()[0].replacement(), "elder");
 }
 
@@ -1586,7 +1586,7 @@ fn structured_input_references_keep_source_ranges_and_rename() {
 "#;
     let update = SemanticUpdate::new()
         .with_file(file_delta("entities/linxiao.xml", entity_xml()))
-        .with_file(file_delta("nodes/frame.xml", node));
+        .with_file(file_delta("canvases/main/nodes/frame.xml", node));
     let snapshot = update_snapshot(None, update);
     let plan = plan_rename(
         &snapshot,
@@ -1597,7 +1597,7 @@ fn structured_input_references_keep_source_ranges_and_rename() {
     let edits = plan
         .files()
         .iter()
-        .filter(|file| file.path() == "nodes/frame.xml")
+        .filter(|file| file.path() == "canvases/main/nodes/frame.xml")
         .flat_map(|file| file.edits().iter())
         .map(|edit| (edit.range().clone(), edit.replacement().to_owned()))
         .collect::<Vec<_>>();
@@ -1619,10 +1619,10 @@ fn structured_input_references_keep_source_ranges_and_rename() {
   <prompt>参考</prompt>
 </image-gen>
 "#;
-    let update = SemanticUpdate::new().with_file(file_delta("nodes/broken.xml", missing));
+    let update = SemanticUpdate::new().with_file(file_delta("canvases/main/nodes/broken.xml", missing));
     let snapshot = update_snapshot(None, update);
     let diagnostic = snapshot
-        .diagnostics("nodes/broken.xml")
+        .diagnostics("canvases/main/nodes/broken.xml")
         .iter()
         .find(|diagnostic| diagnostic.code().as_str() == "project_model.ref.root_missing")
         .expect("the missing input root is reported");
@@ -1673,9 +1673,9 @@ fn bare_text_nodes_expand_the_adopted_output() {
 </image-gen>
 "#;
     let update = SemanticUpdate::new()
-        .with_file(file_delta("nodes/writer.xml", writer))
-        .with_file(file_delta("nodes/cover.xml", image))
-        .with_file(file_delta("results/writer.md", "已经采纳的正文"));
+        .with_file(file_delta("canvases/main/nodes/writer.xml", writer))
+        .with_file(file_delta("canvases/main/nodes/cover.xml", image))
+        .with_file(file_delta("canvases/main/results/writer.md", "已经采纳的正文"));
     let snapshot = update_snapshot(None, update);
     let plan = compile(
         &snapshot,
@@ -1705,8 +1705,8 @@ fn completion_lists_only_selectors_valid_for_the_referenced_kind() {
             "entities/clipentity.xml",
             entity_with_video_primary_media(),
         ))
-        .with_file(file_delta("nodes/shot.xml", video_node))
-        .with_file(file_delta("nodes/line.xml", audio_node));
+        .with_file(file_delta("canvases/main/nodes/shot.xml", video_node))
+        .with_file(file_delta("canvases/main/nodes/line.xml", audio_node));
     let snapshot = update_snapshot(None, update);
     let selectors = |source: &str| {
         complete(&snapshot, CompletionQuery::new(source, source.len(), 50))
@@ -1766,10 +1766,10 @@ fn sequence_input_role_is_ordering_only_and_does_not_gate_execution() {
 </video-gen>
 "#;
     let update = SemanticUpdate::new()
-        .with_file(file_delta("nodes/shot_a.xml", first))
-        .with_file(file_delta("nodes/shot_b.xml", second));
+        .with_file(file_delta("canvases/main/nodes/shot_a.xml", first))
+        .with_file(file_delta("canvases/main/nodes/shot_b.xml", second));
     let snapshot = update_snapshot(None, update);
-    assert!(snapshot.diagnostics("nodes/shot_b.xml").is_empty());
+    assert!(snapshot.diagnostics("canvases/main/nodes/shot_b.xml").is_empty());
     assert!(snapshot.dependencies(&symbol("shot_b")).is_empty());
     let result = compile(&snapshot, &symbol("shot_b"), &video_schema(), &MediaFacts::new());
     match result {
@@ -1821,9 +1821,9 @@ fn pending_video_frame_inputs_bind_in_preview_and_require_upstream_in_execution(
 </video-gen>
 "#;
     let update = SemanticUpdate::new()
-        .with_file(file_delta("nodes/shot_a.xml", first))
-        .with_file(file_delta("nodes/shot_b.xml", second))
-        .with_file(file_delta("nodes/shot_c.xml", ordered));
+        .with_file(file_delta("canvases/main/nodes/shot_a.xml", first))
+        .with_file(file_delta("canvases/main/nodes/shot_b.xml", second))
+        .with_file(file_delta("canvases/main/nodes/shot_c.xml", ordered));
     let snapshot = update_snapshot(None, update);
     let preview = compile_for_preview(&snapshot, &symbol("shot_b"), &video_schema(), &MediaFacts::new());
     let plan = match preview {
@@ -1872,7 +1872,7 @@ fn audio_media_on_a_voice_entity_binds_an_audio_reference_not_an_image() {
 "#;
     let update = SemanticUpdate::new()
         .with_file(file_delta("entities/narrator.xml", voice))
-        .with_file(file_delta("nodes/movie.xml", node));
+        .with_file(file_delta("canvases/main/nodes/movie.xml", node));
     let snapshot = update_snapshot(None, update);
     let resolved = resolve(&snapshot, &target("@{narrator}")).expect("the voice entity resolves");
     let schema = video_schema().with_role(InputRole::AudioReference);
@@ -1903,14 +1903,14 @@ fn two_node_cycles_are_invalid_instead_of_recursing() {
 </video-gen>
 "#;
     let update = SemanticUpdate::new()
-        .with_file(file_delta("nodes/a.xml", first))
-        .with_file(file_delta("nodes/b.xml", second))
+        .with_file(file_delta("canvases/main/nodes/a.xml", first))
+        .with_file(file_delta("canvases/main/nodes/b.xml", second))
         .with_file(file_delta(
-            "results/a.json",
+            "canvases/main/results/a.json",
             r#"{"version":2,"node":"a","src":"media/outputs/a-1.mp4"}"#,
         ))
         .with_file(file_delta(
-            "results/b.json",
+            "canvases/main/results/b.json",
             r#"{"version":2,"node":"b","src":"media/outputs/b-1.mp4"}"#,
         ));
     let snapshot = update_snapshot(None, update);
@@ -1931,7 +1931,7 @@ fn prompt_text_decodes_numeric_character_references() {
   <prompt>写 &#64;{不是引用} 和 &amp; 符号</prompt>
 </image-gen>
 "#;
-    let update = SemanticUpdate::new().with_file(file_delta("nodes/literal.xml", node));
+    let update = SemanticUpdate::new().with_file(file_delta("canvases/main/nodes/literal.xml", node));
     let snapshot = update_snapshot(None, update);
     let plan = compile(
         &snapshot,
@@ -1960,10 +1960,10 @@ fn time_markers_bind_their_point_or_interval_distinctly() {
 </video-gen>
 "#;
     let update = SemanticUpdate::new()
-        .with_file(file_delta("nodes/source.xml", source))
-        .with_file(file_delta("nodes/timed.xml", node))
+        .with_file(file_delta("canvases/main/nodes/source.xml", source))
+        .with_file(file_delta("canvases/main/nodes/timed.xml", node))
         .with_file(file_delta(
-            "results/source.json",
+            "canvases/main/results/source.json",
             r#"{"version":2,"node":"source","src":"media/outputs/source-1.mp4"}"#,
         ));
     let snapshot = update_snapshot(None, update);
@@ -2031,10 +2031,10 @@ fn code_actions_make_an_anchorless_heading_referenceable() {
     let update = SemanticUpdate::new()
         .with_file(file_delta("entities/linxiao.xml", entity_xml()))
         .with_file(document_delta("docs/doc.md", text, view))
-        .with_file(file_delta("nodes/uses.xml", node));
+        .with_file(file_delta("canvases/main/nodes/uses.xml", node));
     let snapshot = update_snapshot(None, update);
     let diagnostic = snapshot
-        .diagnostics("nodes/uses.xml")
+        .diagnostics("canvases/main/nodes/uses.xml")
         .iter()
         .find(|diagnostic| diagnostic.code().as_str() == "project_model.ref.member_missing")
         .expect("the missing section is reported");
@@ -2132,7 +2132,7 @@ fn system_context_inputs_inject_text_before_the_prompt() {
             script_markdown(),
             script_view(),
         ))
-        .with_file(file_delta("nodes/context.xml", node));
+        .with_file(file_delta("canvases/main/nodes/context.xml", node));
     let snapshot = update_snapshot(None, update);
     let plan = compile(
         &snapshot,
@@ -2161,14 +2161,14 @@ fn removing_a_run_digest_makes_the_node_and_downstream_stale() {
 </video-gen>
 "#;
     let update = SemanticUpdate::new()
-        .with_file(file_delta("nodes/a.xml", first))
-        .with_file(file_delta("nodes/c.xml", second))
+        .with_file(file_delta("canvases/main/nodes/a.xml", first))
+        .with_file(file_delta("canvases/main/nodes/c.xml", second))
         .with_file(file_delta(
-            "results/a.json",
+            "canvases/main/results/a.json",
             r#"{"version":2,"node":"a","src":"media/outputs/a-1.mp4"}"#,
         ))
         .with_file(file_delta(
-            "results/c.json",
+            "canvases/main/results/c.json",
             r#"{"version":2,"node":"c","src":"media/outputs/c-1.mp4"}"#,
         ))
         .with_freshness_input(
@@ -2194,7 +2194,7 @@ fn removing_a_run_digest_makes_the_node_and_downstream_stale() {
     );
     let changed = first.replace("旧文本", "新文本");
     let update = SemanticUpdate::new()
-        .with_file(file_delta("nodes/a.xml", &changed))
+        .with_file(file_delta("canvases/main/nodes/a.xml", &changed))
         .without_freshness_input(symbol("a"));
     let snapshot = update_snapshot(Some(&snapshot), update);
     assert_eq!(
@@ -2220,21 +2220,21 @@ fn removing_an_output_re_resolves_its_references() {
 </image-gen>
 "#;
     let update = SemanticUpdate::new()
-        .with_file(file_delta("nodes/a.xml", source))
-        .with_file(file_delta("nodes/c.xml", consumer))
+        .with_file(file_delta("canvases/main/nodes/a.xml", source))
+        .with_file(file_delta("canvases/main/nodes/c.xml", consumer))
         .with_file(file_delta(
-            "results/a.json",
+            "canvases/main/results/a.json",
             r#"{"version":2,"node":"a","src":"media/outputs/a-1.png"}"#,
         ));
     let snapshot = update_snapshot(None, update);
-    assert!(snapshot.diagnostics("nodes/c.xml").is_empty());
+    assert!(snapshot.diagnostics("canvases/main/nodes/c.xml").is_empty());
     let snapshot = update_snapshot(
         Some(&snapshot),
-        SemanticUpdate::new().remove_file("results/a.json"),
+        SemanticUpdate::new().remove_file("canvases/main/results/a.json"),
     );
     assert!(
         snapshot
-            .diagnostics("nodes/c.xml")
+            .diagnostics("canvases/main/nodes/c.xml")
             .iter()
             .any(|diagnostic| diagnostic.code().as_str() == "project_model.ref.media_missing")
     );
@@ -2247,10 +2247,10 @@ fn media_fact_results_re_resolve_raw_media_references() {
   <prompt>@{media:imports/missing.png}</prompt>
 </image-gen>
 "#;
-    let update = SemanticUpdate::new().with_file(file_delta("nodes/uses_media.xml", node));
+    let update = SemanticUpdate::new().with_file(file_delta("canvases/main/nodes/uses_media.xml", node));
     let snapshot = update_snapshot(None, update);
     let lines = snapshot
-        .diagnostics("nodes/uses_media.xml")
+        .diagnostics("canvases/main/nodes/uses_media.xml")
         .iter()
         .map(|diagnostic| format!("{} {:?}", diagnostic.code().as_str(), diagnostic.range()))
         .collect::<Vec<_>>();
@@ -2266,7 +2266,7 @@ fn media_fact_results_re_resolve_raw_media_references() {
     );
     assert!(
         snapshot
-            .diagnostics("nodes/uses_media.xml")
+            .diagnostics("canvases/main/nodes/uses_media.xml")
             .iter()
             .any(|diagnostic| diagnostic.code().as_str() == "project_model.ref.media_missing")
     );
@@ -2286,7 +2286,7 @@ fn reference_repair_rewrites_broken_roots_and_preserves_selectors() {
         None,
         SemanticUpdate::new()
             .with_file(file_delta("entities/linxiao.xml", entity_xml()))
-            .with_file(file_delta("nodes/frame.xml", node)),
+            .with_file(file_delta("canvases/main/nodes/frame.xml", node)),
     );
     let renamed = entity_xml().replacen("<entity id=\"linxiao\"", "<entity id=\"hero\"", 1);
     let snapshot = update_snapshot(
@@ -2295,7 +2295,7 @@ fn reference_repair_rewrites_broken_roots_and_preserves_selectors() {
     );
     assert!(
         snapshot
-            .diagnostics("nodes/frame.xml")
+            .diagnostics("canvases/main/nodes/frame.xml")
             .iter()
             .any(|diagnostic| diagnostic.code().as_str() == "project_model.ref.root_missing")
     );
@@ -2303,7 +2303,7 @@ fn reference_repair_rewrites_broken_roots_and_preserves_selectors() {
         .expect("the repaired references resolve");
     assert_eq!(files.len(), 1);
     let file = files.first().expect("the reference file is present");
-    assert_eq!(file.path(), "nodes/frame.xml");
+    assert_eq!(file.path(), "canvases/main/nodes/frame.xml");
     let mut updated = node.to_owned();
     for edit in file.edits() {
         updated.replace_range(edit.range().clone(), edit.replacement());
@@ -2325,7 +2325,7 @@ fn reference_repair_refuses_an_ambiguous_target_root() {
         None,
         SemanticUpdate::new()
             .with_file(file_delta("entities/linxiao.xml", entity_xml()))
-            .with_file(file_delta("nodes/frame.xml", node)),
+            .with_file(file_delta("canvases/main/nodes/frame.xml", node)),
     );
     let renamed = entity_xml().replacen("<entity id=\"linxiao\"", "<entity id=\"hero\"", 1);
     let snapshot = update_snapshot(
@@ -2361,7 +2361,7 @@ fn member_rename_leaves_sibling_branches_with_the_same_member_untouched() {
         None,
         SemanticUpdate::new()
             .with_file(file_delta("entities/linxiao.xml", entity))
-            .with_file(file_delta("nodes/frame.xml", node)),
+            .with_file(file_delta("canvases/main/nodes/frame.xml", node)),
     );
     let plan = plan_rename(
         &snapshot,
@@ -2372,7 +2372,7 @@ fn member_rename_leaves_sibling_branches_with_the_same_member_untouched() {
     let file = plan
         .files()
         .iter()
-        .find(|file| file.path() == "nodes/frame.xml")
+        .find(|file| file.path() == "canvases/main/nodes/frame.xml")
         .expect("the reference file is rewritten");
     assert_eq!(file.edits().len(), 1);
     let mut updated = node.to_owned();
@@ -2394,7 +2394,7 @@ fn rename_refuses_the_reserved_default_id_for_references_and_canvases() {
         None,
         SemanticUpdate::new()
             .with_file(file_delta("entities/linxiao.xml", entity_xml()))
-            .with_file(file_delta("nodes/frame.xml", node)),
+            .with_file(file_delta("canvases/main/nodes/frame.xml", node)),
     );
     for (subject, to) in [
         (
@@ -2428,7 +2428,7 @@ fn root_rename_rewrites_members_and_keeps_selectors_in_crlf_sources() {
         None,
         SemanticUpdate::new()
             .with_file(file_delta("entities/linxiao.xml", entity_xml()))
-            .with_file(file_delta("nodes/frame.xml", node)),
+            .with_file(file_delta("canvases/main/nodes/frame.xml", node)),
     );
     let plan = plan_rename(
         &snapshot,
@@ -2439,7 +2439,7 @@ fn root_rename_rewrites_members_and_keeps_selectors_in_crlf_sources() {
     let file = plan
         .files()
         .iter()
-        .find(|file| file.path() == "nodes/frame.xml")
+        .find(|file| file.path() == "canvases/main/nodes/frame.xml")
         .expect("the reference file is rewritten");
     let mut updated = node.to_owned();
     for edit in file.edits() {
@@ -2461,7 +2461,7 @@ fn reference_repair_requires_an_absent_old_root_and_a_unique_new_root() {
         None,
         SemanticUpdate::new()
             .with_file(file_delta("entities/linxiao.xml", entity_xml()))
-            .with_file(file_delta("nodes/frame.xml", node)),
+            .with_file(file_delta("canvases/main/nodes/frame.xml", node)),
     );
     let error = plan_reference_repair(&snapshot, &symbol("linxiao"), &symbol("hero"))
         .expect_err("the old root is still defined");
@@ -2496,7 +2496,7 @@ fn reference_repair_preserves_crlf_and_leaves_other_roots_alone() {
         SemanticUpdate::new()
             .with_file(file_delta("entities/linxiao.xml", entity_xml()))
             .with_file(file_delta("entities/other.xml", other))
-            .with_file(file_delta("nodes/frame.xml", node)),
+            .with_file(file_delta("canvases/main/nodes/frame.xml", node)),
     );
     let renamed = entity_xml().replacen("<entity id=\"linxiao\"", "<entity id=\"hero\"", 1);
     let snapshot = update_snapshot(
@@ -2532,7 +2532,7 @@ fn reference_repair_reports_a_relocated_target_that_does_not_resolve() {
         None,
         SemanticUpdate::new()
             .with_file(file_delta("entities/linxiao.xml", entity_xml()))
-            .with_file(file_delta("nodes/frame.xml", node)),
+            .with_file(file_delta("canvases/main/nodes/frame.xml", node)),
     );
     let renamed = entity_xml().replacen("<entity id=\"linxiao\"", "<entity id=\"hero\"", 1);
     let snapshot = update_snapshot(
@@ -2556,9 +2556,9 @@ fn freshness_compares_current_fingerprints_and_output_verification() {
 </video-gen>
 "#;
     let update = SemanticUpdate::new()
-        .with_file(file_delta("nodes/a.xml", node))
+        .with_file(file_delta("canvases/main/nodes/a.xml", node))
         .with_file(file_delta(
-            "results/a.json",
+            "canvases/main/results/a.json",
             r#"{"version":2,"node":"a","src":"media/outputs/a-1.mp4"}"#,
         ));
     let snapshot = update_snapshot(None, update);
@@ -2604,7 +2604,7 @@ fn freshness_compares_current_fingerprints_and_output_verification() {
     let changed = node.replace("旧文本", "新文本");
     let changed = update_snapshot(
         Some(&snapshot),
-        SemanticUpdate::new().with_file(file_delta("nodes/a.xml", &changed)),
+        SemanticUpdate::new().with_file(file_delta("canvases/main/nodes/a.xml", &changed)),
     );
     let changed_plan = ready_plan(&changed, "a", &video_schema(), &MediaFacts::new());
     assert_ne!(changed_plan.fingerprint(), fingerprint);
@@ -2655,14 +2655,14 @@ fn freshness_propagates_stale_upstreams_but_respects_locks() {
 </video-gen>
 "#;
     let update = SemanticUpdate::new()
-        .with_file(file_delta("nodes/a.xml", source))
-        .with_file(file_delta("nodes/c.xml", consumer))
+        .with_file(file_delta("canvases/main/nodes/a.xml", source))
+        .with_file(file_delta("canvases/main/nodes/c.xml", consumer))
         .with_file(file_delta(
-            "results/a.json",
+            "canvases/main/results/a.json",
             r#"{"version":2,"node":"a","src":"media/outputs/a-1.mp4"}"#,
         ))
         .with_file(file_delta(
-            "results/c.json",
+            "canvases/main/results/c.json",
             r#"{"version":2,"node":"c","src":"media/outputs/c-1.mp4"}"#,
         ));
     let snapshot = update_snapshot(None, update);
@@ -2717,10 +2717,10 @@ fn fingerprints_bind_media_bytes_not_output_paths() {
 </image-gen>
 "#;
     let update = SemanticUpdate::new()
-        .with_file(file_delta("nodes/source.xml", source_node))
-        .with_file(file_delta("nodes/consumer.xml", consumer))
+        .with_file(file_delta("canvases/main/nodes/source.xml", source_node))
+        .with_file(file_delta("canvases/main/nodes/consumer.xml", consumer))
         .with_file(file_delta(
-            "results/source.json",
+            "canvases/main/results/source.json",
             r#"{"version":2,"node":"source","src":"media/outputs/source-1.png"}"#,
         ));
     let snapshot = update_snapshot(None, update);
@@ -2734,7 +2734,7 @@ fn fingerprints_bind_media_bytes_not_output_paths() {
     let moved = update_snapshot(
         Some(&snapshot),
         SemanticUpdate::new().with_file(file_delta(
-            "results/source.json",
+            "canvases/main/results/source.json",
             r#"{"version":2,"node":"source","src":"media/outputs/source-2.png"}"#,
         )),
     );
@@ -2775,10 +2775,10 @@ fn fingerprints_follow_marker_points_and_ranges_but_not_names() {
 </video-gen>
 "#;
     let update = SemanticUpdate::new()
-        .with_file(file_delta("nodes/source.xml", source_node))
-        .with_file(file_delta("nodes/consumer.xml", consumer))
+        .with_file(file_delta("canvases/main/nodes/source.xml", source_node))
+        .with_file(file_delta("canvases/main/nodes/consumer.xml", consumer))
         .with_file(file_delta(
-            "results/source.json",
+            "canvases/main/results/source.json",
             r#"{"version":2,"node":"source","src":"media/outputs/source-1.mp4"}"#,
         ));
     let snapshot = update_snapshot(None, update);
@@ -2793,21 +2793,21 @@ fn fingerprints_follow_marker_points_and_ranges_but_not_names() {
         .replace("name=\"段\"", "name=\"片段\"");
     let renamed = update_snapshot(
         Some(&snapshot),
-        SemanticUpdate::new().with_file(file_delta("nodes/source.xml", &renamed)),
+        SemanticUpdate::new().with_file(file_delta("canvases/main/nodes/source.xml", &renamed)),
     );
     let renamed_plan = ready_plan(&renamed, "consumer", &video_schema(), &facts);
     assert_eq!(first.fingerprint(), renamed_plan.fingerprint());
     let moved_point = source_node.replace("t=\"1s\"", "t=\"1.5s\"");
     let moved_point = update_snapshot(
         Some(&snapshot),
-        SemanticUpdate::new().with_file(file_delta("nodes/source.xml", &moved_point)),
+        SemanticUpdate::new().with_file(file_delta("canvases/main/nodes/source.xml", &moved_point)),
     );
     let moved_point_plan = ready_plan(&moved_point, "consumer", &video_schema(), &facts);
     assert_ne!(first.fingerprint(), moved_point_plan.fingerprint());
     let moved_range = source_node.replace("start=\"2s\"", "start=\"2.25s\"");
     let moved_range = update_snapshot(
         Some(&snapshot),
-        SemanticUpdate::new().with_file(file_delta("nodes/source.xml", &moved_range)),
+        SemanticUpdate::new().with_file(file_delta("canvases/main/nodes/source.xml", &moved_range)),
     );
     let moved_range_plan = ready_plan(&moved_range, "consumer", &video_schema(), &facts);
     assert_ne!(first.fingerprint(), moved_range_plan.fingerprint());
@@ -2821,10 +2821,10 @@ fn freshness_excludes_owner_conflicts_and_duplicate_ids_from_run_plans() {
 </video-gen>
 "#;
     let update = SemanticUpdate::new()
-        .with_file(file_delta("nodes/twin-one.xml", twin))
-        .with_file(file_delta("nodes/twin-two.xml", twin))
+        .with_file(file_delta("canvases/main/nodes/twin-one.xml", twin))
+        .with_file(file_delta("canvases/main/nodes/twin-two.xml", twin))
         .with_file(file_delta(
-            "results/twin.json",
+            "canvases/main/results/twin.json",
             r#"{"version":2,"node":"twin","src":"media/outputs/twin-1.mp4"}"#,
         ));
     let snapshot = update_snapshot(None, update);
@@ -2846,10 +2846,10 @@ fn freshness_excludes_owner_conflicts_and_duplicate_ids_from_run_plans() {
     let shared = r#"{"version":2,"node":"a","src":"media/outputs/shared.mp4"}"#;
     let other = r#"{"version":2,"node":"b","src":"media/outputs/shared.mp4"}"#;
     let update = SemanticUpdate::new()
-        .with_file(file_delta("nodes/a.xml", first))
-        .with_file(file_delta("nodes/b.xml", second))
-        .with_file(file_delta("results/a.json", shared))
-        .with_file(file_delta("results/b.json", other));
+        .with_file(file_delta("canvases/main/nodes/a.xml", first))
+        .with_file(file_delta("canvases/main/nodes/b.xml", second))
+        .with_file(file_delta("canvases/main/results/a.json", shared))
+        .with_file(file_delta("canvases/main/results/b.json", other));
     let snapshot = update_snapshot(None, update);
     assert_eq!(snapshot.freshness(&symbol("a")), Some(Freshness::Invalid));
     assert_eq!(snapshot.freshness(&symbol("b")), Some(Freshness::Invalid));
@@ -2860,12 +2860,12 @@ fn freshness_excludes_owner_conflicts_and_duplicate_ids_from_run_plans() {
 </video-gen>
 "#;
     let update = SemanticUpdate::new()
-        .with_file(file_delta("nodes/both.xml", both_kinds))
+        .with_file(file_delta("canvases/main/nodes/both.xml", both_kinds))
         .with_file(file_delta(
-            "results/both.json",
+            "canvases/main/results/both.json",
             r#"{"version":2,"node":"both","src":"media/outputs/both.mp4"}"#,
         ))
-        .with_file(file_delta("results/both.md", "text output"));
+        .with_file(file_delta("canvases/main/results/both.md", "text output"));
     let snapshot = update_snapshot(None, update);
     assert_eq!(
         snapshot.freshness(&symbol("both")),
@@ -2883,9 +2883,9 @@ fn invalid_sources_keep_last_valid_rows_and_block_dependent_nodes() {
 "#;
     let update = SemanticUpdate::new()
         .with_file(file_delta("entities/linxiao.xml", entity_xml()))
-        .with_file(file_delta("nodes/consumer.xml", node))
+        .with_file(file_delta("canvases/main/nodes/consumer.xml", node))
         .with_file(file_delta(
-            "results/consumer.json",
+            "canvases/main/results/consumer.json",
             r#"{"version":2,"node":"consumer","src":"media/outputs/consumer.mp4"}"#,
         ));
     let snapshot = update_snapshot(None, update);
@@ -2920,7 +2920,7 @@ fn invalid_sources_keep_last_valid_rows_and_block_dependent_nodes() {
     assert!(broken.text("entities/linxiao.xml").is_some());
     assert!(
         broken
-            .diagnostics("nodes/consumer.xml")
+            .diagnostics("canvases/main/nodes/consumer.xml")
             .iter()
             .any(|diagnostic| { diagnostic.code().as_str() == "upstream_source_invalid" })
     );
@@ -2953,7 +2953,7 @@ fn control_pose_compiles_the_pose_description_into_the_prompt() {
 "#;
     let update = SemanticUpdate::new()
         .with_file(file_delta("entities/poses/pose_duo.xml", pose))
-        .with_file(file_delta("nodes/shot.xml", node));
+        .with_file(file_delta("canvases/main/nodes/shot.xml", node));
     let snapshot = update_snapshot(None, update);
     let schema = image_schema()
         .with_role(InputRole::ControlPose)

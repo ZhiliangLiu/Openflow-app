@@ -169,7 +169,7 @@ fn async_methods_work_outside_tokio() {
             .iter()
             .any(|entry| entry.path().as_str() == "canvases")
     );
-    let bytes = futures::executor::block_on(handle.read_project_file(&path("canvases/main.json")))
+    let bytes = futures::executor::block_on(handle.read_project_file(&path("canvases/main/canvas.json")))
         .expect("read");
     assert!(!bytes.is_empty());
     assert!(
@@ -272,8 +272,8 @@ fn long_transaction_does_not_block_reads_or_subscribe() {
 
     let project = tempfile::tempdir().expect("project");
     let directory = create_project(&handle, project.path(), "long");
-    let big = path("canvases/big.json");
-    let small = path("canvases/small.json");
+    let big = path("canvases/big/canvas.json");
+    let small = path("canvases/small/canvas.json");
     runtime()
         .block_on(handle.open_project(ProjectLocation::new(directory.clone())))
         .expect("open");
@@ -288,6 +288,7 @@ fn long_transaction_does_not_block_reads_or_subscribe() {
             .block_on(WorkspaceRoot::open(&directory))
             .expect("root"),
     );
+    std::fs::create_dir_all(directory.join("canvases/big")).expect("big canvas directory");
     runtime()
         .block_on(workspace.write(&big, &big_canvas(2000), WriteMode::CreateNew))
         .expect("big canvas");
@@ -350,7 +351,7 @@ fn semantic_snapshot_sharing_is_stable_between_transactions() {
     let second = handle.semantic_snapshot().expect("second");
     assert!(Arc::ptr_eq(&first, &second));
     let before = first.version();
-    let after_version = runtime().block_on(add_note(&handle, &path("canvases/main.json"), "note"));
+    let after_version = runtime().block_on(add_note(&handle, &path("canvases/main/canvas.json"), "note"));
     let after = handle.semantic_snapshot().expect("after");
     assert!(!Arc::ptr_eq(&first, &after));
     assert!(after_version > before);
@@ -370,7 +371,7 @@ fn measure_semantic_canvas_latency() {
         runtime()
             .block_on(handle.open_project(ProjectLocation::new(directory)))
             .expect("open");
-        let canvas = path("canvases/main.json");
+        let canvas = path("canvases/main/canvas.json");
         let mut apply = Vec::new();
         let mut read = Vec::new();
         let mut subscribe = Vec::new();

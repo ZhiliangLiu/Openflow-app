@@ -8,12 +8,12 @@ use project_model::{
     CompileResult, CreativeDefaults, Diagnostic, DiagnosticCode, Entity, EntityKind,
     GenerationKind, GenerationNode, GenerationParams, IdLocation, InputBinding, MarkerTime,
     MediaBinding, MediaFacts, MediaOutput, ModelSchema, NameEntry, OutputRecordRef, ParameterRule,
-    ParameterValueType, Parsed, PromptPart, SemanticUpdate, SourceFile, SymbolId, TextOutput,
+    ParameterValueType, Parsed, PromptPart, SemanticUpdate, SourceFile, SymbolId, SymbolScope, TextOutput,
     TimeMarker, TimeMilliseconds, Variant, ascii_short_name, check_duplicate_ids, compile,
     duplicate_search_names, escape_xml_attribute, escape_xml_text, generate_id,
     is_generation_parameter_name, is_object_file_name, normalize_search_text,
     output_ownership_conflicts, parse_entity, parse_generation_node,
-    parse_generation_recipe_source, parse_id, parse_media_output, parse_source, parse_text_output,
+    parse_generation_recipe_source, parse_id, parse_media_output, parse_source, parse_source_in_scope, parse_text_output,
     transliterate, update_snapshot, validate_alias_list, validate_alias_value,
     validate_media_output_source, validate_media_source,
 };
@@ -437,7 +437,7 @@ fn generation_node_requires_paired_provider_and_model() -> TestResult {
 #[test]
 fn generation_recipe_source_reports_attribute_and_prompt_ranges() -> TestResult {
     let source = "<image-gen id=\"shot\" name=\"Shot\">\n  <params provider=\"studio\" model=\"m\" note=\"a > b\" />\n  <prompt>a &amp; b</prompt>\n</image-gen>\n";
-    let parsed = parse_generation_recipe_source("nodes/shot.xml", source, "revision-1");
+    let parsed = parse_generation_recipe_source("canvases/main/nodes/shot.xml", source, "revision-1");
     assert!(parsed.is_valid(), "{:?}", parsed.diagnostics());
     let recipe = parsed.value().ok_or("recipe missing")?;
     assert_eq!(
@@ -468,7 +468,7 @@ fn generation_recipe_source_reports_attribute_and_prompt_ranges() -> TestResult 
         source_slice(source, note.attribute_location().range())?,
         "note=\"a > b\""
     );
-    assert_eq!(note.value_location().path(), "nodes/shot.xml");
+    assert_eq!(note.value_location().path(), "canvases/main/nodes/shot.xml");
     assert_eq!(note.value_location().revision(), "revision-1");
     Ok(())
 }
@@ -476,7 +476,7 @@ fn generation_recipe_source_reports_attribute_and_prompt_ranges() -> TestResult 
 #[test]
 fn generation_recipe_source_reports_a_self_closing_prompt() -> TestResult {
     let source = "<text-gen id=\"a\" name=\"A\">\n  <params />\n  <prompt />\n</text-gen>\n";
-    let parsed = parse_generation_recipe_source("nodes/a.xml", source, "revision-1");
+    let parsed = parse_generation_recipe_source("canvases/main/nodes/a.xml", source, "revision-1");
     assert!(parsed.is_valid(), "{:?}", parsed.diagnostics());
     let recipe = parsed.value().ok_or("recipe missing")?;
     assert!(recipe.prompt_self_closing());
@@ -489,7 +489,7 @@ fn generation_recipe_source_reports_a_self_closing_prompt() -> TestResult {
 fn generation_recipe_source_refuses_an_invalid_node() -> TestResult {
     let source =
         "<text-gen id=\"a\" name=\"A\">\n  <params provider=\"p\" />\n  <prompt />\n</text-gen>\n";
-    let parsed = parse_generation_recipe_source("nodes/a.xml", source, "revision-1");
+    let parsed = parse_generation_recipe_source("canvases/main/nodes/a.xml", source, "revision-1");
     assert!(!parsed.is_valid());
     let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_XML)?;
     assert_eq!(field_of(&diagnostic)?, "params.provider");
@@ -885,17 +885,17 @@ fn output_ownership_conflicts_cover_nodes_and_sources() -> TestResult {
     let records = vec![
         OutputRecordRef::media(
             id("shot02")?,
-            "results/shot02.json",
+            "canvases/main/results/shot02.json",
             "r1",
             "media/outputs/a.mp4",
         ),
         OutputRecordRef::media(
             id("shot03")?,
-            "results/shot03.json",
+            "canvases/main/results/shot03.json",
             "r1",
             "media/outputs/a.mp4",
         ),
-        OutputRecordRef::text(id("shot03")?, "results/shot03.md", "r1"),
+        OutputRecordRef::text(id("shot03")?, "canvases/main/results/shot03.md", "r1"),
     ];
     let diagnostics = output_ownership_conflicts(&records);
     assert_eq!(diagnostics.len(), 2);
@@ -1108,16 +1108,17 @@ fn escaped_recipe_values_round_trip_through_the_compiler() -> TestResult {
         escape_xml_attribute(note),
         escape_xml_text(prompt)
     );
-    let recipe = parse_generation_recipe_source("nodes/shot.xml", &source, "rev-1");
+    let recipe = parse_generation_recipe_source("canvases/main/nodes/shot.xml", &source, "rev-1");
     assert!(recipe.is_valid(), "{:?}", recipe.diagnostics());
     let mut update = SemanticUpdate::new().with_defaults(CreativeDefaults::default());
-    update = update.with_file(parse_source(
+    update = update.with_file(parse_source_in_scope(
         SourceFile::new(
-            "nodes/shot.xml".to_owned(),
+            "canvases/main/nodes/shot.xml".to_owned(),
             "rev-1".to_owned(),
             Arc::from(source.as_bytes()),
         ),
         None,
+        SymbolScope::Global,
     ));
     let snapshot = update_snapshot(None, update);
     let schema = ModelSchema::new("studio", "image-preview")

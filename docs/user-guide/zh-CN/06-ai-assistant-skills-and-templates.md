@@ -167,20 +167,20 @@ Openflow 内置以下核心技能。每行技能显示概念图标和完整换�
 | `video-prompting` | 视频提示词规范 | 针对 Seedance、MiniMax H3 等视频模型的专用提示词结构与语法约束 |
 | `image-prompting` | 图像提示词写作 | 使用 Openflow `@{...}` 引用、模型专属措辞与构图词汇，编写并最小化修改图像生成提示词 |
 | `long-video-chaining` | 长视频续接与连贯性 | 规划超过 15 秒的多段长镜头：干净交接帧、FL2V 与 R2V、图像重锚桥接、`sequence` 排序连线与连贯性自检 |
-| `project-migration` | 项目迁移指南 | 引导旧版（V1）项目在只读挂载源目录的前提下安全迁移至 V2 语义结构 |
+| `project-migration` | 项目迁移指南 | 引导旧版（V1）项目在只读挂载源目录的前提下安全迁移至 V3 语义结构 |
 | `template-authoring` | 创建模板 | 把反复使用的写作或提示词模式整理为项目模板，保存到 `.agents/templates` |
 
 `workflow` 技能还规定图像提示词如何使用项目画风。资产图提示词只带该图像类型需要的风格行：人物参考板或肖像取身份与材质，场景取空间与光影，道具取结构与材质，修图不带；完整画风仍以项目 `AGENTS.md` 为唯一来源，并按轴逐行保存。
 
-### V2 项目协议参考技能
+### V3 项目协议参考技能
 
-Openflow 同时内置 6 个底层协议技能，确保 AI 助手在读写项目文件时严格遵守 V2 数据规范：
+Openflow 同时内置 6 个底层协议技能，确保 AI 助手在读写项目文件时严格遵守 V3 数据规范：
 
 - `protocol/manifest`：项目清单协议（`openflow.toml`）
 - `protocol/entity`：实体 XML 协议（`entities/*.xml`）
-- `protocol/gen-node`：生成节点 XML 协议（`nodes/*.xml`）
+- `protocol/gen-node`：生成节点 XML 协议（`canvases/<canvas>/nodes/*.xml`）
 - `protocol/doc`：文档 Markdown 协议（`docs/*.md`）
-- `protocol/canvas`：画布 V2 纯视图协议（`canvases/*.json`）
+- `protocol/canvas`：画布纯视图协议（`canvases/<canvas>/canvas.json`）
 - `protocol/mentions`：语义引用与选择器协议（`@{...}`）
 
 ## `模板`标签页

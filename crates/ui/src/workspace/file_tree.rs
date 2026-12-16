@@ -3091,8 +3091,13 @@ fn extension_of(path: &str) -> String {
 }
 
 pub(crate) fn is_canvas_path(path: &str) -> bool {
-    let lowercase = path.to_ascii_lowercase();
-    lowercase.starts_with("canvases/") && lowercase.ends_with(".json")
+    let Some(rest) = path.strip_prefix("canvases/") else {
+        return false;
+    };
+    let Some((canvas, leaf)) = rest.split_once('/') else {
+        return false;
+    };
+    leaf == "canvas.json" && app::SymbolId::parse(canvas).is_ok()
 }
 
 fn valid_rename(source: &str, name: &str) -> bool {
@@ -3587,7 +3592,7 @@ mod tests {
             ("clip.mp4", Concept::Video),
             ("music.wav", Concept::Audio),
             ("notes.md", Concept::Document),
-            ("canvases/main.json", Concept::Canvas),
+            ("canvases/main/canvas.json", Concept::Canvas),
         ] {
             assert_eq!(
                 super::file_icon(name, is_canvas_path(name)),
@@ -3605,13 +3610,14 @@ mod tests {
 
     #[test]
     fn only_indexed_canvases_open_as_canvas_documents() {
-        assert!(is_canvas_path("canvases/main.json"));
-        assert!(is_canvas_path("canvases/story/act-one.json"));
+        assert!(is_canvas_path("canvases/main/canvas.json"));
+        assert!(is_canvas_path("canvases/story/canvas.json"));
+        assert!(!is_canvas_path("canvases/main.json"));
         assert!(!is_canvas_path("data/notes.json"));
         assert!(!is_canvas_path("canvases/main.md"));
         assert!(!is_canvas_path("main.json"));
         let entries = [
-            TreeEntry::new("canvases/main.json", false),
+            TreeEntry::new("canvases/main/canvas.json", false),
             TreeEntry::new("data/notes.json", false),
             TreeEntry::new("canvases", true),
         ];

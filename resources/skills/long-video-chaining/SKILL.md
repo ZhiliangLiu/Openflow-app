@@ -15,7 +15,7 @@ How to plan and wire multi-segment long takes without identity drift or visible 
 
 Treat three layers as independent contracts:
 
-- **Wiring / reference topology**: `<inputs>` roles, handover frame choice, `sequence` vs `first-frame`, and optional re-anchor bridge nodes live in `nodes/*.xml`.
+- **Wiring / reference topology**: `<inputs>` roles, handover frame choice, `sequence` vs `first-frame`, and optional re-anchor bridge nodes live in `canvases/<canvas>/nodes/*.xml`.
 - **Protocol syntax**: exact XML elements and `@{...}` / `#selector` / frame-selector syntax have single owners: [protocol/gen-node](../protocol/gen-node/SKILL.md) and [protocol/mentions](../protocol/mentions/SKILL.md). Do not restate or fork that syntax here.
 - **Shot action / prompting**: model-specific block order, action beats, camera, lighting, sound and prompt constraints have one owner: [video-prompting](../video-prompting/SKILL.md) and its model rule files.
 

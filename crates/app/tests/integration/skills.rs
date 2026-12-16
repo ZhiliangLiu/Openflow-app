@@ -75,7 +75,7 @@ async fn builtin_protocol_skills_are_read_only_and_creative_skills_follow_preced
 
     let skills = handle.list_skills().await.expect("skills");
     assert!(skills.iter().any(|skill| skill.name == "protocol/entity"
-        && skill.description.contains("Openflow V2 entity XML schema")));
+        && skill.description.contains("Openflow V3 entity XML schema")));
     assert_eq!(
         skills
             .iter()

@@ -153,7 +153,7 @@ fn conformance_cases_report_the_expected_diagnostic() -> Result<(), Box<dyn Erro
     ## unknown_key
     6:1 [manifest.unknown_key] field=endpoint expected=known-manifest-key text="endpoint"
     ## unsupported_version
-    1:18 [manifest.unsupported_version] field=schema_version expected=schema_version = 2 text="999"
+    1:18 [manifest.unsupported_version] field=schema_version expected=schema_version = 3 text="999"
     ## missing_identity
     9:1 [manifest.required_field] field=id expected=lowercase-uuid-v7 text=""
     ## invalid_identity
@@ -186,14 +186,14 @@ fn schema_rules_report_expected_diagnostics() -> Result<(), Box<dyn Error>> {
         ),
         (
             "missing_version",
-            "schema_version = 2",
+            "schema_version = 3",
             "",
             DiagnosticCode::REQUIRED_FIELD,
             "schema_version",
         ),
         (
             "wrong_version_type",
-            "schema_version = 2",
+            "schema_version = 3",
             "schema_version = \"2\"",
             DiagnosticCode::INVALID_VALUE,
             "schema_version",
@@ -473,7 +473,7 @@ fn schema_rules_report_expected_diagnostics() -> Result<(), Box<dyn Error>> {
         ),
         (
             "unsupported_version_one",
-            "schema_version = 2",
+            "schema_version = 3",
             "schema_version = 1",
             DiagnosticCode::UNSUPPORTED_VERSION,
             "schema_version",
@@ -508,7 +508,7 @@ fn schema_rules_report_expected_diagnostics() -> Result<(), Box<dyn Error>> {
     ## duplicate_key
     4:1 [invalid_manifest] field=name expected=unique-key text="name"
     ## missing_version
-    9:1 [manifest.required_field] field=schema_version expected=schema_version = 2 text=""
+    9:1 [manifest.required_field] field=schema_version expected=schema_version = 3 text=""
     ## wrong_version_type
     1:18 [manifest.invalid_value] field=schema_version expected=integer text="\"2\""
     ## missing_name
@@ -590,7 +590,7 @@ fn schema_rules_report_expected_diagnostics() -> Result<(), Box<dyn Error>> {
     ## empty_model_provider
     17:17 [manifest.invalid_value] field=model_defaults.text_provider expected=non-empty-model-identifier text="\"  \""
     ## unsupported_version_one
-    1:18 [manifest.unsupported_version] field=schema_version expected=schema_version = 2 text="1"
+    1:18 [manifest.unsupported_version] field=schema_version expected=schema_version = 3 text="1"
     ## unknown_table
     26:2 [manifest.unknown_key] field=settings expected=known-manifest-key text="settings"
     "#);
@@ -657,7 +657,7 @@ fn bom_is_accepted_and_diagnostics_use_original_offsets() -> Result<(), Box<dyn 
 
 #[test]
 fn inline_and_dotted_tables_are_valid() -> Result<(), Box<dyn Error>> {
-    let source = r#"schema_version = 2
+    let source = r#"schema_version = 3
 id = "01a25f49-c5c0-7012-8b56-4f90d9b941a2"
 name = "客栈"
 created_at = "2026-12-10T09:30:00Z"
@@ -689,7 +689,7 @@ fn minimal_manifest_serializes_in_canonical_order() -> Result<(), Box<dyn Error>
     let manifest = ProjectManifest::create(draft, id, "2026-12-10T17:30:00+08:00", "0.1.0")?;
     assert_eq!(manifest.created_at(), "2026-12-10T09:30:00Z");
     assert_snapshot!(manifest.to_toml(), @r#"
-    schema_version = 2
+    schema_version = 3
     id = "01a25f49-c5c0-7012-8b56-4f90d9b941a2"
     name = "客栈"
     created_at = "2026-12-10T09:30:00Z"
@@ -847,7 +847,7 @@ fn update_sets_and_removes_model_pairs() -> Result<(), Box<dyn Error>> {
     );
 
     let image_only = update_manifest(
-        "schema_version = 2\nid = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\nname = \"客栈\"\ncreated_at = \"2026-12-10T09:30:00Z\"\ncreated_with = \"0.1.0\"\n\n[creative_defaults]\naspect_ratio = \"16:9\"\nresolution = \"1080p\"\nfps = 24\nlanguage = \"zh-CN\"\n",
+        "schema_version = 3\nid = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\nname = \"客栈\"\ncreated_at = \"2026-12-10T09:30:00Z\"\ncreated_with = \"0.1.0\"\n\n[creative_defaults]\naspect_ratio = \"16:9\"\nresolution = \"1080p\"\nfps = 24\nlanguage = \"zh-CN\"\n",
         "revision-1",
         &[
             ManifestEdit::new(
@@ -870,7 +870,7 @@ fn update_sets_and_removes_model_pairs() -> Result<(), Box<dyn Error>> {
     );
     assert_eq!(
         image_only.source(),
-        "schema_version = 2\nid = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\nname = \"客栈\"\ncreated_at = \"2026-12-10T09:30:00Z\"\ncreated_with = \"0.1.0\"\n\n[creative_defaults]\naspect_ratio = \"16:9\"\nresolution = \"1080p\"\nfps = 24\nlanguage = \"zh-CN\"\n\n[model_defaults]\nimage_provider = \"studio\"\nimage_model = \"poster-preview\"\n"
+        "schema_version = 3\nid = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\nname = \"客栈\"\ncreated_at = \"2026-12-10T09:30:00Z\"\ncreated_with = \"0.1.0\"\n\n[creative_defaults]\naspect_ratio = \"16:9\"\nresolution = \"1080p\"\nfps = 24\nlanguage = \"zh-CN\"\n\n[model_defaults]\nimage_provider = \"studio\"\nimage_model = \"poster-preview\"\n"
     );
     assert!(parse_manifest(image_only.source(), "revision-1").is_valid());
     Ok(())
@@ -927,7 +927,7 @@ fn empty_alias_list_is_valid() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn update_of_a_missing_optional_table_preserves_the_source() -> Result<(), Box<dyn Error>> {
-    let source = "schema_version = 2\nid = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\nname = \"客栈\"\ncreated_at = \"2026-12-10T09:30:00Z\"\ncreated_with = \"0.1.0\"\n\n[creative_defaults]\naspect_ratio = \"16:9\"\nresolution = \"1080p\"\nfps = 24\nlanguage = \"zh-CN\"\n";
+    let source = "schema_version = 3\nid = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\nname = \"客栈\"\ncreated_at = \"2026-12-10T09:30:00Z\"\ncreated_with = \"0.1.0\"\n\n[creative_defaults]\naspect_ratio = \"16:9\"\nresolution = \"1080p\"\nfps = 24\nlanguage = \"zh-CN\"\n";
     let updated = update_manifest(
         source,
         "revision-1",
@@ -1062,13 +1062,13 @@ fn empty_manifest_reports_every_required_field() {
     1:1 [manifest.required_field] field=creative_defaults expected=creative-defaults-table text=""
     1:1 [manifest.required_field] field=id expected=lowercase-uuid-v7 text=""
     1:1 [manifest.required_field] field=name expected=non-empty-project-name text=""
-    1:1 [manifest.required_field] field=schema_version expected=schema_version = 2 text=""
+    1:1 [manifest.required_field] field=schema_version expected=schema_version = 3 text=""
     "#);
 }
 
 #[test]
 fn inline_table_updates_preserve_the_rest_of_the_document() -> Result<(), Box<dyn Error>> {
-    let source = "schema_version = 2\nid = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\nname = \"客栈\"\ncreated_at = \"2026-12-10T09:30:00Z\"\ncreated_with = \"0.1.0\"\ncreative_defaults = { aspect_ratio = \"16:9\", resolution = \"1080p\", fps = 24, language = \"zh-CN\" } # inline note\nmodel_defaults = { text_provider = \"studio\", text_model = \"script-preview\" }\n";
+    let source = "schema_version = 3\nid = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\nname = \"客栈\"\ncreated_at = \"2026-12-10T09:30:00Z\"\ncreated_with = \"0.1.0\"\ncreative_defaults = { aspect_ratio = \"16:9\", resolution = \"1080p\", fps = 24, language = \"zh-CN\" } # inline note\nmodel_defaults = { text_provider = \"studio\", text_model = \"script-preview\" }\n";
     let updated = update_manifest(
         source,
         "revision-1",
@@ -1082,7 +1082,7 @@ fn inline_table_updates_preserve_the_rest_of_the_document() -> Result<(), Box<dy
     )?;
     assert_eq!(
         updated.source(),
-        "schema_version = 2\nid = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\nname = \"客栈\"\ncreated_at = \"2026-12-10T09:30:00Z\"\ncreated_with = \"0.1.0\"\ncreative_defaults = { aspect_ratio = \"16:9\", resolution = \"1080p\", fps = 30, language = \"zh-CN\" } # inline note\nmodel_defaults = { text_provider = \"studio\", text_model = \"script-final\" }\n"
+        "schema_version = 3\nid = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\nname = \"客栈\"\ncreated_at = \"2026-12-10T09:30:00Z\"\ncreated_with = \"0.1.0\"\ncreative_defaults = { aspect_ratio = \"16:9\", resolution = \"1080p\", fps = 30, language = \"zh-CN\" } # inline note\nmodel_defaults = { text_provider = \"studio\", text_model = \"script-final\" }\n"
     );
     assert_eq!(updated.manifest().creative_defaults().fps(), 30);
     Ok(())
@@ -1201,7 +1201,7 @@ fn update_preserves_mixed_line_endings() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn update_inserts_a_table_after_a_source_without_a_final_newline() -> Result<(), Box<dyn Error>> {
-    let source = "schema_version = 2\nid = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\nname = \"客栈\"\ncreated_at = \"2026-12-10T09:30:00Z\"\ncreated_with = \"0.1.0\"\n\n[creative_defaults]\naspect_ratio = \"16:9\"\nresolution = \"1080p\"\nfps = 24\nlanguage = \"zh-CN\"";
+    let source = "schema_version = 3\nid = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\nname = \"客栈\"\ncreated_at = \"2026-12-10T09:30:00Z\"\ncreated_with = \"0.1.0\"\n\n[creative_defaults]\naspect_ratio = \"16:9\"\nresolution = \"1080p\"\nfps = 24\nlanguage = \"zh-CN\"";
     let updated = update_manifest(
         source,
         "revision-1",
@@ -1313,10 +1313,10 @@ fn agent_writes_reject_changed_app_owned_fields() -> Result<(), Box<dyn Error>> 
     let source = fixture("valid.toml")?;
     let cases = [
         (
-            "schema_version = 2",
             "schema_version = 3",
+            "schema_version = 4",
             "schema_version",
-            "3",
+            "4",
         ),
         (
             "id = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"",
@@ -1359,7 +1359,7 @@ fn agent_writes_reject_changed_app_owned_fields() -> Result<(), Box<dyn Error>> 
 fn agent_writes_reject_removed_app_owned_fields() -> Result<(), Box<dyn Error>> {
     let source = fixture("valid.toml")?;
     let cases = [
-        ("schema_version = 2\n", "schema_version"),
+        ("schema_version = 3\n", "schema_version"),
         ("id = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\n", "id"),
         ("created_at = \"2026-12-10T09:30:00Z\"\n", "created_at"),
         ("created_with = \"0.1.0\"\n", "created_with"),
@@ -1381,7 +1381,7 @@ fn agent_writes_reject_removed_app_owned_fields() -> Result<(), Box<dyn Error>> 
 fn agent_writes_reject_duplicated_app_owned_fields() -> Result<(), Box<dyn Error>> {
     let source = fixture("valid.toml")?;
     let cases = [
-        ("schema_version = 2", "schema_version"),
+        ("schema_version = 3", "schema_version"),
         ("id = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"", "id"),
         ("created_at = \"2026-12-10T09:30:00Z\"", "created_at"),
         ("created_with = \"0.1.0\"", "created_with"),
@@ -1407,7 +1407,7 @@ fn agent_writes_reject_duplicated_app_owned_fields() -> Result<(), Box<dyn Error
 fn agent_writes_reject_nested_shadowed_app_owned_fields() -> Result<(), Box<dyn Error>> {
     let source = fixture("valid.toml")?;
     for (field, line) in [
-        ("schema_version", "schema_version = 2\n"),
+        ("schema_version", "schema_version = 3\n"),
         ("id", "id = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\n"),
         ("created_at", "created_at = \"2026-12-10T09:30:00Z\"\n"),
         ("created_with", "created_with = \"0.1.0\"\n"),

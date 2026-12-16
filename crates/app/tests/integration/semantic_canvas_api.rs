@@ -33,6 +33,13 @@ fn path(text: &str) -> WorkspacePath {
     WorkspacePath::parse(text).expect("workspace path")
 }
 
+fn node_key(value: &str) -> app::NodeKey {
+    app::NodeKey::new(
+        app::SymbolScope::Canvas(SymbolId::parse("main").expect("canvas")),
+        SymbolId::parse(value).expect("node"),
+    )
+}
+
 async fn create_project(handle: &AppHandle, temp: &tempfile::TempDir) -> WorkspacePath {
     let directory = temp.path().join("semantic-canvas");
     std::fs::create_dir_all(&directory).expect("project directory");
@@ -43,7 +50,7 @@ async fn create_project(handle: &AppHandle, temp: &tempfile::TempDir) -> Workspa
         )
         .await
         .expect("create semantic project");
-    path("canvases/main.json")
+    path("canvases/main/canvas.json")
 }
 
 async fn write(handle: &AppHandle, text: &str, contents: &str) {
@@ -140,7 +147,7 @@ async fn checked_canvas_edits_commit_one_undo_step() {
         .await
         .expect("canvas edit");
     assert_eq!(receipt.node_ids().len(), 1);
-    let text = read(&handle, "canvases/main.json").await;
+    let text = read(&handle, "canvases/main/canvas.json").await;
     assert!(text.contains("\"id\": \"c1\""));
     assert!(text.contains("\"target\": \"linxiao\""));
 
@@ -164,7 +171,7 @@ async fn checked_canvas_edits_commit_one_undo_step() {
         .await
         .expect("undo")
         .expect("undo step");
-    let text = read(&handle, "canvases/main.json").await;
+    let text = read(&handle, "canvases/main/canvas.json").await;
     assert!(!text.contains("\"id\": \"c1\""));
 }
 
@@ -193,7 +200,7 @@ async fn create_entity_on_canvas_is_one_transaction_and_one_undo() {
         .as_str()
         .to_owned();
     assert!(read(&handle, &entity_path).await.contains("师父"));
-    let text = read(&handle, "canvases/main.json").await;
+    let text = read(&handle, "canvases/main/canvas.json").await;
     assert!(text.contains(&format!("\"id\": \"{node_id}\"")));
     assert!(text.contains(&format!(
         "\"target\": \"{}\"",
@@ -206,7 +213,7 @@ async fn create_entity_on_canvas_is_one_transaction_and_one_undo() {
         .expect("undo")
         .expect("undo step");
     assert!(handle.read_project_file(&path(&entity_path)).await.is_err());
-    let text = read(&handle, "canvases/main.json").await;
+    let text = read(&handle, "canvases/main/canvas.json").await;
     assert!(!text.contains(&format!("\"id\": \"{node_id}\"")));
 }
 
@@ -222,9 +229,9 @@ async fn role_bindings_replace_single_value_roles() {
         vec![0x89, b'P', b'N', b'G'],
     )
     .await;
-    write(&handle, "nodes/shot.xml", GENERATION_XML).await;
+    write(&handle, "canvases/main/nodes/shot.xml", GENERATION_XML).await;
     refresh(&handle).await;
-    let shot = SymbolId::parse("shot").expect("node id");
+    let shot = node_key("shot");
 
     handle
         .bind_semantic_generation_input(
@@ -233,7 +240,7 @@ async fn role_bindings_replace_single_value_roles() {
         )
         .await
         .expect("first binding");
-    let text = read(&handle, "nodes/shot.xml").await;
+    let text = read(&handle, "canvases/main/nodes/shot.xml").await;
     assert!(text.contains("<inputs>"));
     assert!(text.contains("role=\"first-frame\" target=\"linxiao\""));
 
@@ -244,7 +251,7 @@ async fn role_bindings_replace_single_value_roles() {
         )
         .await
         .expect("second binding");
-    let text = read(&handle, "nodes/shot.xml").await;
+    let text = read(&handle, "canvases/main/nodes/shot.xml").await;
     assert!(text.contains("role=\"first-frame\" target=\"linxiao\""));
     assert!(text.contains("role=\"reference-image\" target=\"linxiao\""));
 
@@ -255,7 +262,7 @@ async fn role_bindings_replace_single_value_roles() {
         )
         .await
         .expect("replacement binding");
-    let text = read(&handle, "nodes/shot.xml").await;
+    let text = read(&handle, "canvases/main/nodes/shot.xml").await;
     assert!(text.contains("role=\"first-frame\" target=\"linxiao/default\""));
     assert!(!text.contains("role=\"first-frame\" target=\"linxiao\""));
     assert!(text.contains("role=\"reference-image\" target=\"linxiao\""));
@@ -284,7 +291,7 @@ async fn video_frame_and_sequence_bindings_accept_pending_video_nodes() {
     .await;
     write(
         &handle,
-        "nodes/shot_a.xml",
+        "canvases/main/nodes/shot_a.xml",
         r#"<video-gen id="shot_a" name="First">
   <params model="video-preview" provider="studio" duration="5" />
   <prompt>First.</prompt>
@@ -294,7 +301,7 @@ async fn video_frame_and_sequence_bindings_accept_pending_video_nodes() {
     .await;
     write(
         &handle,
-        "nodes/shot_b.xml",
+        "canvases/main/nodes/shot_b.xml",
         r#"<video-gen id="shot_b" name="Second">
   <params model="video-preview" provider="studio" duration="5" />
   <prompt>Second.</prompt>
@@ -303,7 +310,7 @@ async fn video_frame_and_sequence_bindings_accept_pending_video_nodes() {
     )
     .await;
     refresh(&handle).await;
-    let shot_b = SymbolId::parse("shot_b").expect("node id");
+    let shot_b = node_key("shot_b");
 
     handle
         .bind_semantic_generation_input(
@@ -312,7 +319,7 @@ async fn video_frame_and_sequence_bindings_accept_pending_video_nodes() {
         )
         .await
         .expect("pending frame binding");
-    let text = read(&handle, "nodes/shot_b.xml").await;
+    let text = read(&handle, "canvases/main/nodes/shot_b.xml").await;
     assert!(text.contains("role=\"first-frame\" target=\"shot_a#last\""));
 
     handle
@@ -322,7 +329,7 @@ async fn video_frame_and_sequence_bindings_accept_pending_video_nodes() {
         )
         .await
         .expect("specific frame binding");
-    let text = read(&handle, "nodes/shot_b.xml").await;
+    let text = read(&handle, "canvases/main/nodes/shot_b.xml").await;
     assert!(text.contains("role=\"first-frame\" target=\"shot_a#t=2.5s\""));
     assert!(!text.contains("target=\"shot_a#last\""));
 
@@ -333,7 +340,7 @@ async fn video_frame_and_sequence_bindings_accept_pending_video_nodes() {
         )
         .await
         .expect("sequence binding");
-    let text = read(&handle, "nodes/shot_b.xml").await;
+    let text = read(&handle, "canvases/main/nodes/shot_b.xml").await;
     assert!(text.contains("role=\"sequence\" target=\"shot_a\""));
 
     let wrong_target = handle
@@ -365,9 +372,9 @@ async fn text_generation_accepts_an_attachment_binding() {
         vec![0x89, b'P', b'N', b'G'],
     )
     .await;
-    write(&handle, "nodes/talk.xml", TEXT_GENERATION_XML).await;
+    write(&handle, "canvases/main/nodes/talk.xml", TEXT_GENERATION_XML).await;
     refresh(&handle).await;
-    let talk = SymbolId::parse("talk").expect("node id");
+    let talk = node_key("talk");
 
     handle
         .bind_semantic_generation_input(
@@ -376,7 +383,7 @@ async fn text_generation_accepts_an_attachment_binding() {
         )
         .await
         .expect("attachment binding");
-    let text = read(&handle, "nodes/talk.xml").await;
+    let text = read(&handle, "canvases/main/nodes/talk.xml").await;
     assert!(text.contains("role=\"attachment\" target=\"linxiao\""));
 }
 
@@ -392,9 +399,9 @@ async fn removing_a_projection_line_deletes_the_matching_input() {
         vec![0x89, b'P', b'N', b'G'],
     )
     .await;
-    write(&handle, "nodes/shot.xml", GENERATION_XML).await;
+    write(&handle, "canvases/main/nodes/shot.xml", GENERATION_XML).await;
     refresh(&handle).await;
-    let shot = SymbolId::parse("shot").expect("node id");
+    let shot = node_key("shot");
 
     handle
         .bind_semantic_generation_input(
@@ -422,7 +429,7 @@ async fn removing_a_projection_line_deletes_the_matching_input() {
         )
         .await
         .expect("input removed");
-    let text = read(&handle, "nodes/shot.xml").await;
+    let text = read(&handle, "canvases/main/nodes/shot.xml").await;
     assert!(!text.contains("role=\"first-frame\""));
     assert!(text.contains("role=\"reference-image\" target=\"linxiao\""));
 
@@ -431,7 +438,7 @@ async fn removing_a_projection_line_deletes_the_matching_input() {
         .await
         .expect("undo")
         .expect("undo step");
-    let text = read(&handle, "nodes/shot.xml").await;
+    let text = read(&handle, "canvases/main/nodes/shot.xml").await;
     assert!(text.contains("role=\"first-frame\" target=\"linxiao\""));
 }
 
@@ -449,7 +456,7 @@ async fn binding_a_role_replaces_a_self_closing_inputs_element() {
     .await;
     write(
         &handle,
-        "nodes/poster.xml",
+        "canvases/main/nodes/poster.xml",
         r#"<image-gen id="poster" name="海报">
   <params model="image-preview" provider="studio" />
   <inputs />
@@ -459,7 +466,7 @@ async fn binding_a_role_replaces_a_self_closing_inputs_element() {
     )
     .await;
     refresh(&handle).await;
-    let poster = SymbolId::parse("poster").expect("node id");
+    let poster = node_key("poster");
 
     handle
         .bind_semantic_generation_input(
@@ -469,7 +476,7 @@ async fn binding_a_role_replaces_a_self_closing_inputs_element() {
         .await
         .expect("input bound");
 
-    let text = read(&handle, "nodes/poster.xml").await;
+    let text = read(&handle, "canvases/main/nodes/poster.xml").await;
     assert!(!text.contains("<inputs />"));
     assert!(text.contains("<ref role=\"reference-image\" target=\"linxiao\" />"));
     assert_eq!(text.matches("<ref ").count(), 1);
@@ -491,7 +498,7 @@ async fn binding_a_role_ignores_commented_out_inputs() {
         "<!-- example: <inputs><ref role=\"reference-image\" target=\"inn\" /></inputs> -->";
     write(
         &handle,
-        "nodes/poster.xml",
+        "canvases/main/nodes/poster.xml",
         &format!(
             r#"<image-gen id="poster" name="海报">
   <params model="image-preview" provider="studio" />
@@ -503,7 +510,7 @@ async fn binding_a_role_ignores_commented_out_inputs() {
     )
     .await;
     refresh(&handle).await;
-    let poster = SymbolId::parse("poster").expect("node id");
+    let poster = node_key("poster");
 
     handle
         .bind_semantic_generation_input(
@@ -513,7 +520,7 @@ async fn binding_a_role_ignores_commented_out_inputs() {
         .await
         .expect("input bound");
 
-    let text = read(&handle, "nodes/poster.xml").await;
+    let text = read(&handle, "canvases/main/nodes/poster.xml").await;
     assert!(text.contains(comment), "the comment must stay untouched");
     assert_eq!(text.matches("<ref ").count(), 2);
 }
@@ -539,7 +546,7 @@ async fn removing_one_selector_keeps_the_other_binding() {
     .await;
     write(
         &handle,
-        "nodes/poster.xml",
+        "canvases/main/nodes/poster.xml",
         r#"<image-gen id="poster" name="Poster">
   <params model="image-preview" provider="studio" />
   <inputs>
@@ -552,7 +559,7 @@ async fn removing_one_selector_keeps_the_other_binding() {
     )
     .await;
     refresh(&handle).await;
-    let poster = SymbolId::parse("poster").expect("node id");
+    let poster = node_key("poster");
 
     handle
         .remove_semantic_generation_inputs(
@@ -566,7 +573,7 @@ async fn removing_one_selector_keeps_the_other_binding() {
         .await
         .expect("input removed");
 
-    let text = read(&handle, "nodes/poster.xml").await;
+    let text = read(&handle, "canvases/main/nodes/poster.xml").await;
     assert!(!text.contains("target=\"hero/armor\""));
     assert!(text.contains("target=\"hero/default\""));
 }
@@ -592,7 +599,7 @@ async fn image_drop_as_media_nodes_is_one_undo_step() {
     let (_app, handle) = common::start_app(&temp).await;
     let canvas = create_project(&handle, &temp).await;
     refresh(&handle).await;
-    let before = read(&handle, "canvases/main.json").await;
+    let before = read(&handle, "canvases/main/canvas.json").await;
     let first = temp.path().join("first.png");
     let second = temp.path().join("second.png");
     std::fs::write(&first, b"first-image").expect("first image");
@@ -611,7 +618,7 @@ async fn image_drop_as_media_nodes_is_one_undo_step() {
     assert_eq!(dropped.canvas().node_ids().len(), 2);
     assert!(dropped.entities().is_empty());
 
-    let text = read(&handle, "canvases/main.json").await;
+    let text = read(&handle, "canvases/main/canvas.json").await;
     let document = CanvasDocumentV2::parse(text.as_bytes()).expect("canvas parsed");
     assert_eq!(document.nodes().len(), 2);
     let positions = document
@@ -645,7 +652,7 @@ async fn image_drop_as_media_nodes_is_one_undo_step() {
         .await
         .expect("undo")
         .expect("undo step");
-    assert_eq!(read(&handle, "canvases/main.json").await, before);
+    assert_eq!(read(&handle, "canvases/main/canvas.json").await, before);
     for media_path in imported {
         assert!(handle.read_project_file(&path(&media_path)).await.is_err());
     }
@@ -657,7 +664,7 @@ async fn image_drop_as_entities_is_one_undo_step() {
     let (_app, handle) = common::start_app(&temp).await;
     let canvas = create_project(&handle, &temp).await;
     refresh(&handle).await;
-    let before = read(&handle, "canvases/main.json").await;
+    let before = read(&handle, "canvases/main/canvas.json").await;
     let first = temp.path().join("林霄.png");
     let second = temp.path().join("shadow.png");
     std::fs::write(&first, b"hero-image").expect("hero image");
@@ -692,7 +699,7 @@ async fn image_drop_as_entities_is_one_undo_step() {
             .await
             .expect("entity media readable");
     }
-    let text = read(&handle, "canvases/main.json").await;
+    let text = read(&handle, "canvases/main/canvas.json").await;
     let document = CanvasDocumentV2::parse(text.as_bytes()).expect("canvas parsed");
     assert!(document.nodes().iter().all(|node| matches!(
         node.data(),
@@ -714,7 +721,7 @@ async fn image_drop_as_entities_is_one_undo_step() {
         .await
         .expect("undo")
         .expect("undo step");
-    assert_eq!(read(&handle, "canvases/main.json").await, before);
+    assert_eq!(read(&handle, "canvases/main/canvas.json").await, before);
     for entity in dropped.entities() {
         assert!(handle.read_project_file(entity.path()).await.is_err());
         assert!(
@@ -735,7 +742,7 @@ async fn image_drop_refuses_unsupported_files_without_writing() {
     let (_app, handle) = common::start_app(&temp).await;
     let canvas = create_project(&handle, &temp).await;
     refresh(&handle).await;
-    let before = read(&handle, "canvases/main.json").await;
+    let before = read(&handle, "canvases/main/canvas.json").await;
     let valid = temp.path().join("valid.png");
     let source = temp.path().join("notes.txt");
     std::fs::write(&valid, b"image").expect("image file");
@@ -755,7 +762,7 @@ async fn image_drop_refuses_unsupported_files_without_writing() {
         Err(error) => error,
     };
     assert_eq!(error.code().as_str(), "agent.attachment_invalid");
-    assert_eq!(read(&handle, "canvases/main.json").await, before);
+    assert_eq!(read(&handle, "canvases/main/canvas.json").await, before);
     let imports = temp
         .path()
         .join("semantic-canvas")
@@ -780,7 +787,7 @@ async fn image_drop_refuses_unsupported_files_without_writing() {
         Err(error) => error,
     };
     assert_eq!(error.code().as_str(), "agent.attachment_read_failed");
-    assert_eq!(read(&handle, "canvases/main.json").await, before);
+    assert_eq!(read(&handle, "canvases/main/canvas.json").await, before);
 }
 
 #[tokio::test]
@@ -789,7 +796,7 @@ async fn cancelled_image_drop_writes_nothing() {
     let (_app, handle) = common::start_app(&temp).await;
     let canvas = create_project(&handle, &temp).await;
     refresh(&handle).await;
-    let before = read(&handle, "canvases/main.json").await;
+    let before = read(&handle, "canvases/main/canvas.json").await;
     let source = temp.path().join("cancel.png");
     std::fs::write(&source, b"cancelled-image").expect("image file");
 
@@ -809,7 +816,7 @@ async fn cancelled_image_drop_writes_nothing() {
             .place_semantic_images_on_canvas(request, cancel)
             .await;
         assert!(result.is_err(), "a cancelled drop must fail");
-        assert_eq!(read(&handle, "canvases/main.json").await, before);
+        assert_eq!(read(&handle, "canvases/main/canvas.json").await, before);
     }
     let imports = temp
         .path()

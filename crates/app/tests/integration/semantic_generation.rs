@@ -59,7 +59,7 @@ async fn write_file(handle: &AppHandle, text: &str, body: &str) {
         .expect("write file");
 }
 
-async fn plan(handle: &AppHandle, targets: Vec<SymbolId>) -> Result<RunQuote, app::AppError> {
+async fn plan(handle: &AppHandle, targets: Vec<app::NodeKey>) -> Result<RunQuote, app::AppError> {
     handle
         .plan_semantic_run(targets)
         .expect("plan handle")
@@ -69,6 +69,10 @@ async fn plan(handle: &AppHandle, targets: Vec<SymbolId>) -> Result<RunQuote, ap
 
 fn symbol(value: &str) -> SymbolId {
     SymbolId::parse(value).expect("symbol")
+}
+
+fn node_key(value: &str) -> app::NodeKey {
+    app::NodeKey::new(app::SymbolScope::Canvas(symbol("main")), symbol(value))
 }
 
 fn locked_node() -> &'static str {
@@ -88,12 +92,12 @@ async fn plan_rejects_unknown_targets_and_non_generation_nodes() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;
     let (_, _directory) = create_semantic_project(&handle, &temp, "targets").await;
-    let error = plan(&handle, vec![symbol("missing")])
+    let error = plan(&handle, vec![node_key("missing")])
         .await
         .expect_err("unknown target");
     assert_eq!(error.code().as_str(), "project_model.ref.root_missing");
     write_file(&handle, "docs/script.md", document()).await;
-    let error = plan(&handle, vec![symbol("script")])
+    let error = plan(&handle, vec![app::NodeKey::global(symbol("script"))])
         .await
         .expect_err("document is not a generation node");
     assert_eq!(error.code().as_str(), "app.node_not_runnable");
@@ -110,7 +114,7 @@ async fn preview_rejects_unknown_and_non_generation_nodes() {
     let (mut app, handle) = common::start_app(&temp).await;
     let (_, _directory) = create_semantic_project(&handle, &temp, "preview").await;
     let result = handle
-        .preview_compilation(symbol("missing"))
+        .preview_compilation(node_key("missing"))
         .expect("preview handle")
         .result()
         .await
@@ -124,7 +128,7 @@ async fn preview_rejects_unknown_and_non_generation_nodes() {
     }
     write_file(&handle, "docs/script.md", document()).await;
     let result = handle
-        .preview_compilation(symbol("script"))
+        .preview_compilation(node_key("script"))
         .expect("preview handle")
         .result()
         .await
@@ -138,14 +142,14 @@ async fn locked_targets_quote_as_reused_and_run_reports_locked() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;
     let (_, _directory) = create_semantic_project(&handle, &temp, "locked").await;
-    write_file(&handle, "nodes/hero.xml", locked_node()).await;
-    let quote = plan(&handle, vec![symbol("hero")])
+    write_file(&handle, "canvases/main/nodes/hero.xml", locked_node()).await;
+    let quote = plan(&handle, vec![node_key("hero")])
         .await
         .expect("quote locked target");
     assert!(quote.layers().is_empty());
     assert_eq!(quote.entries().len(), 1);
     let entry = &quote.entries()[0];
-    assert_eq!(entry.node(), &symbol("hero"));
+    assert_eq!(entry.node(), &node_key("hero"));
     assert_eq!(entry.reason(), RunQuoteReason::Reused { locked: true });
     assert!(matches!(entry.quote(), RunQuoteState::Unknown));
     let summary = handle
@@ -155,7 +159,7 @@ async fn locked_targets_quote_as_reused_and_run_reports_locked() {
         .await
         .expect("run summary");
     assert_eq!(summary.outcomes().len(), 1);
-    assert_eq!(summary.outcomes()[0].node(), &symbol("hero"));
+    assert_eq!(summary.outcomes()[0].node(), &node_key("hero"));
     assert_eq!(summary.outcomes()[0].disposition(), RunDisposition::Locked);
     let error = handle
         .run_semantic_plan(quote, app::CascadeMode::Automatic)
@@ -172,9 +176,9 @@ async fn single_node_plan_skips_a_locked_producer() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;
     let (_, _directory) = create_semantic_project(&handle, &temp, "single").await;
-    write_file(&handle, "nodes/hero.xml", locked_node()).await;
+    write_file(&handle, "canvases/main/nodes/hero.xml", locked_node()).await;
     let quote = handle
-        .plan_semantic_node(symbol("hero"))
+        .plan_semantic_node(node_key("hero"))
         .expect("plan handle")
         .result()
         .await
@@ -193,8 +197,8 @@ async fn a_quote_from_another_project_is_stale() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;
     let (_, _directory) = create_semantic_project(&handle, &temp, "first").await;
-    write_file(&handle, "nodes/hero.xml", locked_node()).await;
-    let quote = plan(&handle, vec![symbol("hero")])
+    write_file(&handle, "canvases/main/nodes/hero.xml", locked_node()).await;
+    let quote = plan(&handle, vec![node_key("hero")])
         .await
         .expect("quote locked target");
     create_semantic_project(&handle, &temp, "second").await;
@@ -215,7 +219,7 @@ async fn dependency_cycles_block_planning() {
     let (_, _directory) = create_semantic_project(&handle, &temp, "cycle").await;
     write_file(
         &handle,
-        "nodes/a.xml",
+        "canvases/main/nodes/a.xml",
         r#"<image-gen id="a" name="A">
   <params provider="studio" model="image-preview" />
   <prompt>@{b}</prompt>
@@ -225,7 +229,7 @@ async fn dependency_cycles_block_planning() {
     .await;
     write_file(
         &handle,
-        "nodes/b.xml",
+        "canvases/main/nodes/b.xml",
         r#"<image-gen id="b" name="B">
   <params provider="studio" model="image-preview" />
   <prompt>@{a}</prompt>
@@ -233,7 +237,7 @@ async fn dependency_cycles_block_planning() {
 "#,
     )
     .await;
-    let error = plan(&handle, vec![symbol("a")])
+    let error = plan(&handle, vec![node_key("a")])
         .await
         .expect_err("cycle is blocked");
     assert_eq!(error.code().as_str(), "project_model.dependency_cycle");
@@ -531,7 +535,7 @@ impl TestProvider {
         let Some(directory) = directory else {
             return Vec::new();
         };
-        let results = directory.join("results");
+        let results = directory.join("canvases/main/results");
         let Ok(entries) = std::fs::read_dir(results) else {
             return Vec::new();
         };
@@ -675,7 +679,7 @@ async fn create_chain_project(handle: &AppHandle, directory: &Path) -> (ProjectS
         .expect("create semantic project");
     let images = [
         (
-            "nodes/a.xml",
+            "canvases/main/nodes/a.xml",
             r#"<image-gen id="a" name="A">
   <params provider="studio" model="image-preview" />
   <prompt>paint a NODE_A</prompt>
@@ -683,7 +687,7 @@ async fn create_chain_project(handle: &AppHandle, directory: &Path) -> (ProjectS
 "#,
         ),
         (
-            "nodes/b.xml",
+            "canvases/main/nodes/b.xml",
             r#"<image-gen id="b" name="B">
   <params provider="studio" model="image-preview" />
   <prompt>extend @{a} NODE_B</prompt>
@@ -691,7 +695,7 @@ async fn create_chain_project(handle: &AppHandle, directory: &Path) -> (ProjectS
 "#,
         ),
         (
-            "nodes/c.xml",
+            "canvases/main/nodes/c.xml",
             r#"<image-gen id="c" name="C">
   <params provider="studio" model="image-preview" />
   <prompt>finish @{b} NODE_C</prompt>
@@ -721,7 +725,7 @@ async fn automatic_cascade_adopts_each_layer_before_compiling_next() {
     provider.push_complete("NODE_A", b"image-a-bytes");
     provider.push_complete("NODE_B", b"image-b-bytes");
     provider.push_complete("NODE_C", b"image-c-bytes");
-    let quote = plan(&handle, vec![symbol("c")])
+    let quote = plan(&handle, vec![node_key("c")])
         .await
         .expect("plan cascade");
     assert_eq!(quote.layers().len(), 3);
@@ -744,7 +748,7 @@ async fn automatic_cascade_adopts_each_layer_before_compiling_next() {
         let outcome = summary
             .outcomes()
             .iter()
-            .find(|outcome| outcome.node() == &symbol(node))
+            .find(|outcome| outcome.node() == &node_key(node))
             .expect("outcome");
         assert_eq!(outcome.disposition(), RunDisposition::Adopted);
         assert!(outcome.adopted().is_some());
@@ -758,16 +762,16 @@ async fn automatic_cascade_adopts_each_layer_before_compiling_next() {
     assert!(submits[2].contains(&"b.json".to_owned()));
     for node in ["a", "b", "c"] {
         assert!(
-            directory.join(format!("results/{node}.json")).is_file(),
+            directory.join(format!("canvases/main/results/{node}.json")).is_file(),
             "missing adopted result for {node}"
         );
     }
-    let replanned = plan(&handle, vec![symbol("c")]).await.expect("replan");
+    let replanned = plan(&handle, vec![node_key("c")]).await.expect("replan");
     assert!(replanned.layers().is_empty());
     let entry = replanned
         .entries()
         .iter()
-        .find(|entry| entry.node() == &symbol("c"))
+        .find(|entry| entry.node() == &node_key("c"))
         .expect("reused target entry");
     assert_eq!(entry.reason(), RunQuoteReason::Reused { locked: false });
     app.shutdown().await.expect("shutdown");
@@ -783,7 +787,7 @@ async fn automatic_cascade_keeps_independent_branches_and_blocks_failed_descenda
     create_chain_project(&handle, &directory).await;
     write_text(
         &handle,
-        "nodes/side.xml",
+        "canvases/main/nodes/side.xml",
         r#"<image-gen id="side" name="Side">
   <params provider="studio" model="image-preview" />
   <prompt>side NODE_SIDE</prompt>
@@ -793,7 +797,7 @@ async fn automatic_cascade_keeps_independent_branches_and_blocks_failed_descenda
     .await;
     write_text(
         &handle,
-        "nodes/bad.xml",
+        "canvases/main/nodes/bad.xml",
         r#"<image-gen id="bad" name="Bad">
   <params provider="studio" model="image-preview" />
   <prompt>bad NODE_BAD</prompt>
@@ -803,7 +807,7 @@ async fn automatic_cascade_keeps_independent_branches_and_blocks_failed_descenda
     .await;
     write_text(
         &handle,
-        "nodes/child.xml",
+        "canvases/main/nodes/child.xml",
         r#"<image-gen id="child" name="Child">
   <params provider="studio" model="image-preview" />
   <prompt>child @{bad} NODE_CHILD</prompt>
@@ -819,7 +823,7 @@ async fn automatic_cascade_keeps_independent_branches_and_blocks_failed_descenda
     provider.push_complete("NODE_SIDE", b"side-bytes");
     provider.push_failure("NODE_BAD");
     provider.push_complete("NODE_CHILD", b"child-bytes");
-    let quote = plan(&handle, vec![symbol("side"), symbol("child")])
+    let quote = plan(&handle, vec![node_key("side"), node_key("child")])
         .await
         .expect("plan branches");
     let summary = handle
@@ -832,15 +836,15 @@ async fn automatic_cascade_keeps_independent_branches_and_blocks_failed_descenda
         summary
             .outcomes()
             .iter()
-            .find(|outcome| outcome.node() == &symbol(node))
+            .find(|outcome| outcome.node() == &node_key(node))
             .map(|outcome| outcome.disposition())
     };
     assert_eq!(disposition("side"), Some(RunDisposition::Adopted));
     assert_eq!(disposition("bad"), Some(RunDisposition::Failed));
     assert_eq!(disposition("child"), Some(RunDisposition::Blocked));
     assert_eq!(provider.generate_calls(), 2);
-    assert!(directory.join("results/side.json").is_file());
-    assert!(!directory.join("results/child.json").exists());
+    assert!(directory.join("canvases/main/results/side.json").is_file());
+    assert!(!directory.join("canvases/main/results/child.json").exists());
     app.shutdown().await.expect("shutdown");
 }
 
@@ -904,7 +908,7 @@ async fn create_video_gate_project(handle: &AppHandle, directory: &Path) -> Path
         .expect("create semantic project");
     write_text(
         handle,
-        "nodes/base.xml",
+        "canvases/main/nodes/base.xml",
         r#"<video-gen id="base" name="Base">
   <params provider="studio" model="video-preview" />
   <prompt>base NODE_BASE</prompt>
@@ -917,7 +921,7 @@ async fn create_video_gate_project(handle: &AppHandle, directory: &Path) -> Path
     .await;
     write_text(
         handle,
-        "nodes/mid.xml",
+        "canvases/main/nodes/mid.xml",
         r#"<video-gen id="mid" name="Mid">
   <params provider="studio" model="video-preview" />
   <prompt>mid NODE_MID @{base/end}</prompt>
@@ -945,7 +949,7 @@ async fn step_gate_waits_for_adoption_and_requotes_after_marker_changes() {
     provider.push_complete_many("NODE_BASE", &[b"base-take-0", b"base-take-1"]);
     provider.push_complete("NODE_MID", b"mid-bytes");
     provider.switch_price_after(2);
-    let quote = plan(&handle, vec![symbol("mid")]).await.expect("plan gate");
+    let quote = plan(&handle, vec![node_key("mid")]).await.expect("plan gate");
     assert_eq!(quote.layers().len(), 2);
     let (_snapshot, mut events) = handle.subscribe();
     let run = handle
@@ -966,18 +970,18 @@ async fn step_gate_waits_for_adoption_and_requotes_after_marker_changes() {
     assert_eq!(candidates.len(), 2);
     assert_eq!(provider.generate_calls(), 1);
     let takes = handle
-        .semantic_candidate_takes(symbol("base"))
+        .semantic_candidate_takes(node_key("base"))
         .expect("candidate handle")
         .result()
         .await
         .expect("base candidate takes");
     assert_eq!(takes.len(), 2);
-    adopt_candidate(&handle, symbol("base"), takes[1].id().clone())
+    adopt_candidate(&handle, node_key("base"), takes[1].id().clone())
         .await
         .expect("adopt second take");
     edit_file(
         &handle,
-        "nodes/base.xml",
+        "canvases/main/nodes/base.xml",
         r#"<video-gen id="base" name="Base">
   <params provider="studio" model="video-preview" />
   <prompt>base NODE_BASE</prompt>
@@ -1002,7 +1006,7 @@ async fn step_gate_waits_for_adoption_and_requotes_after_marker_changes() {
     let mid_entry = quote
         .entries()
         .iter()
-        .find(|entry| entry.node() == &symbol("mid"))
+        .find(|entry| entry.node() == &node_key("mid"))
         .expect("mid entry");
     assert_eq!(
         mid_entry
@@ -1044,20 +1048,20 @@ async fn step_gate_waits_for_adoption_and_requotes_after_marker_changes() {
     let mid = summary
         .outcomes()
         .iter()
-        .find(|outcome| outcome.node() == &symbol("mid"))
+        .find(|outcome| outcome.node() == &node_key("mid"))
         .expect("mid outcome");
     assert_eq!(mid.disposition(), RunDisposition::Ready);
-    assert!(!directory.join("results/mid.json").exists());
+    assert!(!directory.join("canvases/main/results/mid.json").exists());
     let mid_takes = handle
-        .semantic_candidate_takes(symbol("mid"))
+        .semantic_candidate_takes(node_key("mid"))
         .expect("candidate handle")
         .result()
         .await
         .expect("mid candidate takes");
-    adopt_candidate(&handle, symbol("mid"), mid_takes[0].id().clone())
+    adopt_candidate(&handle, node_key("mid"), mid_takes[0].id().clone())
         .await
         .expect("adopt mid");
-    assert!(directory.join("results/mid.json").is_file());
+    assert!(directory.join("canvases/main/results/mid.json").is_file());
     app.shutdown().await.expect("shutdown");
 }
 
@@ -1077,7 +1081,7 @@ async fn create_node_project(
         .expect("create semantic project");
     write_text(
         handle,
-        &format!("nodes/{id}.xml"),
+        &format!("canvases/main/nodes/{id}.xml"),
         &format!(
             r#"<image-gen id="{id}" name="{id}">
   <params provider="studio" model="image-preview" />
@@ -1096,7 +1100,7 @@ async fn create_node_project(
 
 async fn adopt_candidate(
     handle: &AppHandle,
-    node: SymbolId,
+    node: app::NodeKey,
     take: app::CandidateTakeId,
 ) -> Result<app::TransactionReceipt, app::AppError> {
     let mut attempts = 0;
@@ -1124,7 +1128,7 @@ async fn adopt_candidate(
 
 async fn adopt_candidate_stale_confirmed(
     handle: &AppHandle,
-    node: SymbolId,
+    node: app::NodeKey,
     take: app::CandidateTakeId,
 ) -> Result<app::TransactionReceipt, app::AppError> {
     let mut attempts = 0;
@@ -1176,7 +1180,7 @@ async fn candidate_arrival_is_durable_and_never_changes_results() {
     provider.set_project_directory(directory.clone());
     provider.push_complete("NODE_SOLO", b"solo-bytes");
     let quote = handle
-        .plan_semantic_node(symbol("solo"))
+        .plan_semantic_node(node_key("solo"))
         .expect("plan handle")
         .result()
         .await
@@ -1191,23 +1195,23 @@ async fn candidate_arrival_is_durable_and_never_changes_results() {
     let outcome = &summary.outcomes()[0];
     assert_eq!(outcome.disposition(), RunDisposition::Ready);
     assert_eq!(outcome.candidates().len(), 1);
-    assert!(!directory.join("results/solo.json").exists());
-    assert!(!directory.join("results/solo.md").exists());
+    assert!(!directory.join("canvases/main/results/solo.json").exists());
+    assert!(!directory.join("canvases/main/results/solo.md").exists());
     let event_candidates = wait_for_candidate_event(&mut events).await;
     assert_eq!(event_candidates.len(), 1);
     assert_eq!(event_candidates[0].id(), &outcome.candidates()[0]);
     let takes = handle
-        .semantic_candidate_takes(symbol("solo"))
+        .semantic_candidate_takes(node_key("solo"))
         .expect("candidate handle")
         .result()
         .await
         .expect("candidate takes");
     assert_eq!(takes.len(), 1);
     assert_eq!(takes[0].id(), &outcome.candidates()[0]);
-    adopt_candidate(&handle, symbol("solo"), takes[0].id().clone())
+    adopt_candidate(&handle, node_key("solo"), takes[0].id().clone())
         .await
         .expect("adopt candidate");
-    assert!(directory.join("results/solo.json").is_file());
+    assert!(directory.join("canvases/main/results/solo.json").is_file());
     app.shutdown().await.expect("shutdown");
 }
 
@@ -1229,7 +1233,7 @@ async fn adopted_candidate_updates_path_emits_event_and_saves_to_entity() {
     provider.set_project_directory(directory.clone());
     provider.push_complete("NODE_ADOPTED", ADOPTED_PNG);
     let quote = handle
-        .plan_semantic_node(symbol("adopted"))
+        .plan_semantic_node(node_key("adopted"))
         .expect("plan handle")
         .result()
         .await
@@ -1241,7 +1245,7 @@ async fn adopted_candidate_updates_path_emits_event_and_saves_to_entity() {
         .await
         .expect("run summary");
     let takes = handle
-        .semantic_candidate_takes(symbol("adopted"))
+        .semantic_candidate_takes(node_key("adopted"))
         .expect("candidate handle")
         .result()
         .await
@@ -1255,7 +1259,7 @@ async fn adopted_candidate_updates_path_emits_event_and_saves_to_entity() {
             .is_some_and(|path| path.starts_with(".openflow/trash/files/"))
     );
     let (_snapshot, mut events) = handle.subscribe();
-    adopt_candidate(&handle, symbol("adopted"), take.id().clone())
+    adopt_candidate(&handle, node_key("adopted"), take.id().clone())
         .await
         .expect("adopt candidate");
     let event_candidates = wait_for_candidate_event(&mut events).await;
@@ -1289,7 +1293,7 @@ async fn adopted_candidate_updates_path_emits_event_and_saves_to_entity() {
         Some(adopted_media_path.as_str())
     );
     let reloaded = handle
-        .semantic_candidate_takes(symbol("adopted"))
+        .semantic_candidate_takes(node_key("adopted"))
         .expect("candidate handle")
         .result()
         .await
@@ -1324,7 +1328,7 @@ async fn adopted_candidate_updates_path_emits_event_and_saves_to_entity() {
     );
     let save = SaveEntityImageRequest::new(
         handle.project_epoch().expect("epoch"),
-        EntityImageSource::candidate(symbol("adopted"), take.id().clone()),
+        EntityImageSource::candidate(node_key("adopted"), take.id().clone()),
         target,
     );
     let receipt = handle
@@ -1351,7 +1355,7 @@ async fn renaming_a_generation_node_rekeys_task_records_and_candidate_takes() {
     provider.set_project_directory(directory.clone());
     provider.push_complete("NODE_REKEY", b"rekey-bytes");
     let quote = handle
-        .plan_semantic_node(symbol("solo"))
+        .plan_semantic_node(node_key("solo"))
         .expect("plan handle")
         .result()
         .await
@@ -1374,17 +1378,17 @@ async fn renaming_a_generation_node_rekeys_task_records_and_candidate_takes() {
         )
         .await
         .expect("rename generation node");
-    assert!(!directory.join("nodes/solo.xml").exists());
-    assert!(directory.join("nodes/solo2.xml").exists());
+    assert!(!directory.join("canvases/main/nodes/solo.xml").exists());
+    assert!(directory.join("canvases/main/nodes/solo2.xml").exists());
     let takes = handle
-        .semantic_candidate_takes(symbol("solo2"))
+        .semantic_candidate_takes(node_key("solo2"))
         .expect("candidate handle")
         .result()
         .await
         .expect("candidate takes");
     assert_eq!(takes.len(), 1);
     assert_eq!(takes[0].id(), &take);
-    assert_eq!(takes[0].node(), &symbol("solo2"));
+    assert_eq!(takes[0].node(), &node_key("solo2"));
     let record: Value =
         serde_json::from_str(&std::fs::read_to_string(&task_path).expect("task record"))
             .expect("task record json");
@@ -1393,17 +1397,17 @@ async fn renaming_a_generation_node_rekeys_task_records_and_candidate_takes() {
     assert!(
         sources
             .iter()
-            .any(|baseline| { baseline["path"].as_str() == Some("nodes/solo2.xml") })
+            .any(|baseline| { baseline["path"].as_str() == Some("canvases/main/nodes/solo2.xml") })
     );
     assert!(
         sources
             .iter()
-            .all(|baseline| { baseline["path"].as_str() != Some("nodes/solo.xml") })
+            .all(|baseline| { baseline["path"].as_str() != Some("canvases/main/nodes/solo.xml") })
     );
-    adopt_candidate_stale_confirmed(&handle, symbol("solo2"), take.clone())
+    adopt_candidate_stale_confirmed(&handle, node_key("solo2"), take.clone())
         .await
         .expect("adopt renamed candidate");
-    assert!(directory.join("results/solo2.json").is_file());
+    assert!(directory.join("canvases/main/results/solo2.json").is_file());
     app.shutdown().await.expect("shutdown");
 }
 
@@ -1418,7 +1422,7 @@ async fn adoption_rejects_changed_baselines_and_confirms_stale_takes() {
     provider.set_project_directory(directory.clone());
     provider.push_complete("NODE_STALE", b"stale-bytes");
     let quote = handle
-        .plan_semantic_node(symbol("stale"))
+        .plan_semantic_node(node_key("stale"))
         .expect("plan handle")
         .result()
         .await
@@ -1430,7 +1434,7 @@ async fn adoption_rejects_changed_baselines_and_confirms_stale_takes() {
         .await
         .expect("run summary");
     let takes = handle
-        .semantic_candidate_takes(symbol("stale"))
+        .semantic_candidate_takes(node_key("stale"))
         .expect("candidate handle")
         .result()
         .await
@@ -1438,7 +1442,7 @@ async fn adoption_rejects_changed_baselines_and_confirms_stale_takes() {
     let expected_version = handle.semantic_snapshot().expect("snapshot").version();
     edit_file(
         &handle,
-        "nodes/stale.xml",
+        "canvases/main/nodes/stale.xml",
         r#"<image-gen id="stale" name="stale">
   <params provider="studio" model="image-preview" />
   <prompt>stale edited NODE_STALE</prompt>
@@ -1450,7 +1454,7 @@ async fn adoption_rejects_changed_baselines_and_confirms_stale_takes() {
         .adopt_semantic_take(
             app::AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
-                symbol("stale"),
+                node_key("stale"),
                 takes[0].id().clone(),
                 expected_version,
             ),
@@ -1464,7 +1468,7 @@ async fn adoption_rejects_changed_baselines_and_confirms_stale_takes() {
         .adopt_semantic_take(
             app::AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
-                symbol("stale"),
+                node_key("stale"),
                 takes[0].id().clone(),
                 current_version,
             ),
@@ -1473,12 +1477,12 @@ async fn adoption_rejects_changed_baselines_and_confirms_stale_takes() {
         .await
         .expect_err("launch baseline still rejects");
     assert_eq!(error.code().as_str(), "project_model.stale_plan");
-    adopt_candidate_stale_confirmed(&handle, symbol("stale"), takes[0].id().clone())
+    adopt_candidate_stale_confirmed(&handle, node_key("stale"), takes[0].id().clone())
         .await
         .expect("confirmed stale adoption");
-    assert!(directory.join("results/stale.json").is_file());
+    assert!(directory.join("canvases/main/results/stale.json").is_file());
     let quote = handle
-        .plan_semantic_node(symbol("stale"))
+        .plan_semantic_node(node_key("stale"))
         .expect("plan handle")
         .result()
         .await
@@ -1486,7 +1490,7 @@ async fn adoption_rejects_changed_baselines_and_confirms_stale_takes() {
     let entry = quote
         .entries()
         .iter()
-        .find(|entry| entry.node() == &symbol("stale"))
+        .find(|entry| entry.node() == &node_key("stale"))
         .expect("entry");
     assert_eq!(
         entry.reason(),
@@ -1508,7 +1512,7 @@ async fn unrelated_snapshot_refresh_keeps_candidates_adoptable() {
     provider.set_project_directory(directory.clone());
     provider.push_complete("NODE_UNRELATED", b"unrelated take");
     let quote = handle
-        .plan_semantic_node(symbol("unrelated"))
+        .plan_semantic_node(node_key("unrelated"))
         .expect("plan handle")
         .result()
         .await
@@ -1530,12 +1534,12 @@ async fn unrelated_snapshot_refresh_keeps_candidates_adoptable() {
     assert!(
         outputs
             .iter()
-            .any(|baseline| baseline["path"].as_str() == Some("results/unrelated.json"))
+            .any(|baseline| baseline["path"].as_str() == Some("canvases/main/results/unrelated.json"))
     );
     assert!(
         outputs
             .iter()
-            .any(|baseline| baseline["path"].as_str() == Some("results/unrelated.md"))
+            .any(|baseline| baseline["path"].as_str() == Some("canvases/main/results/unrelated.md"))
     );
     assert!(
         record["dependencyFingerprint"]
@@ -1556,7 +1560,7 @@ async fn unrelated_snapshot_refresh_keeps_candidates_adoptable() {
         .adopt_semantic_take(
             app::AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
-                symbol("unrelated"),
+                node_key("unrelated"),
                 take,
                 handle.semantic_snapshot().expect("snapshot").version(),
             ),
@@ -1564,7 +1568,7 @@ async fn unrelated_snapshot_refresh_keeps_candidates_adoptable() {
         )
         .await
         .expect("unrelated refresh does not stale the candidate");
-    assert!(directory.join("results/unrelated.json").is_file());
+    assert!(directory.join("canvases/main/results/unrelated.json").is_file());
     app.shutdown().await.expect("shutdown");
 }
 
@@ -1594,7 +1598,7 @@ async fn adoption_rejects_changed_compiled_dependencies() {
         .expect("refresh dependencies");
     edit_file(
         &handle,
-        "nodes/deps.xml",
+        "canvases/main/nodes/deps.xml",
         r#"<image-gen id="deps" name="deps">
   <params provider="studio" model="image-preview" />
   <prompt>Use @{hero} and @{guide} NODE_DEPS</prompt>
@@ -1605,7 +1609,7 @@ async fn adoption_rejects_changed_compiled_dependencies() {
     provider.set_project_directory(directory.clone());
     provider.push_complete("NODE_DEPS", b"first dependency take");
     let quote = handle
-        .plan_semantic_node(symbol("deps"))
+        .plan_semantic_node(node_key("deps"))
         .expect("plan handle")
         .result()
         .await
@@ -1627,7 +1631,7 @@ async fn adoption_rejects_changed_compiled_dependencies() {
         .adopt_semantic_take(
             app::AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
-                symbol("deps"),
+                node_key("deps"),
                 take,
                 handle.semantic_snapshot().expect("snapshot").version(),
             ),
@@ -1644,7 +1648,7 @@ async fn adoption_rejects_changed_compiled_dependencies() {
     .await;
     provider.push_complete("NODE_DEPS", b"second dependency take");
     let quote = handle
-        .plan_semantic_node(symbol("deps"))
+        .plan_semantic_node(node_key("deps"))
         .expect("plan handle")
         .result()
         .await
@@ -1666,7 +1670,7 @@ async fn adoption_rejects_changed_compiled_dependencies() {
         .adopt_semantic_take(
             app::AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
-                symbol("deps"),
+                node_key("deps"),
                 take.clone(),
                 handle.semantic_snapshot().expect("snapshot").version(),
             ),
@@ -1679,7 +1683,7 @@ async fn adoption_rejects_changed_compiled_dependencies() {
         .adopt_semantic_take(
             app::AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
-                symbol("deps"),
+                node_key("deps"),
                 take,
                 handle.semantic_snapshot().expect("snapshot").version(),
             )
@@ -1688,7 +1692,7 @@ async fn adoption_rejects_changed_compiled_dependencies() {
         )
         .await
         .expect("confirmed stale adoption");
-    assert!(directory.join("results/deps.json").is_file());
+    assert!(directory.join("canvases/main/results/deps.json").is_file());
     app.shutdown().await.expect("shutdown");
 }
 
@@ -1702,7 +1706,7 @@ async fn take_ownership_is_bound_to_project_node_and_candidate_index() {
     create_node_project(&handle, &directory, "owner", "owner NODE_OWNER").await;
     write_text(
         &handle,
-        "nodes/other.xml",
+        "canvases/main/nodes/other.xml",
         r#"<image-gen id="other" name="other">
   <params provider="studio" model="image-preview" />
   <prompt>other NODE_OTHER</prompt>
@@ -1717,7 +1721,7 @@ async fn take_ownership_is_bound_to_project_node_and_candidate_index() {
     provider.set_project_directory(directory.clone());
     provider.push_complete("NODE_OWNER", b"owner-bytes");
     let quote = handle
-        .plan_semantic_node(symbol("owner"))
+        .plan_semantic_node(node_key("owner"))
         .expect("plan handle")
         .result()
         .await
@@ -1729,7 +1733,7 @@ async fn take_ownership_is_bound_to_project_node_and_candidate_index() {
         .await
         .expect("run summary");
     let takes = handle
-        .semantic_candidate_takes(symbol("owner"))
+        .semantic_candidate_takes(node_key("owner"))
         .expect("candidate handle")
         .result()
         .await
@@ -1739,7 +1743,7 @@ async fn take_ownership_is_bound_to_project_node_and_candidate_index() {
         .adopt_semantic_take(
             app::AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
-                symbol("other"),
+                node_key("other"),
                 takes[0].id().clone(),
                 expected_version,
             ),
@@ -1753,7 +1757,7 @@ async fn take_ownership_is_bound_to_project_node_and_candidate_index() {
         .adopt_semantic_take(
             app::AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
-                symbol("owner"),
+                node_key("owner"),
                 forged,
                 expected_version,
             ),
@@ -1779,7 +1783,7 @@ async fn concurrent_run_and_resume_never_submit_a_paid_attempt_twice() {
     let release = Arc::new(tokio::sync::Notify::new());
     provider.push_blocked("NODE_RACE", Arc::clone(&entered), Arc::clone(&release));
     let quote = handle
-        .plan_semantic_node(symbol("race"))
+        .plan_semantic_node(node_key("race"))
         .expect("plan handle")
         .result()
         .await
@@ -1823,7 +1827,7 @@ async fn denied_requote_keeps_candidates_and_submits_nothing_more() {
     provider.push_complete_many("NODE_BASE", &[b"base-take-0", b"base-take-1"]);
     provider.push_complete("NODE_MID", b"mid-bytes");
     provider.switch_price_after(2);
-    let quote = plan(&handle, vec![symbol("mid")]).await.expect("plan gate");
+    let quote = plan(&handle, vec![node_key("mid")]).await.expect("plan gate");
     let (_snapshot, mut events) = handle.subscribe();
     let run = handle
         .run_semantic_plan(quote, CascadeMode::StepWithGate)
@@ -1834,12 +1838,12 @@ async fn denied_requote_keeps_candidates_and_submits_nothing_more() {
         app::ApprovalRequest::SemanticGenerationGate { .. }
     ));
     let takes = handle
-        .semantic_candidate_takes(symbol("base"))
+        .semantic_candidate_takes(node_key("base"))
         .expect("candidate handle")
         .result()
         .await
         .expect("base candidates");
-    adopt_candidate(&handle, symbol("base"), takes[1].id().clone())
+    adopt_candidate(&handle, node_key("base"), takes[1].id().clone())
         .await
         .expect("adopt base take");
     handle
@@ -1858,20 +1862,20 @@ async fn denied_requote_keeps_candidates_and_submits_nothing_more() {
     let base = summary
         .outcomes()
         .iter()
-        .find(|outcome| outcome.node() == &symbol("base"))
+        .find(|outcome| outcome.node() == &node_key("base"))
         .expect("base outcome");
     assert_eq!(base.disposition(), RunDisposition::Ready);
     assert_eq!(base.candidates().len(), 2);
     let mid = summary
         .outcomes()
         .iter()
-        .find(|outcome| outcome.node() == &symbol("mid"))
+        .find(|outcome| outcome.node() == &node_key("mid"))
         .expect("mid outcome");
     assert_eq!(mid.disposition(), RunDisposition::Cancelled);
-    assert!(directory.join("results/base.json").is_file());
-    assert!(!directory.join("results/mid.json").exists());
+    assert!(directory.join("canvases/main/results/base.json").is_file());
+    assert!(!directory.join("canvases/main/results/mid.json").exists());
     let takes = handle
-        .semantic_candidate_takes(symbol("base"))
+        .semantic_candidate_takes(node_key("base"))
         .expect("candidate handle")
         .result()
         .await

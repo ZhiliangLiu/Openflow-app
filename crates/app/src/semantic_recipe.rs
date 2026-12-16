@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use project_model::{
     Diagnostic, DiagnosticCode, FileDelta, GenerationRecipeAttribute, GenerationRecipeSource,
-    Severity, SourceFile, SymbolCategory, SymbolId, escape_xml_attribute, escape_xml_text,
+    NodeKey, Severity, SourceFile, SymbolCategory, escape_xml_attribute, escape_xml_text,
     is_generation_parameter_name, parse_generation_recipe_source, parse_source,
 };
 use types::CancellationToken;
@@ -96,7 +96,7 @@ impl SemanticGenerationRecipeReceipt {
 impl AppHandle {
     pub async fn update_semantic_generation_recipe(
         &self,
-        node: SymbolId,
+        node: NodeKey,
         edit: SemanticGenerationRecipeEdit,
         expected_revision: FileRevision,
     ) -> Result<SemanticGenerationRecipeReceipt, AppError> {
@@ -111,7 +111,7 @@ impl AppHandle {
 
 pub(crate) async fn update_semantic_generation_recipe_in_runtime(
     handle: &AppHandle,
-    node: SymbolId,
+    node: NodeKey,
     edit: SemanticGenerationRecipeEdit,
     expected_revision: FileRevision,
 ) -> Result<SemanticGenerationRecipeReceipt, AppError> {
@@ -122,10 +122,11 @@ pub(crate) async fn update_semantic_generation_recipe_in_runtime(
     handle.validate_epoch(&semantic, Some(&epoch))?;
     let snapshot = semantic.snapshot();
     let row = snapshot
-        .row(node.as_str())
+        .core()
+        .row_in_scope(node.scope(), node.id().as_str())
         .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
     if row.category() != SymbolCategory::GenerationNode
-        || row.root() != &node
+        || row.root() != node.id()
         || !row.members().is_empty()
     {
         return Err(app_error("project_model.ref.selector_forbidden"));
@@ -169,10 +170,10 @@ pub(crate) async fn update_semantic_generation_recipe_in_runtime(
 
 pub(crate) fn validate_generation_prompt_edit(
     snapshot: &project_model::SemanticSnapshot,
-    node: &SymbolId,
+    node: &NodeKey,
     prompt: &str,
 ) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
-    let Some(row) = snapshot.row(node.as_str()) else {
+    let Some(row) = snapshot.row_in_scope(node.scope(), node.id().as_str()) else {
         return Err(vec![Diagnostic::new(
             DiagnosticCode::new("project_model.ref.root_missing"),
             Severity::Error,

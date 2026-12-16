@@ -1,6 +1,6 @@
 ---
 name: protocol/doc
-description: 'Openflow V2 document format under docs/*.md: YAML front matter, symbol IDs, heading anchors, and cross-references.'
+description: 'Openflow V3 document format under docs/*.md: YAML front matter, symbol IDs, heading anchors, and cross-references.'
 metadata:
   version: "2.0.0"
   displayName: Document Markdown protocol
@@ -24,7 +24,7 @@ metadata:
   - Keep anchors stable once referenced by generation nodes.
 - Scope:
   - Use `docs/*.md` for scripts, storyboards, outlines, lore, and production notes.
-  - Do not store generation recipes or model parameters in `docs/`; place executable recipes in `nodes/*.xml`.
+  - Do not store generation recipes or model parameters in `docs/`; place executable recipes in `canvases/<canvas>/nodes/*.xml`.
 
 ## Minimal Valid Example
 

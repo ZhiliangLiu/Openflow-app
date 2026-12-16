@@ -51,6 +51,7 @@ mod prompt_help;
 mod provider_settings;
 mod route_entrypoints;
 mod runtime_bridge;
+mod scopes;
 mod semantic_agent;
 mod semantic_agent_runtime;
 mod semantic_canvas_api;

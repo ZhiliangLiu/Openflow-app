@@ -500,7 +500,7 @@ async fn send_streams_thinking_mutates_semantic_canvas_undoes_saves_and_reopens(
         .open_semantic_project(ProjectLocation::new(project_dir.clone()))
         .await
         .expect("open project");
-    let canvas_path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let canvas_path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     let initial_count = handle
         .open_semantic_canvas(&canvas_path)
         .await
@@ -1071,7 +1071,7 @@ async fn macos_approvals_protected_paths_and_external_change_behavior() {
     create_semantic_project_at(&handle, &project_a, "project-mac-a").await;
     create_semantic_project_at(&handle, &project_b, "project-mac-b").await;
     std::fs::write(project_a.join("notes.txt"), "initial line\n").expect("write notes");
-    let canvas_text = std::fs::read_to_string(project_a.join("canvases/main.json"))
+    let canvas_text = std::fs::read_to_string(project_a.join("canvases/main/canvas.json"))
         .expect("initial semantic canvas");
 
     let server = FakeProviderServer::start(vec![
@@ -1080,7 +1080,7 @@ async fn macos_approvals_protected_paths_and_external_change_behavior() {
             "call-patch-protected",
             "apply_patch",
             json!({
-                "patch": "*** Begin Patch\n*** Update File: canvases/main.json\n@@\n-{\n+{\"x\":1\n*** End Patch"
+                "patch": "*** Begin Patch\n*** Update File: canvases/main/canvas.json\n@@\n-{\n+{\"x\":1\n*** End Patch"
             }),
         ),
         sse_tool_call_response(
@@ -1161,7 +1161,7 @@ async fn macos_approvals_protected_paths_and_external_change_behavior() {
         "patched line\n"
     );
     assert_eq!(
-        std::fs::read_to_string(project_a.join("canvases/main.json")).expect("canvas after patch"),
+        std::fs::read_to_string(project_a.join("canvases/main/canvas.json")).expect("canvas after patch"),
         canvas_text
     );
 
@@ -1249,7 +1249,7 @@ async fn macos_command_external_change_and_cancel_invalidates_approval() {
                 "cmd": [
                     "/bin/sh",
                     "-c",
-                    "printf '{\"schemaVersion\":2,\"id\":\"main\",\"name\":\"Main\",\"nodes\":[]}' > canvases/main.json"
+                    "printf '{\"schemaVersion\":2,\"id\":\"main\",\"name\":\"Main\",\"nodes\":[]}' > canvases/main/canvas.json"
                 ],
                 "sandbox_permissions": "require_escalated",
                 "justification": "test external modification"
@@ -1300,7 +1300,7 @@ async fn macos_command_external_change_and_cancel_invalidates_approval() {
     assert_eq!(modify_output.outcome(), &RunOutcome::Completed);
 
     assert!(
-        std::fs::read_to_string(project_dir.join("canvases/main.json"))
+        std::fs::read_to_string(project_dir.join("canvases/main/canvas.json"))
             .expect("externally modified canvas")
             .contains("schemaVersion")
     );

@@ -13,7 +13,7 @@ use workspace::WorkspacePath;
 
 const CHILD_MODE: &str = "OPENFLOW_APP_PROJECT_LIFECYCLE_TEST";
 const CHILD_ROOT: &str = "OPENFLOW_APP_PROJECT_LIFECYCLE_ROOT";
-const CANVAS: &str = "canvases/main.json";
+const CANVAS: &str = "canvases/main/canvas.json";
 
 #[test]
 fn create_empty_non_empty_and_with_message() {

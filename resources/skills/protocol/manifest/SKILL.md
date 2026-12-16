@@ -1,6 +1,6 @@
 ---
 name: protocol/manifest
-description: 'Openflow V2 project manifest schema in openflow.toml: schema_version, metadata, creative_defaults, and model_defaults.'
+description: 'Openflow V3 project manifest schema in openflow.toml: schema_version, metadata, creative_defaults, and model_defaults.'
 metadata:
   version: "2.0.0"
   displayName: Project manifest protocol
@@ -11,7 +11,7 @@ metadata:
 
 ## Schema
 
-- `schema_version`: must be `2`.
+- `schema_version`: must be `3`.
 - Top-level fields: `id` (UUID), `name`, optional `aliases` (string array), optional `description`, optional `cover` (`media/imports/...` or `media/outputs/...`), `created_at` (RFC 3339), `created_with`.
 - `[creative_defaults]`: `aspect_ratio`, `resolution`, `fps` (integer), `language`.
 - `[model_defaults]`: paired `<task>_provider` and `<task>_model` for `text`, `image`, `video`, and `audio`.
@@ -20,7 +20,7 @@ metadata:
 ## Minimal Valid Example
 
 ```toml
-schema_version = 2
+schema_version = 3
 id = "01a25f49-c5c0-7012-8b56-4f90d9b941a2"
 name = "Rainy Inn"
 aliases = ["The Inn"]

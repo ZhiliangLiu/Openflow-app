@@ -1159,6 +1159,83 @@ struct PreparedTrashEntry {
     revision: FileRevision,
 }
 
+pub(crate) async fn stage_paths_trash(
+    workspace: &Workspace,
+    paths: &[WorkspacePath],
+    reason: TrashReason,
+    cancel: &CancellationToken,
+) -> Result<EntityMediaTrashStaging, AppError> {
+    let mut staging = EntityMediaTrashStaging {
+        patches: Vec::new(),
+        trashed_files: Vec::new(),
+        retained_files: Vec::new(),
+        created_trash_entries: Vec::new(),
+    };
+    let mut prepared = Vec::new();
+    for path in paths {
+        let digest = match workspace.digest_file_checked(path, None, cancel).await {
+            Ok(digest) => digest,
+            Err(WorkspaceError::NotFound) => continue,
+            Err(WorkspaceError::Conflict | WorkspaceError::FileChanged) => {
+                return Err(app_error("project_model.revision_conflict"));
+            }
+            Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
+            Err(error) => return Err(error.into()),
+        };
+        let revision = digest
+            .revision()
+            .cloned()
+            .ok_or_else(|| app_error("app.semantic_transaction_invalid"))?;
+        let entry = TrashEntry {
+            id: TrashId::new(),
+            original_path: path.clone(),
+            blake3: digest.blake3().to_owned(),
+            size: digest.size(),
+            reason,
+            removed_at: Utc::now(),
+            symbol: None,
+            candidate: None,
+        };
+        let file_path = trash_file_path(&entry)?;
+        let entry_path = trash_entry_path(entry.id())?;
+        let record = serde_json::to_vec_pretty(&entry.to_record())
+            .map_err(|_| app_error("app.invalid_trash_entry"))?;
+        prepared.push(PreparedTrashEntry {
+            entry,
+            file_path,
+            entry_path,
+            record,
+            revision,
+        });
+    }
+    for prepared in prepared {
+        if let Err(error) = create_trash_directories(workspace, prepared.entry.id()).await {
+            remove_trash_entry_directory(workspace, prepared.entry.id()).await;
+            for created in &staging.created_trash_entries {
+                remove_trash_entry_directory(workspace, created).await;
+            }
+            return Err(error);
+        }
+        staging
+            .created_trash_entries
+            .push(prepared.entry.id().clone());
+        staging.patches.push(ProjectPatch::move_file(
+            prepared.entry.original_path().clone(),
+            prepared.file_path,
+            prepared.revision,
+        ));
+        staging.patches.push(ProjectPatch::write(
+            prepared.entry_path,
+            prepared.record,
+            None,
+        ));
+        staging
+            .trashed_files
+            .push(prepared.entry.original_path().clone());
+    }
+    Ok(staging)
+}
+
 pub(crate) async fn stage_entity_media_trash(
     workspace: &Workspace,
     semantic: &Arc<crate::semantic::SemanticProject>,

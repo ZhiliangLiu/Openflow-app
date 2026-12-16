@@ -43,7 +43,7 @@ const MAXIMUM_QUERY_LIMIT: usize = 50;
 const MAX_DIAGNOSTICS: usize = 20;
 const MAX_CONFLICT_FRAGMENT_BYTES: usize = 4_000;
 const PRIVATE_SEGMENTS: [&str; 3] = [".agent", ".git", ".openflow"];
-const RESERVED_WRITE_SEGMENTS: [&str; 4] = [".git", ".agent", ".openflow", "results"];
+const RESERVED_WRITE_SEGMENTS: [&str; 3] = [".git", ".agent", ".openflow"];
 pub(crate) const AGENT_PATH_HINT: &str = "path: use a path relative to the project root (e.g. \"scripts/ep1.md\"); \".\" or \"\" is the project root; \"..\" and paths outside the project are not allowed";
 const PATH_DESCRIPTION: &str = "Path relative to the project root. Use \".\" or \"\" for the root.";
 const MAX_AGENT_PATH_BYTES: usize = 4_096;
@@ -1794,7 +1794,9 @@ async fn apply_canvas_patch(
         SemanticCanvasOperation::SetViewport => {}
     }
     let snapshot = run.snapshot()?;
-    crate::semantic_canvas::validate_canvas_patches(&snapshot, &patches)
+    let scope = crate::semantic_canvas::canvas_scope(&path)
+        .ok_or_else(|| ToolError::Failed("app.invalid_path".to_owned()))?;
+    crate::semantic_canvas::validate_canvas_patches(&snapshot, &scope, &patches)
         .map_err(|error| ToolError::Failed(error.code().as_str().to_owned()))?;
     let (bytes, _) = crate::semantic_canvas::encode_canvas_patches(&document, &patches)
         .map_err(|error| ToolError::Failed(error.code().as_str().to_owned()))?;
@@ -3019,7 +3021,10 @@ fn deny_reserved_write(path: &WorkspacePath) -> Result<(), ToolError> {
             .iter()
             .any(|private| segment.eq_ignore_ascii_case(private))
     });
-    if root_reserved || private {
+    let scoped_results = segments.len() >= 4
+        && segments[0].eq_ignore_ascii_case("canvases")
+        && segments[2].eq_ignore_ascii_case("results");
+    if root_reserved || private || scoped_results {
         return Err(ToolError::Denied("protected_path".to_owned()));
     }
     Ok(())
@@ -3084,7 +3089,7 @@ mod tests {
     use super::*;
     use project_model::{
         CompileResult, MediaFacts, ModelSchema, SemanticSnapshot, SemanticUpdate, SourceFile,
-        parse_source, update_snapshot,
+        SymbolScope, parse_source_in_scope, update_snapshot,
     };
     use std::sync::Arc;
 
@@ -3124,13 +3129,14 @@ mod tests {
         let alpha = "<text-gen id=\"alpha\" name=\"Alpha\"><params provider=\"studio\" model=\"text-preview\" seed=\"7\" /><prompt>plain</prompt></text-gen>";
         let beta = "<text-gen id=\"beta\" name=\"Beta\"><params provider=\"studio\" model=\"text-preview\" seed=\"9\" /><prompt>plain</prompt></text-gen>";
         let mut update = SemanticUpdate::new();
-        for (path, source) in [("nodes/alpha.xml", alpha), ("nodes/beta.xml", beta)] {
+        for (path, source) in [("canvases/main/nodes/alpha.xml", alpha), ("canvases/main/nodes/beta.xml", beta)] {
             let revision = FileRevision::from_bytes(source.as_bytes())
                 .as_str()
                 .to_owned();
-            update = update.with_file(parse_source(
+            update = update.with_file(parse_source_in_scope(
                 SourceFile::new(path.to_owned(), revision, Arc::from(source.as_bytes())),
                 None,
+                SymbolScope::Global,
             ));
         }
         let snapshot = update_snapshot(None, update);
@@ -3138,7 +3144,7 @@ mod tests {
         let mut collected = Vec::new();
         node_diagnostics(
             &snapshot,
-            "nodes/beta.xml",
+            "canvases/main/nodes/beta.xml",
             "beta",
             &schema,
             0,
@@ -3146,7 +3152,7 @@ mod tests {
         );
         node_diagnostics(
             &snapshot,
-            "nodes/alpha.xml",
+            "canvases/main/nodes/alpha.xml",
             "alpha",
             &schema,
             1,
@@ -3161,7 +3167,7 @@ mod tests {
             collected.push((
                 1,
                 SemanticAgentDiagnostic::new(
-                    "nodes/extra.xml".to_owned(),
+                    "canvases/main/nodes/extra.xml".to_owned(),
                     String::new(),
                     1,
                     index + 1,
@@ -3176,13 +3182,13 @@ mod tests {
         assert!(omitted > 0);
         assert_eq!(
             ordered.first().map(SemanticAgentDiagnostic::path),
-            Some("nodes/beta.xml")
+            Some("canvases/main/nodes/beta.xml")
         );
         let ties = vec![
             (
                 0,
                 SemanticAgentDiagnostic::new(
-                    "nodes/tie.xml".to_owned(),
+                    "canvases/main/nodes/tie.xml".to_owned(),
                     String::new(),
                     1,
                     1,
@@ -3194,7 +3200,7 @@ mod tests {
             (
                 0,
                 SemanticAgentDiagnostic::new(
-                    "nodes/tie.xml".to_owned(),
+                    "canvases/main/nodes/tie.xml".to_owned(),
                     String::new(),
                     1,
                     1,

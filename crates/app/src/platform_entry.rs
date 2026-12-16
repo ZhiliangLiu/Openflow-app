@@ -18,7 +18,7 @@ use project_model::{
     AudioMode, CompileMode, CompilePlan, CompileResult, Diagnostic, DiagnosticCode, GenerationKind,
     InputRole, MarkerTime, MediaFactCategory, MediaFactEntry, MediaFactError,
     MediaFacts as SemanticMediaFacts, MediaType as SemanticMediaType, ModelSchema, ModelTask,
-    ParameterRule, ParameterValueType, PromptPart, SelectorValue,
+    NodeKey, ParameterRule, ParameterValueType, PromptPart, SelectorValue,
     SemanticSnapshot as CoreSemanticSnapshot, Severity, SlotSource, SlotTransform, SymbolId,
     Target, TimeMilliseconds, TypedParams, compile_prompt_for_preview, compile_with_mode,
     resolve,
@@ -444,7 +444,21 @@ impl AppHandle {
                 Some(revision) => WriteMode::Overwrite {
                     expected: Some(revision),
                 },
-                None => WriteMode::CreateNew,
+                None => {
+                    if let Some(parent) = path.parent()
+                        && !parent.as_str().is_empty()
+                    {
+                        let exists = match workspace.stat(&parent).await {
+                            Ok(Some(_)) => true,
+                            Ok(None) | Err(workspace::WorkspaceError::NotFound) => false,
+                            Err(error) => return Err(error.into()),
+                        };
+                        if !exists {
+                            workspace.create_directory(&parent).await?;
+                        }
+                    }
+                    WriteMode::CreateNew
+                }
             };
             let written_len = text.len() as u64;
             let revision = workspace.write(&path, text.as_bytes(), mode).await?;
@@ -1487,12 +1501,12 @@ fn providers_media_type(media_type: SemanticMediaType) -> providers::MediaType {
 
 fn resolve_neutral_semantic_node_schema(
     scope: &SemanticRunScope,
-    node: &SymbolId,
+    node: &NodeKey,
 ) -> Result<SemanticNodeSchema, Vec<Diagnostic>> {
     let snapshot = scope.snapshot();
     let core = snapshot.core();
-    let Some(row) = core.row(node.as_str()) else {
-        return Err(vec![semantic_node_missing(node)]);
+    let Some(row) = core.row_in_scope(node.scope(), node.id().as_str()) else {
+        return Err(vec![semantic_node_missing(node.id())]);
     };
     if row.category() != project_model::SymbolCategory::GenerationNode {
         let diagnostic = Diagnostic::new(
@@ -2047,11 +2061,11 @@ fn explicit_creative_override(
             .is_some_and(|parameter| parameter.creative.is_none())
 }
 
-fn explicit_parameter_names(scope: &SemanticRunScope, node: &SymbolId) -> BTreeSet<String> {
+fn explicit_parameter_names(scope: &SemanticRunScope, node: &NodeKey) -> BTreeSet<String> {
     scope
         .snapshot()
         .core()
-        .row(node.as_str())
+        .row_in_scope(node.scope(), node.id().as_str())
         .and_then(|row| row.generation_params())
         .map(|params| params.attributes().keys().cloned().collect())
         .unwrap_or_default()
@@ -2223,7 +2237,7 @@ fn frame_rate(entry: &MediaFactEntry) -> Option<f64> {
 impl AppHandle {
     pub async fn semantic_model_schema(
         &self,
-        node: SymbolId,
+        node: NodeKey,
     ) -> Result<SemanticModelSchema, AppError> {
         let handle = self.clone();
         self.on_runtime(async move {
@@ -2248,7 +2262,7 @@ impl AppHandle {
 
     pub(crate) async fn semantic_node_schema_in_runtime(
         &self,
-        node: &SymbolId,
+        node: &NodeKey,
     ) -> Option<SemanticModelSchema> {
         let scope = self.capture_semantic_run_scope().ok()?;
         let cancel = CancellationToken::new();
@@ -2286,7 +2300,7 @@ impl AppHandle {
     pub async fn prepare_semantic_generation(
         &self,
         scope: &SemanticRunScope,
-        node: &SymbolId,
+        node: &NodeKey,
         cancel: &CancellationToken,
     ) -> Result<PreparedSemanticGeneration, AppError> {
         let app = self.clone();
@@ -2322,7 +2336,7 @@ impl AppHandle {
     pub(crate) async fn preview_semantic_generation(
         &self,
         scope: &SemanticRunScope,
-        node: &SymbolId,
+        node: &NodeKey,
         cancel: &CancellationToken,
     ) -> Result<PreparedSemanticGeneration, AppError> {
         self.preview_semantic_generation_with_prompt(scope, node, cancel, None)
@@ -2332,7 +2346,7 @@ impl AppHandle {
     pub(crate) async fn preview_semantic_generation_with_prompt(
         &self,
         scope: &SemanticRunScope,
-        node: &SymbolId,
+        node: &NodeKey,
         cancel: &CancellationToken,
         prompt_override: Option<&str>,
     ) -> Result<PreparedSemanticGeneration, AppError> {
@@ -2377,7 +2391,7 @@ impl AppHandle {
     pub(crate) async fn prepare_semantic_generation_neutral(
         &self,
         scope: &SemanticRunScope,
-        node: &SymbolId,
+        node: &NodeKey,
         cancel: &CancellationToken,
     ) -> Result<PreparedSemanticGeneration, AppError> {
         if cancel.is_cancelled() {
@@ -2407,7 +2421,7 @@ impl AppHandle {
     async fn prepare_semantic_generation_with_resolved(
         &self,
         scope: &SemanticRunScope,
-        node: &SymbolId,
+        node: &NodeKey,
         resolved: SemanticNodeSchema,
         cancel: &CancellationToken,
         mode: CompileMode,
@@ -2415,7 +2429,9 @@ impl AppHandle {
         extra_diagnostics: Vec<Diagnostic>,
     ) -> Result<PreparedSemanticGeneration, AppError> {
         let snapshot = scope.snapshot();
-        let core = snapshot.core();
+        let semantic = self.semantic_project()?;
+        let flat_core = crate::semantic::flattened_scope_snapshot(&semantic, snapshot, node.scope())?;
+        let core = &flat_core;
         let mut facts = SemanticMediaFacts::new();
         let mut collected: BTreeMap<String, MediaFactEntry> = BTreeMap::new();
         for (path, entry) in core.facts().iter() {
@@ -2426,7 +2442,7 @@ impl AppHandle {
         for _ in 0..MAX_FACT_ROUNDS {
             let result = compile_with_mode_and_prompt(
                 core,
-                node,
+                node.id(),
                 &resolved.schema,
                 &facts,
                 mode,
@@ -2533,6 +2549,7 @@ impl AppHandle {
                         let fingerprint = plan.fingerprint().to_owned();
                         return Ok(PreparedSemanticGeneration::Ready(
                             PreparedSemanticRequest::new(
+                                node.clone(),
                                 plan,
                                 RenderInputs::new(Vec::new()),
                                 fingerprint,
@@ -2571,6 +2588,7 @@ impl AppHandle {
                     let fingerprint = plan.fingerprint().to_owned();
                     return Ok(PreparedSemanticGeneration::Ready(
                         PreparedSemanticRequest::new(
+                            node.clone(),
                             plan,
                             render_inputs,
                             fingerprint,
@@ -2602,13 +2620,13 @@ impl AppHandle {
     async fn resolve_semantic_node_schema(
         &self,
         scope: &SemanticRunScope,
-        node: &SymbolId,
+        node: &NodeKey,
         cancel: &CancellationToken,
     ) -> Result<Result<SemanticNodeSchema, Vec<Diagnostic>>, AppError> {
         let snapshot = scope.snapshot();
         let core = snapshot.core();
-        let Some(row) = core.row(node.as_str()) else {
-            return Ok(Err(vec![semantic_node_missing(node)]));
+        let Some(row) = core.row_in_scope(node.scope(), node.id().as_str()) else {
+            return Ok(Err(vec![semantic_node_missing(node.id())]));
         };
         if row.category() != project_model::SymbolCategory::GenerationNode {
             let diagnostic = Diagnostic::new(
@@ -3214,7 +3232,7 @@ impl AppHandle {
                 _ => {}
             }
         }
-        let explicit_parameters = explicit_parameter_names(scope, plan.node());
+        let explicit_parameters = explicit_parameter_names(scope, ready.node_key());
         let mut neutral =
             providers::NeutralRequest::new().with_creative(creative_values(plan.params()));
         for (name, value) in

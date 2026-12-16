@@ -3,7 +3,7 @@ use crate::common;
 use std::path::Path;
 
 use app::{
-    AppHandle, AudioMode, EntityImageSource, EntityMediaPlacement, EntityMediaTarget,
+    AppHandle, AudioMode, SemanticNodeTarget, EntityImageSource, EntityMediaPlacement, EntityMediaTarget,
     FileRevision, GenerationKind, SaveEntityImageRequest, SemanticEntityReceipt,
     SemanticEntityRequest, SemanticGenerationNodeRequest, SymbolId,
 };
@@ -21,6 +21,13 @@ fn symbol(value: &str) -> SymbolId {
     SymbolId::parse(value).expect("symbol")
 }
 
+fn node_key(value: &str) -> app::NodeKey {
+    app::NodeKey::new(
+        app::SymbolScope::Canvas(symbol("main")),
+        symbol(value),
+    )
+}
+
 async fn create_entity(handle: &AppHandle, name: &str, category: &str) -> SemanticEntityReceipt {
     handle
         .create_semantic_entity(
@@ -33,20 +40,21 @@ async fn create_entity(handle: &AppHandle, name: &str, category: &str) -> Semant
 
 async fn write_adopted_image_node(handle: &AppHandle, directory: &Path, node_xml: &str) {
     std::fs::create_dir_all(directory.join("media/outputs")).expect("outputs directory");
-    std::fs::create_dir_all(directory.join("results")).expect("results directory");
+    std::fs::create_dir_all(directory.join("canvases/main/results")).expect("results directory");
+    std::fs::create_dir_all(directory.join("canvases/main/nodes")).expect("nodes directory");
     std::fs::write(directory.join("media/outputs/look1.png"), MINIMAL_PNG).expect("output");
     std::fs::write(
-        directory.join("results/look1.json"),
+        directory.join("canvases/main/results/look1.json"),
         "{\n  \"version\": 2,\n  \"node\": \"look1\",\n  \"src\": \"media/outputs/look1.png\"\n}\n",
     )
     .expect("result record");
-    std::fs::write(directory.join("nodes/look1.xml"), node_xml).expect("node");
+    std::fs::write(directory.join("canvases/main/nodes/look1.xml"), node_xml).expect("node");
     handle.refresh_semantic_snapshot().await.expect("refresh");
 }
 
 fn adopted_output_source(directory: &Path) -> EntityImageSource {
-    let result = std::fs::read(directory.join("results/look1.json")).expect("result bytes");
-    EntityImageSource::adopted_output(symbol("look1"), FileRevision::from_bytes(&result))
+    let result = std::fs::read(directory.join("canvases/main/results/look1.json")).expect("result bytes");
+    EntityImageSource::adopted_output(node_key("look1"), FileRevision::from_bytes(&result))
 }
 
 async fn entity_target(
@@ -77,6 +85,7 @@ async fn generation_nodes_of_every_kind_are_created_and_audio_requires_a_mode() 
     let missing_mode = handle
         .create_generation_node(
             SemanticGenerationNodeRequest::new(epoch.clone(), "配音", GenerationKind::Audio),
+            SemanticNodeTarget::scratch("test"),
             None,
             CancellationToken::new(),
         )
@@ -88,6 +97,7 @@ async fn generation_nodes_of_every_kind_are_created_and_audio_requires_a_mode() 
         .create_generation_node(
             SemanticGenerationNodeRequest::new(epoch.clone(), "配音", GenerationKind::Audio)
                 .with_audio_mode(AudioMode::Tts),
+            SemanticNodeTarget::scratch("test"),
             None,
             CancellationToken::new(),
         )
@@ -103,6 +113,7 @@ async fn generation_nodes_of_every_kind_are_created_and_audio_requires_a_mode() 
         handle
             .create_generation_node(
                 SemanticGenerationNodeRequest::new(epoch.clone(), "节点", kind),
+                SemanticNodeTarget::scratch("test"),
                 None,
                 CancellationToken::new(),
             )
@@ -114,12 +125,13 @@ async fn generation_nodes_of_every_kind_are_created_and_audio_requires_a_mode() 
         .create_generation_node(
             SemanticGenerationNodeRequest::new(epoch, "雨夜定妆", GenerationKind::Image)
                 .with_prompt("银色短发，黑色风衣"),
+            SemanticNodeTarget::scratch("test"),
             None,
             CancellationToken::new(),
         )
         .await
         .expect("create image node");
-    assert!(image.path().as_str().starts_with("nodes/"));
+    assert!(image.path().as_str().starts_with(".openflow/scratch/test/nodes/"));
     assert!(image.transaction().recorded_in_history());
 
     handle.undo_project().await.expect("undo image node");
@@ -149,6 +161,7 @@ async fn generation_node_from_an_entity_prefills_its_description_without_touchin
             )
             .with_prompt(prompt.clone())
             .with_source_entity(entity.id().clone(), symbol("default")),
+            SemanticNodeTarget::scratch("test"),
             None,
             CancellationToken::new(),
         )
@@ -211,7 +224,7 @@ async fn saving_an_adopted_output_imports_a_copy_into_the_entity_and_undo_revert
     .expect("utf8");
     assert!(updated.contains(receipt.media_path().as_str()));
     assert!(
-        std::fs::read(directory.join("results/look1.json")).is_ok(),
+        std::fs::read(directory.join("canvases/main/results/look1.json")).is_ok(),
         "saving must not touch the node's adopted output"
     );
 

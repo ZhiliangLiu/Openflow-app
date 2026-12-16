@@ -375,8 +375,145 @@ fn is_valid_extension(extension: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum SymbolScope {
+    Global,
+    Canvas(SymbolId),
+    Scratch(String),
+}
+
+impl Default for SymbolScope {
+    fn default() -> Self {
+        Self::Global
+    }
+}
+
+impl SymbolScope {
+    pub fn parse(value: &str) -> Result<Self, Diagnostic> {
+        if value == "global" {
+            return Ok(Self::Global);
+        }
+        if let Some(canvas) = value.strip_prefix("canvas:") {
+            let id = SymbolId::parse(canvas)?;
+            return Ok(Self::Canvas(id));
+        }
+        if let Some(session) = value.strip_prefix("scratch:") {
+            if is_valid_scratch_session(session) {
+                return Ok(Self::Scratch(session.to_owned()));
+            }
+            return Err(invalid_scope_diagnostic(value));
+        }
+        Err(invalid_scope_diagnostic(value))
+    }
+
+    pub fn canvas(id: SymbolId) -> Self {
+        Self::Canvas(id)
+    }
+
+    pub fn scratch(session: impl Into<String>) -> Result<Self, Diagnostic> {
+        let session = session.into();
+        if is_valid_scratch_session(&session) {
+            return Ok(Self::Scratch(session));
+        }
+        Err(invalid_scope_diagnostic(&session))
+    }
+
+    pub fn is_global(&self) -> bool {
+        matches!(self, Self::Global)
+    }
+
+    pub fn qualified_address(&self, address: &str) -> String {
+        match self {
+            Self::Global => address.to_owned(),
+            Self::Canvas(canvas) => format!("canvas:{canvas}::{address}"),
+            Self::Scratch(session) => format!("scratch:{session}::{address}"),
+        }
+    }
+}
+
+fn invalid_scope_diagnostic(value: &str) -> Diagnostic {
+    Diagnostic::new(
+        DiagnosticCode::INVALID_SCHEMA,
+        Severity::Error,
+        0..value.len(),
+        String::new(),
+    )
+    .with_field("scope")
+    .with_expected("global, canvas:<id> or scratch:<session>")
+}
+
+pub fn is_valid_scratch_session(value: &str) -> bool {
+    let Some(first) = value.bytes().next() else {
+        return false;
+    };
+    value.len() <= 128
+        && value != "."
+        && value != ".."
+        && (first.is_ascii_alphanumeric() || first == b'-' || first == b'_')
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' || byte == b'.'
+        })
+}
+
+impl Display for SymbolScope {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Global => formatter.write_str("global"),
+            Self::Canvas(canvas) => write!(formatter, "canvas:{canvas}"),
+            Self::Scratch(session) => write!(formatter, "scratch:{session}"),
+        }
+    }
+}
+
+impl std::str::FromStr for SymbolScope {
+    type Err = Diagnostic;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::parse(value)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub struct NodeKey {
+    scope: SymbolScope,
+    id: SymbolId,
+}
+
+impl NodeKey {
+    pub fn new(scope: SymbolScope, id: SymbolId) -> Self {
+        Self { scope, id }
+    }
+
+    pub fn global(id: SymbolId) -> Self {
+        Self {
+            scope: SymbolScope::Global,
+            id,
+        }
+    }
+
+    pub fn scope(&self) -> &SymbolScope {
+        &self.scope
+    }
+
+    pub fn id(&self) -> &SymbolId {
+        &self.id
+    }
+
+    pub fn qualified_address(&self) -> String {
+        self.scope.qualified_address(self.id.as_str())
+    }
+}
+
+impl Display for NodeKey {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}::{}", self.scope, self.id)
+    }
+}
+
 pub const MANIFEST_FILE_NAME: &str = "openflow.toml";
-pub const MANIFEST_SCHEMA_VERSION: u32 = 2;
+pub const MANIFEST_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -1349,6 +1486,7 @@ pub enum UsageOrigin {
 pub struct Usage {
     pub(crate) target: Target,
     pub(crate) resolved_address: String,
+    pub(crate) scope: SymbolScope,
     pub(crate) path: String,
     pub(crate) revision: String,
     pub(crate) range: Range<usize>,
@@ -1364,6 +1502,14 @@ impl Usage {
 
     pub fn resolved_address(&self) -> &str {
         &self.resolved_address
+    }
+
+    pub fn scope(&self) -> &SymbolScope {
+        &self.scope
+    }
+
+    pub(crate) fn target_key(&self) -> String {
+        self.scope.qualified_address(&self.resolved_address)
     }
 
     pub fn path(&self) -> &str {
@@ -1517,6 +1663,7 @@ impl OutputVerification {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FreshnessInput {
+    pub(crate) scope: SymbolScope,
     pub(crate) node: SymbolId,
     pub(crate) compile: NodeCompileState,
     pub(crate) run_fingerprint: Option<String>,
@@ -1525,7 +1672,17 @@ pub struct FreshnessInput {
 
 impl FreshnessInput {
     pub fn new(node: SymbolId, compile: NodeCompileState, output: OutputVerification) -> Self {
+        Self::new_in(SymbolScope::Global, node, compile, output)
+    }
+
+    pub fn new_in(
+        scope: SymbolScope,
+        node: SymbolId,
+        compile: NodeCompileState,
+        output: OutputVerification,
+    ) -> Self {
         Self {
+            scope,
             node,
             compile,
             run_fingerprint: None,
@@ -1540,6 +1697,14 @@ impl FreshnessInput {
 
     pub fn node(&self) -> &SymbolId {
         &self.node
+    }
+
+    pub fn scope(&self) -> &SymbolScope {
+        &self.scope
+    }
+
+    pub fn key(&self) -> NodeKey {
+        NodeKey::new(self.scope.clone(), self.node.clone())
     }
 
     pub fn compile(&self) -> &NodeCompileState {
@@ -1562,7 +1727,7 @@ pub struct SemanticUpdate {
     pub(crate) directories: BTreeMap<String, String>,
     pub(crate) facts: Vec<crate::compiler::MediaFactResult>,
     pub(crate) freshness_inputs: Vec<FreshnessInput>,
-    pub(crate) removed_freshness_inputs: Vec<SymbolId>,
+    pub(crate) removed_freshness_inputs: Vec<NodeKey>,
     pub(crate) defaults: Option<CreativeDefaults>,
 }
 
@@ -1601,7 +1766,13 @@ impl SemanticUpdate {
     }
 
     pub fn without_freshness_input(mut self, node: SymbolId) -> Self {
-        self.removed_freshness_inputs.push(node);
+        self.removed_freshness_inputs.push(NodeKey::global(node));
+        self
+    }
+
+    pub fn without_freshness_input_in(mut self, scope: SymbolScope, node: SymbolId) -> Self {
+        self.removed_freshness_inputs
+            .push(NodeKey::new(scope, node));
         self
     }
 
@@ -1675,6 +1846,7 @@ pub(crate) struct SymbolDetails {
 #[non_exhaustive]
 pub struct SymbolRow {
     pub(crate) address: String,
+    pub(crate) scope: SymbolScope,
     pub(crate) root: SymbolId,
     pub(crate) members: Vec<SymbolId>,
     pub(crate) category: SymbolCategory,
@@ -1690,6 +1862,22 @@ pub struct SymbolRow {
 impl SymbolRow {
     pub fn address(&self) -> &str {
         &self.address
+    }
+
+    pub fn scope(&self) -> &SymbolScope {
+        &self.scope
+    }
+
+    pub fn qualified_address(&self) -> String {
+        self.scope.qualified_address(&self.address)
+    }
+
+    pub(crate) fn row_key(&self) -> String {
+        self.qualified_address()
+    }
+
+    pub(crate) fn node_key(&self) -> NodeKey {
+        NodeKey::new(self.scope.clone(), self.root.clone())
     }
 
     pub fn root(&self) -> &SymbolId {
@@ -1975,8 +2163,8 @@ pub struct SemanticSnapshot {
     pub(crate) duplicate_rows: ShardedMap<String, Vec<SymbolRow>>,
     pub(crate) rows_by_file: ShardedMap<String, Vec<String>>,
     pub(crate) children: ShardedMap<String, Vec<String>>,
-    pub(crate) root_rows: ShardedMap<SymbolId, Vec<String>>,
-    pub(crate) duplicate_roots: ShardedMap<SymbolId, Vec<String>>,
+    pub(crate) root_rows: ShardedMap<NodeKey, Vec<String>>,
+    pub(crate) duplicate_roots: ShardedMap<NodeKey, Vec<String>>,
     pub(crate) raw_usages: ShardedMap<String, Vec<RawUsage>>,
     pub(crate) heading_candidates: ShardedMap<String, Vec<HeadingCandidate>>,
     pub(crate) file_usages: ShardedMap<String, Vec<Usage>>,
@@ -1986,15 +2174,15 @@ pub struct SemanticSnapshot {
     pub(crate) reference_diagnostics: ShardedMap<String, Vec<Diagnostic>>,
     pub(crate) cross_diagnostics: ShardedMap<String, Vec<Diagnostic>>,
     pub(crate) diagnostics: ShardedMap<String, Vec<Diagnostic>>,
-    pub(crate) text_outputs: ShardedMap<SymbolId, TextOutput>,
-    pub(crate) media_outputs: ShardedMap<SymbolId, String>,
-    pub(crate) output_files: ShardedMap<String, SymbolId>,
+    pub(crate) text_outputs: ShardedMap<NodeKey, TextOutput>,
+    pub(crate) media_outputs: ShardedMap<NodeKey, String>,
+    pub(crate) output_files: ShardedMap<String, NodeKey>,
     pub(crate) graph: Arc<DependencyGraph>,
     pub(crate) graph_signature: Option<u64>,
-    pub(crate) cyclic_nodes: ShardedMap<SymbolId, ()>,
+    pub(crate) cyclic_nodes: ShardedMap<NodeKey, ()>,
     pub(crate) facts: Arc<MediaFacts>,
-    pub(crate) freshness_inputs: ShardedMap<SymbolId, FreshnessInput>,
-    pub(crate) conflicted_outputs: ShardedMap<SymbolId, ()>,
+    pub(crate) freshness_inputs: ShardedMap<NodeKey, FreshnessInput>,
+    pub(crate) conflicted_outputs: ShardedMap<NodeKey, ()>,
 }
 
 impl Default for SemanticSnapshot {
@@ -2049,8 +2237,12 @@ impl SemanticSnapshot {
     }
 
     pub fn references(&self, target: &Target) -> &[Usage] {
-        let resolved = crate::compiler::resolve_internal(self, target)
-            .map(|resolved| resolved.address)
+        self.references_in(&SymbolScope::Global, target)
+    }
+
+    pub fn references_in(&self, scope: &SymbolScope, target: &Target) -> &[Usage] {
+        let resolved = crate::compiler::resolve_internal_in_scope(self, scope, target)
+            .map(|resolved| resolved.scope.qualified_address(&resolved.address))
             .unwrap_or_else(|_| target.address_text());
         self.usages_by_target
             .get(&resolved)
@@ -2066,22 +2258,36 @@ impl SemanticSnapshot {
     }
 
     pub fn freshness(&self, node: &SymbolId) -> Option<Freshness> {
-        self.rows.get(node.as_str()).map(|row| {
-            let mut visiting = std::collections::BTreeSet::new();
-            let mut cache = BTreeMap::new();
-            self.compute_freshness_inner(row, &mut visiting, &mut cache)
-        })
+        self.freshness_in(&NodeKey::global(node.clone()))
+    }
+
+    pub fn freshness_in(&self, node: &NodeKey) -> Option<Freshness> {
+        let row = self.row_by_key(node)?;
+        let mut visiting = std::collections::BTreeSet::new();
+        let mut cache = BTreeMap::new();
+        Some(self.compute_freshness_inner(row, &mut visiting, &mut cache))
     }
 
     pub fn symbols(&self) -> impl Iterator<Item = &SymbolRow> {
         self.rows.values()
     }
 
+    pub fn rows_in_scope(&self, scope: &SymbolScope) -> impl Iterator<Item = &SymbolRow> + '_ {
+        let scope = scope.clone();
+        self.rows
+            .values()
+            .filter(move |row| row.scope == scope)
+    }
+
+    pub fn global_rows(&self) -> impl Iterator<Item = &SymbolRow> + '_ {
+        self.rows_in_scope(&SymbolScope::Global)
+    }
+
     pub fn root_symbols(&self) -> impl Iterator<Item = &SymbolRow> + '_ {
         let exclude_duplicates = self.duplicate_roots.is_empty();
         self.rows.values().filter(move |row| {
             row.members.is_empty()
-                && (exclude_duplicates || !self.duplicate_roots.contains_key(&row.root))
+                && (exclude_duplicates || !self.duplicate_roots.contains_key(&row.node_key()))
         })
     }
 
@@ -2089,8 +2295,24 @@ impl SemanticSnapshot {
         self.children.get(address).map(Vec::as_slice)
     }
 
+    pub fn children_of_in(&self, scope: &SymbolScope, address: &str) -> Option<&[String]> {
+        self.children
+            .get(&scope.qualified_address(address))
+            .map(Vec::as_slice)
+    }
+
     pub fn row(&self, address: &str) -> Option<&SymbolRow> {
-        self.rows.get(address)
+        self.rows
+            .get(address)
+            .filter(|row| row.scope == SymbolScope::Global)
+    }
+
+    pub fn row_in_scope(&self, scope: &SymbolScope, address: &str) -> Option<&SymbolRow> {
+        self.rows.get(&scope.qualified_address(address))
+    }
+
+    pub(crate) fn row_by_key(&self, node: &NodeKey) -> Option<&SymbolRow> {
+        self.rows.get(&node.qualified_address())
     }
 
     pub fn text(&self, path: &str) -> Option<&str> {
@@ -2102,6 +2324,10 @@ impl SemanticSnapshot {
     }
 
     pub fn output_media(&self, node: &SymbolId) -> Option<(&str, MediaType)> {
+        self.output_media_in(&NodeKey::global(node.clone()))
+    }
+
+    pub fn output_media_in(&self, node: &NodeKey) -> Option<(&str, MediaType)> {
         let path = self.media_outputs.get(node)?;
         Some((path.as_str(), MediaType::from_path(path)))
     }
@@ -2116,48 +2342,58 @@ impl SemanticSnapshot {
         self.graph.dependencies(node)
     }
 
+    pub fn dependencies_in(&self, node: &NodeKey) -> Vec<&NodeKey> {
+        self.graph.dependencies_in(node)
+    }
+
     pub(crate) fn graph_layers(
         &self,
-        targets: &[SymbolId],
-        eligible: &std::collections::BTreeSet<SymbolId>,
-    ) -> Result<Vec<Vec<SymbolId>>, Vec<SymbolId>> {
-        self.graph.topological_layers(targets, eligible)
+        targets: &[NodeKey],
+        eligible: &std::collections::BTreeSet<NodeKey>,
+    ) -> Result<Vec<Vec<NodeKey>>, Vec<NodeKey>> {
+        self.graph.topological_layers_in(targets, eligible)
     }
 
     pub fn dependents(&self, node: &SymbolId) -> Vec<&SymbolId> {
         self.graph.dependents(node)
     }
 
+    pub fn dependents_in(&self, node: &NodeKey) -> Vec<&NodeKey> {
+        self.graph.dependents_in(node)
+    }
+
     fn compute_freshness_inner(
         &self,
         row: &SymbolRow,
-        visiting: &mut std::collections::BTreeSet<SymbolId>,
-        cache: &mut BTreeMap<SymbolId, Freshness>,
+        visiting: &mut std::collections::BTreeSet<NodeKey>,
+        cache: &mut BTreeMap<NodeKey, Freshness>,
     ) -> Freshness {
-        if let Some(&cached) = cache.get(&row.root) {
+        let key = row.node_key();
+        if let Some(&cached) = cache.get(&key) {
             return cached;
         }
-        if !visiting.insert(row.root.clone()) {
+        if !visiting.insert(key.clone()) {
             return Freshness::Invalid;
         }
         let result = self.compute_freshness_uncached(row, visiting, cache);
-        visiting.remove(&row.root);
-        cache.insert(row.root.clone(), result);
+        visiting.remove(&key);
+        cache.insert(key, result);
         result
     }
 
     fn compute_freshness_uncached(
         &self,
         row: &SymbolRow,
-        visiting: &mut std::collections::BTreeSet<SymbolId>,
-        cache: &mut BTreeMap<SymbolId, Freshness>,
+        visiting: &mut std::collections::BTreeSet<NodeKey>,
+        cache: &mut BTreeMap<NodeKey, Freshness>,
     ) -> Freshness {
         if row.category != SymbolCategory::GenerationNode {
             return Freshness::Invalid;
         }
-        if self.cyclic_nodes.contains_key(&row.root)
-            || self.duplicate_roots.contains_key(&row.root)
-            || self.conflicted_outputs.contains_key(&row.root)
+        let key = row.node_key();
+        if self.cyclic_nodes.contains_key(&key)
+            || self.duplicate_roots.contains_key(&key)
+            || self.conflicted_outputs.contains_key(&key)
         {
             return Freshness::Invalid;
         }
@@ -2165,18 +2401,15 @@ impl SemanticSnapshot {
             return Freshness::Invalid;
         }
         let has_output =
-            self.media_outputs.contains_key(&row.root) || self.text_outputs.contains_key(&row.root);
+            self.media_outputs.contains_key(&key) || self.text_outputs.contains_key(&key);
         if !has_output {
             return Freshness::MissingOutput;
         }
-        let dependencies = self.dependencies(&row.root);
-        if dependencies
-            .iter()
-            .any(|dependency| **dependency == row.root)
-        {
+        let dependencies = self.dependencies_in(&key);
+        if dependencies.iter().any(|dependency| *dependency == &key) {
             return Freshness::Invalid;
         }
-        let input = self.freshness_inputs.get(&row.root);
+        let input = self.freshness_inputs.get(&key);
         if let Some(input) = input {
             match input.compile() {
                 NodeCompileState::Pending => return Freshness::PendingFacts,
@@ -2187,8 +2420,7 @@ impl SemanticSnapshot {
         let upstream_stale = dependencies
             .into_iter()
             .filter(|dependency| {
-                self.rows
-                    .get(dependency.as_str())
+                self.row_by_key(dependency)
                     .is_some_and(|row| row.category == SymbolCategory::GenerationNode)
             })
             .any(|dependency| self.dependency_blocks_reuse_inner(dependency, visiting, cache));
@@ -2225,13 +2457,12 @@ impl SemanticSnapshot {
 
     fn dependency_blocks_reuse_inner(
         &self,
-        dependency: &SymbolId,
-        visiting: &mut std::collections::BTreeSet<SymbolId>,
-        cache: &mut BTreeMap<SymbolId, Freshness>,
+        dependency: &NodeKey,
+        visiting: &mut std::collections::BTreeSet<NodeKey>,
+        cache: &mut BTreeMap<NodeKey, Freshness>,
     ) -> bool {
         let locked = self
-            .rows
-            .get(dependency.as_str())
+            .row_by_key(dependency)
             .is_some_and(|row| row.generation_locked());
         if !locked {
             return self.node_not_fresh_inner(dependency, visiting, cache);
@@ -2241,34 +2472,38 @@ impl SemanticSnapshot {
             .is_some_and(|input| input.output() == OutputVerification::Mismatched)
     }
 
-    pub(crate) fn duplicate_root_rows(&self, root: &SymbolId) -> Vec<&SymbolRow> {
-        let Some(addresses) = self.duplicate_roots.get(root) else {
-            return Vec::new();
-        };
+    pub(crate) fn rows_for_root(&self, key: &NodeKey) -> Vec<&SymbolRow> {
+        let address = key.qualified_address();
         let mut rows: Vec<&SymbolRow> = Vec::new();
-        for address in addresses {
-            if let Some(entries) = self.duplicate_rows.get(address) {
-                for entry in entries {
-                    if !rows
-                        .iter()
-                        .any(|row| row.file == entry.file && row.definition == entry.definition)
-                    {
-                        rows.push(entry);
-                    }
+        if let Some(entries) = self.duplicate_rows.get(&address) {
+            for entry in entries {
+                if !rows
+                    .iter()
+                    .any(|row| row.file == entry.file && row.definition == entry.definition)
+                {
+                    rows.push(entry);
                 }
-            } else if let Some(row) = self.rows.get(address)
-                && !rows.iter().any(|existing| {
-                    existing.file == row.file && existing.definition == row.definition
-                })
-            {
-                rows.push(row);
             }
+        }
+        if let Some(row) = self.rows.get(&address)
+            && !rows.iter().any(|existing| {
+                existing.file == row.file && existing.definition == row.definition
+            })
+        {
+            rows.push(row);
         }
         rows
     }
 
-    pub(crate) fn runnable_conflict(&self, node: &SymbolId) -> Option<Diagnostic> {
-        let row = self.rows.get(node.as_str())?;
+    pub(crate) fn duplicate_root_rows(&self, key: &NodeKey) -> Vec<&SymbolRow> {
+        if !self.duplicate_roots.contains_key(key) {
+            return Vec::new();
+        }
+        self.rows_for_root(key)
+    }
+
+    pub(crate) fn runnable_conflict(&self, node: &NodeKey) -> Option<Diagnostic> {
+        let row = self.row_by_key(node)?;
         if self.duplicate_roots.contains_key(node) {
             let mut diagnostic = Diagnostic::new(
                 DiagnosticCode::DUPLICATE_ID,
@@ -2313,12 +2548,11 @@ impl SemanticSnapshot {
 
     fn node_not_fresh_inner(
         &self,
-        node: &SymbolId,
-        visiting: &mut std::collections::BTreeSet<SymbolId>,
-        cache: &mut BTreeMap<SymbolId, Freshness>,
+        node: &NodeKey,
+        visiting: &mut std::collections::BTreeSet<NodeKey>,
+        cache: &mut BTreeMap<NodeKey, Freshness>,
     ) -> bool {
-        self.rows
-            .get(node.as_str())
+        self.row_by_key(node)
             .map(|row| self.compute_freshness_inner(row, visiting, cache) != Freshness::Fresh)
             .unwrap_or(true)
     }
@@ -2336,12 +2570,13 @@ mod tests {
         };
         let row = SymbolRow {
             address: "shot".to_owned(),
+            scope: SymbolScope::Global,
             root: SymbolId::parse("shot").expect("symbol id"),
             members: Vec::new(),
             category: SymbolCategory::GenerationNode,
             display_name: "Shot".to_owned(),
             aliases: Vec::new(),
-            file: "nodes/shot.xml".to_owned(),
+            file: "canvases/main/nodes/shot.xml".to_owned(),
             revision: "rev".to_owned(),
             definition: 0..8,
             search: SearchForms::default(),

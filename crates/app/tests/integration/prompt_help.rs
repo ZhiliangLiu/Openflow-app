@@ -311,7 +311,7 @@ async fn write_node(handle: &app::AppHandle, id: &str, name: &str, locked: bool,
     let xml = format!(
         "<image-gen id=\"{id}\" name=\"{name}\"{locked_attr}>\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>{prompt}</prompt>\n</image-gen>\n"
     );
-    let path = WorkspacePath::parse(&format!("nodes/{id}.xml")).expect("node path");
+    let path = WorkspacePath::parse(&format!("canvases/main/nodes/{id}.xml")).expect("node path");
     let expected = handle
         .project_file_revision(&path)
         .await
@@ -320,6 +320,13 @@ async fn write_node(handle: &app::AppHandle, id: &str, name: &str, locked: bool,
         .write_project_file(&path, &xml, expected)
         .await
         .expect("write node");
+}
+
+fn node_key(symbol: &SymbolId) -> app::NodeKey {
+    app::NodeKey::new(
+        app::SymbolScope::Canvas(SymbolId::parse("main").expect("canvas")),
+        symbol.clone(),
+    )
 }
 
 async fn prepare_project(handle: &app::AppHandle, temp: &tempfile::TempDir) -> (PathBuf, SymbolId) {
@@ -471,7 +478,7 @@ async fn prompt_help_session_keying_rename_and_delete_detach() {
         .expect("renamed session bytes");
     let epoch = handle.project_epoch().expect("epoch");
     handle
-        .delete_semantic_symbol_permanently(epoch, shot2.clone(), CancellationToken::new())
+        .delete_semantic_symbol_permanently(epoch, node_key(&shot2), CancellationToken::new())
         .await
         .expect("delete node");
     assert!(!sessions_directory.join("prompt-help-shot2.jsonl").exists());
@@ -532,11 +539,11 @@ async fn prompt_help_proposals_validate_accept_as_one_undo_step_and_discard() {
     let (mut app, handle) = common::start_app(&temp).await;
     let selection = configure_test_provider(&handle, &server.base_url).await;
     let (directory, shot) = prepare_project(&handle, &temp).await;
-    let node_path = directory.join("nodes/shot.xml");
+    let node_path = directory.join("canvases/main/nodes/shot.xml");
     let original_bytes = std::fs::read(&node_path).expect("node bytes");
 
     let preview = handle
-        .preview_compilation_for_prompt(shot.clone(), "@{linxiao#desc} in rain".to_owned())
+        .preview_compilation_for_prompt(node_key(&shot), "@{linxiao#desc} in rain".to_owned())
         .expect("preview task");
     let preview = preview.result().await.expect("preview result");
     let plan = match preview {

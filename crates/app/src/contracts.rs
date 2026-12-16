@@ -48,9 +48,10 @@ pub use project_model::{
     AudioMode, CompileMode, CompilePlan, CompileResult, ConsumedFieldKind, ConsumedReferenceDigest,
     CreativeDefaults, Diagnostic, EntityKind, EntityMediaPlacement, FileTextEdits, Freshness,
     FreshnessInput, GenerationKind, InputBinding, ManifestEdit, ManifestField, ManifestValue,
-    MediaFactError, ModelDefaults, ModelSchema, ModelTask, NodeCompileState, OutputVerification,
-    ProjectId, ProjectManifest, RenamePlan, RenameSubject, ResolvedTarget, RunLayers, SkipReason,
-    SkippedNode, SlotSource, SymbolCategory, SymbolId, SymbolRow, Target, TextEdit, Usage,
+    MediaFactError, ModelDefaults, ModelSchema, ModelTask, NodeCompileState, NodeKey,
+    OutputVerification, ProjectId, ProjectManifest, RenamePlan, RenameSubject, ResolvedTarget,
+    RunLayers, SkipReason, SkippedNode, SlotSource, SymbolCategory, SymbolId, SymbolRow,
+    SymbolScope, Target, TextEdit, Usage,
     code_actions, complete, compile_prompt_for_preview, definition, escape_xml_attribute,
     escape_xml_text, hover, rename_entity_variant_media,
 };
@@ -84,8 +85,8 @@ pub use crate::project_library::{
 pub use crate::project_overview::project_export_file_name;
 pub use crate::semantic::{
     BrokenSemanticReference, SemanticEntityReceipt, SemanticEntityRequest,
-    SemanticGenerationNodeReceipt, SemanticGenerationNodeRequest, SemanticRelinkRequest,
-    SemanticRelinkScope,
+    SemanticGenerationNodeReceipt, SemanticGenerationNodeRequest, SemanticNodeTarget,
+    SemanticRelinkRequest, SemanticRelinkScope,
 };
 pub use crate::semantic_canvas::{
     MOUNT_ROW_STEP, SemanticCanvasCopyReceipt, SemanticCanvasCreation, SemanticCanvasEdit,
@@ -589,19 +590,19 @@ impl PlatformPorts {
 impl AppHandle {
     pub fn preview_compilation(
         &self,
-        node: SymbolId,
+        node: NodeKey,
     ) -> Result<TaskHandle<CompileResult>, AppError> {
         crate::semantic_run::spawn_preview_compilation(self, node)
     }
 
     pub fn plan_semantic_run(
         &self,
-        targets: Vec<SymbolId>,
+        targets: Vec<NodeKey>,
     ) -> Result<TaskHandle<RunQuote>, AppError> {
         crate::semantic_run::spawn_plan_semantic_run(self, targets, false)
     }
 
-    pub fn plan_semantic_node(&self, node: SymbolId) -> Result<TaskHandle<RunQuote>, AppError> {
+    pub fn plan_semantic_node(&self, node: NodeKey) -> Result<TaskHandle<RunQuote>, AppError> {
         crate::semantic_run::spawn_plan_semantic_run(self, vec![node], true)
     }
 
@@ -615,7 +616,7 @@ impl AppHandle {
 
     pub fn semantic_candidate_takes(
         &self,
-        node: SymbolId,
+        node: NodeKey,
     ) -> Result<TaskHandle<Vec<CandidateTake>>, AppError> {
         let handle = self.clone();
         let cancel = CancellationToken::new();
@@ -864,7 +865,7 @@ pub enum AppEvent {
         project: ProjectId,
         epoch: u64,
         version: u64,
-        node: SymbolId,
+        node: NodeKey,
         candidates: Vec<CandidateTake>,
     },
     ProjectHistoryChanged {
@@ -1889,7 +1890,7 @@ impl CandidateTakePreview {
 pub struct CandidateTake {
     id: CandidateTakeId,
     project: ProjectId,
-    node: SymbolId,
+    node: NodeKey,
     preview: CandidateTakePreview,
     media_path: Option<String>,
     created_at_milliseconds: u64,
@@ -1902,7 +1903,7 @@ impl CandidateTake {
     pub fn new(
         id: CandidateTakeId,
         project: ProjectId,
-        node: SymbolId,
+        node: NodeKey,
         preview: CandidateTakePreview,
         created_at_milliseconds: u64,
     ) -> Self {
@@ -1952,8 +1953,12 @@ impl CandidateTake {
         &self.project
     }
 
-    pub fn node(&self) -> &SymbolId {
+    pub fn node(&self) -> &NodeKey {
         &self.node
+    }
+
+    pub fn node_id(&self) -> &SymbolId {
+        self.node.id()
     }
 
     pub fn preview(&self) -> &CandidateTakePreview {
@@ -1989,7 +1994,7 @@ impl CandidateTake {
 #[non_exhaustive]
 pub struct AdoptSemanticTake {
     epoch: ProjectEpoch,
-    node: SymbolId,
+    node: NodeKey,
     take: CandidateTakeId,
     expected_snapshot_version: u64,
     stale_confirmation: Option<u64>,
@@ -1998,7 +2003,7 @@ pub struct AdoptSemanticTake {
 impl AdoptSemanticTake {
     pub fn new(
         epoch: ProjectEpoch,
-        node: SymbolId,
+        node: NodeKey,
         take: CandidateTakeId,
         expected_snapshot_version: u64,
     ) -> Self {
@@ -2020,8 +2025,12 @@ impl AdoptSemanticTake {
         &self.epoch
     }
 
-    pub fn node(&self) -> &SymbolId {
+    pub fn node(&self) -> &NodeKey {
         &self.node
+    }
+
+    pub fn node_id(&self) -> &SymbolId {
+        self.node.id()
     }
 
     pub fn take(&self) -> &CandidateTakeId {
@@ -2104,31 +2113,35 @@ impl EntityMediaTarget {
 #[non_exhaustive]
 pub enum EntityImageSource {
     Candidate {
-        node: SymbolId,
+        node: NodeKey,
         take: CandidateTakeId,
     },
     AdoptedOutput {
-        node: SymbolId,
+        node: NodeKey,
         expected_result_revision: FileRevision,
     },
 }
 
 impl EntityImageSource {
-    pub fn candidate(node: SymbolId, take: CandidateTakeId) -> Self {
+    pub fn candidate(node: NodeKey, take: CandidateTakeId) -> Self {
         Self::Candidate { node, take }
     }
 
-    pub fn adopted_output(node: SymbolId, expected_result_revision: FileRevision) -> Self {
+    pub fn adopted_output(node: NodeKey, expected_result_revision: FileRevision) -> Self {
         Self::AdoptedOutput {
             node,
             expected_result_revision,
         }
     }
 
-    pub fn node(&self) -> &SymbolId {
+    pub fn node(&self) -> &NodeKey {
         match self {
             Self::Candidate { node, .. } | Self::AdoptedOutput { node, .. } => node,
         }
+    }
+
+    pub fn node_id(&self) -> &SymbolId {
+        self.node().id()
     }
 }
 
@@ -2245,7 +2258,7 @@ impl RunQuoteState {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct RunQuoteEntry {
-    node: SymbolId,
+    node: NodeKey,
     reason: RunQuoteReason,
     version: u64,
     diagnostics: Vec<Diagnostic>,
@@ -2254,7 +2267,7 @@ pub struct RunQuoteEntry {
 
 impl RunQuoteEntry {
     pub(crate) fn new(
-        node: SymbolId,
+        node: NodeKey,
         reason: RunQuoteReason,
         version: u64,
         quote: RunQuoteState,
@@ -2273,8 +2286,12 @@ impl RunQuoteEntry {
         self
     }
 
-    pub fn node(&self) -> &SymbolId {
+    pub fn node(&self) -> &NodeKey {
         &self.node
+    }
+
+    pub fn node_id(&self) -> &SymbolId {
+        self.node.id()
     }
 
     pub fn reason(&self) -> RunQuoteReason {
@@ -2300,7 +2317,7 @@ pub struct RunQuote {
     id: TaskId,
     epoch: ProjectEpoch,
     snapshot_version: u64,
-    layers: Vec<Vec<SymbolId>>,
+    layers: Vec<Vec<NodeKey>>,
     entries: Vec<RunQuoteEntry>,
     binding: RunQuoteBinding,
 }
@@ -2310,7 +2327,7 @@ impl RunQuote {
         id: TaskId,
         epoch: ProjectEpoch,
         snapshot_version: u64,
-        layers: Vec<Vec<SymbolId>>,
+        layers: Vec<Vec<NodeKey>>,
         entries: Vec<RunQuoteEntry>,
         binding: RunQuoteBinding,
     ) -> Self {
@@ -2336,7 +2353,7 @@ impl RunQuote {
         self.snapshot_version
     }
 
-    pub fn layers(&self) -> &[Vec<SymbolId>] {
+    pub fn layers(&self) -> &[Vec<NodeKey>] {
         &self.layers
     }
 
@@ -2365,7 +2382,7 @@ pub enum RunDisposition {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct SemanticRunOutcome {
-    node: SymbolId,
+    node: NodeKey,
     disposition: RunDisposition,
     candidates: Vec<CandidateTakeId>,
     adopted: Option<CandidateTakeId>,
@@ -2373,7 +2390,7 @@ pub struct SemanticRunOutcome {
 }
 
 impl SemanticRunOutcome {
-    pub(crate) fn new(node: SymbolId, disposition: RunDisposition) -> Self {
+    pub(crate) fn new(node: NodeKey, disposition: RunDisposition) -> Self {
         Self {
             node,
             disposition,
@@ -2398,8 +2415,12 @@ impl SemanticRunOutcome {
         self
     }
 
-    pub fn node(&self) -> &SymbolId {
+    pub fn node(&self) -> &NodeKey {
         &self.node
+    }
+
+    pub fn node_id(&self) -> &SymbolId {
+        self.node.id()
     }
 
     pub fn disposition(&self) -> RunDisposition {

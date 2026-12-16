@@ -18,7 +18,7 @@ This guide tells you what to read, what to write and what to report. It does not
 
 - Read legacy files only through paths that start with `legacy/`, for example `ls legacy/`, `read legacy/canvas1.json`, `grep` under `legacy/`.
 - Never write, rename or delete anything under `legacy/`. Write, edit, rename and canvas tools reject the mount. The source tree must stay byte-for-byte unchanged.
-- Write only inside the new project: `entities/`, `nodes/`, `docs/`, `canvases/`, `media/imports/`, `media/outputs/` and the manifest through the normal field tools. Never write `.git`, `.agent`, `.openflow` or `results/`.
+- Write only inside the new project: `entities/`, `canvases/<canvas>/nodes/`, `docs/`, `canvases/`, `media/imports/`, `media/outputs/` and the manifest through the normal field tools. Never write `.git`, `.agent`, `.openflow` or `canvases/<canvas>/results/`.
 - Do not run or resume paid tasks, do not call remote providers, do not restore remote task history and do not create credentials, endpoints or platform sessions. The migration is a file mapping, not a re-generation.
 - Do not invent assets, names, prompts or relations. When the evidence is missing, keep the item as doc material or report it as needing the user.
 - Do not open the legacy project in place and do not copy its whole tree. Copy only validated media and only the content you actually map.
@@ -38,7 +38,7 @@ This guide tells you what to read, what to write and what to report. It does not
 | Reference nodes or text for characters, scenes and props | Create entities when the evidence is sufficient. Use `id="default"` for the base appearance and explicit variant IDs for other appearances. Keep classification that cannot be confirmed as doc material and note it in the report. |
 | `assets/<node-id>/content.md`, synonymous body text in text nodes | Keep scripts, storyboards, lore and notes as Markdown docs with front matter. Split a generation recipe out into a text generation node. With no real file, trust only verifiable inline text. |
 | `assets/<node-id>/` and readable media the canvas references | Copy the validated source media into `media/imports/` and rewrite the media bindings and original references. On a path collision, allocate a unique safe name and keep the source-to-target mapping in the report. |
-| Adopted outputs already on disk, and global `mediaTasks/workspace<hash>/task<id>.json` beside the config directory | When an adopted text or media file maps uniquely to a target recipe, import it into `media/imports/` and submit the node mapping in the adoption block of the report. After the user confirms, the app writes `results/` through the managed adoption transaction: media is copied from the imported file into `media/outputs/` and text becomes the output body. The results are unverified and no remote task is restored. Global task files are outside the legacy mount; use them only to explain lost task history and list them in the report. |
+| Adopted outputs already on disk, and global `mediaTasks/workspace<hash>/task<id>.json` beside the config directory | When an adopted text or media file maps uniquely to a target recipe, import it into `media/imports/` and submit the node mapping in the adoption block of the report. After the user confirms, the app writes `canvases/<canvas>/results/` through the managed adoption transaction: media is copied from the imported file into `media/outputs/` and text becomes the output body. The results are unverified and no remote task is restored. Global task files are outside the legacy mount; use them only to explain lost task history and list them in the report. |
 
 Map only what the source proves. An old canvas edge whose data meaning is unclear stays a connection that cannot be inferred and is named in the report instead of being silently dropped or invented.
 
@@ -68,7 +68,7 @@ An adopted output is a file the legacy project already generated and the user ke
 - `node` is the new generation node ID. The source file must first be imported under `media/imports/` with the `write` tool and its `sourcePath`.
 - `kind` is `media` for image, video and audio outputs and `text` for a text output body.
 - Include an entry only when the source file maps uniquely to the recipe. Report the ambiguity instead of guessing.
-- Do not write `results/`, do not claim an output is verified and do not restore a remote task. The app applies the block only after the user confirms the migration result, then creates the checkpoint.
+- Do not write `canvases/<canvas>/results/`, do not claim an output is verified and do not restore a remote task. The app applies the block only after the user confirms the migration result, then creates the checkpoint.
 
 ## Write order
 

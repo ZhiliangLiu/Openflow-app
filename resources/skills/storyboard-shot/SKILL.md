@@ -11,7 +11,7 @@ metadata:
 
 ## Scope
 
-Use for converting confirmed scripts into structured shot tables under `docs/*.md` and translating approved shots into `nodes/*.xml` generation nodes.
+Use for converting confirmed scripts into structured shot tables under `docs/*.md` and translating approved shots into `canvases/<canvas>/nodes/*.xml` generation nodes.
 
 ## Rules
 
