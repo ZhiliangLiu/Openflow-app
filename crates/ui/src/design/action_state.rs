@@ -144,8 +144,13 @@ fn label_width(label: &SharedString, size: Size, window: &Window, cx: &App) -> P
         .width
 }
 
-fn width_target(current_width: Pixels, icon_slot: Pixels, padding: Pixels) -> Pixels {
-    current_width + padding * 2. + icon_slot
+fn width_target(
+    current_width: Pixels,
+    icon_slot: Pixels,
+    padding: Pixels,
+    border: Pixels,
+) -> Pixels {
+    current_width + (padding + border) * 2. + icon_slot
 }
 
 fn variant_foreground(theme: &AppTheme, variant: ButtonVariant) -> gpui_kit::Hsla {
@@ -257,7 +262,15 @@ impl RenderOnce for MultiStateButton {
         let theme = cx.global::<AppTheme>();
         let size = self.size.unwrap_or(theme.style.default_size);
         let metrics = theme.style.size_metrics(size);
-        let padding = scaled(metrics.button_padding_x, cx);
+        let padding = match size {
+            Size::Size(_) => metrics.button_padding_x,
+            _ => scaled(metrics.button_padding_x, cx),
+        };
+        let border = if self.variant == ButtonVariant::Default {
+            theme.style.border.width
+        } else {
+            Pixels::ZERO
+        };
         let gap = scaled(metrics.gap, cx);
         let icon_size = scaled(metrics.icon, cx);
         let running_icon_size = scaled(theme.style.size_metrics(Size::Small).icon, cx);
@@ -290,7 +303,7 @@ impl RenderOnce for MultiStateButton {
         } else {
             Pixels::ZERO
         };
-        let target = width_target(current_width, icon_slot, padding);
+        let target = width_target(current_width, icon_slot, padding, border);
         let width = motion::transition(
             ElementId::NamedChild(Arc::new(self.id.clone()), "button-width".into()),
             target,
@@ -502,12 +515,17 @@ mod tests {
         let idle = px(80.);
         let failure = px(160.);
         let padding = px(10.);
+        let border = px(1.);
 
-        let idle_width = width_target(idle, px(0.), padding);
-        let failed_width = width_target(failure, px(0.), padding);
+        let idle_width = width_target(idle, px(0.), padding, border);
+        let failed_width = width_target(failure, px(0.), padding, border);
 
-        assert_eq!(idle_width, idle + padding * 2.);
-        assert_eq!(failed_width, failure + padding * 2.);
+        assert_eq!(idle_width, idle + (padding + border) * 2.);
+        assert_eq!(failed_width, failure + (padding + border) * 2.);
+        assert_eq!(
+            width_target(idle, px(20.), padding, border),
+            idle + (padding + border) * 2. + px(20.)
+        );
         assert!(failed_width > idle_width);
     }
 }
