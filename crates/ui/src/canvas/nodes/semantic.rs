@@ -7521,51 +7521,15 @@ fn semantic_card_element(
     let body_panel = panel.clone();
     let input_panel = panel.clone();
     let input_consumer = card.id().clone();
-    div()
-        .id(ElementId::Name(
-            format!("semantic-card-{}", card.id().as_str()).into(),
-        ))
+    let surface_radius = px(f32::from(theme.style.radius.md) * metrics.scale);
+    let surface = div()
         .relative()
-        .w(px(width))
+        .w_full()
         .min_w_0()
         .overflow_hidden()
-        .rounded(px(f32::from(theme.style.radius.md) * metrics.scale))
-        .drag_over::<SemanticLibraryDrag>(|style, _, _, cx| drop_highlight(style, cx))
-        .when(card.generation().is_some(), |card_element| {
-            card_element.on_drop(move |value: &SemanticLibraryDrag, _, cx| {
-                if let Some(panel) = body_panel.upgrade() {
-                    let consumer = consumer.clone();
-                    let address = value.address().to_owned();
-                    panel.update(cx, |panel, cx| {
-                        panel.begin_prompt_drop(consumer, address, cx);
-                    });
-                }
-            })
-        })
-        .when(card.generation().is_some(), |card_element| {
-            card_element.child(
-                div()
-                    .id(ElementId::Name(
-                        format!("semantic-input-{}", card.id().as_str()).into(),
-                    ))
-                    .absolute()
-                    .left(px(-8.0 * metrics.scale))
-                    .top(px(14.0 * metrics.scale))
-                    .size(px(16.0 * metrics.scale))
-                    .on_drop(move |value: &SemanticLibraryDrag, window, cx| {
-                        if let Some(panel) = input_panel.upgrade() {
-                            let consumer = input_consumer.clone();
-                            let address = value.address().to_owned();
-                            panel.update(cx, |panel, cx| {
-                                panel.begin_role_selection(consumer, address, window, cx);
-                            });
-                        }
-                    }),
-            )
-        })
+        .rounded(surface_radius)
         .child(body)
         .when(plan.title_overlay && !plain_media, |card_element| {
-            let overlay_radius = px(f32::from(theme.style.radius.md) * metrics.scale);
             card_element.child(
                 div()
                     .absolute()
@@ -7574,7 +7538,7 @@ fn semantic_card_element(
                     .right_0()
                     .px(px(metrics.gap))
                     .py(px(metrics.gap))
-                    .rounded_b(overlay_radius)
+                    .rounded_b(surface_radius)
                     .bg(theme.colors.surface.node.opacity(0.88))
                     .child(
                         card_typography(
@@ -7633,7 +7597,48 @@ fn semantic_card_element(
         .when_some(
             plugin_status.filter(|_| plan.tier == CardTier::Full),
             |card_element, status| card_element.child(status),
-        )
+        );
+    div()
+        .id(ElementId::Name(
+            format!("semantic-card-{}", card.id().as_str()).into(),
+        ))
+        .relative()
+        .w(px(width))
+        .min_w_0()
+        .drag_over::<SemanticLibraryDrag>(|style, _, _, cx| drop_highlight(style, cx))
+        .when(card.generation().is_some(), |card_element| {
+            card_element.on_drop(move |value: &SemanticLibraryDrag, _, cx| {
+                if let Some(panel) = body_panel.upgrade() {
+                    let consumer = consumer.clone();
+                    let address = value.address().to_owned();
+                    panel.update(cx, |panel, cx| {
+                        panel.begin_prompt_drop(consumer, address, cx);
+                    });
+                }
+            })
+        })
+        .when(card.generation().is_some(), |card_element| {
+            card_element.child(
+                div()
+                    .id(ElementId::Name(
+                        format!("semantic-input-{}", card.id().as_str()).into(),
+                    ))
+                    .absolute()
+                    .left(px(-8.0 * metrics.scale))
+                    .top(px(14.0 * metrics.scale))
+                    .size(px(16.0 * metrics.scale))
+                    .on_drop(move |value: &SemanticLibraryDrag, window, cx| {
+                        if let Some(panel) = input_panel.upgrade() {
+                            let consumer = input_consumer.clone();
+                            let address = value.address().to_owned();
+                            panel.update(cx, |panel, cx| {
+                                panel.begin_role_selection(consumer, address, window, cx);
+                            });
+                        }
+                    }),
+            )
+        })
+        .child(surface)
         .test_support()
         .into_any_element()
 }
@@ -9984,6 +9989,7 @@ mod tests {
     #[test]
     fn card_size_signature_follows_generation_state() {
         for category in [
+            SemanticGenerationCategory::Text,
             SemanticGenerationCategory::Image,
             SemanticGenerationCategory::Video,
             SemanticGenerationCategory::Audio,
