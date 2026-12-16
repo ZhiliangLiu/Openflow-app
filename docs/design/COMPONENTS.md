@@ -183,9 +183,9 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | Item | Content |
 | --- | --- |
 | Purpose | Skeleton for all routes except home: header, optional tool row, content column, optional footer |
-| API | `PageScaffold::new(id).title(…).count(…).description(…).back(label, on_click).actions(…).toolbar(…).width(PageWidth::{Reading, Wide, Browse, Full}).child(…)`; E3 pages use `.hero(HeroHeader)` instead of the standard header |
+| API | `PageScaffold::new(id).title(…).count(…).description(…).back(label, on_click).actions(…).toolbar(…).width(PageWidth::{Reading, Wide, Browse, Full}).scrollable(bool).child(…)`; E3 pages use `.hero(HeroHeader)` instead of the standard header |
 | Tokens | `style.layout.page_padding_*`, `reading_width`, `wide_width`, `section_gap`; `TypographyRole::PageTitle`, `Body` |
-| Rules | Header buttons are vertically centered with the title; the right edge of header actions aligns with the right edge of the content column; the content area scrolls vertically and the header does not scroll; the footer hint sticks to the bottom of the content area. `PageWidth::Reading` is left-aligned (`centered() == false`), `Wide`/`Browse` center (`centered() == true`), and `Full` has no cap |
+| Rules | Header buttons are vertically centered with the title; the right edge of header actions aligns with the right edge of the content column; the content area scrolls vertically and the header does not scroll; the footer hint sticks to the bottom of the content area. `PageWidth::Reading` is left-aligned (`centered() == false`), `Wide`/`Browse` center (`centered() == true`), and `Full` has no cap. `.scrollable(false)` gives the body the full remaining height without a page scroll container, for routes such as Logs & diagnostics whose table owns the only vertical scroll |
 | Replaces | `settings.rs:24` `page_header`, `settings.rs:22` `SETTINGS_COLUMN_MAX_WIDTH`, page padding and widths in `home/home.rs:1490`, `home/projects.rs:1191`, `home/plugins.rs:36`, `home/assets.rs:1612`, `settings/shell_and_general.rs:1699` |
 
 #### SectionHeader

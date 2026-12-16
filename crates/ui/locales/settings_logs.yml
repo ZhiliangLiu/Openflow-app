@@ -50,6 +50,30 @@ logs.search.placeholder:
 logs.empty:
   en: 'No log records match these filters'
   zh-CN: '没有符合筛选条件的日志'
+logs.empty.no_data:
+  en: 'No log records yet'
+  zh-CN: '暂无日志记录'
+logs.empty.no_data_hint:
+  en: 'Log records appear here as Openflow runs.'
+  zh-CN: 'Openflow 运行时产生的日志会显示在这里。'
+logs.empty.recent_title:
+  en: 'No log records in the last hour'
+  zh-CN: '最近 1 小时内没有日志记录'
+logs.empty.recent_hint:
+  en: 'Show a wider time range to look for older records.'
+  zh-CN: '可扩大时间范围查看更早的日志记录。'
+logs.empty.show_week:
+  en: 'Show last 7 days'
+  zh-CN: '查看最近 7 天'
+logs.empty.filters:
+  en: 'Scope: %{scope} · Time range: %{range} · Level: %{level}'
+  zh-CN: '范围：%{scope} · 时间范围：%{range} · 级别：%{level}'
+logs.empty.with_keyword:
+  en: '%{filters} · Keyword: “%{text}”'
+  zh-CN: '%{filters} · 关键词：“%{text}”'
+logs.empty.clear_filters:
+  en: 'Clear filters'
+  zh-CN: '清除筛选'
 logs.unavailable.title:
   en: 'Logging is unavailable'
   zh-CN: '日志暂不可用'
@@ -122,6 +146,15 @@ logs.scope.current:
 logs.action.refresh:
   en: 'Refresh'
   zh-CN: '刷新'
+logs.filter.scope:
+  en: 'Scope'
+  zh-CN: '运行范围'
+logs.filter.range:
+  en: 'Time range'
+  zh-CN: '时间范围'
+logs.filter.level:
+  en: 'Level'
+  zh-CN: '日志级别'
 logs.summary.total:
   en: '%{count} total'
   zh-CN: '共 %{count} 条'
@@ -140,6 +173,12 @@ logs.summary.slow_max:
 logs.summary.sampled:
   en: 'Sampled'
   zh-CN: '已采样'
+logs.summary.show_all:
+  en: 'Show all'
+  zh-CN: '显示全部'
+logs.summary.show_less:
+  en: 'Show less'
+  zh-CN: '收起'
 logs.summary.top_errors:
   en: 'Top errors:'
   zh-CN: '高频错误：'

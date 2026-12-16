@@ -56,6 +56,7 @@ pub struct PageScaffold {
     footer: Option<AnyElement>,
     hero: Option<HeroHeader>,
     width: PageWidth,
+    scrollable: bool,
     style: StyleRefinement,
     children: Vec<AnyElement>,
 }
@@ -73,6 +74,7 @@ impl PageScaffold {
             footer: None,
             hero: None,
             width: PageWidth::default(),
+            scrollable: true,
             style: StyleRefinement::default(),
             children: Vec::new(),
         }
@@ -124,6 +126,11 @@ impl PageScaffold {
 
     pub fn width(mut self, width: PageWidth) -> Self {
         self.width = width;
+        self
+    }
+
+    pub fn scrollable(mut self, scrollable: bool) -> Self {
+        self.scrollable = scrollable;
         self
     }
 
@@ -231,11 +238,35 @@ impl RenderOnce for PageScaffold {
         };
         let max_width = self.width.max_width(theme);
         let centered = self.width.centered();
+        let scrollable = self.scrollable;
         let header = self.header(theme, cx);
         let hero = self.hero.map(IntoElement::into_any_element);
         let toolbar = self.toolbar;
         let footer = self.footer;
         let style = self.style;
+        let content = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(layout.section_gap)
+            .when(!scrollable, |column| column.flex_1().min_h_0())
+            .children(self.children)
+            .into_any_element();
+        let body = if scrollable {
+            div()
+                .id(self.id)
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(page_column(max_width, centered, content))
+        } else {
+            div().id(self.id).flex_1().min_h_0().flex().flex_col().child(
+                page_column(max_width, centered, content)
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0(),
+            )
+        };
         v_flex()
             .size_full()
             .pt(padding_top)
@@ -248,23 +279,7 @@ impl RenderOnce for PageScaffold {
             .when_some(toolbar, |page, toolbar| {
                 page.child(page_column(max_width, centered, toolbar))
             })
-            .child(
-                div()
-                    .id(self.id)
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(page_column(
-                        max_width,
-                        centered,
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap(layout.section_gap)
-                            .children(self.children)
-                            .into_any_element(),
-                    )),
-            )
+            .child(body)
             .when_some(footer, |page, footer| {
                 page.child(page_column(max_width, centered, footer))
             })
@@ -482,6 +497,48 @@ mod tests {
             window.render_frame(cx);
             let content = window.find("reading-content").bounds();
             assert_eq!(content.origin.x, theme.style.layout.page_padding_x);
+        });
+    }
+
+    struct FixedBodyHost;
+
+    impl Render for FixedBodyHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            PageScaffold::new("fixed-page")
+                .width(PageWidth::Reading)
+                .scrollable(false)
+                .child(
+                    div()
+                        .id("fixed-probe")
+                        .test_support()
+                        .w_full()
+                        .flex_1()
+                        .min_h_0(),
+                )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn fixed_body_scaffold_fills_the_content_height(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+            theme::install(theme, cx);
+        });
+        let (_, window) = cx.add_window_view(|window, cx| {
+            window.resize(size(px(1280.), px(800.)));
+            Root::new(cx.new(|_| FixedBodyHost), window, cx)
+        });
+        let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let probe = window.find("fixed-probe").bounds();
+            assert_eq!(probe.origin.x, theme.style.layout.page_padding_x);
+            assert_eq!(
+                probe.size.height,
+                px(800.) - theme.style.layout.page_padding_top
+                    - theme.style.layout.page_padding_bottom
+            );
         });
     }
 

@@ -644,6 +644,7 @@ impl SettingsShell {
                 .default_value(accent_initial.clone())
         });
         let edge_initial = prefs.read(cx).edge_color().to_owned();
+        let edge_initial_invalid = normalize_hex_color(&edge_initial).is_none();
         let edge_color_hex = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(t!("settings.appearance.accent_placeholder").into_owned())
@@ -691,7 +692,7 @@ impl SettingsShell {
             accent_invalid: false,
             edge_color_hex,
             edge_color_shown: edge_initial,
-            edge_color_invalid: false,
+            edge_color_invalid: edge_initial_invalid,
             scale_slider,
             memory_enabled: true,
             text_models,
@@ -801,6 +802,7 @@ impl SettingsShell {
                             "settings edge color input window unavailable"
                         );
                     }
+                    this.edge_color_invalid = normalize_hex_color(&edge_color).is_none();
                     this.edge_color_shown = edge_color;
                 }
                 cx.notify();
@@ -1803,7 +1805,7 @@ impl SettingsShell {
             let candidate = style_candidate(&preference, style);
             let resolved = self.registry.resolve(&candidate, system_mode);
             styles = styles.child(
-                div().flex_1().min_w(px(148.)).child(
+                div().flex_1().min_w(theme.style.layout.reading_width / 4.).child(
                     ChoiceCard::new(format!("appearance-style-{}", style_slug(style)), t!(key))
                         .fill_width(true)
                         .preview(ThemePreview::new(&resolved))
@@ -1826,7 +1828,7 @@ impl SettingsShell {
             let candidate = palette_candidate(&preference, palette);
             let resolved = self.registry.resolve(&candidate, system_mode);
             palettes = palettes.child(
-                div().flex_1().min_w(px(148.)).child(
+                div().flex_1().min_w(theme.style.layout.reading_width / 4.).child(
                     ChoiceCard::new(format!("appearance-palette-{palette}"), t!(key))
                         .fill_width(true)
                         .preview(ThemePreview::new(&resolved))
@@ -1848,7 +1850,7 @@ impl SettingsShell {
         for (mode, key) in MODE_CHOICES {
             let preview = mode_preview(&self.registry, &preference, mode, system_mode);
             modes = modes.child(
-                div().flex_1().min_w(px(148.)).child(
+                div().flex_1().min_w(theme.style.layout.reading_width / 4.).child(
                     ChoiceCard::new(
                         format!(
                             "appearance-mode-{}",
@@ -2650,6 +2652,7 @@ impl SettingsShell {
             .flatten();
         let mut page = PageScaffold::new(section.title())
             .width(PageWidth::Reading)
+            .scrollable(section != SettingsSection::Logs)
             .child(body);
         if plugin_detail {
             if let Some(title) = plugin_title {
@@ -3966,7 +3969,9 @@ mod tests {
             shell.personalization_state.ready() && shell.memory_state.ready()
         });
         window.update(|window, cx| window.render_frame(cx));
-        assert!(window.update(|_, _| window.try_find("general-edge-color-swatch").is_none()));
+        assert!(
+            window.update(|window, _| window.try_find("general-edge-color-swatch").is_none())
+        );
         focus_and_activate(window, "general-edge-custom");
         wait_for_setting(
             &runtime,
@@ -3980,7 +3985,9 @@ mod tests {
             window.update(|_, cx| prefs.read(cx).edge_color_mode()),
             "custom"
         );
-        assert!(window.update(|_, _| window.try_find("general-edge-color-swatch").is_some()));
+        assert!(
+            window.update(|window, _| window.try_find("general-edge-color-swatch").is_some())
+        );
         window.update(|window, cx| {
             let input = shell.read(cx).edge_color_hex.read(cx).focus_handle(cx);
             input.focus(window, cx);
