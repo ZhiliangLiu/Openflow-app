@@ -1738,7 +1738,7 @@ impl SettingsShell {
             .min_w_0()
             .gap(theme.style.space.field_detail_gap)
             .child(edge_row);
-        if self.edge_color_invalid {
+        if edge_mode == "custom" && self.edge_color_invalid {
             edge_control = edge_control.child(
                 typography(
                     div().min_w_0(),
@@ -1805,7 +1805,7 @@ impl SettingsShell {
             let candidate = style_candidate(&preference, style);
             let resolved = self.registry.resolve(&candidate, system_mode);
             styles = styles.child(
-                div().flex_1().min_w(theme.style.layout.reading_width / 4.).child(
+                div().flex_1().min_w(theme.style.layout.reading_width * 0.25).child(
                     ChoiceCard::new(format!("appearance-style-{}", style_slug(style)), t!(key))
                         .fill_width(true)
                         .preview(ThemePreview::new(&resolved))
@@ -1828,7 +1828,7 @@ impl SettingsShell {
             let candidate = palette_candidate(&preference, palette);
             let resolved = self.registry.resolve(&candidate, system_mode);
             palettes = palettes.child(
-                div().flex_1().min_w(theme.style.layout.reading_width / 4.).child(
+                div().flex_1().min_w(theme.style.layout.reading_width * 0.25).child(
                     ChoiceCard::new(format!("appearance-palette-{palette}"), t!(key))
                         .fill_width(true)
                         .preview(ThemePreview::new(&resolved))
@@ -1850,7 +1850,7 @@ impl SettingsShell {
         for (mode, key) in MODE_CHOICES {
             let preview = mode_preview(&self.registry, &preference, mode, system_mode);
             modes = modes.child(
-                div().flex_1().min_w(theme.style.layout.reading_width / 4.).child(
+                div().flex_1().min_w(theme.style.layout.reading_width * 0.25).child(
                     ChoiceCard::new(
                         format!(
                             "appearance-mode-{}",
@@ -3982,7 +3982,7 @@ mod tests {
         );
         window.update(|window, cx| window.render_frame(cx));
         assert_eq!(
-            window.update(|_, cx| prefs.read(cx).edge_color_mode()),
+            window.update(|_, cx| prefs.read(cx).edge_color_mode().to_owned()),
             "custom"
         );
         assert!(
@@ -4016,7 +4016,7 @@ mod tests {
             assert!(!shell.read(cx).edge_color_invalid);
         });
         assert_eq!(
-            window.update(|_, cx| prefs.read(cx).edge_color()),
+            window.update(|_, cx| prefs.read(cx).edge_color().to_owned()),
             "#ff8800"
         );
         runtime.block_on(harness.shutdown()).expect("shutdown");

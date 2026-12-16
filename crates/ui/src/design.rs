@@ -420,8 +420,8 @@ mod tests {
     extern crate gpui_kit as gpui;
 
     use super::{
-        IconButton, action_button, action_button_sized, button_state, check_menu_item, menu_item,
-        selected_control,
+        ActionState, IconButton, MultiStateButton, action_button, action_button_sized,
+        button_state, check_menu_item, menu_item, selected_control,
     };
     use app::test_support::TestAppHarness;
     use gpui_kit::component::{
@@ -474,6 +474,15 @@ mod tests {
                     IconButton::new("icon-small", concept(Concept::Copy), "Small")
                         .with_size(Size::Small),
                 )
+                .child(
+                    MultiStateButton::new("multi-default", ActionState::Idle)
+                        .label(ActionState::Idle, "Idle"),
+                )
+                .child(
+                    MultiStateButton::new("multi-small", ActionState::Idle)
+                        .with_size(Size::Small)
+                        .label(ActionState::Idle, "Idle"),
+                )
         }
     }
 
@@ -489,6 +498,8 @@ mod tests {
                 ("action-small", px(28.)),
                 ("icon-default", px(32.)),
                 ("icon-small", px(28.)),
+                ("multi-default", px(32.)),
+                ("multi-small", px(28.)),
             ] {
                 assert_eq!(window.find(id).bounds().size.height, height, "{id}");
             }

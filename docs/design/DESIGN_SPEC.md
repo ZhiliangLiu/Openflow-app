@@ -105,7 +105,7 @@ Shadows are read through `AppTheme::shadow(Elevation::{Control, Node, Panel, Pop
 
 The `<step>/<field>` entries in the Figma `Size` collection are as follows. Shared custom-drawn controls read fields with the same names as Figma (`SizeMetrics`) through **NEW: `StyleTokens::size_metrics(size)`**; places that can directly match Kit keep using Kit size steps. Kit calls that explicitly customize `Size::Size(_)` keep their original size handling.
 
-Shared buttons project `SizeMetrics` onto Kit `Button`: `action_button`, `action_button_sized`, and `IconButton` pass `Size::Size(metrics.icon / 0.75)` so Kit's internal icon size equals `metrics.icon`, and set height, horizontal padding, and text size from `SizeMetrics`. Medium is exact (height 32, label 14, icon 16, padding 10, gap 8). Small keeps the exact height 28, padding 10, and icon 14, while Kit's label stays 14 px and its content gap stays 7 px; Large keeps a 14 px label. Call sites that pass `Size::Size(_)` keep Kit's original handling.
+Shared buttons project `SizeMetrics` onto Kit `Button`: `action_button`, `action_button_sized`, `IconButton`, and `MultiStateButton` pass `Size::Size(metrics.icon / 0.75)` so Kit's internal icon size equals `metrics.icon`, and set height, horizontal padding, and text size from `SizeMetrics`. Medium is exact (height 32, label 14, icon 16, padding 10, gap 8). Small keeps the exact height 28, padding 10, and icon 14, while Kit's label stays 14 px and its content gap stays 7 px; Large keeps a 14 px label. Call sites that pass `Size::Size(_)` keep Kit's original handling.
 
 | Figma path | Rust mapping | xs | sm | md | lg |
 | --- | --- | ---: | ---: | ---: | ---: |

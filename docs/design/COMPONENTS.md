@@ -303,7 +303,7 @@ Size projection passes `Size::Size(metrics.icon / 0.75)` to Kit so the icon size
 | --- | --- |
 | Purpose | One button carrying idle → running → done / failed |
 | API | `MultiStateButton::new(id, state: ActionState)`; `ActionState::{Idle, Running { progress: Option<f32> }, Done, Failed}`; `.label(ActionState, SharedString)`, `.variant(ButtonVariant)`, `on_click` (triggers the action when idle, cancels while running) |
-| Tokens | Kit button tokens; `motion.emphasis`, `motion.fast`, `motion.confirm_hold` |
+| Tokens | Kit button tokens with shared `SizeMetrics` button height, horizontal padding, and label size; `motion.emphasis`, `motion.fast`, `motion.confirm_hold` |
 | Logic and tests | The state transition table and the "reset after completion" timer are pure functions with unit tests: repeated clicks do not stack timers; failure returns to the idle width and keeps the failure label |
 | Replaces | The individual loading handling in the RunBar run button, AI Composer send button, export diagnostics bundle button, and "fetch models" button; `design.rs:38` `button_state` |
 
