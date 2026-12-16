@@ -478,6 +478,47 @@ impl ModelStream for ScriptedModel {
     }
 }
 
+struct StreamErrorModel {
+    error_on_call: u64,
+    calls: AtomicU64,
+    error: providers::ProviderError,
+    inner: ScriptedModel,
+}
+
+impl StreamErrorModel {
+    fn new(error_on_call: u64, error: providers::ProviderError, turns: Vec<Vec<Step>>) -> Self {
+        Self {
+            error_on_call,
+            calls: AtomicU64::new(0),
+            error,
+            inner: ScriptedModel::new(turns),
+        }
+    }
+
+    fn requests(&self) -> Vec<providers::TextRequest> {
+        self.inner.requests()
+    }
+}
+
+impl ModelStream for StreamErrorModel {
+    fn stream(
+        &self,
+        selection: ModelSelection,
+        request: providers::TextRequest,
+        cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        if agent::test_support::session_title_stream(&request).is_some() {
+            return self.inner.stream(selection, request, cancel);
+        }
+        let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if call == self.error_on_call {
+            let error = self.error.clone();
+            return Box::pin(async move { Err(error) });
+        }
+        self.inner.stream(selection, request, cancel)
+    }
+}
+
 struct ProjectContextSpy {
     finishes: Mutex<Vec<String>>,
 }
@@ -977,6 +1018,101 @@ async fn context_overflow_compacts_and_retries_without_a_duplicate_assistant() {
         1
     );
     assert_eq!(custom_entries(&entries, "openflowRetriedMessage").len(), 1);
+}
+
+#[tokio::test]
+async fn local_request_too_large_compacts_and_retries_after_stream_error() {
+    let (clock, _sleeps) = ImmediateClock::new();
+    let sessions = Arc::new(MemorySessions::new());
+    let model = Arc::new(ScriptedModel::new(vec![
+        vec![text("a1", "first"), stop()],
+        vec![text("a2", "second"), stop()],
+        vec![Step::Error(providers::ProviderError::request_too_large(
+            providers::RequestBudget::Request,
+            10,
+            Some(20),
+            None,
+        ))],
+        vec![text("c1", "summary"), stop()],
+        vec![text("b2", "final"), stop()],
+    ]));
+    let runtime = AgentRuntime::new(dependencies(
+        model.clone(),
+        Arc::new(clock),
+        Vec::new(),
+        sessions.clone(),
+    ))
+    .unwrap();
+    let workspace = workspace();
+    let session = runtime.open_session(workspace.clone(), None).await.unwrap();
+    for content in ["first", "second"] {
+        let handle = prepared(&runtime, &session, content).await;
+        handle.start().unwrap();
+        assert!(matches!(completed(&handle).await, RunOutcome::Completed));
+    }
+    let handle = prepared(&runtime, &session, "third").await;
+    handle.start().unwrap();
+    assert!(matches!(completed(&handle).await, RunOutcome::Completed));
+    let entries = session_entries(&sessions.bytes(&workspace, session.file()));
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| entry.get("replacement").is_some_and(Value::is_array))
+            .count(),
+        1
+    );
+    let requests = model.requests();
+    let last = requests.last().expect("retried request");
+    assert!(request_contains(last, "summary"));
+}
+
+#[tokio::test]
+async fn local_request_too_large_compacts_and_retries_when_stream_start_fails() {
+    let (clock, _sleeps) = ImmediateClock::new();
+    let sessions = Arc::new(MemorySessions::new());
+    let model = Arc::new(StreamErrorModel::new(
+        3,
+        providers::ProviderError::request_too_large(
+            providers::RequestBudget::Request,
+            10,
+            Some(20),
+            None,
+        ),
+        vec![
+            vec![text("a1", "first"), stop()],
+            vec![text("a2", "second"), stop()],
+            vec![text("c1", "summary"), stop()],
+            vec![text("b2", "final"), stop()],
+        ],
+    ));
+    let runtime = AgentRuntime::new(dependencies(
+        Arc::new(model.clone()),
+        Arc::new(clock),
+        Vec::new(),
+        sessions.clone(),
+    ))
+    .unwrap();
+    let workspace = workspace();
+    let session = runtime.open_session(workspace.clone(), None).await.unwrap();
+    for content in ["first", "second"] {
+        let handle = prepared(&runtime, &session, content).await;
+        handle.start().unwrap();
+        assert!(matches!(completed(&handle).await, RunOutcome::Completed));
+    }
+    let handle = prepared(&runtime, &session, "third").await;
+    handle.start().unwrap();
+    assert!(matches!(completed(&handle).await, RunOutcome::Completed));
+    let entries = session_entries(&sessions.bytes(&workspace, session.file()));
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| entry.get("replacement").is_some_and(Value::is_array))
+            .count(),
+        1
+    );
+    let requests = model.requests();
+    let last = requests.last().expect("retried request");
+    assert!(request_contains(last, "summary"));
 }
 
 #[tokio::test]

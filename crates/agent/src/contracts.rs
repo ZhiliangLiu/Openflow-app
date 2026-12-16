@@ -808,6 +808,25 @@ impl ModelSelection {
     }
 }
 
+pub const MIN_SESSION_CONTEXT_LIMIT: u64 = 8_000;
+
+pub(crate) fn effective_context_window(
+    model_context_window: u64,
+    session_context_limit: Option<u64>,
+) -> u64 {
+    match session_context_limit {
+        Some(limit) => {
+            let limit = limit.max(MIN_SESSION_CONTEXT_LIMIT);
+            if model_context_window == 0 {
+                limit
+            } else {
+                model_context_window.min(limit)
+            }
+        }
+        None => model_context_window,
+    }
+}
+
 /// Token budget derived from one model selection.
 ///
 /// `context_window` is the model window, `max_output_tokens` is the output cap
@@ -824,6 +843,17 @@ pub struct ContextBudget {
 }
 
 impl ContextBudget {
+    pub fn for_session(
+        model_context_window: u64,
+        max_output_tokens: u64,
+        session_context_limit: Option<u64>,
+    ) -> Self {
+        Self::new(
+            effective_context_window(model_context_window, session_context_limit),
+            max_output_tokens,
+        )
+    }
+
     pub fn new(context_window: u64, max_output_tokens: u64) -> Self {
         if context_window == 0 {
             return Self {
@@ -835,7 +865,7 @@ impl ContextBudget {
             };
         }
         let output = max_output_tokens.min(context_window / 4).max(1);
-        let base = (context_window * 15 / 100).max(if context_window >= 32_000 {
+        let base = (context_window.saturating_mul(15) / 100).max(if context_window >= 32_000 {
             16_000
         } else {
             0
@@ -846,8 +876,8 @@ impl ContextBudget {
             context_window,
             max_output_tokens: output,
             input_budget,
-            compact_at: input_budget * 90 / 100,
-            prune_at: input_budget * 60 / 100,
+            compact_at: input_budget.saturating_mul(90) / 100,
+            prune_at: input_budget.saturating_mul(60) / 100,
         }
     }
 
@@ -858,7 +888,7 @@ impl ContextBudget {
     /// Tokens kept verbatim after a compaction: about 15% of the window, but
     /// never more than half of the current transcript.
     pub fn tail_tokens(&self, transcript_tokens: u64) -> u64 {
-        (self.context_window * 15 / 100)
+        (self.context_window.saturating_mul(15) / 100)
             .max(4_096)
             .min(transcript_tokens / 2)
     }
@@ -868,7 +898,7 @@ impl ContextBudget {
     }
 
     pub fn min_reclaim_tokens(&self) -> u64 {
-        (self.input_budget * 5 / 100).clamp(2_048, 20_000)
+        (self.input_budget.saturating_mul(5) / 100).clamp(2_048, 20_000)
     }
 }
 
@@ -1034,6 +1064,9 @@ pub enum AgentCommand {
     Compact {
         instructions: Option<String>,
         options: RunOptions,
+    },
+    SetContextLimit {
+        max_context_tokens: Option<u64>,
     },
     Plan {
         enabled: bool,
@@ -1913,8 +1946,40 @@ pub struct AgentStats {
 pub struct ContextUsage {
     pub tokens: u64,
     pub context_window: u64,
+    pub model_context_window: u64,
+    pub session_context_limit: Option<u64>,
     pub input_budget: u64,
+    pub compact_at: u64,
     pub percent: f64,
+}
+
+impl ContextUsage {
+    pub fn recalculated(
+        &self,
+        model_context_window: u64,
+        max_output_tokens: u64,
+        session_context_limit: Option<u64>,
+    ) -> Self {
+        let budget = ContextBudget::for_session(
+            model_context_window,
+            max_output_tokens,
+            session_context_limit,
+        );
+        let percent = if budget.context_window > 0 {
+            ((self.tokens as f64 / budget.context_window as f64) * 100.0).clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        Self {
+            tokens: self.tokens,
+            context_window: budget.context_window,
+            model_context_window,
+            session_context_limit,
+            input_budget: budget.input_budget,
+            compact_at: budget.compact_at,
+            percent,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -2070,6 +2135,7 @@ pub struct SessionSnapshot {
     pub provider_id: Option<String>,
     pub model_id: Option<String>,
     pub thinking_level: Option<Option<providers::ThinkingLevel>>,
+    pub session_context_limit: Option<u64>,
     pub parent_file: Option<SessionFile>,
     pub running: bool,
     pub scheduled: bool,

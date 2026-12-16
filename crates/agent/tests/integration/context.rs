@@ -1823,6 +1823,94 @@ async fn pruned_tool_results_reach_the_model_as_skeletons() {
 }
 
 #[tokio::test]
+async fn session_context_limit_shrinks_request_output_cap_and_usage_window() {
+    let model = Arc::new(ScriptedModel::new(vec![
+        Ok(vec![
+            providers::TextEvent::TextDelta {
+                block_id: "a1".to_owned(),
+                text: "first".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ]),
+        Ok(vec![
+            providers::TextEvent::TextDelta {
+                block_id: "a2".to_owned(),
+                text: "second".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ]),
+    ]));
+    let selection = default_selection(providers::Protocol::OpenAiCompletions);
+    let sessions = Arc::new(MemorySessions::new());
+    let runtime = build_runtime(
+        model.clone(),
+        Arc::new(FixedResolver {
+            selection: selection.clone(),
+        }),
+        sessions,
+        Arc::new(RecordingAttachments::default()),
+        Arc::new(MemoryWorkspaceFiles::default()),
+        Vec::new(),
+        None,
+    );
+    let session = runtime
+        .open_session(test_workspace(), None)
+        .await
+        .unwrap();
+    let SendOutcome::Prepared(run) = runtime
+        .send(
+            &session,
+            UserMessage::new("first"),
+            RunOptions::new(selection.clone()),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run.start().unwrap();
+    assert_eq!(run.completion().await, RunOutcome::Completed);
+    runtime
+        .apply(
+            &session,
+            AgentCommand::SetContextLimit {
+                max_context_tokens: Some(16_000),
+            },
+        )
+        .await
+        .unwrap();
+    let SendOutcome::Prepared(run) = runtime
+        .send(
+            &session,
+            UserMessage::new("second"),
+            RunOptions::new(selection),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run.start().unwrap();
+    assert_eq!(run.completion().await, RunOutcome::Completed);
+    let requests = model.requests();
+    assert_eq!(
+        requests.last().and_then(|request| request.max_output_tokens),
+        Some(4_000)
+    );
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    let usage = snapshot.context_usage.expect("context usage");
+    assert_eq!(usage.context_window, 16_000);
+    assert_eq!(usage.model_context_window, 100_000);
+    assert_eq!(usage.session_context_limit, Some(16_000));
+    assert_eq!(usage.input_budget, 12_000);
+    assert_eq!(usage.compact_at, 10_800);
+}
+
+#[tokio::test]
 async fn old_tool_outputs_are_pruned_before_compaction() {
     let model = Arc::new(ScriptedModel::new(vec![Ok(vec![
         providers::TextEvent::TextDelta {

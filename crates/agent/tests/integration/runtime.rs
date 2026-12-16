@@ -684,6 +684,26 @@ impl Tool for CountingTool {
     }
 }
 
+struct HugeProtectedTool;
+
+impl Tool for HugeProtectedTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::new(
+            "update_plan",
+            "Return a large protected output",
+            json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        )
+    }
+
+    fn execute(
+        &self,
+        _call: ToolInvocation,
+        _context: ToolContext,
+    ) -> futures::future::BoxFuture<'_, Result<ToolOutput, ToolError>> {
+        Box::pin(async { Ok(ToolOutput::text("protected output ".repeat(10_000))) })
+    }
+}
+
 struct LostResultTool {
     fail_writes: Arc<AtomicBool>,
     calls: Arc<AtomicU64>,
@@ -1012,6 +1032,99 @@ async fn tool_call_is_executed_and_result_returns_to_model() {
             .unwrap_or_default()
             .contains("echo world")
     );
+}
+
+#[tokio::test]
+async fn auto_compaction_advances_inside_a_single_user_tool_call_loop() {
+    let sessions = Arc::new(MemorySessions::new());
+    let model = Arc::new(RecordingModel::new(vec![
+        vec![
+            providers::TextEvent::ToolCallStarted {
+                block_id: "call-1".to_owned(),
+                call_id: "call-1".to_owned(),
+                name: "update_plan".to_owned(),
+            },
+            providers::TextEvent::ToolCallFinished {
+                block_id: "call-1".to_owned(),
+                call_id: "call-1".to_owned(),
+                arguments: json!({}),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::ToolCalls,
+            },
+        ],
+        vec![
+            providers::TextEvent::ToolCallStarted {
+                block_id: "call-2".to_owned(),
+                call_id: "call-2".to_owned(),
+                name: "update_plan".to_owned(),
+            },
+            providers::TextEvent::ToolCallFinished {
+                block_id: "call-2".to_owned(),
+                call_id: "call-2".to_owned(),
+                arguments: json!({}),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::ToolCalls,
+            },
+        ],
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "summary".to_owned(),
+                text: "compacted summary".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "final".to_owned(),
+                text: "finished".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+    ]));
+    let runtime = AgentRuntime::new(dependencies_with_sessions(
+        model.clone(),
+        vec![Arc::new(HugeProtectedTool)],
+        sessions.clone(),
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("run a long tool loop"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let requests = model.requests();
+    assert_eq!(requests.len(), 4);
+    let final_request = requests.last().expect("final request");
+    let has_summary = final_request.messages.iter().any(|message| {
+        message.blocks.iter().any(|block| match block {
+            providers::MessageBlock::Text(text) => {
+                text.contains("上下文摘要") && text.contains("compacted summary")
+            }
+            _ => false,
+        })
+    });
+    assert!(has_summary, "final request did not include the compaction summary");
+    let stored = stored_session(&sessions, &workspace(), session.file());
+    assert!(stored.contains("compacted summary"));
+    assert!(stored.contains("firstKeptEntryId"));
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    assert!(snapshot.messages.iter().any(|message| message.content == "finished"));
 }
 
 #[tokio::test]
@@ -2043,7 +2156,7 @@ async fn frozen_context_is_reused_after_compaction() {
 }
 
 #[tokio::test]
-async fn context_usage_uses_provider_prompt_tokens_and_the_input_budget() {
+async fn context_usage_uses_provider_prompt_tokens_and_the_effective_window() {
     let model = Arc::new(RecordingModel::new(vec![vec![
         providers::TextEvent::TextDelta {
             block_id: "t1".to_owned(),
@@ -2084,9 +2197,121 @@ async fn context_usage_uses_provider_prompt_tokens_and_the_input_budget() {
         })
         .expect("context usage");
     assert_eq!(usage.context_window, 100_000);
+    assert_eq!(usage.model_context_window, 100_000);
+    assert_eq!(usage.session_context_limit, None);
     assert_eq!(usage.input_budget, 84_000);
+    assert_eq!(usage.compact_at, 75_600);
     assert!(usage.tokens >= 41_000, "tokens: {}", usage.tokens);
-    assert!((usage.percent - usage.tokens as f64 / 84_000.0 * 100.0).abs() < 1e-9);
+    assert!((usage.percent - usage.tokens as f64 / 100_000.0 * 100.0).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn session_context_limit_persists_clamps_and_publishes_stats() {
+    let model = Arc::new(RecordingModel::new(vec![vec![
+        providers::TextEvent::TextDelta {
+            block_id: "t1".to_owned(),
+            text: "hello".to_owned(),
+        },
+        providers::TextEvent::Usage(providers::TokenUsage::new(20_000, 500, 0, 0)),
+        providers::TextEvent::Finished {
+            reason: providers::FinishReason::Stop,
+        },
+    ]]));
+    let runtime = AgentRuntime::new(dependencies(model, Vec::new())).expect("runtime");
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let (_, mut events) = runtime.subscribe(&session).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("hi"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let _ = collect_events(&mut events).await;
+
+    let outcome = runtime
+        .apply(
+            &session,
+            AgentCommand::SetContextLimit {
+                max_context_tokens: Some(64_000),
+            },
+        )
+        .await
+        .unwrap();
+    let CommandOutcome::SessionChanged(snapshot) = outcome else {
+        panic!("expected session change");
+    };
+    assert_eq!(snapshot.session_context_limit, Some(64_000));
+    let usage = snapshot.context_usage.expect("context usage");
+    assert_eq!(usage.context_window, 64_000);
+    assert_eq!(usage.model_context_window, 100_000);
+    assert_eq!(usage.session_context_limit, Some(64_000));
+    assert!(usage.tokens >= 20_500, "tokens: {}", usage.tokens);
+    assert!(
+        (usage.percent - usage.tokens as f64 / 64_000.0 * 100.0).abs() < 1e-9
+    );
+    let delivery = tokio::time::timeout(Duration::from_secs(1), events.next())
+        .await
+        .expect("stats event")
+        .expect("delivery");
+    let SessionDelivery::Event {
+        event: AgentEvent::Stats { context: Some(usage), .. },
+        ..
+    } = delivery
+    else {
+        panic!("expected stats event");
+    };
+    assert_eq!(usage.context_window, 64_000);
+
+    let outcome = runtime
+        .apply(
+            &session,
+            AgentCommand::SetContextLimit {
+                max_context_tokens: Some(2_000),
+            },
+        )
+        .await
+        .unwrap();
+    let CommandOutcome::SessionChanged(snapshot) = outcome else {
+        panic!("expected session change");
+    };
+    assert_eq!(snapshot.context_usage.unwrap().context_window, 8_000);
+
+    let outcome = runtime
+        .apply(
+            &session,
+            AgentCommand::SetContextLimit {
+                max_context_tokens: Some(200_000),
+            },
+        )
+        .await
+        .unwrap();
+    let CommandOutcome::SessionChanged(snapshot) = outcome else {
+        panic!("expected session change");
+    };
+    assert_eq!(snapshot.context_usage.unwrap().context_window, 100_000);
+
+    let outcome = runtime
+        .apply(
+            &session,
+            AgentCommand::SetContextLimit {
+                max_context_tokens: None,
+            },
+        )
+        .await
+        .unwrap();
+    let CommandOutcome::SessionChanged(snapshot) = outcome else {
+        panic!("expected session change");
+    };
+    assert_eq!(snapshot.session_context_limit, None);
+    assert_eq!(snapshot.context_usage.unwrap().context_window, 100_000);
 }
 
 #[tokio::test]

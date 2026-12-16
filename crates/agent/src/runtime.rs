@@ -43,6 +43,7 @@ const MAX_TURNS_PER_RUN: usize = 64;
 const MAX_REPEATED_TOOL_FAILURES: u8 = 3;
 const MAX_COMPACTION_TRANSCRIPT_CHARS: usize = 120_000;
 const COMPACTION_COOLDOWN_TURNS: usize = 3;
+const MAX_CONSECUTIVE_LENGTH_COMPACTIONS: u8 = 1;
 const PROTECTED_TOOL_RESULTS: &[&str] = &[
     "exit_plan_mode",
     "requestInput",
@@ -1685,6 +1686,17 @@ impl AgentRuntime {
                 )
                 .map(CommandOutcome::Prepared)
             }
+            AgentCommand::SetContextLimit { max_context_tokens } => {
+                let timestamp = now_iso(self.inner.dependencies.clock.as_ref());
+                self.inner
+                    .commit(&state, |document| {
+                        document.append_context_limit_change(max_context_tokens, &timestamp)?;
+                        Ok(())
+                    })
+                    .await?;
+                self.inner.publish_stats_for_session(&state);
+                Ok(CommandOutcome::SessionChanged(build_snapshot(&state)))
+            }
             AgentCommand::Plan { enabled } => {
                 ensure_idle(&state)?;
                 let timestamp = now_iso(self.inner.dependencies.clock.as_ref());
@@ -2879,7 +2891,7 @@ impl RuntimeInner {
         goal_round: &mut Option<GoalRoundState>,
     ) -> RunOutcome {
         let mut turn_index = 0usize;
-        let mut length_compacted = false;
+        let mut consecutive_length_compactions: u8 = 0;
         let mut last_failed_signature: Option<String> = None;
         let mut repeated_failures: u8 = 0;
         let mut compaction_cooldown: Option<(u64, usize)> = None;
@@ -2912,10 +2924,28 @@ impl RuntimeInner {
                 Ok(request) => request,
                 Err(error) => return error_outcome(error),
             };
-            let budget = ContextBudget::new(selection.context_window, selection.max_output_tokens);
+            let budget = ContextBudget::for_session(
+                selection.context_window,
+                selection.max_output_tokens,
+                session_context_limit(state),
+            );
             if budget.is_enabled() {
                 let mut estimated = crate::context::estimate_request_tokens(&request);
+                let measured = {
+                    let loaded = state
+                        .document
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    measured_active_tokens(
+                        &loaded.document,
+                        Some(selection.protocol),
+                        &selection.provider_id,
+                        &selection.model_id,
+                    )
+                };
+                estimated = estimated.max(measured);
                 if estimated >= budget.prune_at {
+                    let estimate_before_prune = crate::context::estimate_request_tokens(&request);
                     match self.prune_tool_results(state, &budget, estimated).await {
                         Ok(true) => {
                             request = match self
@@ -2931,7 +2961,9 @@ impl RuntimeInner {
                                 Ok(request) => request,
                                 Err(error) => return error_outcome(error),
                             };
-                            estimated = crate::context::estimate_request_tokens(&request);
+                            let rebuilt = crate::context::estimate_request_tokens(&request);
+                            let reclaimed = estimate_before_prune.saturating_sub(rebuilt);
+                            estimated = rebuilt.max(measured.saturating_sub(reclaimed));
                             self.publish_stats(state, selection);
                         }
                         Ok(false) => {}
@@ -3006,6 +3038,12 @@ impl RuntimeInner {
                 return error_outcome(error);
             }
             self.publish_stats(state, selection);
+            if !matches!(
+                turn.reason,
+                Some(providers::FinishReason::Length)
+            ) {
+                consecutive_length_compactions = 0;
+            }
             if let Some(reason) = &turn.reason {
                 match reason {
                     providers::FinishReason::ToolCalls
@@ -3050,9 +3088,14 @@ impl RuntimeInner {
                                 return error_outcome(error);
                             }
                         }
-                        if !length_compacted {
+                        if consecutive_length_compactions < MAX_CONSECUTIVE_LENGTH_COMPACTIONS {
+                            let tokens_before = active_context_tokens(state);
                             match self.compact_run(state, selection, None, cancel).await {
                                 Ok(true) => {
+                                    let tokens_after = active_context_tokens(state);
+                                    if tokens_after >= tokens_before {
+                                        return RunOutcome::Limited(AgentError::ContextOverflow);
+                                    }
                                     let continuation_timestamp =
                                         now_iso(self.dependencies.clock.as_ref());
                                     if let Err(error) = self
@@ -3071,7 +3114,8 @@ impl RuntimeInner {
                                     {
                                         return error_outcome(error);
                                     }
-                                    length_compacted = true;
+                                    consecutive_length_compactions =
+                                        consecutive_length_compactions.saturating_add(1);
                                     continue;
                                 }
                                 Ok(false) => {}
@@ -4363,7 +4407,11 @@ impl RuntimeInner {
         if cancel.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        let budget = ContextBudget::new(selection.context_window, selection.max_output_tokens);
+        let budget = ContextBudget::for_session(
+            selection.context_window,
+            selection.max_output_tokens,
+            session_context_limit(state),
+        );
         let (transcript, first_kept, first_kept_is_first, tokens_before) = {
             let loaded = state
                 .document
@@ -4419,7 +4467,7 @@ impl RuntimeInner {
                 providers::MessageRole::User,
                 vec![providers::MessageBlock::text(format!(
                     "{prompt}\n\n{}",
-                    bounded_compaction_transcript(&transcript, selection.context_window)
+                    bounded_compaction_transcript(&transcript, budget.context_window)
                 ))],
             )],
         )
@@ -4502,23 +4550,87 @@ impl RuntimeInner {
     }
 
     pub(crate) fn publish_stats(&self, state: &SessionState, selection: &ModelSelection) {
+        self.publish_stats_with_context(
+            state,
+            Some(selection.protocol),
+            &selection.provider_id,
+            &selection.model_id,
+            selection.context_window,
+            selection.max_output_tokens,
+        );
+    }
+
+    pub(crate) fn publish_stats_for_session(&self, state: &SessionState) {
+        let (provider_id, model_id) = {
+            let loaded = state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            loaded.document.provider_model().unwrap_or_default()
+        };
+        self.publish_stats_with_context(
+            state,
+            state.context_protocol(),
+            &provider_id,
+            &model_id,
+            state.context_window.load(Ordering::SeqCst),
+            state.max_output_tokens.load(Ordering::SeqCst),
+        );
+    }
+
+    fn publish_stats_with_context(
+        &self,
+        state: &SessionState,
+        protocol: Option<providers::Protocol>,
+        provider_id: &str,
+        model_id: &str,
+        model_context_window: u64,
+        max_output_tokens: u64,
+    ) {
         let loaded = state
             .document
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let stats = compute_stats(&loaded.document);
-        let budget = ContextBudget::new(selection.context_window, selection.max_output_tokens);
+        let session_context_limit = loaded.document.context_limit();
+        let budget = ContextBudget::for_session(
+            model_context_window,
+            max_output_tokens,
+            session_context_limit,
+        );
         let context = compute_context(
             &loaded.document,
             budget,
-            Some(selection.protocol),
-            &selection.provider_id,
-            &selection.model_id,
+            protocol,
+            provider_id,
+            model_id,
+            model_context_window,
+            session_context_limit,
             state.cached_context_tokens(),
         );
         drop(loaded);
         state.publish(AgentEvent::Stats { stats, context });
     }
+}
+
+fn session_context_limit(state: &SessionState) -> Option<u64> {
+    state
+        .document
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .document
+        .context_limit()
+}
+
+fn active_context_tokens(state: &SessionState) -> u64 {
+    let loaded = state
+        .document
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let branch = loaded.document.branch();
+    let active = active_branch_slice(&branch);
+    let pruned = pruned_entry_ids(&branch);
+    estimate_active_tokens(active, &pruned)
 }
 
 fn active_branch_slice<'a>(branch: &'a [&'a SessionEntry]) -> &'a [&'a SessionEntry] {
@@ -4670,26 +4782,15 @@ fn compute_stats(document: &SessionDocument) -> AgentStats {
     stats
 }
 
-fn compute_context(
+fn measured_active_tokens(
     document: &SessionDocument,
-    budget: ContextBudget,
     protocol: Option<providers::Protocol>,
     provider_id: &str,
     model_id: &str,
-    cached_request_tokens: u64,
-) -> Option<ContextUsage> {
-    if !budget.is_enabled() {
-        return None;
-    }
+) -> u64 {
     let branch = document.branch();
     let active = active_branch_slice(&branch);
     let pruned = pruned_entry_ids(&branch);
-    let projected = estimate_active_tokens(active, &pruned);
-    // A usage record measures the request that produced it. Compaction,
-    // pruning, deletes and retries rewrite that request prefix, so usage from
-    // before the last such record is stale and would keep the gauge high after
-    // the transcript shrank. Rewind is a control record and is absent from the
-    // branch; callers reset the cached estimate when they rewind.
     let stale_at = branch.iter().rposition(|entry| {
         entry.entry_type == "compaction"
             || matches!(
@@ -4707,7 +4808,6 @@ fn compute_context(
         .first()
         .and_then(|first| branch.iter().position(|entry| entry.id == first.id))
         .unwrap_or_default();
-    let mut measured = 0u64;
     for (index, entry) in active.iter().enumerate().rev() {
         if stale_at.is_some_and(|stale| active_start + index <= stale) {
             continue;
@@ -4743,17 +4843,45 @@ fn compute_context(
             continue;
         }
         let after = estimate_active_tokens(&active[index + 1..], &pruned);
-        measured = prompt
+        return prompt
             .saturating_add(usage.output)
             .saturating_add(after);
-        break;
     }
-    let tokens = cached_request_tokens.max(measured).max(projected);
+    0
+}
+
+fn compute_context(
+    document: &SessionDocument,
+    budget: ContextBudget,
+    protocol: Option<providers::Protocol>,
+    provider_id: &str,
+    model_id: &str,
+    model_context_window: u64,
+    session_context_limit: Option<u64>,
+    cached_request_tokens: u64,
+) -> Option<ContextUsage> {
+    if !budget.is_enabled() {
+        return None;
+    }
+    let branch = document.branch();
+    let active = active_branch_slice(&branch);
+    let pruned = pruned_entry_ids(&branch);
+    let projected = estimate_active_tokens(active, &pruned);
+    let measured = measured_active_tokens(document, protocol, provider_id, model_id);
+    let tokens = if measured > 0 {
+        measured
+    } else {
+        cached_request_tokens.max(projected)
+    };
+    let percent = ((tokens as f64 / budget.context_window as f64) * 100.0).clamp(0.0, 100.0);
     Some(ContextUsage {
         tokens,
         context_window: budget.context_window,
+        model_context_window,
+        session_context_limit,
         input_budget: budget.input_budget,
-        percent: (tokens as f64 / budget.input_budget as f64) * 100.0,
+        compact_at: budget.compact_at,
+        percent,
     })
 }
 
@@ -4827,6 +4955,7 @@ pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
         .provider_model()
         .map(|(provider, model)| (Some(provider), Some(model)))
         .unwrap_or((None, None));
+    let session_context_limit = document.context_limit();
     let parent_file = if document.subagent_info().is_some() {
         document
             .parent_session()
@@ -4835,12 +4964,19 @@ pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
     } else {
         None
     };
+    let budget = ContextBudget::for_session(
+        context_window,
+        max_output_tokens,
+        session_context_limit,
+    );
     let context_usage = compute_context(
         document,
-        ContextBudget::new(context_window, max_output_tokens),
+        budget,
         state.context_protocol(),
         provider_id.as_deref().unwrap_or_default(),
         model_id.as_deref().unwrap_or_default(),
+        context_window,
+        session_context_limit,
         state.cached_context_tokens(),
     );
     SessionSnapshot {
@@ -4855,6 +4991,7 @@ pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
         provider_id,
         model_id,
         thinking_level: document.thinking_level(),
+        session_context_limit,
         parent_file,
         running,
         scheduled,
@@ -5366,8 +5503,7 @@ fn select_first_kept_entry(
     }
     suffix.reverse();
     let valid_cut = |index: usize| match branch[index].role() {
-        Some("user") => true,
-        Some("assistant") => !entry_has_tool_calls(branch[index]),
+        Some("user") | Some("assistant") => true,
         _ => false,
     };
     let candidates = (1..branch.len()).filter(|&index| valid_cut(index)).collect::<Vec<_>>();
@@ -5376,9 +5512,6 @@ fn select_first_kept_entry(
         .copied()
         .filter(|&index| suffix[index] <= half)
         .collect::<Vec<_>>();
-    // A short transcript (manual compaction, or a first turn that starts large)
-    // has no cut inside half of its size; keep the smallest possible tail so
-    // compaction still makes progress instead of failing.
     let mut index = if within_half.is_empty() {
         *candidates.last()?
     } else {
@@ -5410,6 +5543,7 @@ fn select_first_kept_entry(
     None
 }
 
+#[cfg(test)]
 fn entry_has_tool_calls(entry: &SessionEntry) -> bool {
     entry
         .content()
@@ -5553,16 +5687,79 @@ mod compaction_tests {
             .position(|entry| entry.id == first_kept)
             .expect("kept start");
         assert!(kept_start >= 3);
-        assert!(!entry_has_tool_calls(branch[kept_start]));
         assert!(matches!(
             branch[kept_start].role(),
             Some("user") | Some("assistant")
         ));
+        if entry_has_tool_calls(branch[kept_start]) {
+            assert!(matches!(branch[kept_start + 1].role(), Some("toolResult")));
+        }
         let kept = branch[kept_start..]
             .iter()
             .map(|entry| estimate_entry_tokens(entry))
             .sum::<u64>();
         assert!(kept <= tokens / 2);
+    }
+
+    #[test]
+    fn compaction_boundary_accepts_assistant_tool_calls_in_one_user_turn() {
+        let mut document = new_session_document(
+            "session".to_owned(),
+            "/tmp/workspace".to_owned(),
+            "2026-01-01T00:00:00.000Z".to_owned(),
+        );
+        let timestamp = "2026-01-01T00:00:00.000Z";
+        document
+            .append_message("user", Value::String("start".to_owned()), timestamp)
+            .expect("user");
+        for index in 0..4 {
+            document
+                .append_message_map(
+                    json!({
+                        "role": "assistant",
+                        "content": [{
+                            "type": "toolCall",
+                            "id": format!("call-{index}"),
+                            "name": "exec_command",
+                            "arguments": {"value": "x".repeat(2_000)},
+                        }],
+                    })
+                    .as_object()
+                    .expect("assistant")
+                    .clone(),
+                    timestamp,
+                )
+                .expect("call");
+            document
+                .append_message_map(
+                    json!({
+                        "role": "toolResult",
+                        "toolCallId": format!("call-{index}"),
+                        "content": "ok",
+                    })
+                    .as_object()
+                    .expect("tool")
+                    .clone(),
+                    timestamp,
+                )
+                .expect("result");
+        }
+        let branch = document.branch();
+        let tokens = branch
+            .iter()
+            .map(|entry| estimate_entry_tokens(entry))
+            .sum::<u64>();
+        let budget = ContextBudget::new(100_000, 4_096);
+        let first_kept = select_first_kept_entry(&branch, &HashSet::new(), &budget, tokens)
+            .expect("boundary");
+        let kept_start = branch
+            .iter()
+            .position(|entry| entry.id == first_kept)
+            .expect("kept start");
+        assert!(kept_start >= 1);
+        assert_eq!(branch[kept_start].role(), Some("assistant"));
+        assert!(entry_has_tool_calls(branch[kept_start]));
+        assert_eq!(branch[kept_start + 1].role(), Some("toolResult"));
     }
 
     #[test]
@@ -5641,10 +5838,17 @@ mod compaction_tests {
             Some(providers::Protocol::OpenAiCompletions),
             "provider",
             "model",
+            100_000,
+            None,
             0,
         )
         .expect("usage");
         assert_eq!(usage.tokens, 81_000);
+        assert_eq!(usage.context_window, 100_000);
+        assert_eq!(usage.model_context_window, 100_000);
+        assert_eq!(usage.session_context_limit, None);
+        assert_eq!(usage.compact_at, 75_600);
+        assert!((usage.percent - 81.0).abs() < 1e-9);
 
         document
             .append_compaction("summary", &anchor, 81_000, None, timestamp)
@@ -5655,6 +5859,8 @@ mod compaction_tests {
             Some(providers::Protocol::OpenAiCompletions),
             "provider",
             "model",
+            100_000,
+            None,
             0,
         )
         .expect("usage");
@@ -5708,10 +5914,75 @@ mod compaction_tests {
             Some(providers::Protocol::OpenAiCompletions),
             "provider",
             "model",
+            100_000,
+            None,
             0,
         )
         .expect("usage");
         assert!(usage.tokens < 10_000, "stale usage: {}", usage.tokens);
+    }
+
+    #[test]
+    fn context_usage_prefers_measured_tokens_and_uses_the_effective_window() {
+        let mut document = new_session_document(
+            "session".to_owned(),
+            "/tmp/workspace".to_owned(),
+            "2026-01-01T00:00:00.000Z".to_owned(),
+        );
+        let timestamp = "2026-01-01T00:00:00.000Z";
+        document
+            .append_message("user", Value::String("x".repeat(400_000)), timestamp)
+            .expect("user");
+        document
+            .append_message_map(
+                json!({
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "hi"}],
+                    "provider": "provider",
+                    "model": "model",
+                    "usage": {"input": 12_000, "output": 1_000, "cacheRead": 0, "cacheWrite": 0},
+                    "stopReason": "stop"
+                })
+                .as_object()
+                .expect("assistant")
+                .clone(),
+                timestamp,
+            )
+            .expect("assistant");
+        let budget = ContextBudget::for_session(1_000_000, 4_096, Some(64_000));
+        let usage = compute_context(
+            &document,
+            budget,
+            Some(providers::Protocol::OpenAiCompletions),
+            "provider",
+            "model",
+            1_000_000,
+            Some(64_000),
+            999_999,
+        )
+        .expect("usage");
+        assert_eq!(usage.tokens, 13_000);
+        assert_eq!(usage.context_window, 64_000);
+        assert_eq!(usage.model_context_window, 1_000_000);
+        assert_eq!(usage.session_context_limit, Some(64_000));
+        assert_eq!(usage.input_budget, 48_000);
+        assert_eq!(usage.compact_at, 43_200);
+        assert!((usage.percent - 20.3125).abs() < 1e-9);
+        assert_eq!(usage.context_window.saturating_sub(usage.tokens), 51_000);
+    }
+
+    #[test]
+    fn session_context_limit_clamps_minimum_and_model_window() {
+        let clamped = ContextBudget::for_session(100_000, 4_096, Some(4_000));
+        assert_eq!(clamped.context_window, 8_000);
+        let lower = ContextBudget::for_session(100_000, 4_096, Some(64_000));
+        assert_eq!(lower.context_window, 64_000);
+        let higher = ContextBudget::for_session(100_000, 4_096, Some(200_000));
+        assert_eq!(higher.context_window, 100_000);
+        let unknown = ContextBudget::for_session(0, 4_096, Some(64_000));
+        assert_eq!(unknown.context_window, 64_000);
+        let default = ContextBudget::for_session(100_000, 4_096, None);
+        assert_eq!(default.context_window, 100_000);
     }
 
     #[test]

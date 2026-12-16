@@ -376,11 +376,18 @@ impl RuntimeInner {
                 .await?;
             let total_image_bytes: u64 = built.active_images.iter().map(|image| image.bytes).sum();
             if total_image_bytes <= budget {
-                let context_budget =
-                    crate::contracts::ContextBudget::new(
-                        selection.context_window,
-                        selection.max_output_tokens,
-                    );
+                let session_context_limit = {
+                    let loaded = state
+                        .document
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    loaded.document.context_limit()
+                };
+                let context_budget = crate::contracts::ContextBudget::for_session(
+                    selection.context_window,
+                    selection.max_output_tokens,
+                    session_context_limit,
+                );
                 let request =
                     providers::TextRequest::new(selection.model_id.clone(), built.messages)
                         .with_system(system)

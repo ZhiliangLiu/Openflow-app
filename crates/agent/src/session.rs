@@ -610,6 +610,21 @@ impl SessionDocument {
         self.append_custom("thinking_level_change", Value::Object(data), timestamp)
     }
 
+    pub(crate) fn append_context_limit_change(
+        &mut self,
+        max_context_tokens: Option<u64>,
+        timestamp: &str,
+    ) -> Result<String, AgentError> {
+        let mut data = Map::new();
+        data.insert(
+            "maxContextTokens".to_owned(),
+            max_context_tokens
+                .map(Value::from)
+                .unwrap_or(Value::Null),
+        );
+        self.append_custom("context_limit_change", Value::Object(data), timestamp)
+    }
+
     pub(crate) fn append_reasoning(
         &mut self,
         level: Option<providers::ThinkingLevel>,
@@ -805,6 +820,19 @@ impl SessionDocument {
                 continue;
             };
             return Some(value.as_str().and_then(providers::ThinkingLevel::parse));
+        }
+        None
+    }
+
+    pub(crate) fn context_limit(&self) -> Option<u64> {
+        for entry in self.branch().into_iter().rev() {
+            if entry.custom_type() != Some("context_limit_change") {
+                continue;
+            }
+            return entry
+                .data()
+                .and_then(|data| data.get("maxContextTokens"))
+                .and_then(Value::as_u64);
         }
         None
     }
@@ -2307,6 +2335,29 @@ mod tests {
             parsed.thinking_level(),
             Some(Some(providers::ThinkingLevel::Off))
         );
+    }
+
+    #[test]
+    fn context_limit_round_trips_and_clears_to_model_default() {
+        let default = document();
+        assert_eq!(default.context_limit(), None);
+
+        let mut configured = document();
+        configured
+            .append_context_limit_change(Some(64_000), TS1)
+            .unwrap();
+        let parsed = SessionDocument::parse(&configured.encode().unwrap()).unwrap();
+        assert_eq!(parsed.context_limit(), Some(64_000));
+
+        configured
+            .append_context_limit_change(None, TS2)
+            .unwrap();
+        let cleared = SessionDocument::parse(&configured.encode().unwrap()).unwrap();
+        assert_eq!(cleared.context_limit(), None);
+        let records = lines(&configured.encode().unwrap());
+        let latest: Value = serde_json::from_str(records.last().unwrap()).unwrap();
+        assert_eq!(latest["customType"], json!("context_limit_change"));
+        assert_eq!(latest["data"]["maxContextTokens"], Value::Null);
     }
 
     #[test]

@@ -1489,4 +1489,30 @@ impl AppHandle {
         })
         .await
     }
+
+    pub async fn set_agent_session_context_limit(
+        &self,
+        session: &SessionHandle,
+        max_context_tokens: Option<u64>,
+    ) -> Result<SessionSnapshot, AppError> {
+        let handle = self.clone();
+        let session = session.clone();
+        self.on_runtime(async move {
+            let manager = AgentManager::for_handle(&handle)?;
+            manager.verify_session_project(&session)?;
+            let outcome = manager
+                .runtime
+                .apply(
+                    &session,
+                    AgentCommand::SetContextLimit { max_context_tokens },
+                )
+                .await
+                .map_err(AppError::from)?;
+            match outcome {
+                CommandOutcome::SessionChanged(snapshot) => Ok(snapshot),
+                _ => Err(app_error("agent.run_failed")),
+            }
+        })
+        .await
+    }
 }
