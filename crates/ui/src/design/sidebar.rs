@@ -1,7 +1,6 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::sidebar::{Sidebar, SidebarItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Collapsible, Disableable, Icon, Selectable, Sizable, Size, v_flex};
@@ -730,7 +729,7 @@ mod tests {
         window.update(|window, cx| {
             window.render_frame(cx);
             assert_eq!(window.find("home").selected(), Some(true));
-            assert_ne!(window.find("projects").selected(), Some(true));
+            assert_eq!(window.find("projects").selected(), Some(false));
         });
         window.update(|window, cx| {
             sidebar.update(cx, |sidebar, cx| {
@@ -741,7 +740,7 @@ mod tests {
             let indicator = ElementId::from((ElementId::from("main"), "nav-indicator"));
             assert!(window.try_find(indicator).is_none());
             assert_eq!(window.find("projects").selected(), Some(true));
-            assert_ne!(window.find("home").selected(), Some(true));
+            assert_eq!(window.find("home").selected(), Some(false));
         });
     }
 
@@ -767,8 +766,8 @@ mod tests {
                 assert!(window.try_find(indicator).is_none());
             }
             assert_eq!(window.find("settings").selected(), Some(true));
-            assert_ne!(window.find("home").selected(), Some(true));
-            assert_ne!(window.find("projects").selected(), Some(true));
+            assert_eq!(window.find("home").selected(), Some(false));
+            assert_eq!(window.find("projects").selected(), Some(false));
         });
     }
 }
