@@ -2180,6 +2180,9 @@ impl AgentPanel {
                 match result {
                     Ok(skills) => {
                         panel
+                            .composer
+                            .update(cx, |composer, cx| composer.set_skills(skills.clone(), cx));
+                        panel
                             .transcript
                             .update(cx, |model, cx| model.set_skills(skills, cx));
                     }
