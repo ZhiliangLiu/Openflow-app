@@ -78,6 +78,22 @@ pub fn sample_rate(hertz: u32) -> String {
     sample_rate_in(hertz, &rust_i18n::locale())
 }
 
+pub fn middle_ellipsis(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_owned();
+    }
+    if max_chars <= 1 {
+        return "…".to_owned();
+    }
+    let keep = max_chars - 1;
+    let tail = keep - keep / 3;
+    let head = keep - tail;
+    let prefix = text.chars().take(head).collect::<String>();
+    let suffix = text.chars().skip(count - tail).collect::<String>();
+    format!("{prefix}…{suffix}")
+}
+
 fn group_integer(value: u64) -> String {
     if value < 1000 {
         value.to_string()
@@ -589,6 +605,17 @@ mod tests {
             assert_eq!(tokens_in(1_250_000, locale), "1.3M");
             assert_eq!(tokens_in(2_000_000, locale), "2M");
         }
+    }
+
+    #[test]
+    fn middle_ellipsis_keeps_the_end_of_long_paths() {
+        assert_eq!(middle_ellipsis("short", 12), "short");
+        assert_eq!(
+            middle_ellipsis("/private/var/folders/8w/2bt_openflow-semantic-sample", 28),
+            "/private/…ow-semantic-sample"
+        );
+        assert_eq!(middle_ellipsis("一二三四五六", 5), "一…四五六");
+        assert_eq!(middle_ellipsis("abc", 1), "…");
     }
 
     #[test]

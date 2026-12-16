@@ -94,13 +94,10 @@ impl RenderOnce for HeroHeader {
         let window_class = WindowClass::from_width(viewport.width);
         let height_class = HeightClass::from_height(viewport.height);
         let short = height_class == HeightClass::Short;
-        let role = if short {
-            TypographyRole::PageTitle
-        } else {
-            match self.variant {
-                HeroHeaderVariant::Display => TypographyRole::Display,
-                HeroHeaderVariant::Hero => TypographyRole::Hero,
-            }
+        let role = match (short, self.variant) {
+            (true, HeroHeaderVariant::Display) => TypographyRole::PageTitle,
+            (false, HeroHeaderVariant::Display) => TypographyRole::Display,
+            (_, HeroHeaderVariant::Hero) => TypographyRole::Hero,
         };
 
         let (text_primary, text_secondary, title_gap, section_gap, card_radius, motion) = {
@@ -289,38 +286,49 @@ mod tests {
     use theme::{StyleTokens, TypographyRole};
 
     fn title_role(variant: HeroHeaderVariant, height: HeightClass) -> TypographyRole {
-        if height == HeightClass::Short {
-            TypographyRole::PageTitle
-        } else {
-            match variant {
-                HeroHeaderVariant::Display => TypographyRole::Display,
-                HeroHeaderVariant::Hero => TypographyRole::Hero,
-            }
+        match (height == HeightClass::Short, variant) {
+            (true, HeroHeaderVariant::Display) => TypographyRole::PageTitle,
+            (false, HeroHeaderVariant::Display) => TypographyRole::Display,
+            (_, HeroHeaderVariant::Hero) => TypographyRole::Hero,
         }
     }
 
     #[test]
-    fn short_height_uses_page_title_for_both_variants() {
+    fn short_height_drops_only_the_display_variant() {
         assert_eq!(WindowClass::from_width(px(1280.)), WindowClass::Regular);
         let style = StyleTokens::default();
         let short = HeightClass::from_height(px(700.));
         let regular = HeightClass::from_height(px(800.));
         assert_eq!(short, HeightClass::Short);
         assert_eq!(regular, HeightClass::Regular);
-        for variant in [HeroHeaderVariant::Display, HeroHeaderVariant::Hero] {
-            assert_eq!(title_role(variant, short), TypographyRole::PageTitle);
-            let expected = match variant {
-                HeroHeaderVariant::Display => TypographyRole::Display,
-                HeroHeaderVariant::Hero => TypographyRole::Hero,
-            };
-            assert_eq!(title_role(variant, regular), expected);
-            assert_eq!(
-                style
-                    .typography(title_role(variant, short), Size::Medium)
-                    .size,
-                px(26.)
-            );
-        }
+        assert_eq!(
+            title_role(HeroHeaderVariant::Display, short),
+            TypographyRole::PageTitle
+        );
+        assert_eq!(
+            title_role(HeroHeaderVariant::Display, regular),
+            TypographyRole::Display
+        );
+        assert_eq!(
+            title_role(HeroHeaderVariant::Hero, short),
+            TypographyRole::Hero
+        );
+        assert_eq!(
+            title_role(HeroHeaderVariant::Hero, regular),
+            TypographyRole::Hero
+        );
+        assert_eq!(
+            style
+                .typography(title_role(HeroHeaderVariant::Display, short), Size::Medium)
+                .size,
+            px(26.)
+        );
+        assert_eq!(
+            style
+                .typography(title_role(HeroHeaderVariant::Hero, short), Size::Medium)
+                .size,
+            px(40.)
+        );
     }
 
     #[test]
