@@ -591,6 +591,8 @@ fn diagnostic_codes_are_namespaced_and_unique() {
         ReferenceDiagnosticCode::NumericOverflow,
         ReferenceDiagnosticCode::RootMissing,
         ReferenceDiagnosticCode::RootAmbiguous,
+        ReferenceDiagnosticCode::ScopeViolation,
+        ReferenceDiagnosticCode::Shadowed,
         ReferenceDiagnosticCode::MemberMissing,
         ReferenceDiagnosticCode::SelectorForbidden,
         ReferenceDiagnosticCode::MediaMissing,
