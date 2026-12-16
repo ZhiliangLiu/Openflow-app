@@ -1430,7 +1430,7 @@ impl ComponentGalleryView {
         let p = &self.props;
         match self.active {
             StoryId::Button => {
-                let mut btn = action_button("demo-button", !p.disabled && !p.loading, cx)
+                let mut btn = action_button("demo-button", !p.disabled, cx)
                     .loading(p.loading)
                     .with_size(p.size)
                     .label("Run action")

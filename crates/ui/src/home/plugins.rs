@@ -377,7 +377,7 @@ impl PluginsView {
             return h_flex().into_any_element();
         }
         let available = !matches!(&availability, PluginAvailability::Loading);
-        let install = action_button("plugins-install", available && !self.installing, cx)
+        let install = action_button("plugins-install", available, cx)
             .primary()
             .icon(Icon::new(concept(Concept::Add)))
             .label(if self.installing {
