@@ -10,7 +10,6 @@ use gpui_kit::base::text::{TextView as StreamingTextView, TextViewMotion};
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputState, TextareaState};
-use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::message_scroller::MessageScroller;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};

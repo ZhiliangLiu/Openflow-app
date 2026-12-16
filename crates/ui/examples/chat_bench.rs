@@ -334,7 +334,6 @@ fn transcript_row(
         | TranscriptRow::SubAgent { .. }
         | TranscriptRow::PromptProposal { .. }
         | TranscriptRow::AssistantReferences { .. }
-        | TranscriptRow::PromptProposal { .. }
         | TranscriptRow::StatusNotice { .. } => div().into_any_element(),
     }
 }

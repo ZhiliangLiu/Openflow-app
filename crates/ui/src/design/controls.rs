@@ -1984,7 +1984,10 @@ impl RenderOnce for SelectTrigger {
         if let Some(text) = text {
             content = content.child(
                 typography(
-                    div().flex_1().min_w_0().truncate(),
+                    div()
+                        .flex_1()
+                        .min_w(scaled(metrics.text * 4., cx))
+                        .truncate(),
                     TypographyRole::Control,
                     size,
                     cx,

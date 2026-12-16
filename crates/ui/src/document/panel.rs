@@ -5,10 +5,9 @@ use std::time::Duration;
 
 use gpui_kit::base::text::TextViewState;
 use gpui_kit::base::{ElementExt as _, h_flex, v_flex};
-use gpui_kit::component::{Selectable as _, Sizable};
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{Editor, EditorState, InputEvent};
-use gpui_kit::component::menu::DropdownMenu;
+use gpui_kit::component::input::{Editor, EditorState, InputEvent, InputState};
+use gpui_kit::component::{Icon, Selectable as _, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rich_text::{
@@ -65,7 +64,6 @@ impl DocumentReferenceJump {
 enum DocumentToolbarGroup {
     Modes,
     InsertAsset,
-    Actions,
 }
 
 fn toolbar_overflow(
@@ -1763,7 +1761,7 @@ impl DocumentPanel {
         picker.update(cx, |picker, cx| picker.load(cx));
         let panel_entity = cx.entity();
         let dialog_picker = picker.clone();
-        window.open_app_dialog(cx, move |_, cx| {
+        window.open_app_dialog(cx, move |_, _| {
             let confirm_panel = panel_entity.clone();
             let confirm_picker = dialog_picker.clone();
             AppDialog::new("doc-insert-asset")
@@ -2489,7 +2487,7 @@ mod tests {
             px(32.),
             px(8.),
         );
-        assert!(!overflow.contains(&DocumentToolbarGroup::Actions));
+        assert!(overflow.contains(&DocumentToolbarGroup::InsertAsset));
         assert!(overflow.contains(&DocumentToolbarGroup::Modes));
     }
 
