@@ -34,6 +34,7 @@ Each file in this directory records one migration gap that is not yet implemente
 | [`rich-text-screen-reader-verification.md`](rich-text-screen-reader-verification.md) | rich-text | Table navigation and selection have not been verified with a real screen reader. |
 | [`scene-wgpu-31.md`](scene-wgpu-31.md) | scene | wgpu stays on 30.x because GPUI still requires wgpu ^30; moving alone would link two wgpu versions. |
 | [`theme-platform-verification.md`](theme-platform-verification.md) | theme | Window and system appearance on Windows and Linux are not accepted. |
+| [`ui-canvas-running-edges.md`](ui-canvas-running-edges.md) | ui | The semantic canvas never marks running connections, so the connection animation setting has no visible effect. |
 | [`ui-canvas-viewport-shortcut-bindings.md`](ui-canvas-viewport-shortcut-bindings.md) | ui | Canvas fit view, reset zoom and snap to grid have no registered keyboard shortcuts and cannot show shortcut hints in the blank-canvas context menu. |
 | [`ui-gpu-bench-host-verification.md`](ui-gpu-bench-host-verification.md) | ui | The canvas and chat frame-budget benchmarks and the canvas performance-log overhead cannot be verified on the headless build host. |
 | [`ui-macos-dark-bundle-icon.md`](ui-macos-dark-bundle-icon.md) | ui | Finder, Launchpad and the pre-launch Dock show only the light bundle icon under Dark appearance because the packaging toolchain cannot compile a dark-capable Icon Composer bundle icon. |
