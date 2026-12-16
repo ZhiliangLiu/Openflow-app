@@ -533,7 +533,6 @@ enum FrameChoice {
     First,
     Time,
     Frame,
-    Sequence,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -5802,7 +5801,6 @@ fn input_roles_for_generation(kind: GenerationKind) -> &'static [&'static str] {
             "reference-video",
             "audio-reference",
             "lip-sync-audio",
-            "sequence",
         ],
         GenerationKind::Image => &[
             "reference-image",
@@ -6072,8 +6070,24 @@ fn add_input_menu_entries(
     canvas_media: &[CanvasMediaNode],
 ) -> Vec<(String, String, Vec<AddInputCandidate>)> {
     let kind = row.generation_kind().unwrap_or(GenerationKind::Text);
+    add_input_menu_entries_for_roles(
+        snapshot,
+        row,
+        schema,
+        canvas_media,
+        input_roles_for_generation(kind),
+    )
+}
+
+fn add_input_menu_entries_for_roles(
+    snapshot: &app::SemanticSnapshot,
+    row: &app::SymbolRow,
+    schema: Option<&app::SemanticModelSchema>,
+    canvas_media: &[CanvasMediaNode],
+    roles: &[&str],
+) -> Vec<(String, String, Vec<AddInputCandidate>)> {
     let mut entries = Vec::new();
-    for role in input_roles_for_generation(kind) {
+    for role in roles {
         if !input_role_supported_by_schema(role, schema) {
             continue;
         }
@@ -6419,7 +6433,13 @@ impl InputPickerDialogState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let role_entries = add_input_menu_entries(&snapshot, &row, schema.as_ref(), canvas_media);
+        let roles: &[&str] = if role == "sequence" {
+            &["sequence"]
+        } else {
+            input_roles_for_generation(row.generation_kind().unwrap_or(GenerationKind::Text))
+        };
+        let role_entries =
+            add_input_menu_entries_for_roles(&snapshot, &row, schema.as_ref(), canvas_media, roles);
         let role = if role_entries.iter().any(|(_, id, _)| id == &role) {
             role
         } else {
@@ -6623,7 +6643,7 @@ impl Render for InputPickerDialogState {
             .w_full()
             .min_w_0()
             .gap(theme.style.space.control_gap);
-        if role_options.len() > 1 {
+        if role != "sequence" && role_options.len() > 1 {
             content = content.child(
                 h_flex()
                     .w_full()
@@ -8784,22 +8804,6 @@ impl SemanticInspector {
             "first-frame"
         };
         match choice {
-            FrameChoice::Sequence => {
-                self.close_inputs_frame_editor(&base);
-                if role != "sequence" || old_target != base {
-                    if let Some(node) = self.generation_node_id() {
-                        self.replace_generation_input(
-                            node,
-                            role,
-                            old_target,
-                            "sequence".to_owned(),
-                            base,
-                            window,
-                            cx,
-                        );
-                    }
-                }
-            }
             FrameChoice::Last | FrameChoice::First => {
                 self.close_inputs_frame_editor(&base);
                 let selector = if choice == FrameChoice::Last {
@@ -10949,14 +10953,11 @@ impl SemanticInspector {
         let display_name = input_target_display_name(&self.canvas_media, snapshot, &target);
         let resolved = snapshot.resolve_reference(&canonical).ok();
         let image_path = input_primary_image_path(snapshot, &target);
-        let is_sequence = role == "sequence";
         let video_target = binding_target_is_video(snapshot, &target);
         let pending = resolved.as_ref().is_none_or(|resolved| {
             resolved.media().is_none() && resolved.generation_kind().is_some()
         });
-        let concept_icon = if is_sequence {
-            Concept::Canvas
-        } else if pending {
+        let concept_icon = if pending {
             Concept::Generate
         } else {
             match resolved
@@ -11066,28 +11067,20 @@ impl SemanticInspector {
             let selector = app::Target::parse(&target)
                 .ok()
                 .and_then(|target| target.selector());
-            let active = if is_sequence {
-                Some(FrameChoice::Sequence)
-            } else {
-                match selector {
-                    Some(SelectorValue::Last) => Some(FrameChoice::Last),
-                    Some(SelectorValue::First) => Some(FrameChoice::First),
-                    Some(SelectorValue::Time(_)) => Some(FrameChoice::Time),
-                    Some(SelectorValue::Frame(_)) => Some(FrameChoice::Frame),
-                    _ if role == "first-frame" => Some(FrameChoice::First),
-                    _ if role == "last-frame" => Some(FrameChoice::Last),
-                    _ => None,
-                }
+            let active = match selector {
+                Some(SelectorValue::Last) => Some(FrameChoice::Last),
+                Some(SelectorValue::First) => Some(FrameChoice::First),
+                Some(SelectorValue::Time(_)) => Some(FrameChoice::Time),
+                Some(SelectorValue::Frame(_)) => Some(FrameChoice::Frame),
+                _ if role == "first-frame" => Some(FrameChoice::First),
+                _ if role == "last-frame" => Some(FrameChoice::Last),
+                _ => None,
             };
             let choices = [
                 (FrameChoice::Last, "workspace.inspector.inputs.frame.last"),
                 (FrameChoice::First, "workspace.inspector.inputs.frame.first"),
                 (FrameChoice::Time, "workspace.inspector.inputs.frame.time"),
                 (FrameChoice::Frame, "workspace.inspector.inputs.frame.frame"),
-                (
-                    FrameChoice::Sequence,
-                    "workspace.inspector.inputs.frame.sequence",
-                ),
             ];
             let active_label = choices
                 .iter()
@@ -11136,6 +11129,10 @@ impl SemanticInspector {
                     })
             });
             let mut row = h_flex()
+                .id(SharedString::from(format!(
+                    "generation-input-frame-row-{role}-{canonical}"
+                )))
+                .test_support()
                 .w_full()
                 .min_w_0()
                 .items_center()
@@ -11230,8 +11227,23 @@ impl SemanticInspector {
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let enabled = !self.saving && !self.generation_busy;
-        let bindings = generation_input_bindings(snapshot, row);
-        let mut panel = v_flex().w_full().min_w_0().gap_1();
+        let all_bindings = generation_input_bindings(snapshot, row);
+        let bindings = all_bindings
+            .iter()
+            .filter(|binding| binding.role() != "sequence")
+            .cloned()
+            .collect::<Vec<_>>();
+        let indexed_bindings = all_bindings
+            .iter()
+            .enumerate()
+            .filter(|(_, binding)| binding.role() != "sequence")
+            .collect::<Vec<_>>();
+        let mut panel = v_flex()
+            .id("generation-inputs-panel")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .gap_1();
         if let Some(schema) = self.generation_schema.as_ref() {
             let tags = generation_capability_tags(schema);
             if !tags.is_empty() {
@@ -11268,7 +11280,7 @@ impl SemanticInspector {
                     .child(t!("workspace.inspector.inputs.empty")),
             );
         } else {
-            for (index, binding) in bindings.iter().enumerate() {
+            for (index, binding) in indexed_bindings {
                 panel = panel
                     .child(self.generation_input_row(row, snapshot, index, binding, window, cx));
             }
@@ -11312,6 +11324,168 @@ impl SemanticInspector {
             });
         panel = panel.child(h_flex().w_full().min_w_0().child(add_button));
         panel.into_any_element()
+    }
+
+    fn generation_sequence_panel(
+        &self,
+        row: &app::SymbolRow,
+        snapshot: &app::SemanticSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let theme = cx.global::<AppTheme>().clone();
+        let enabled = !self.saving && !self.generation_busy;
+        let bindings = generation_input_bindings(snapshot, row);
+        let sequence_bindings = bindings
+            .into_iter()
+            .enumerate()
+            .filter(|(_, binding)| binding.role() == "sequence")
+            .collect::<Vec<_>>();
+        let is_video = row.generation_kind() == Some(GenerationKind::Video);
+        if !is_video && sequence_bindings.is_empty() {
+            return None;
+        }
+        let mut panel = v_flex()
+            .id("generation-sequence-panel")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .gap_1()
+            .child(
+                typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                    .text_color(theme.colors.text.muted)
+                    .child(t!("workspace.inspector.sequence.hint")),
+            );
+        for (index, binding) in &sequence_bindings {
+            panel = panel.child(self.generation_sequence_row(
+                row, snapshot, *index, binding, window, cx,
+            ));
+        }
+        let add_button = action_button_sized("generation-add-sequence", enabled, Size::Small, cx)
+            .label(t!("workspace.inspector.sequence.add"))
+            .on_click(cx.listener(move |inspector, _, window, cx| {
+                inspector.open_input_picker_dialog("sequence".to_owned(), window, cx);
+            }));
+        panel = panel.child(h_flex().w_full().min_w_0().child(add_button));
+        Some(panel.into_any_element())
+    }
+
+    fn generation_sequence_row(
+        &self,
+        row: &app::SymbolRow,
+        snapshot: &app::SemanticSnapshot,
+        index: usize,
+        binding: &app::InputBinding,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let role = binding.role().to_owned();
+        let target = binding.target().to_owned();
+        let canonical = canonical_target(&target);
+        let display_name = input_target_display_name(&self.canvas_media, snapshot, &target);
+        let resolved = snapshot.resolve_reference(&canonical).ok();
+        let image_path = input_primary_image_path(snapshot, &target);
+        let pending = resolved.as_ref().is_none_or(|resolved| {
+            resolved.media().is_none() && resolved.generation_kind().is_some()
+        });
+        let concept_icon = if pending {
+            Concept::Generate
+        } else {
+            Concept::Video
+        };
+        let thumbnail = match image_path.as_deref() {
+            Some(path) => self.local_thumbnail(
+                format!(
+                    "semantic-input-thumb-{}-{index}-{path}",
+                    row.root().as_str()
+                ),
+                display_name.clone(),
+                path,
+                INPUT_THUMBNAIL_WIDTH,
+                INPUT_THUMBNAIL_ASPECT,
+                window,
+                cx,
+            ),
+            None => placeholder_thumbnail(
+                concept_icon,
+                INPUT_THUMBNAIL_WIDTH,
+                INPUT_THUMBNAIL_ASPECT,
+                cx,
+            ),
+        };
+        let jump_source = format!("@{{{canonical}}}");
+        let jump = IconButton::new(
+            SharedString::from(format!("generation-sequence-jump-{role}-{canonical}")),
+            Icon::new(concept(Concept::Focus)),
+            t!("doc.reference.jump"),
+        )
+        .disabled(self.saving)
+        .with_size(Size::Small)
+        .on_click(cx.listener(move |_inspector, _, _window, cx| {
+            cx.emit(SemanticInspectorEvent::JumpToReference {
+                source: jump_source.clone(),
+            });
+        }));
+        let remove = IconButton::new(
+            SharedString::from(format!("generation-sequence-remove-{role}-{canonical}")),
+            Icon::new(concept(Concept::Close)),
+            t!("workspace.inspector.sequence.remove"),
+        )
+        .disabled(self.saving)
+        .with_size(Size::Small)
+        .on_click({
+            let role = role.clone();
+            let target = target.clone();
+            cx.listener(move |inspector, _, window, cx| {
+                inspector.remove_generation_input(role.clone(), target.clone(), window, cx);
+            })
+        });
+        Surface::new()
+            .variant(SurfaceVariant::Inset)
+            .padding(theme.style.space.control_gap)
+            .w_full()
+            .min_w_0()
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!(
+                        "generation-sequence-row-{role}-{canonical}"
+                    )))
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .child(thumbnail)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                typography(
+                                    div().truncate(),
+                                    TypographyRole::Metadata,
+                                    Size::Small,
+                                    cx,
+                                )
+                                .child(SharedString::from(display_name)),
+                            )
+                            .child(
+                                typography(
+                                    div().truncate(),
+                                    TypographyRole::Caption,
+                                    theme.style.default_size,
+                                    cx,
+                                )
+                                .text_color(theme.colors.text.muted)
+                                .child(SharedString::from(canonical.clone())),
+                            ),
+                    )
+                    .child(jump)
+                    .child(remove),
+            )
+            .into_any_element()
     }
 
     fn open_input_picker_dialog(
@@ -11364,12 +11538,17 @@ impl SemanticInspector {
         window.open_app_dialog(cx, move |_, cx| {
             let (title, multi, selected_count) = {
                 let state = dialog_state.read(cx);
-                (
+                let title = if state.role == "sequence" {
+                    t!("workspace.inspector.sequence.picker_title").into_owned()
+                } else {
                     t!(
                         "workspace.inspector.inputs.picker_title",
                         role = state.current_role_label()
                     )
-                    .into_owned(),
+                    .into_owned()
+                };
+                (
+                    title,
                     is_multi_select_role(&state.role),
                     state.selected_targets.len(),
                 )
@@ -11538,6 +11717,7 @@ impl SemanticInspector {
                 )
             });
         let inputs_panel = self.generation_inputs_panel(row, snapshot, window, cx);
+        let sequence_panel = self.generation_sequence_panel(row, snapshot, window, cx);
         let proposal_actions = self
             .prompt_help_bar
             .as_ref()
@@ -12609,6 +12789,12 @@ impl SemanticInspector {
                     }),
             )
             .child(Field::new(t!("workspace.inspector.inputs.title")).child(inputs_panel))
+            .when_some(sequence_panel, |panel, sequence_panel| {
+                panel.child(
+                    Field::new(t!("workspace.inspector.sequence.title"))
+                        .child(sequence_panel),
+                )
+            })
             .child(
                 Disclosure::new("semantic-generation-params")
                     .with_size(size)
@@ -17524,6 +17710,101 @@ summary: First episode
                 .iter()
                 .any(|candidate| candidate.target == "hero-media/default/portrait")
         );
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[test]
+    fn video_input_roles_exclude_sequence() {
+        assert_eq!(
+            input_roles_for_generation(GenerationKind::Video),
+            &[
+                "first-frame",
+                "last-frame",
+                "reference-image",
+                "style-reference",
+                "reference-video",
+                "audio-reference",
+                "lip-sync-audio",
+            ]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn video_inputs_and_shot_sequence_panels_render_separately_without_frame_mode(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        write_inspector_source(
+            &project,
+            "nodes/prev-a.xml",
+            "<video-gen id=\"prev-a\" name=\"Previous A\">\n  <params provider=\"studio\" model=\"video-preview\" duration=\"5\" />\n  <prompt>previous a</prompt>\n</video-gen>\n",
+            cx,
+        );
+        write_inspector_source(
+            &project,
+            "nodes/prev-b.xml",
+            "<video-gen id=\"prev-b\" name=\"Previous B\">\n  <params provider=\"studio\" model=\"video-preview\" duration=\"5\" />\n  <prompt>previous b</prompt>\n</video-gen>\n",
+            cx,
+        );
+        write_inspector_source(
+            &project,
+            "nodes/clipgen.xml",
+            "<video-gen id=\"clipgen\" name=\"Clipgen\">\n  <params provider=\"studio\" model=\"video-preview\" duration=\"5\" />\n  <inputs>\n    <ref role=\"reference-video\" target=\"prev-a\" />\n    <ref role=\"sequence\" target=\"prev-b\" />\n  </inputs>\n  <prompt>animate</prompt>\n</video-gen>\n",
+            cx,
+        );
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.simulate_resize(size(px(960.), px(1600.)));
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("clipgen", window, cx));
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+        });
+        let (inputs_panel, sequence_panel) = window.update(|window, _| {
+            (
+                window.find("generation-inputs-panel").bounds(),
+                window.find("generation-sequence-panel").bounds(),
+            )
+        });
+        assert!(
+            sequence_panel.origin.y > inputs_panel.origin.y,
+            "Shot sequence must sit below Inputs"
+        );
+        window.update(|window, _| {
+            assert!(
+                window
+                    .within("generation-inputs-panel")
+                    .try_find("generation-input-frame-row-reference-video-prev-a")
+                    .is_some(),
+                "model input binding stays in Inputs"
+            );
+            assert!(
+                window
+                    .within("generation-inputs-panel")
+                    .try_find("generation-sequence-row-sequence-prev-b")
+                    .is_none(),
+                "sequence binding must not appear in Inputs"
+            );
+            assert!(
+                window
+                    .within("generation-sequence-panel")
+                    .try_find("generation-sequence-row-sequence-prev-b")
+                    .is_some(),
+                "sequence binding renders in Shot sequence"
+            );
+            assert!(
+                window
+                    .try_find("generation-input-frame-row-sequence-prev-b")
+                    .is_none(),
+                "sequence cards have no frame-mode selector"
+            );
+        });
         project
             .runtime
             .block_on(project.harness.shutdown())
