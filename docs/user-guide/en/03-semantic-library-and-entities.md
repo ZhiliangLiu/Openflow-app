@@ -21,7 +21,7 @@ Every entity belongs to one of six **Entity Kinds**:
 | Voice | `Voices` | `Voice` | Speaker timbre, pacing, delivery notes, and voice reference audio clips |
 | Other | `Other entities` | `Object` | Any custom recurring concept that does not fit the five primary kinds |
 
-In addition to entities, the `Library` tab also indexes `Nodes` (`Generation node`) and `Docs` (`Document`) so you can filter (`All`, `Characters`, `Locations`, `Props`, `Styles`, `Voices`, `Other entities`, `Nodes`, `Docs`) and drag any project object directly onto a canvas.
+In addition to entities, the `Library` tab also indexes `Nodes` (`Generation node`) and `Docs` (`Document`) so you can filter (`All`, `Characters`, `Locations`, `Props`, `Styles`, `Voices`, `Other entities`, `Nodes`, `Docs`). Dragging an entity or document onto an empty canvas creates a generation node bound to it, while dragging a generation node mounts a reference card; see [Canvas and Generation](04-canvas-and-generation.md).
 
 ### Creating Entities and Batch Image Import
 
@@ -49,7 +49,7 @@ Select any entity in `Library` or on a canvas to open it in the right-panel `Ins
 
 The Inspector keeps creative content first. The sticky header starts with `Back` and `Forward` history buttons and holds the editable `Name`, the entity category tag, `Locate on Canvas`, and `Send to Assistant`. Below it, the selected variant's `Media` gallery and `Description` come before the collapsed **Identity & Advanced** section, which holds the ID, aliases, reference count, diagnostics, and the hold-to-delete action. Use `Cmd/Ctrl+[` and `Cmd/Ctrl+]` or the header buttons to move between recently inspected objects; deleted objects are skipped and history is kept in memory for the current project.
 
-- **`Locate on Canvas`** switches the center panel to the canvas when needed, pans smoothly to the card for the selected entity or variant, selects and raises it, and focuses the canvas. Inspecting a variant locates its entity card when only the entity root is mounted. When the object is not on the active canvas, Openflow shows a brief message instead of changing the view.
+- **`Locate on Canvas`** switches the center panel to the canvas when needed, pans smoothly to the card for the selected entity or variant, selects and raises it, and focuses the canvas. Inspecting a variant locates a stored entity card when one is mounted, otherwise its shared reference-rail card. When the object is not on the active canvas, Openflow shows a brief message instead of changing the view.
 - **`Send to Assistant`** inserts the selected object into the AI Assistant composer as a context reference.
 
 Click `Copy ID` beside the entity ID to copy it to the clipboard.

@@ -109,6 +109,7 @@ Script-to-canvas links point from shots to scripts. A generation node references
 - In `Split` mode or via Creative Studio's `Script-Canvas Sync` panel, Openflow indexes every document root and anchored section that a shot references (`N linked segments`). Headings without an explicit `{#anchor}` cannot be targeted by a section reference.
 - Moving the cursor through a script highlights the shot nodes on the currently open canvas that reference the current section; legacy Global shot nodes are highlighted only while mounted on that canvas. Click a `Focus shot · <name>` chip (hover to see the raw node ID) to pan and focus the corresponding shot on the Canvas.
 - A document-side `@{shot}` reference is not a link. It is diagnosed as outside the current scope (or missing after the node moves), and clicking its reference chip offers `Link from the shot instead` in the reference popover: Openflow removes the reference from the document and appends the matching section reference to the shot's `<prompt>` unless the shot already references that section.
+- A document or section used by a canvas generation node also appears as a derived card in the left reference rail; clicking it opens the document in the Inspector. Dragging a document or section from the `Library` onto empty canvas creates a text generation node with a prompt reference `@{<address>}`.
 
 ---
 

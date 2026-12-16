@@ -104,21 +104,10 @@ const SEMANTIC_CANVAS_DOCUMENT: &str = r#"{
   "name": "主画布",
   "nodes": [
     {
-      "id": "c1",
-      "type": "ref",
-      "position": {
-        "x": 64,
-        "y": 96
-      },
-      "data": {
-        "target": "linxiao"
-      }
-    },
-    {
       "id": "c2",
       "type": "ref",
       "position": {
-        "x": 360,
+        "x": 440,
         "y": 96
       },
       "data": {
@@ -126,35 +115,10 @@ const SEMANTIC_CANVAS_DOCUMENT: &str = r#"{
       }
     },
     {
-      "id": "c3",
-      "type": "ref",
-      "position": {
-        "x": 64,
-        "y": 340
-      },
-      "data": {
-        "target": "inn"
-      }
-    },
-    {
-      "id": "c4",
-      "type": "ref",
-      "position": {
-        "x": 672,
-        "y": 96
-      },
-      "data": {
-        "target": "linxiao",
-        "view": {
-          "collapsed": false
-        }
-      }
-    },
-    {
       "id": "c5",
       "type": "note",
       "position": {
-        "x": 360,
+        "x": 440,
         "y": 340
       },
       "data": {
@@ -1763,7 +1727,7 @@ fn overlay_gesture(overlay: SnapshotOverlay, window_size: WindowSize) -> Pointer
             PointerGesture::RightClick(canvas_blank_point(window_size))
         }
         SnapshotOverlay::CanvasNodeContextMenu => {
-            PointerGesture::RightClickCard("semantic-card-c1")
+            PointerGesture::RightClickCard("semantic-card-c2")
         }
         SnapshotOverlay::CanvasAddNodeMenu => PointerGesture::ClickElement("semantic-canvas-add"),
         SnapshotOverlay::WorkspaceFileTreeContextMenu => {

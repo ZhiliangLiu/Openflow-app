@@ -399,29 +399,27 @@ The generation XML stores only the recipe. The result each node currently adopts
         "y": 20
       },
       "data": {
-        "target": "linxiao",
-        "view": {
-          "activeVariant": "elder",
-          "collapsed": false
-        }
+        "target": "shot01"
       }
     }
   ]
 }
 ```
 
-The root marker, version, canvas ID, name and node list are required; `aliases` is optional. Node IDs are unique within the canvas, and coordinates are finite numbers. The viewport and zoom are stored in `.openflow/state.json`; zoom is clamped to the range the canvas allows, and a first open uses `(0, 0, 1)`. A node may have `size`; coordinates are absolute. Legacy canvases containing `group` nodes or `parentNode` are normalized on read: every `group` node is dropped and each former member's position becomes absolute world coordinates by adding the positions of its ancestor groups before `parentNode` is dropped; no non-group node is lost, and the normalized document is what the next save writes. Indent with two spaces, keep a fixed object key order, preserve node list order, and do not inline large bodies, binary data or generation configuration. The canvas stores no edges. Node types are a closed set:
+The root marker, version, canvas ID, name and node list are required; `aliases` is optional. Node IDs are unique within the canvas, and coordinates are finite numbers. The viewport and zoom are stored in `.openflow/state.json`; zoom is clamped to the range the canvas allows, and a first open uses `(0, 0, 1)`. A node may have `size`; coordinates are absolute. Legacy canvases containing `group` nodes or `parentNode` are normalized on read: every `group` node is dropped and each former member's position becomes absolute world coordinates by adding the positions of its ancestor groups before `parentNode` is dropped; no non-group node is lost, and the normalized document is what the next save writes. Indent with two spaces, keep a fixed object key order, preserve node list order, and do not inline large bodies, binary data or generation configuration. The canvas stores no edges. Canvas cards hold only canvas-scope objects (generation nodes, media, notes and previz); global objects in the Library (entity roots and variants, document roots and sections) are not stored as canvas cards. Node types are a closed set:
 
 | Type | Data |
 |---|---|
-| `ref` | `target` is any valid symbol address. The optional `view.activeVariant` applies only to an entity root card, and `view.collapsed` defaults to false. Resolution is by ID only; when the target does not exist, the card shows the address. |
+| `ref` | `target` is a symbol address for a generation node mounted on the canvas. Resolution is by ID only; when the target does not exist, the card shows the address. |
 | `media` | A project-relative path `src` and an optional label; can be the source of a `media:` reference. |
 | `note` | `text` is a Markdown note on the canvas, and its text does not enter the semantic graph. |
 | `previz` | `src` points to `scenes/<scene-id>/scene.json`, with an optional `name`. Scene data is managed by the previz module. |
 
-**Projection edges.** Every line shown on the canvas is computed by `app` from the semantic snapshot and is not written to disk. Lines are aggregated by (root depended on, root consumed, purpose: structural input or prompt), with at most one line per group. When the same symbol is mounted several times, prefer the card whose address matches the reference exactly, then choose the endpoint by canvas node ID order; the consumer end must be a generation node root card; raw media is matched by path. Mapping completes before viewport clipping, so lines do not jump while panning. The user can view the full purpose list from any card. When arranging a layout, `app` passes the projection lines to `canvas` as the basis for layering.
+**Reference rail.** Each canvas derives a left-hand reference rail in the UI projection; rail entries are never written to `canvas.json`, undo history or the clipboard. The rail collects the global roots used by every generation-node card on the canvas: prompt references and `<inputs>` targets resolve in the consumer's scope, entity media members collapse to their entity root or variant, and document members collapse to their document root or section. A global object that already has a stored `ref` card on the canvas is skipped by the rail. Rail entries are ordered by first use by the consuming cards from top to bottom, then by display name, and each becomes a derived card with a stable synthetic `rail:<address>` node ID. Rail cards are positioned as one vertical column left of the leftmost canvas card using the shared card spacing tokens, are keyboard-focusable in reading order before stored cards, open the Inspector on click or Enter, and cannot be moved, deleted, copied or renamed from the canvas. A derived card resolves its Inspector target from the same symbol address as a stored reference card.
 
-**Drawing and deleting lines.** Dragging from a card to a generation card's input handle opens the role selector, which lists only valid roles; confirming writes `<inputs>` in one transaction. When a single-value role is already taken, the selector explicitly shows 「替换」 (Replace). Deleting a structural-input projection line deletes the corresponding `<ref>`; a prompt projection line cannot be deleted directly, and clicking it jumps to the reference location in the prompt. Pressing Delete on the canvas only unmounts the card; it does not delete the semantic file.
+**Projection edges.** Every line shown on the canvas is computed by `app` from the semantic snapshot and is not written to disk. Lines are aggregated by (root depended on, root consumed, purpose: structural input or prompt), with at most one line per group. Sources include stored cards and derived rail cards; when the same symbol is mounted several times, prefer the card whose address matches the reference exactly, then choose the endpoint by canvas node ID order. The consumer end must be a generation node root card; raw media is matched by path. Mapping completes before viewport clipping, so lines do not jump while panning. The user can view the full purpose list from any card. When arranging a layout, `app` passes the projection lines between stored cards to `canvas` as the basis for layering and keeps the rail column clear.
+
+**Drawing and deleting lines.** Dragging from a card or a reference-rail card to a generation card's input handle opens the role selector, which lists only valid roles; confirming writes `<inputs>` in one transaction. When a single-value role is already taken, the selector explicitly shows 「替换」 (Replace). Deleting a structural-input projection line deletes the corresponding `<ref>`; a prompt projection line cannot be deleted directly, and clicking it jumps to the reference location in the prompt. Pressing Delete on the canvas only unmounts the card; it does not delete the semantic file.
 
 **Renaming.** A rename scans every canvas (including unopened ones) using the latest index and rewrites the affected target addresses and variant view values. When a corrupted canvas cannot be excluded, the rename is blocked and that file is listed.
 

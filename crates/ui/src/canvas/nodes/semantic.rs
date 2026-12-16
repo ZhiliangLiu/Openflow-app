@@ -33,7 +33,7 @@ use node_graph::{
 use project_model::{EntityKind, SelectorValue};
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
-use theme::{AppTheme, Category, SharedAppTheme, TypographyRole};
+use theme::{AppTheme, Category, FocusRingPlacement, SharedAppTheme, TypographyRole};
 
 use crate::canvas::candidate_strip::CandidateStrip;
 use crate::canvas::nodes::card_layout::{
@@ -456,9 +456,12 @@ pub struct SemanticCard {
     locked: bool,
     generation: Option<SemanticGenerationCategory>,
     entity_kind: Option<EntityKind>,
+    symbol_category: Option<SymbolCategory>,
     output: Option<String>,
     media_kind: Option<MediaNodeKind>,
     media_empty: bool,
+    thumbnail: Option<String>,
+    derived: bool,
     position: Point,
     size: Option<node_graph::Size>,
 }
@@ -555,6 +558,18 @@ impl SemanticCard {
         self.entity_kind
     }
 
+    pub fn symbol_category(&self) -> Option<SymbolCategory> {
+        self.symbol_category
+    }
+
+    pub fn thumbnail(&self) -> Option<&str> {
+        self.thumbnail.as_deref()
+    }
+
+    pub fn derived(&self) -> bool {
+        self.derived
+    }
+
     pub fn output(&self) -> Option<&str> {
         self.output.as_deref()
     }
@@ -631,11 +646,21 @@ struct MountedReference {
     media_path: Option<String>,
 }
 
+const RAIL_NODE_PREFIX: &str = "rail:";
+const RAIL_CARD_WIDTH: f64 = 280.0;
+const RAIL_CARD_HEIGHT: f64 = 280.0;
+const RAIL_ITEM_GAP: f64 = 96.0;
+const RAIL_COLUMN_GAP: f64 = 160.0;
+
+pub fn rail_node_id(address: &str) -> String {
+    format!("{RAIL_NODE_PREFIX}{}", address.replace('/', "~"))
+}
+
 pub fn project_semantic_canvas(
     document: &CanvasDocumentV2,
     snapshot: &SemanticSnapshot,
 ) -> SemanticProjection {
-    let mut projection = SemanticProjection::default();
+    let mut stored_cards = Vec::with_capacity(document.nodes().len());
     let mut mounts = Vec::new();
     for node in document.nodes() {
         let card = card_for_node(node, snapshot, node.position());
@@ -670,6 +695,24 @@ pub fn project_semantic_canvas(
             | CanvasNodeData::Previz(_) => {}
             _ => {}
         }
+        stored_cards.push(card);
+    }
+    let rail_cards = derive_rail_cards(snapshot, &stored_cards);
+    for card in &rail_cards {
+        let row = card.address().and_then(|address| snapshot.row(address));
+        mounts.push(MountedReference {
+            node: card.id().clone(),
+            address: card.address().map(str::to_owned).unwrap_or_default(),
+            root: row.map(|row| row.root().clone()),
+            category: row.map(SymbolRow::category),
+            file: row.map(|row| row.file().to_owned()),
+            media_path: None,
+        });
+    }
+    let mut projection = SemanticProjection::default();
+    let mut cards = rail_cards;
+    cards.extend(stored_cards);
+    for card in cards {
         projection
             .index
             .entry(card.id().clone())
@@ -683,6 +726,199 @@ pub fn project_semantic_canvas(
         .map(|mount| mount.address.clone())
         .collect();
     projection
+}
+
+fn derive_rail_cards(
+    snapshot: &SemanticSnapshot,
+    stored_cards: &[SemanticCard],
+) -> Vec<SemanticCard> {
+    let Some(anchor) = stored_cards.first() else {
+        return Vec::new();
+    };
+    let stored_addresses: HashSet<&str> = stored_cards
+        .iter()
+        .filter(|card| card.card_type() == SemanticCardType::Reference)
+        .filter_map(SemanticCard::address)
+        .collect();
+    let mut consumers: Vec<(usize, &SemanticCard)> = stored_cards
+        .iter()
+        .enumerate()
+        .filter(|(_, card)| card.generation().is_some())
+        .collect();
+    consumers.sort_by(|(left_index, left), (right_index, right)| {
+        left.position()
+            .y()
+            .total_cmp(&right.position().y())
+            .then_with(|| left.position().x().total_cmp(&right.position().x()))
+            .then_with(|| left_index.cmp(right_index))
+    });
+    let core = snapshot.core();
+    let mut entries: HashMap<String, (usize, SemanticCard)> = HashMap::new();
+    for (rank, (_, consumer)) in consumers.into_iter().enumerate() {
+        let Some(address) = consumer.address() else {
+            continue;
+        };
+        let Some(row) = snapshot.row(address) else {
+            continue;
+        };
+        if row.category() != SymbolCategory::GenerationNode {
+            continue;
+        }
+        for target in core.file_reference_targets(row.file()) {
+            let Ok(resolved) = project_model::resolve_in_scope(core, row.scope(), target) else {
+                continue;
+            };
+            if !resolved.scope().is_global() {
+                continue;
+            }
+            let Some(address) = rail_address_for_resolved(&resolved) else {
+                continue;
+            };
+            if stored_addresses.contains(address.as_str()) || entries.contains_key(&address) {
+                continue;
+            }
+            let Some(row) = snapshot.row(&address) else {
+                continue;
+            };
+            let Some(card) = rail_card(snapshot, &address, row, anchor.position()) else {
+                continue;
+            };
+            entries.insert(address, (rank, card));
+        }
+    }
+    let mut ordered: Vec<(usize, SemanticCard)> = entries.into_values().collect();
+    ordered.sort_by(|(left_rank, left), (right_rank, right)| {
+        left_rank
+            .cmp(right_rank)
+            .then_with(|| left.title().as_ref().cmp(right.title().as_ref()))
+            .then_with(|| left.address().cmp(&right.address()))
+    });
+    let mut cards: Vec<SemanticCard> = ordered.into_iter().map(|(_, card)| card).collect();
+    position_rail_cards(stored_cards, &mut cards);
+    cards
+}
+
+fn rail_address_for_resolved(resolved: &app::ResolvedTarget) -> Option<String> {
+    if resolved.target().media_path().is_some() {
+        return None;
+    }
+    match resolved.category() {
+        SymbolCategory::Entity
+        | SymbolCategory::Variant
+        | SymbolCategory::Document
+        | SymbolCategory::Section => Some(resolved.address().to_owned()),
+        SymbolCategory::Media => {
+            let root = resolved.target().root()?;
+            let variant = resolved.target().members().first()?;
+            if variant.is_base_variant() {
+                Some(root.as_str().to_owned())
+            } else {
+                Some(format!("{}/{}", root.as_str(), variant.as_str()))
+            }
+        }
+        SymbolCategory::Project
+        | SymbolCategory::GenerationNode
+        | SymbolCategory::TimeMarker => None,
+        _ => None,
+    }
+}
+
+fn rail_card(
+    snapshot: &SemanticSnapshot,
+    address: &str,
+    row: &SymbolRow,
+    position: Point,
+) -> Option<SemanticCard> {
+    let id = NodeId::parse(&rail_node_id(address)).ok()?;
+    Some(SemanticCard {
+        id,
+        card_type: SemanticCardType::Reference,
+        title: SharedString::from(row.display_name().to_owned()),
+        address: Some(address.to_owned()),
+        variant: None,
+        status: SemanticCardStatus::Neutral,
+        locked: false,
+        generation: None,
+        entity_kind: row.entity_kind(),
+        symbol_category: Some(row.category()),
+        output: None,
+        media_kind: None,
+        media_empty: false,
+        thumbnail: entity_thumbnail_source(snapshot, row),
+        derived: true,
+        position,
+        size: None,
+    })
+}
+
+fn entity_thumbnail_source(snapshot: &SemanticSnapshot, row: &SymbolRow) -> Option<String> {
+    if !matches!(
+        row.category(),
+        SymbolCategory::Entity | SymbolCategory::Variant
+    ) {
+        return None;
+    }
+    if let (Some(source), Some(media_type)) = (row.media_source(), row.media_type())
+        && media_type.is_image()
+    {
+        return Some(source.to_owned());
+    }
+    let variant = if row.category() == SymbolCategory::Variant {
+        row.members().first()
+    } else {
+        None
+    };
+    let mut candidates: Vec<&SymbolRow> = snapshot
+        .symbols()
+        .filter(|candidate| {
+            candidate.category() == SymbolCategory::Media
+                && candidate.root() == row.root()
+                && candidate.media_type().is_some_and(|media_type| media_type.is_image())
+                && variant.is_none_or(|variant| candidate.members().first() == Some(variant))
+                && candidate.media_source().is_some()
+        })
+        .collect();
+    candidates.sort_by(|left, right| {
+        let left_default = left
+            .members()
+            .first()
+            .is_some_and(SymbolId::is_base_variant);
+        let right_default = right
+            .members()
+            .first()
+            .is_some_and(SymbolId::is_base_variant);
+        right_default
+            .cmp(&left_default)
+            .then_with(|| left.definition().start.cmp(&right.definition().start))
+    });
+    candidates
+        .first()
+        .and_then(|candidate| candidate.media_source().map(str::to_owned))
+}
+
+fn position_rail_cards(stored_cards: &[SemanticCard], rail_cards: &mut [SemanticCard]) {
+    let Some(min_x) = stored_cards
+        .iter()
+        .map(|card| card.position().x())
+        .reduce(f64::min)
+    else {
+        return;
+    };
+    let Some(min_y) = stored_cards
+        .iter()
+        .map(|card| card.position().y())
+        .reduce(f64::min)
+    else {
+        return;
+    };
+    let rail_x = min_x - RAIL_CARD_WIDTH - RAIL_COLUMN_GAP;
+    let mut y = min_y;
+    for card in rail_cards {
+        if let Ok(position) = Point::new(rail_x, y) {
+            card.position = position;
+        }
+        y += RAIL_CARD_HEIGHT + RAIL_ITEM_GAP;
+    }
 }
 
 fn card_size(node: &CanvasNode) -> Option<node_graph::Size> {
@@ -719,9 +955,12 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
                 locked: row.is_some_and(SymbolRow::generation_locked),
                 generation,
                 entity_kind: row.and_then(SymbolRow::entity_kind),
+                symbol_category: row.map(SymbolRow::category),
                 output,
                 media_kind: None,
                 media_empty: false,
+                thumbnail: None,
+                derived: false,
                 position,
                 size: card_size(node),
             }
@@ -746,9 +985,12 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
                 locked: false,
                 generation: None,
                 entity_kind: None,
+                symbol_category: None,
                 output: None,
                 media_kind: Some(media_kind),
                 media_empty,
+                thumbnail: None,
+                derived: false,
                 position,
                 size: card_size(node),
             }
@@ -763,9 +1005,12 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
             locked: false,
             generation: None,
             entity_kind: None,
+            symbol_category: None,
             output: None,
             media_kind: None,
             media_empty: false,
+            thumbnail: None,
+            derived: false,
             position,
             size: card_size(node),
         },
@@ -784,9 +1029,12 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
             locked: false,
             generation: None,
             entity_kind: None,
+            symbol_category: None,
             output: None,
             media_kind: None,
             media_empty: false,
+            thumbnail: None,
+            derived: false,
             position,
             size: card_size(node),
         },
@@ -800,9 +1048,12 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
             locked: false,
             generation: None,
             entity_kind: None,
+            symbol_category: None,
             output: None,
             media_kind: None,
             media_empty: false,
+            thumbnail: None,
+            derived: false,
             position,
             size: card_size(node),
         },
@@ -1027,14 +1278,6 @@ fn selection_roots(document: &CanvasDocumentV2, selection: &Selection) -> Vec<No
     roots
 }
 
-fn selection_node_ids(selection: &Selection) -> Vec<NodeId> {
-    selection
-        .nodes()
-        .iter()
-        .filter_map(|id| NodeId::parse(id.as_str()).ok())
-        .collect()
-}
-
 fn arrange_selection_with(
     panel: &WeakEntity<SemanticCanvasPanel>,
     scope: fn(Vec<NodeId>) -> ArrangeScope,
@@ -1043,7 +1286,13 @@ fn arrange_selection_with(
 ) {
     if let Some(panel) = panel.upgrade() {
         panel.update(cx, |panel, cx| {
-            let roots = selection_node_ids(&panel.selection);
+            let roots = panel
+                .selection
+                .nodes()
+                .iter()
+                .filter_map(|id| NodeId::parse(id.as_str()).ok())
+                .filter(|id| panel.projection.card(id).is_some_and(|card| !card.derived()))
+                .collect();
             panel.arrange_canvas(Some(scope(roots)), Some(window), cx);
         });
     }
@@ -1135,6 +1384,21 @@ fn canvas_media_item(address: &str) -> Option<MediaItem> {
     ))
 }
 
+fn card_thumbnail_item(card: &SemanticCard) -> Option<MediaItem> {
+    let path = WorkspacePath::parse(card.thumbnail()?).ok()?;
+    let label = path
+        .as_str()
+        .rsplit('/')
+        .next()
+        .unwrap_or_else(|| path.as_str());
+    Some(MediaItem::new(
+        ElementId::Name(format!("canvas-card-thumbnail-{}", card.id().as_str()).into()),
+        label.to_owned(),
+        app::AssetType::Image,
+        MediaSource::ProjectFile(path),
+    ))
+}
+
 fn plain_image_aspect(card: &SemanticCard, cache: &ThumbnailCache) -> Option<f32> {
     if card.card_type() != SemanticCardType::Media
         || card.media_kind() != Some(MediaNodeKind::Image)
@@ -1172,6 +1436,9 @@ fn card_thumbnail_aspect(card: &SemanticCard, cache: &ThumbnailCache) -> Option<
 }
 
 fn card_preview_media(card: &SemanticCard) -> Option<MediaItem> {
+    if let Some(item) = card_thumbnail_item(card) {
+        return Some(item);
+    }
     if let Some(output) = card.output()
         && let Some(item) = canvas_media_item(Target::media(output).as_str())
     {
@@ -1182,6 +1449,9 @@ fn card_preview_media(card: &SemanticCard) -> Option<MediaItem> {
 
 fn card_has_thumbnail(card: &SemanticCard, generating: bool) -> bool {
     if card.card_type() == SemanticCardType::Media {
+        return true;
+    }
+    if card_thumbnail_item(card).is_some() {
         return true;
     }
     let image = card
@@ -2070,7 +2340,9 @@ actions!(
         SemanticCanvasCopy,
         SemanticCanvasPaste,
         SemanticCanvasSelectAll,
-        SemanticCanvasRename
+        SemanticCanvasRename,
+        SemanticCanvasFocusNext,
+        SemanticCanvasFocusPrevious
     ]
 );
 
@@ -2210,6 +2482,7 @@ pub struct SemanticCanvasPanel {
     applied_preview_request: Rc<RefCell<Option<ThumbnailRequest>>>,
     card_layouts: CardLayouts,
     card_fingerprints: HashMap<NodeId, u64>,
+    card_focus: HashMap<NodeId, FocusHandle>,
     perf: Rc<CanvasPerf>,
     viewport_flush_active: bool,
     graph_built: bool,
@@ -2366,6 +2639,7 @@ impl SemanticCanvasPanel {
             applied_preview_request: Rc::new(RefCell::new(None)),
             card_layouts: CardLayouts::default(),
             card_fingerprints: HashMap::new(),
+            card_focus: HashMap::new(),
             perf,
             viewport_flush_active: false,
             graph_built: false,
@@ -2418,6 +2692,12 @@ impl SemanticCanvasPanel {
             KeyBinding::new("cmd-a", SemanticCanvasSelectAll, Some("SemanticCanvas")),
             KeyBinding::new("ctrl-a", SemanticCanvasSelectAll, Some("SemanticCanvas")),
             KeyBinding::new("f2", SemanticCanvasRename, Some("SemanticCanvas")),
+            KeyBinding::new("tab", SemanticCanvasFocusNext, Some("SemanticCanvasCard")),
+            KeyBinding::new(
+                "shift-tab",
+                SemanticCanvasFocusPrevious,
+                Some("SemanticCanvasCard"),
+            ),
             KeyBinding::new("cmd-z", Undo, Some("SemanticCanvas")),
             KeyBinding::new("ctrl-z", Undo, Some("SemanticCanvas")),
             KeyBinding::new("cmd-shift-z", Redo, Some("SemanticCanvas")),
@@ -2626,6 +2906,10 @@ impl SemanticCanvasPanel {
         cx.notify();
     }
 
+    pub fn focus_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle.focus(window, cx);
+    }
+
     pub fn focus_node(&mut self, node: &app::NodeId, window: &mut Window, cx: &mut Context<Self>) {
         let id = node_graph::NodeId::new(node.as_str().to_owned());
         if self.controller.is_attached() {
@@ -2732,6 +3016,7 @@ impl SemanticCanvasPanel {
             applied_preview_request: Rc::new(RefCell::new(None)),
             card_layouts: CardLayouts::default(),
             card_fingerprints: HashMap::new(),
+            card_focus: HashMap::new(),
             perf,
             viewport_flush_active: false,
             graph_built: false,
@@ -3207,14 +3492,21 @@ impl SemanticCanvasPanel {
             .projection
             .cards()
             .iter()
-            .map(|card| node_graph::NodeId::new(card.id().as_str().to_owned()));
+            .filter(|card| !card.derived())
+            .map(|card| node_graph::NodeId::new(card.id().as_str().to_owned()))
+            .collect::<Vec<_>>();
         self.selection = Selection::new(nodes, []);
         self.sync_generation_targets(cx);
         cx.notify();
     }
 
     pub fn preview_drag_first_node(&mut self, delta_x: f64, delta_y: f64, cx: &mut Context<Self>) {
-        let Some(first) = self.projection.cards.first_mut() else {
+        let Some(first) = self
+            .projection
+            .cards
+            .iter_mut()
+            .find(|card| !card.derived())
+        else {
             return;
         };
         let Ok(next) = Point::new(first.position.x() + delta_x, first.position.y() + delta_y)
@@ -3363,6 +3655,13 @@ impl SemanticCanvasPanel {
             return;
         }
         self.card_layouts.borrow_mut().clear();
+        self.card_focus
+            .retain(|id, _| self.projection.index.contains_key(id));
+        for card in self.projection.cards() {
+            self.card_focus
+                .entry(card.id().clone())
+                .or_insert_with(|| cx.focus_handle().tab_stop(true));
+        }
         let node_padding = cx
             .try_global::<AppTheme>()
             .map_or(0.0, |theme| f32::from(theme.style.space.node_padding));
@@ -3376,6 +3675,7 @@ impl SemanticCanvasPanel {
             node.id = id.clone();
             node.position =
                 node_graph::Point::new(card.position().x() as f32, card.position().y() as f32);
+            node.draggable = !card.derived();
             let signature = self.card_size_signature(card, cx);
             match self.node_sizes.get(&id) {
                 Some((size, stored)) if *stored == signature => node.size = Some(*size),
@@ -3628,6 +3928,7 @@ impl SemanticCanvasPanel {
         let base = self.edit_base(cx);
         self.edit_base = Some(base);
         let card = self.projection.card(&node_id).cloned();
+        let derived = card.as_ref().is_some_and(SemanticCard::derived);
         let address = card
             .as_ref()
             .and_then(|card| card.address().map(str::to_owned));
@@ -3674,6 +3975,7 @@ impl SemanticCanvasPanel {
                 plugin_actions.clone(),
                 entity_action.clone(),
                 delete_symbol.clone(),
+                derived,
             )
             .build_in(menu, window, cx)
         });
@@ -3704,6 +4006,112 @@ impl SemanticCanvasPanel {
             (at.x() as f32) * self.viewport.zoom + self.viewport.offset.x,
             (at.y() as f32) * self.viewport.zoom + self.viewport.offset.y,
         )
+    }
+
+    fn handle_library_drop(
+        &mut self,
+        addresses: Vec<String>,
+        at: Option<Point>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(at) = at.or_else(|| self.viewport_center()) else {
+            return;
+        };
+        let Some(address) = addresses.first().cloned() else {
+            return;
+        };
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            return;
+        };
+        let category = snapshot.row(&address).map(SymbolRow::category);
+        let entity = matches!(
+            category,
+            Some(SymbolCategory::Entity) | Some(SymbolCategory::Variant)
+        );
+        let document = matches!(
+            category,
+            Some(SymbolCategory::Document) | Some(SymbolCategory::Section)
+        );
+        if !entity && !document {
+            self.mount_at(addresses, Some(at), cx);
+            return;
+        }
+        self.open_menu(Some(at), window, cx, move |panel, _| {
+            library_drop_menu(panel, &address, entity, document)
+        });
+    }
+
+    fn create_generation_node_with_object(
+        &mut self,
+        address: String,
+        kind: app::GenerationKind,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(at) = self.add_at.take() else {
+            return;
+        };
+        let Ok(epoch) = self.app_state.read(cx).handle().project_epoch() else {
+            return;
+        };
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            return;
+        };
+        let Some(row) = snapshot.row(&address) else {
+            return;
+        };
+        let kind_label = match kind {
+            app::GenerationKind::Image => t!("canvas.semantic.generation.image"),
+            app::GenerationKind::Video => t!("canvas.semantic.generation.video"),
+            app::GenerationKind::Text => t!("canvas.semantic.generation.text"),
+            app::GenerationKind::Audio => t!("canvas.semantic.generation.audio"),
+            _ => t!("canvas.semantic.generation.image"),
+        };
+        let name = format!("{} {}", row.display_name(), kind_label);
+        let mut request = app::SemanticGenerationNodeRequest::new(epoch, name, kind);
+        match row.category() {
+            SymbolCategory::Entity | SymbolCategory::Variant => {
+                let primary_image = row.media_source().is_some()
+                    && row
+                        .media_type()
+                        .is_some_and(|media_type| media_type.is_image() || media_type.is_video());
+                if primary_image {
+                    request = request.with_input(app::InputBinding::new(
+                        "reference-image",
+                        format!("{address}#image"),
+                    ));
+                } else {
+                    request = request.with_prompt(format!("@{{{address}#desc}}"));
+                }
+            }
+            SymbolCategory::Document | SymbolCategory::Section => {
+                request = request.with_prompt(format!("@{{{address}}}"));
+            }
+            SymbolCategory::Project
+            | SymbolCategory::Media
+            | SymbolCategory::GenerationNode
+            | SymbolCategory::TimeMarker => return,
+            _ => return,
+        }
+        let actions = self.actions(cx);
+        cx.spawn(async move |this, cx| {
+            let result = actions.create_generation_node_and_mount(request, at).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |panel, cx| match result {
+                    Ok(receipt) => {
+                        let address = receipt.id().as_str().to_owned();
+                        panel.reload(cx);
+                        cx.emit(SemanticCanvasEvent::OpenInspectorAndFocusPrompt(
+                            SemanticInspectorTarget::Address(address),
+                        ));
+                    }
+                    Err(error) => {
+                        ErrorCenter::report("canvas.semantic.create", error, cx);
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     fn mount_at(&mut self, addresses: Vec<String>, at: Option<Point>, cx: &mut Context<Self>) {
@@ -3910,7 +4318,10 @@ impl SemanticCanvasPanel {
         let Some(card) = self.projection.card(&node) else {
             return;
         };
-        if card.card_type() != SemanticCardType::Media || card.media_empty() {
+        if card.derived()
+            || card.card_type() != SemanticCardType::Media
+            || card.media_empty()
+        {
             return;
         }
         let title = card.title().clone();
@@ -4426,6 +4837,9 @@ impl SemanticCanvasPanel {
             .projection
             .lines()
             .iter()
+            .filter(|line| {
+                document.node(line.source()).is_some() && document.node(line.target()).is_some()
+            })
             .map(|line| {
                 app::CanvasProjectionLine::new(
                     line.source().clone(),
@@ -4644,6 +5058,7 @@ impl SemanticCanvasPanel {
             .nodes()
             .iter()
             .filter_map(|id| NodeId::parse(id.as_str()).ok())
+            .filter(|id| self.projection.card(id).is_some_and(|card| !card.derived()))
             .collect();
         if nodes.is_empty() {
             return;
@@ -4773,6 +5188,7 @@ impl SemanticCanvasPanel {
             .nodes()
             .iter()
             .filter_map(|id| NodeId::parse(id.as_str()).ok())
+            .filter(|id| self.projection.card(id).is_some_and(|card| !card.derived()))
             .collect();
         match nodes.len() {
             0 => return,
@@ -4831,6 +5247,13 @@ impl SemanticCanvasPanel {
     }
 
     fn unmount_nodes(&mut self, nodes: Vec<NodeId>, window: &mut Window, cx: &mut Context<Self>) {
+        let nodes: Vec<NodeId> = nodes
+            .into_iter()
+            .filter(|id| self.projection.card(id).is_some_and(|card| !card.derived()))
+            .collect();
+        if nodes.is_empty() {
+            return;
+        }
         let base = self.current_edit_base(cx);
         if base.project.is_some() && base.project != self.project_identity(cx) {
             self.reload(cx);
@@ -5350,6 +5773,14 @@ impl SemanticCanvasPanel {
                 let Some(node) = NodeId::parse(id.as_str()).ok() else {
                     continue;
                 };
+                if self
+                    .projection
+                    .card(&node)
+                    .is_some_and(SemanticCard::derived)
+                    || document.node(&node).is_none()
+                {
+                    continue;
+                }
                 let Some(position) = Point::new(f64::from(position.x), f64::from(position.y)).ok()
                 else {
                     continue;
@@ -5359,6 +5790,9 @@ impl SemanticCanvasPanel {
                     position,
                 });
                 moved.push(node);
+            }
+            if patches.is_empty() {
+                return;
             }
             let raised = document_order(&document, &moved);
             if !raised.is_empty() {
@@ -5452,6 +5886,9 @@ impl SemanticCanvasPanel {
                 let Ok(node_id) = NodeId::parse(node.as_str()) else {
                     return;
                 };
+                if let Some(focus_handle) = self.card_focus.get(&node_id).cloned() {
+                    focus_handle.focus(window, cx);
+                }
                 if self.selection.contains_node(node) {
                     self.raise_nodes(vec![node.clone()], cx);
                 }
@@ -5767,6 +6204,7 @@ impl SemanticCanvasPanel {
                         .as_ref()
                         .filter(|rename| rename.node == node_id)
                         .map(|rename| rename.input.clone());
+                    let focus_handle = panel.card_focus.get(&node_id).cloned();
                     Some((
                         card,
                         active_generation,
@@ -5774,10 +6212,19 @@ impl SemanticCanvasPanel {
                         scaled,
                         inner_width,
                         rename_input,
+                        focus_handle,
                     ))
                 })
             });
-            let Some((card, active_generation, plan, metrics, inner_width, rename_input)) = layout
+            let Some((
+                card,
+                active_generation,
+                plan,
+                metrics,
+                inner_width,
+                rename_input,
+                focus_handle,
+            )) = layout
             else {
                 return div().into_any_element();
             };
@@ -5815,6 +6262,7 @@ impl SemanticCanvasPanel {
                 thumbnail,
                 plugin_status,
                 rename_input.as_ref(),
+                focus_handle,
                 window,
                 cx,
             )
@@ -5915,7 +6363,7 @@ impl SemanticCanvasPanel {
             .on_drop(
                 cx.listener(|this, value: &SemanticLibraryDrag, window, cx| {
                     let at = this.world_under_pointer(window);
-                    this.mount_at(value.addresses().to_vec(), at, cx);
+                    this.handle_library_drop(value.addresses().to_vec(), at, window, cx);
                 }),
             )
             .child(element)
@@ -6371,11 +6819,12 @@ fn semantic_card_thumbnail(
     window: &Window,
     cx: &App,
 ) -> Option<AnyElement> {
-    if let Some(item) = card
-        .address()
-        .and_then(canvas_media_item)
-        .filter(|item| item.asset_type() == app::AssetType::Image)
-    {
+    let direct = card_thumbnail_item(card).or_else(|| {
+        card.address()
+            .and_then(canvas_media_item)
+            .filter(|item| item.asset_type() == app::AssetType::Image)
+    });
+    if let Some(item) = direct {
         let fit = if card.card_type() == SemanticCardType::Media {
             MediaFit::Contain
         } else {
@@ -6749,6 +7198,11 @@ fn card_fingerprint(card: &SemanticCard) -> u64 {
     card.card_type().label_key().hash(&mut hasher);
     card.title().hash(&mut hasher);
     card.address().hash(&mut hasher);
+    card.symbol_category()
+        .map(SymbolCategory::as_str)
+        .hash(&mut hasher);
+    card.thumbnail().hash(&mut hasher);
+    card.derived().hash(&mut hasher);
     card.status().label_key().hash(&mut hasher);
     card.locked().hash(&mut hasher);
     card.generation()
@@ -7317,12 +7771,16 @@ fn semantic_card_element(
     thumbnail: Option<AnyElement>,
     plugin_status: Option<AnyElement>,
     rename_input: Option<&Entity<InputState>>,
+    focus_handle: Option<FocusHandle>,
     window: &Window,
     cx: &mut App,
 ) -> AnyElement {
     let theme = SharedAppTheme::get(cx);
     let color = theme.category(card_category(card));
     let plain_media = card.card_type() == SemanticCardType::Media;
+    let card_focused = focus_handle
+        .as_ref()
+        .is_some_and(|handle| handle.is_focused(window));
     let title = card.title().clone();
     let address = card.address().map(str::to_owned);
     let generating = active_generation.is_some();
@@ -7596,7 +8054,57 @@ fn semantic_card_element(
     let body_panel = panel.clone();
     let input_panel = panel.clone();
     let input_consumer = card.id().clone();
+    let keyboard_panel = panel.clone();
+    let keyboard_target = inspector_target(card);
+    let focus_ring = theme.focus_ring(FocusRingPlacement::Inset, theme.colors.surface.sunken);
+    let focus_target = focus_handle.map(|focus_handle| {
+        let input = div()
+            .id(ElementId::Name(
+                format!("semantic-card-focus-{}", card.id().as_str()).into(),
+            ))
+            .absolute()
+            .top_0()
+            .left_0()
+            .w(theme.style.border.width)
+            .h(theme.style.border.width)
+            .key_context("SemanticCanvasCard")
+            .track_focus(&focus_handle)
+            .focusable()
+            .on_action(|_: &SemanticCanvasFocusNext, window, cx| {
+                window.focus_next(cx);
+                cx.stop_propagation();
+            })
+            .on_action(|_: &SemanticCanvasFocusPrevious, window, cx| {
+                window.focus_prev(cx);
+                cx.stop_propagation();
+            })
+            .on_key_down(move |event: &KeyDownEvent, _window, cx| match event
+                .keystroke
+                .key
+                .as_str()
+            {
+                "enter"
+                    if !event.keystroke.modifiers.control
+                        && !event.keystroke.modifiers.alt
+                        && !event.keystroke.modifiers.platform =>
+                {
+                    if let Some(panel) = keyboard_panel.upgrade() {
+                        let target = keyboard_target.clone();
+                        panel.update(cx, |_panel, cx| {
+                            if let Some(target) = target {
+                                cx.emit(SemanticCanvasEvent::OpenInspector(target));
+                            }
+                            cx.notify();
+                        });
+                    }
+                    cx.stop_propagation();
+                }
+                _ => {}
+            });
+        input.into_any_element()
+    });
     let surface_radius = px(f32::from(theme.style.radius.md) * metrics.scale);
+    let focus_ring_for_surface = focus_ring.clone();
     let surface = div()
         .relative()
         .w_full()
@@ -7604,6 +8112,16 @@ fn semantic_card_element(
         .overflow_hidden()
         .rounded(surface_radius)
         .child(body)
+        .when(card.derived(), |surface| {
+            surface
+                .bg(theme.colors.surface.sunken)
+                .border(theme.style.border.width)
+                .border_dashed()
+                .border_color(theme.colors.border.subtle)
+        })
+        .when(card_focused, |surface| {
+            surface.shadow(focus_ring_for_surface)
+        })
         .when(plan.title_overlay && !plain_media, |card_element| {
             card_element.child(
                 div()
@@ -7714,6 +8232,9 @@ fn semantic_card_element(
             )
         })
         .child(surface)
+        .when_some(focus_target, |card_element, focus_target| {
+            card_element.child(focus_target)
+        })
         .test_support()
         .into_any_element()
 }
@@ -7732,6 +8253,11 @@ fn card_size_signature_with_aspect(
     (card.card_type() as u8).hash(&mut hasher);
     card.title().as_ref().hash(&mut hasher);
     card.address().hash(&mut hasher);
+    card.symbol_category()
+        .map(SymbolCategory::as_str)
+        .hash(&mut hasher);
+    card.thumbnail().hash(&mut hasher);
+    card.derived().hash(&mut hasher);
     card.variant().hash(&mut hasher);
     (card.status() as u8).hash(&mut hasher);
     card.locked().hash(&mut hasher);
@@ -7776,13 +8302,18 @@ fn card_concept(card: &SemanticCard) -> Concept {
             Some(SemanticGenerationCategory::Image) => Concept::Image,
             Some(SemanticGenerationCategory::Video) => Concept::Video,
             Some(SemanticGenerationCategory::Audio) => Concept::Audio,
-            None => match card.entity_kind() {
-                Some(EntityKind::Character) => Concept::Character,
-                Some(EntityKind::Location) => Concept::Location,
-                Some(EntityKind::Prop) => Concept::Prop,
-                Some(EntityKind::Style) => Concept::Style,
-                Some(EntityKind::Voice) => Concept::Voice,
-                None | Some(_) => Concept::AssetLibrary,
+            None => match card.symbol_category() {
+                Some(SymbolCategory::Document) | Some(SymbolCategory::Section) => {
+                    Concept::Document
+                }
+                _ => match card.entity_kind() {
+                    Some(EntityKind::Character) => Concept::Character,
+                    Some(EntityKind::Location) => Concept::Location,
+                    Some(EntityKind::Prop) => Concept::Prop,
+                    Some(EntityKind::Style) => Concept::Style,
+                    Some(EntityKind::Voice) => Concept::Voice,
+                    None | Some(_) => Concept::AssetLibrary,
+                },
             },
         },
         SemanticCardType::Media => {
@@ -8031,6 +8562,62 @@ fn media_node_item(panel: WeakEntity<SemanticCanvasPanel>, kind: MediaNodeKind) 
         })
 }
 
+fn library_drop_menu(
+    panel: WeakEntity<SemanticCanvasPanel>,
+    address: &str,
+    entity: bool,
+    document: bool,
+) -> AppMenu {
+    let mut menu = AppMenu::new();
+    if entity {
+        menu = menu
+            .item(library_generation_node_item(
+                panel.clone(),
+                address,
+                app::GenerationKind::Image,
+                "canvas.semantic.drop.new_image_node",
+                Concept::Image,
+            ))
+            .item(library_generation_node_item(
+                panel.clone(),
+                address,
+                app::GenerationKind::Video,
+                "canvas.semantic.drop.new_video_node",
+                Concept::Video,
+            ));
+    }
+    if document {
+        menu = menu.item(library_generation_node_item(
+            panel,
+            address,
+            app::GenerationKind::Text,
+            "canvas.semantic.drop.new_text_node",
+            Concept::Document,
+        ));
+    }
+    menu
+}
+
+fn library_generation_node_item(
+    panel: WeakEntity<SemanticCanvasPanel>,
+    address: &str,
+    kind: app::GenerationKind,
+    label_key: &'static str,
+    concept_value: Concept,
+) -> AppMenuItem {
+    let address = address.to_owned();
+    AppMenuItem::new(t!(label_key))
+        .concept(concept_value)
+        .on_select(move |_, _, cx| {
+            if let Some(panel) = panel.upgrade() {
+                let address = address.clone();
+                panel.update(cx, |panel, cx| {
+                    panel.create_generation_node_with_object(address.clone(), kind, cx);
+                });
+            }
+        })
+}
+
 fn entity_generation_action(
     app_state: &Entity<AppState>,
     address: &str,
@@ -8080,7 +8667,7 @@ fn deletable_symbol_for_card(
     app_state: &Entity<AppState>,
     cx: &App,
 ) -> Option<SymbolId> {
-    if card.card_type() != SemanticCardType::Reference {
+    if card.card_type() != SemanticCardType::Reference || card.derived() {
         return None;
     }
     let symbol = SymbolId::parse(card.address()?).ok()?;
@@ -8190,6 +8777,7 @@ fn node_menu(
     plugin_actions: Vec<app::PluginNodeAction>,
     entity_action: Option<(String, bool)>,
     delete_symbol: Option<SymbolId>,
+    derived: bool,
 ) -> AppMenu {
     if !multi && let Some(media) = plain_media {
         return plain_media_menu(panel, media);
@@ -8347,19 +8935,21 @@ fn node_menu(
         );
         leading = true;
     }
-    if leading {
+    if leading && (!derived || delete_symbol.is_some()) {
         menu = menu.separator();
     }
-    let mut menu = menu.item(
-        AppMenuItem::new(t!("canvas.semantic.node_menu.delete"))
-            .concept(Concept::Delete)
-            .danger()
-            .on_select(move |_, window, cx| {
-                if let Some(panel) = delete_panel.upgrade() {
-                    panel.update(cx, |panel, cx| panel.delete_selection(window, cx));
-                }
-            }),
-    );
+    if !derived {
+        menu = menu.item(
+            AppMenuItem::new(t!("canvas.semantic.node_menu.delete"))
+                .concept(Concept::Delete)
+                .danger()
+                .on_select(move |_, window, cx| {
+                    if let Some(panel) = delete_panel.upgrade() {
+                        panel.update(cx, |panel, cx| panel.delete_selection(window, cx));
+                    }
+                }),
+        );
+    }
     if let Some(symbol) = delete_symbol {
         let library_panel = panel;
         menu = menu.separator().item(
@@ -8549,9 +9139,12 @@ mod tests {
             locked: false,
             generation,
             entity_kind,
+            symbol_category: None,
             output: None,
             media_kind: None,
             media_empty: false,
+            thumbnail: None,
+            derived: false,
             position: Point::new(0.0, 0.0).expect("point"),
             size: None,
         }
@@ -8573,9 +9166,12 @@ mod tests {
             locked: false,
             generation,
             entity_kind: None,
+            symbol_category: None,
             output: None,
             media_kind: None,
             media_empty: false,
+            thumbnail: None,
+            derived: false,
             position: Point::new(0.0, 0.0).expect("point"),
             size: None,
         }
