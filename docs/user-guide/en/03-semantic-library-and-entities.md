@@ -26,11 +26,11 @@ In addition to entities, the `Library` tab also indexes `Nodes` (`Generation nod
 ### Creating Entities and Batch Image Import
 
 - **Create manually**: Click `New entity` (or run `New entity…` from the Command Palette), choose an entity kind, enter an `Entity name`, and optionally drop an image or press `Space` to pick one (`Drop an image, or press Space to choose one`), then click `Create`.
-- **Import images in batch**: Click `Import image` (or drop multiple image files) to queue them (`N images to import`). Openflow derives IDs from filenames, automatically suffixes any colliding ID (`ID conflict, suffixed`), tracks per-file status (`Ready`, `Importing`, `Created`, `Failed`), and provides a `Retry` button for failed items.
+- **Import images in batch**: Click `Import image` in the library toolbar (or choose `New ▸ Import image`), or drop multiple image files, to queue them (`N images to import`). Openflow derives IDs from filenames, automatically suffixes any colliding ID (`ID conflict, suffixed`), tracks per-file status (`Ready`, `Importing`, `Created`, `Failed`), and provides a `Retry` button for failed items.
 
 ### Searching and Filtering
 
-Type in `Search by name or alias` to match against display names, entity IDs, aliases, and Pinyin/fuzzy queries. Click `Clear filters` to reset active category pills or search terms.
+Type in `Search by name or alias` to match against display names, entity IDs, aliases, and Pinyin/fuzzy queries. Use the category dropdown to switch between `All`, `Characters`, `Locations`, `Props`, `Styles`, `Voices`, `Other entities`, `Nodes`, and `Docs`. Click `Clear filters` to reset the category filter or search term.
 
 ### Permanently Deleting from the Library
 
@@ -119,7 +119,7 @@ The right-panel `Inspector` also adapts to standalone `Media` and `Previz` scene
 
 ![Media Card Details in Inspector](../assets/screenshots/en/semantic-media-inspector.png)
 
-- **Scene (`Previz`) card Inspector**: Displays the scene name, source path, and status alongside a notice that interactive scene editing is not yet available directly inside the Inspector. Its sticky header also offers `Locate on Canvas`.
+- **Scene (`Previz`) card Inspector**: Displays the scene name and source path alongside a notice that interactive scene editing is not yet available directly inside the Inspector. Its sticky header also offers `Locate on Canvas`.
 
 ![Scene Card Details in Inspector](../assets/screenshots/en/semantic-scene-inspector.png)
 
@@ -181,7 +181,7 @@ The `@` mention picker appears in generation prompt editors, the Document editor
 
 ### Creating Generation Nodes from the Library & Entities
 
-- **From the Semantic Library**: Open **New ▸ New generation node** to create an Image, Video, Text, or Audio node inline (`Audio` requires selecting `Speech (TTS)`, `Music`, or `Sound effect`). After creation, the library switches to the **Generation nodes** filter (clearing any blocking search query with a subtle notice) and focuses the new node's prompt editor in the Inspector.
+- **From the Semantic Library**: Open **New ▸ New generation node** to create an Image, Video, Text, or Audio node inline (`Audio` requires selecting `Speech (TTS)`, `Music`, or `Sound effect`). After creation, the library switches to the **Nodes** filter (clearing any blocking search query with a subtle notice) and focuses the new node's prompt editor in the Inspector.
 - **From an Entity or Variant**: For visual entities (`character`, `location`, `prop`, `style`, `other`; excluding `voice`), use the entity-specific generate button in the Inspector or the Canvas right-click menu to create an image generation node pre-filled with `@{entity#desc}` (or `@{entity/variant#desc}`). When generating for a non-default variant whose `default` variant already has a primary image, you can choose between **Reference default primary image** and **Use current description only**.
 - **Explicit Saving Back to Entity Media**: Generating or adopting takes never writes to an entity automatically. To save a candidate or adopted image into an entity variant, choose **Adopt and save to ...** or **Save to entity...** (`Add to media list` or `Set as primary image`). Each save imports an independent copy under `media/imports/` and updates the entity XML in one undoable transaction.
 

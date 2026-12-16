@@ -2436,7 +2436,8 @@ impl ComponentGalleryView {
                                     .disabled(disabled),
                             )
                             .separator()
-                            .submenu(
+                            .submenu_with_concept(
+                                Concept::Folder,
                                 "Move to",
                                 AppMenu::new()
                                     .item(

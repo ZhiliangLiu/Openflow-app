@@ -396,8 +396,8 @@ workspace.inspector.add_media:
   en: 'Add image'
   zh-CN: '添加图片'
 workspace.inspector.media_formats:
-  en: 'PNG, JPEG, WebP, AVIF or GIF.'
-  zh-CN: 'PNG、JPEG、WebP、AVIF 或 GIF。'
+  en: 'Supports PNG, JPEG, WebP, AVIF, or GIF.'
+  zh-CN: '支持 PNG、JPEG、WebP、AVIF 或 GIF。'
 workspace.inspector.add_media_invalid:
   en: 'Cannot add %{name}. Use PNG, JPEG, WebP, AVIF or GIF.'
   zh-CN: '无法添加“%{name}”。请使用 PNG、JPEG、WebP、AVIF 或 GIF。'

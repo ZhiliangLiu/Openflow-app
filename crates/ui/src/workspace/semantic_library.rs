@@ -22,9 +22,8 @@ use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource};
 use crate::design::toast::Toast;
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, DropZone,
-    EmptyState, EmptyStateVariant, FilterChip, IconButton, InputField, SearchField, Surface,
-    SelectTrigger, SurfaceVariant, action_button, action_button_sized, check_menu_item,
-    typography,
+    EmptyState, EmptyStateVariant, IconButton, InputField, SearchField, Surface, SelectTrigger,
+    SurfaceVariant, action_button, action_button_sized, check_menu_item, typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 
@@ -165,13 +164,18 @@ pub enum LibraryEntryGroup {
     Document,
 }
 
-impl LibraryEntryGroup {
-    fn icon(self) -> Icon {
-        Icon::new(match self {
-            LibraryEntryGroup::Entity => concept(Concept::Projects),
-            LibraryEntryGroup::GenerationNode => concept(Concept::Generate),
-            LibraryEntryGroup::Document => concept(Concept::Document),
-        })
+fn library_entry_concept(group: LibraryEntryGroup, entity_kind: Option<&str>) -> Concept {
+    match group {
+        LibraryEntryGroup::Entity => match entity_kind {
+            Some("character") => Concept::Character,
+            Some("location") => Concept::Location,
+            Some("prop") => Concept::Prop,
+            Some("style") => Concept::Style,
+            Some("voice") => Concept::Voice,
+            _ => Concept::AssetLibrary,
+        },
+        LibraryEntryGroup::GenerationNode => Concept::Generate,
+        LibraryEntryGroup::Document => Concept::Document,
     }
 }
 
@@ -2075,11 +2079,12 @@ fn library_card(
             .rounded(theme.style.radius.md)
             .bg(theme.colors.surface.sunken)
             .child(
-                entry
-                    .group
-                    .icon()
-                    .with_size(theme.style.size_metrics(Size::Large).icon)
-                    .text_color(theme.colors.text.muted),
+                Icon::new(concept(library_entry_concept(
+                    entry.group,
+                    entry.entity_kind.as_deref(),
+                )))
+                .with_size(theme.style.size_metrics(Size::Large).icon)
+                .text_color(theme.colors.text.muted),
             )
             .into_any_element(),
     };
@@ -2241,19 +2246,35 @@ impl Render for SemanticLibrary {
         let selected = self.selection.clone();
         let filter = self.filter;
         let has_entries = !self.entries.is_empty();
-        let filter_buttons = LibraryFilter::all()
-            .into_iter()
-            .map(|value| {
-                let active = value == filter;
-                FilterChip::new(library_filter_id(value), value.label())
-                    .selected(active)
-                    .flex_shrink_0()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_filter(value, cx);
-                    }))
-                    .into_any_element()
-            })
-            .collect::<Vec<_>>();
+        let filter_panel = cx.entity().downgrade();
+        let filter_trigger = SelectTrigger::new("semantic-library-filter")
+            .with_size(Size::Small)
+            .label(filter.label())
+            .tooltip(filter.label())
+            .w_full()
+            .dropdown_menu(move |menu, _, cx| {
+                let panel = filter_panel.clone();
+                LibraryFilter::all().into_iter().fold(menu, |menu, value| {
+                    let panel = panel.clone();
+                    menu.item(
+                        check_menu_item(value.label(), value == filter, None, cx).on_click(
+                            move |_, _, cx| {
+                                if let Some(panel) = panel.upgrade() {
+                                    panel.update(cx, |library, cx| {
+                                        library.set_filter(value, cx);
+                                    });
+                                }
+                            },
+                        ),
+                    )
+                })
+            });
+        let import_button = action_button_sized("semantic-library-import", true, Size::Small, cx)
+            .label(t!("workspace.library.import_image"))
+            .flex_shrink_0()
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.choose_create_image(window, cx);
+            }));
         let create_row = self.creating.then(|| {
             let create_category = self.create_kind;
             let category_menu = SelectTrigger::new("semantic-library-create-category")
@@ -2626,14 +2647,13 @@ impl Render for SemanticLibrary {
             .test_support()
             .size_full()
             .min_h_0()
-            .pb(theme.style.space.panel_inset)
+            .pb(theme.style.space.panel_padding)
             .gap(theme.style.space.section_gap)
             .child(
                 v_flex()
                     .id("semantic-library-toolbar")
                     .w_full()
                     .min_w_0()
-                    .px(theme.style.space.panel_inset)
                     .gap(theme.style.space.control_gap)
                     .child(
                         h_flex()
@@ -2658,11 +2678,12 @@ impl Render for SemanticLibrary {
                                         move |menu, _, cx| {
                                             let entity_panel = panel.clone();
                                             let node_panel = panel.clone();
+                                            let import_panel = panel.clone();
                                             menu.item(
                                                 check_menu_item(
                                                     t!("workspace.library.new_entity"),
                                                     false,
-                                                    None,
+                                                    Some(Icon::new(concept(Concept::Entity))),
                                                     cx,
                                                 )
                                                 .on_click(move |_, window, cx| {
@@ -2677,7 +2698,7 @@ impl Render for SemanticLibrary {
                                                 check_menu_item(
                                                     t!("workspace.library.new_generation_node"),
                                                     false,
-                                                    None,
+                                                    Some(Icon::new(concept(Concept::Generate))),
                                                     cx,
                                                 )
                                                 .on_click(move |_, window, cx| {
@@ -2686,6 +2707,21 @@ impl Render for SemanticLibrary {
                                                             library.begin_create_generation_node(
                                                                 window, cx,
                                                             );
+                                                        });
+                                                    }
+                                                }),
+                                            )
+                                            .item(
+                                                check_menu_item(
+                                                    t!("workspace.library.import_image"),
+                                                    false,
+                                                    Some(Icon::new(concept(Concept::Image))),
+                                                    cx,
+                                                )
+                                                .on_click(move |_, window, cx| {
+                                                    if let Some(panel) = import_panel.upgrade() {
+                                                        panel.update(cx, |library, cx| {
+                                                            library.choose_create_image(window, cx);
                                                         });
                                                     }
                                                 }),
@@ -2700,9 +2736,9 @@ impl Render for SemanticLibrary {
                             .w_full()
                             .min_w_0()
                             .items_center()
-                            .flex_wrap()
                             .gap(theme.style.space.control_gap)
-                            .children(filter_buttons),
+                            .child(div().flex_1().min_w_0().child(filter_trigger))
+                            .child(import_button),
                     ),
             )
             .when_some(create_row, |library, row| library.child(row))
@@ -2711,8 +2747,7 @@ impl Render for SemanticLibrary {
                     h_flex()
                         .id("semantic-library-search-cleared-notice")
                         .w_full()
-                        .px(theme.style.space.panel_inset)
-                        .py(px(4.))
+                        .py(theme.style.space.field_detail_gap)
                         .items_center()
                         .justify_between()
                         .gap(theme.style.space.control_gap)
@@ -3110,8 +3145,6 @@ impl Render for SemanticLibraryGrid {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .px(theme.style.space.panel_inset)
-            .pb(theme.style.space.panel_inset)
             .child(
                 uniform_list("semantic-library-rows", row_count, rows)
                     .track_scroll(&self.scroll)
@@ -3161,7 +3194,11 @@ mod tests {
     use gpui_kit::{AppContext as _, Entity, TestAppContext};
     use theme::{ThemePreference, ThemeRegistry};
 
-    use super::{DeleteConfirmationCopy, SemanticLibrary, SemanticLibraryEvent, visible_row_range};
+    use super::{
+        DeleteConfirmationCopy, LibraryEntryGroup, SemanticLibrary, SemanticLibraryEvent,
+        library_entry_concept, visible_row_range,
+    };
+    use crate::design::icons::Concept;
     use crate::i18n::{LocalePreference, scope_locale};
     use crate::state::AppState;
 
@@ -3467,5 +3504,68 @@ mod tests {
     fn visible_row_range_covers_every_row_when_content_fits() {
         assert_eq!(visible_row_range(3, 0., 900., 0.), 0..3);
         assert_eq!(visible_row_range(0, 0., 600., 0.), 0..0);
+    }
+
+    #[test]
+    fn library_placeholders_use_the_entity_kind_concept() {
+        assert_eq!(
+            library_entry_concept(LibraryEntryGroup::Entity, Some("character")),
+            Concept::Character
+        );
+        assert_eq!(
+            library_entry_concept(LibraryEntryGroup::Entity, Some("location")),
+            Concept::Location
+        );
+        assert_eq!(
+            library_entry_concept(LibraryEntryGroup::Entity, Some("prop")),
+            Concept::Prop
+        );
+        assert_eq!(
+            library_entry_concept(LibraryEntryGroup::Entity, Some("style")),
+            Concept::Style
+        );
+        assert_eq!(
+            library_entry_concept(LibraryEntryGroup::Entity, Some("voice")),
+            Concept::Voice
+        );
+        assert_eq!(
+            library_entry_concept(LibraryEntryGroup::Entity, None),
+            Concept::AssetLibrary
+        );
+        assert_eq!(
+            library_entry_concept(LibraryEntryGroup::GenerationNode, None),
+            Concept::Generate
+        );
+        assert_eq!(
+            library_entry_concept(LibraryEntryGroup::Document, None),
+            Concept::Document
+        );
+    }
+
+    #[gpui_kit::test]
+    fn non_empty_library_shows_filter_select_and_import_entry(cx: &mut TestAppContext) {
+        let _locale = scope_locale(LocalePreference::En, None);
+        let project = start_library_project(cx);
+        let (_, window) = add_library_window(cx, project.state.clone());
+        render_library(window);
+        window.update(|window, cx| {
+            assert!(window.try_find("semantic-library-filter").is_some());
+            assert!(window.try_find("semantic-library-import").is_some());
+            assert!(window.try_find("semantic-library-filter-all").is_none());
+            window.click("semantic-library-new", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let mut menu = window.within("popup-menu");
+            assert!(menu.try_find_by_label("New entity").is_some());
+            assert!(menu.try_find_by_label("New generation node").is_some());
+            assert!(menu.try_find_by_label("Import image").is_some());
+            menu.press("escape", cx);
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
     }
 }

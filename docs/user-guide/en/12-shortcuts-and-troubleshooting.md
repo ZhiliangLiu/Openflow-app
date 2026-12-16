@@ -58,6 +58,7 @@ In the tables below, `Cmd/Ctrl` means `Cmd` on macOS and `Ctrl` on Windows and L
 | `Delete` / `Backspace` | Delete selected canvas nodes |
 | `Cmd/Ctrl+C` | Copy selected canvas nodes |
 | `Cmd/Ctrl+V` | Paste canvas nodes |
+| `Cmd/Ctrl+A` | Select all canvas nodes |
 | `Cmd/Ctrl+Z` | **Undo** |
 | `Cmd/Ctrl+Shift+Z` / `Ctrl+Y` | **Redo** |
 | `Cmd/Ctrl+K` | Open inline AI edit prompt for selected unlocked canvas nodes |

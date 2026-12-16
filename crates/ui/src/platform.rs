@@ -455,9 +455,19 @@ pub fn notification_title(notification: &Notification) -> SharedString {
     SharedString::from(notification.code().to_owned())
 }
 
+pub fn enter_shortcut_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘↵"
+    } else {
+        "Ctrl+↵"
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{application_icon_mode_code, application_icon_mode_needs_update};
+    use super::{
+        application_icon_mode_code, application_icon_mode_needs_update, enter_shortcut_label,
+    };
     use theme::ResolvedMode;
 
     #[test]
@@ -487,5 +497,15 @@ mod tests {
             applied,
             ResolvedMode::Light
         ));
+    }
+
+    #[test]
+    fn enter_shortcut_label_matches_the_current_platform() {
+        let expected = if cfg!(target_os = "macos") {
+            "⌘↵"
+        } else {
+            "Ctrl+↵"
+        };
+        assert_eq!(enter_shortcut_label(), expected);
     }
 }

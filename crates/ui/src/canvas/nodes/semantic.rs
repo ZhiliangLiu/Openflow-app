@@ -15,6 +15,7 @@ use app::{
     WorkspacePath,
 };
 use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Escape, InputEvent, InputState, Redo, Undo};
@@ -2192,6 +2193,7 @@ actions!(
         SemanticCanvasDelete,
         SemanticCanvasCopy,
         SemanticCanvasPaste,
+        SemanticCanvasSelectAll,
         SemanticCanvasRename
     ]
 );
@@ -2527,6 +2529,8 @@ impl SemanticCanvasPanel {
             KeyBinding::new("ctrl-c", SemanticCanvasCopy, Some("SemanticCanvas")),
             KeyBinding::new("cmd-v", SemanticCanvasPaste, Some("SemanticCanvas")),
             KeyBinding::new("ctrl-v", SemanticCanvasPaste, Some("SemanticCanvas")),
+            KeyBinding::new("cmd-a", SemanticCanvasSelectAll, Some("SemanticCanvas")),
+            KeyBinding::new("ctrl-a", SemanticCanvasSelectAll, Some("SemanticCanvas")),
             KeyBinding::new("f2", SemanticCanvasRename, Some("SemanticCanvas")),
             KeyBinding::new("cmd-z", Undo, Some("SemanticCanvas")),
             KeyBinding::new("ctrl-z", Undo, Some("SemanticCanvas")),
@@ -3611,7 +3615,13 @@ impl SemanticCanvasPanel {
         self.controller.center_on(center, Some(zoom), window);
     }
 
-    fn open_add_menu(&mut self, at: Option<Point>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_menu(
+        &mut self,
+        at: Option<Point>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        build: impl FnOnce(WeakEntity<SemanticCanvasPanel>, bool) -> AppMenu,
+    ) {
         if self.document.is_none() {
             return;
         }
@@ -3626,8 +3636,9 @@ impl SemanticCanvasPanel {
         let position = self.screen_position(at);
         let panel = cx.weak_entity();
         let has_nodes = !self.projection.cards().is_empty();
+        let menu_data = build(panel, has_nodes);
         let menu_entity = PopupMenu::build(window, cx, move |menu, window, cx| {
-            add_node_menu(panel.clone(), has_nodes).build_in(menu, window, cx)
+            menu_data.build_in(menu, window, cx)
         });
         let subscription = cx.subscribe_in(
             &menu_entity,
@@ -3645,6 +3656,40 @@ impl SemanticCanvasPanel {
             _subscription: subscription,
         });
         cx.notify();
+    }
+
+    fn open_add_menu(&mut self, at: Option<Point>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_menu(at, window, cx, |panel, has_nodes| {
+            add_node_menu(panel, has_nodes)
+        });
+    }
+
+    fn clipboard_can_paste(&self, cx: &App) -> bool {
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .is_some_and(|text| !text.trim().is_empty())
+    }
+
+    fn open_canvas_context_menu(
+        &mut self,
+        at: Option<Point>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let can_undo = self.app_state.read(cx).can_undo();
+        let can_redo = self.app_state.read(cx).can_redo();
+        let can_paste = self.clipboard_can_paste(cx);
+        let state = CanvasContextMenuState {
+            can_undo,
+            can_redo,
+            can_paste,
+            zoom: self.viewport.zoom,
+            snap_to_grid: self.snap_to_grid,
+            focus_handle: self.focus_handle.clone(),
+        };
+        self.open_menu(at, window, cx, move |panel, has_nodes| {
+            canvas_context_menu(panel, has_nodes, state)
+        });
     }
 
     fn open_node_menu(
@@ -5577,7 +5622,7 @@ impl SemanticCanvasPanel {
                 match target {
                     GraphTarget::Canvas => {
                         let at = Point::new(f64::from(position.x), f64::from(position.y)).ok();
-                        self.open_add_menu(at, window, cx);
+                        self.open_canvas_context_menu(at, window, cx);
                         if let Some(started) = started {
                             self.log_interaction(
                                 InteractionKind::ContextMenu,
@@ -6104,6 +6149,9 @@ impl SemanticCanvasPanel {
             }))
             .on_action(cx.listener(|this, _: &SemanticCanvasPaste, _, cx| {
                 this.paste(cx);
+            }))
+            .on_action(cx.listener(|this, _: &SemanticCanvasSelectAll, _, cx| {
+                this.select_all(cx);
             }))
             .on_action(cx.listener(|this, _: &SemanticCanvasDelete, window, cx| {
                 this.delete_selection(window, cx);
@@ -7691,7 +7739,16 @@ fn image_drop_menu(panel: WeakEntity<SemanticCanvasPanel>) -> AppMenu {
         )
 }
 
-fn add_node_menu(panel: WeakEntity<SemanticCanvasPanel>, has_nodes: bool) -> AppMenu {
+struct CanvasContextMenuState {
+    can_undo: bool,
+    can_redo: bool,
+    can_paste: bool,
+    zoom: f32,
+    snap_to_grid: bool,
+    focus_handle: FocusHandle,
+}
+
+fn add_node_creation_menu(panel: WeakEntity<SemanticCanvasPanel>) -> AppMenu {
     let audio_menu = AppMenu::new()
         .item(generation_node_item(
             panel.clone(),
@@ -7735,8 +7792,12 @@ fn add_node_menu(panel: WeakEntity<SemanticCanvasPanel>, has_nodes: bool) -> App
                     }
                 }),
         );
-    let menu = AppMenu::new()
-        .submenu(t!("canvas.semantic.media.menu"), media_menu)
+    AppMenu::new()
+        .submenu_with_concept(
+            Concept::AssetLibrary,
+            t!("canvas.semantic.media.menu"),
+            media_menu,
+        )
         .separator()
         .item(generation_node_item(
             panel.clone(),
@@ -7756,9 +7817,21 @@ fn add_node_menu(panel: WeakEntity<SemanticCanvasPanel>, has_nodes: bool) -> App
             None,
             "canvas.semantic.generation.text",
         ))
-        .submenu(t!("canvas.semantic.generation.audio"), audio_menu)
+        .submenu_with_concept(
+            Concept::Audio,
+            t!("canvas.semantic.generation.audio"),
+            audio_menu,
+        )
         .separator()
-        .submenu(t!("canvas.semantic.new_entity"), entity_menu);
+        .submenu_with_concept(
+            Concept::Entity,
+            t!("canvas.semantic.new_entity"),
+            entity_menu,
+        )
+}
+
+fn add_node_menu(panel: WeakEntity<SemanticCanvasPanel>, has_nodes: bool) -> AppMenu {
+    let menu = add_node_creation_menu(panel.clone());
     if !has_nodes {
         return menu;
     }
@@ -7776,19 +7849,120 @@ fn add_node_menu(panel: WeakEntity<SemanticCanvasPanel>, has_nodes: bool) -> App
     )
 }
 
+fn canvas_context_menu(
+    panel: WeakEntity<SemanticCanvasPanel>,
+    has_nodes: bool,
+    state: CanvasContextMenuState,
+) -> AppMenu {
+    let CanvasContextMenuState {
+        can_undo,
+        can_redo,
+        can_paste,
+        zoom,
+        snap_to_grid,
+        focus_handle,
+    } = state;
+    let fit_panel = panel.clone();
+    let reset_panel = panel.clone();
+    let snap_panel = panel.clone();
+    let add_menu = add_node_creation_menu(panel.clone());
+    AppMenu::new()
+        .submenu_with_concept(Concept::Add, t!("canvas.semantic.add_node"), add_menu)
+        .separator()
+        .item(
+            AppMenuItem::new(t!("menu.paste"))
+                .concept(Concept::Paste)
+                .action(Box::new(SemanticCanvasPaste))
+                .shortcut_from(focus_handle.clone())
+                .disabled(!can_paste),
+        )
+        .item(
+            AppMenuItem::new(t!("menu.select_all"))
+                .concept(Concept::SelectAll)
+                .action(Box::new(SemanticCanvasSelectAll))
+                .shortcut_from(focus_handle.clone())
+                .disabled(!has_nodes),
+        )
+        .item(
+            AppMenuItem::new(t!("menu.undo"))
+                .concept(Concept::Undo)
+                .action(Box::new(Undo))
+                .shortcut_from(focus_handle.clone())
+                .disabled(!can_undo),
+        )
+        .item(
+            AppMenuItem::new(t!("menu.redo"))
+                .concept(Concept::Redo)
+                .action(Box::new(Redo))
+                .shortcut_from(focus_handle.clone())
+                .disabled(!can_redo),
+        )
+        .separator()
+        .item(
+            AppMenuItem::new(t!("canvas.semantic.fit_view"))
+                .concept(Concept::Focus)
+                .disabled(!has_nodes)
+                .on_select(move |_, window, cx| {
+                    if let Some(panel) = fit_panel.upgrade() {
+                        panel.update(cx, |panel, _| panel.fit_to_view(window));
+                    }
+                }),
+        )
+        .item(
+            AppMenuItem::new(t!("canvas.semantic.reset_zoom"))
+                .concept(Concept::Retry)
+                .disabled((zoom - 1.0).abs() <= f32::EPSILON)
+                .on_select(move |_, window, cx| {
+                    if let Some(panel) = reset_panel.upgrade() {
+                        panel.update(cx, |panel, _| panel.zoom_to(1.0, window));
+                    }
+                }),
+        )
+        .item(
+            AppMenuItem::new(t!("canvas.semantic.snap_to_grid"))
+                .concept(Concept::SnapToGrid)
+                .checked(snap_to_grid)
+                .on_select(move |_, _, cx| {
+                    if let Some(panel) = snap_panel.upgrade() {
+                        panel.update(cx, |panel, cx| {
+                            panel.snap_to_grid = !panel.snap_to_grid;
+                            cx.notify();
+                        });
+                    }
+                }),
+        )
+        .separator()
+        .item(
+            AppMenuItem::new(t!("canvas.semantic.arrange"))
+                .concept(Concept::AutoArrange)
+                .action(Box::new(SemanticCanvasArrange))
+                .shortcut_from(focus_handle)
+                .disabled(!has_nodes),
+        )
+}
+
 fn generation_node_item(
     panel: WeakEntity<SemanticCanvasPanel>,
     kind: app::GenerationKind,
     audio_mode: Option<app::AudioMode>,
     label_key: &'static str,
 ) -> AppMenuItem {
-    AppMenuItem::new(t!(label_key)).on_select(move |_, _, cx| {
-        if let Some(panel) = panel.upgrade() {
-            panel.update(cx, |panel, cx| {
-                panel.create_generation_node(kind, audio_mode, cx);
-            });
-        }
-    })
+    let concept_value = match kind {
+        app::GenerationKind::Text => Concept::Document,
+        app::GenerationKind::Image => Concept::Image,
+        app::GenerationKind::Video => Concept::Video,
+        app::GenerationKind::Audio => Concept::Audio,
+        _ => Concept::Generate,
+    };
+    AppMenuItem::new(t!(label_key))
+        .concept(concept_value)
+        .on_select(move |_, _, cx| {
+            if let Some(panel) = panel.upgrade() {
+                panel.update(cx, |panel, cx| {
+                    panel.create_generation_node(kind, audio_mode, cx);
+                });
+            }
+        })
 }
 
 fn media_node_item(panel: WeakEntity<SemanticCanvasPanel>, kind: MediaNodeKind) -> AppMenuItem {
@@ -8038,7 +8212,11 @@ fn node_menu(
                         }
                     }),
             )
-            .submenu(t!("canvas.semantic.node_menu.arrange"), arrange_menu);
+            .submenu_with_concept(
+                Concept::AutoArrange,
+                t!("canvas.semantic.node_menu.arrange"),
+                arrange_menu,
+            );
         leading = true;
     }
     if let Some(address) = address {
@@ -8049,7 +8227,8 @@ fn node_menu(
                 let ref_addr = address.clone();
                 let desc_panel = panel.clone();
                 let desc_addr = address.clone();
-                menu = menu.submenu(
+                menu = menu.submenu_with_concept(
+                    Concept::Image,
                     label,
                     AppMenu::new()
                         .item(
@@ -8122,7 +8301,11 @@ fn node_menu(
             }
         }),
     ) {
-        menu = menu.submenu(t!("canvas.semantic.plugin_actions"), plugin_menu);
+        menu = menu.submenu_with_concept(
+            Concept::Plugins,
+            t!("canvas.semantic.plugin_actions"),
+            plugin_menu,
+        );
         leading = true;
     }
     if leading {
@@ -8175,13 +8358,22 @@ pub fn card_plugin_media_type(card: &SemanticCard) -> Option<app::PluginNodeMedi
 }
 
 fn category_item(panel: WeakEntity<SemanticCanvasPanel>, category: &'static str) -> AppMenuItem {
-    AppMenuItem::new(t!(entity_category_key(category))).on_select(move |_, _, cx| {
-        if let Some(panel) = panel.upgrade() {
-            panel.update(cx, |panel, cx| {
-                panel.create_entity(category, cx);
-            });
-        }
-    })
+    AppMenuItem::new(t!(entity_category_key(category)))
+        .concept(match category {
+            "character" => Concept::Character,
+            "location" => Concept::Location,
+            "prop" => Concept::Prop,
+            "style" => Concept::Style,
+            "voice" => Concept::Voice,
+            _ => Concept::Entity,
+        })
+        .on_select(move |_, _, cx| {
+            if let Some(panel) = panel.upgrade() {
+                panel.update(cx, |panel, cx| {
+                    panel.create_entity(category, cx);
+                });
+            }
+        })
 }
 
 fn entity_category_key(category: &str) -> &'static str {
@@ -10237,6 +10429,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn right_clicking_each_node_kind_builds_its_menu(cx: &mut TestAppContext) {
+        let _locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -10379,6 +10572,49 @@ mod tests {
                 assert!(panel.menu.is_some(), "canvas menu did not open");
             });
             window.draw(cx).clear(cx);
+            {
+                let mut menu = window.within("popup-menu");
+                for label in [
+                    "Add node",
+                    "Paste",
+                    "Select All",
+                    "Undo",
+                    "Redo",
+                    "Fit view",
+                    "Reset zoom",
+                    "Snap to grid",
+                    "Arrange canvas",
+                ] {
+                    assert!(
+                        menu.try_find_by_label(label).is_some(),
+                        "canvas context menu is missing {label}"
+                    );
+                }
+                assert_eq!(
+                    menu.try_find_by_label("Undo").and_then(|item| item.disabled()),
+                    Some(true),
+                    "undo should be disabled before any edit"
+                );
+                assert_ne!(
+                    menu.try_find_by_label("Select All")
+                        .and_then(|item| item.disabled()),
+                    Some(true),
+                    "select all should be available when the canvas has nodes"
+                );
+                menu.press("escape", cx);
+            }
+            window.draw(cx).clear(cx);
+            panel.update(cx, |panel, cx| panel.open_add_menu(None, window, cx));
+            window.draw(cx).clear(cx);
+            let menu = window.within("popup-menu");
+            assert!(
+                menu.try_find_by_label("Paste").is_none(),
+                "the add-node menu must stay focused on creation"
+            );
+            assert!(
+                menu.try_find_by_label("Image generation").is_some(),
+                "the add-node menu keeps the creation entries"
+            );
         });
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }

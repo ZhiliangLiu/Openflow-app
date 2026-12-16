@@ -191,6 +191,9 @@ impl AppHandle {
             .collect();
         pending_approvals.extend(state.tasks.pending_approvals());
         pending_approvals.sort_by(|left, right| left.id().as_str().cmp(right.id().as_str()));
+        let (can_undo, can_redo) = state.project.as_ref().map_or((false, false), |project| {
+            (project.semantic.can_undo(), project.semantic.can_redo())
+        });
         let snapshot = AppSnapshot {
             sequence: state.sequence,
             project: state
@@ -202,6 +205,8 @@ impl AppHandle {
             pending_questions: state.tasks.pending_questions(),
             pending_approvals,
             documents,
+            can_undo,
+            can_redo,
         };
         (
             snapshot,

@@ -506,6 +506,7 @@ pub struct SemanticInspector {
     media_title_saving: bool,
     media_title_generation: u64,
     canvas_media: Vec<CanvasMediaNode>,
+    inspector_width: Option<Pixels>,
     window_handle: AnyWindowHandle,
     name_input: Entity<InputState>,
     alias_input: Entity<InputState>,
@@ -843,6 +844,7 @@ impl SemanticInspector {
             media_title_saving: false,
             media_title_generation: 0,
             canvas_media: Vec::new(),
+            inspector_width: None,
             window_handle: window.window_handle(),
             name_input,
             alias_input,
@@ -5758,6 +5760,7 @@ impl Render for SemanticInspector {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
+        let narrow_panel = self.inspector_width.is_some_and(|width| width < px(380.));
         if let Some(card) = self.canvas_card.clone() {
             return self.render_canvas_card(card, window, cx);
         }
@@ -6012,7 +6015,7 @@ impl Render for SemanticInspector {
                 .child(
                     div()
                         .grid()
-                        .grid_cols(2)
+                        .grid_cols(if narrow_panel { 1 } else { 2 })
                         .w_full()
                         .gap_2()
                         .children(media_cards),
@@ -6544,74 +6547,14 @@ impl Render for SemanticInspector {
                     this.send_to_assistant(cx);
                 })),
             );
-        let header_group = if editable_name {
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .id("semantic-inspector-drag-handle")
-                        .test_support()
-                        .flex_shrink_0()
-                        .when_some(title_drag.clone(), |handle, payload| {
-                            handle.on_drag(payload, |value: &SemanticLibraryDrag, _, _, cx| {
-                                cx.new(|_| {
-                                    SemanticLibraryDragPreview::new(value.name().to_owned())
-                                })
-                            })
-                        })
-                        .child(
-                            Icon::new(concept(category_concept(&row)))
-                                .with_size(Size::Small)
-                                .text_color(theme.colors.text.secondary)
-                                .flex_shrink_0(),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            InputField::new(&self.name_input)
-                                .id("semantic-inspector-name")
-                                .disabled(self.saving)
-                                .aria_label(t!("workspace.inspector.name").into_owned())
-                                .w_full(),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("semantic-inspector-type-drag-handle")
-                        .test_support()
-                        .flex_shrink_0()
-                        .when_some(title_drag.clone(), |tag, payload| {
-                            tag.on_drag(payload, |value: &SemanticLibraryDrag, _, _, cx| {
-                                cx.new(|_| {
-                                    SemanticLibraryDragPreview::new(value.name().to_owned())
-                                })
-                            })
-                        })
-                        .child(
-                            Tag::new()
-                                .outline()
-                                .with_size(Size::Small)
-                                .flex_shrink_0()
-                                .child(category.clone()),
-                        ),
-                )
-                .into_any_element()
-        } else {
-            h_flex()
+        let drag_icon = |drag: &Option<SemanticLibraryDrag>| -> AnyElement {
+            let drag = drag.clone();
+            div()
                 .id("semantic-inspector-drag-handle")
                 .test_support()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .gap_2()
-                .when_some(title_drag.clone(), |group, payload| {
-                    group.on_drag(payload, |value: &SemanticLibraryDrag, _, _, cx| {
+                .flex_shrink_0()
+                .when_some(drag, |handle, payload| {
+                    handle.on_drag(payload, |value: &SemanticLibraryDrag, _, _, cx| {
                         cx.new(|_| SemanticLibraryDragPreview::new(value.name().to_owned()))
                     })
                 })
@@ -6621,16 +6564,19 @@ impl Render for SemanticInspector {
                         .text_color(theme.colors.text.secondary)
                         .flex_shrink_0(),
                 )
-                .child(
-                    typography(
-                        div().flex_1().min_w_0().truncate(),
-                        TypographyRole::SectionTitle,
-                        size,
-                        cx,
-                    )
-                    .text_color(theme.colors.text.primary)
-                    .child(row.display_name().to_owned()),
-                )
+                .into_any_element()
+        };
+        let drag_tag = |drag: &Option<SemanticLibraryDrag>| -> AnyElement {
+            let drag = drag.clone();
+            div()
+                .id("semantic-inspector-type-drag-handle")
+                .test_support()
+                .flex_shrink_0()
+                .when_some(drag, |tag, payload| {
+                    tag.on_drag(payload, |value: &SemanticLibraryDrag, _, _, cx| {
+                        cx.new(|_| SemanticLibraryDragPreview::new(value.name().to_owned()))
+                    })
+                })
                 .child(
                     Tag::new()
                         .outline()
@@ -6641,32 +6587,152 @@ impl Render for SemanticInspector {
                 .into_any_element()
         };
         let header_navigation = self.navigation_controls(Some(snapshot.as_ref()), cx);
-        let header = h_flex()
-            .id("semantic-inspector-header")
-            .test_support()
-            .w_full()
-            .min_w_0()
-            .flex_shrink_0()
-            .items_center()
-            .gap_2()
-            .px(theme.style.layout.inspector_padding)
-            .py(theme.style.space.control_gap)
-            .border_b(theme.style.border.divider_width)
-            .border_color(theme.border_hairline())
-            .child(header_navigation)
-            .child(header_group)
-            .when_some(generation_state, |row, (tone, label)| {
-                row.child(StatusBadge::new(tone, label))
-            })
-            .when_some(save_state.clone(), |row, (label, color)| {
-                row.child(
-                    typography(div(), TypographyRole::Caption, Size::Small, cx)
-                        .text_color(color)
-                        .flex_shrink_0()
-                        .child(label),
+        let header_two_row =
+            editable_name && self.inspector_width.is_some_and(|width| width < px(430.));
+        let header = if header_two_row {
+            let input = div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    InputField::new(&self.name_input)
+                        .id("semantic-inspector-name")
+                        .disabled(self.saving)
+                        .aria_label(t!("workspace.inspector.name").into_owned())
+                        .w_full(),
+                );
+            v_flex()
+                .id("semantic-inspector-header")
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .flex_shrink_0()
+                .gap(theme.style.space.control_gap)
+                .px(theme.style.layout.inspector_padding)
+                .py(theme.style.space.control_gap)
+                .border_b(theme.style.border.divider_width)
+                .border_color(theme.border_hairline())
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(header_navigation)
+                        .child(drag_icon(&title_drag))
+                        .child(drag_tag(&title_drag))
+                        .child(div().flex_1())
+                        .when_some(generation_state.clone(), |row, (tone, label)| {
+                            row.child(StatusBadge::new(tone, label))
+                        })
+                        .child(header_actions),
                 )
-            })
-            .child(header_actions);
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap_2()
+                        .child(input)
+                        .when_some(save_state.clone(), |row, (label, color)| {
+                            row.child(
+                                typography(div(), TypographyRole::Caption, Size::Small, cx)
+                                    .text_color(color)
+                                    .flex_shrink_0()
+                                    .child(label),
+                            )
+                        }),
+                )
+        } else {
+            let header_group = if editable_name {
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .child(drag_icon(&title_drag))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            InputField::new(&self.name_input)
+                                .id("semantic-inspector-name")
+                                .disabled(self.saving)
+                                .aria_label(t!("workspace.inspector.name").into_owned())
+                                .w_full(),
+                        ),
+                    )
+                    .child(drag_tag(&title_drag))
+                    .into_any_element()
+            } else {
+                let title = row.display_name().to_owned();
+                let title_tooltip = title.clone();
+                h_flex()
+                    .id("semantic-inspector-drag-handle")
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(title_tooltip.clone())
+                            .build(window, cx)
+                    })
+                    .when_some(title_drag.clone(), |group, payload| {
+                        group.on_drag(payload, |value: &SemanticLibraryDrag, _, _, cx| {
+                            cx.new(|_| SemanticLibraryDragPreview::new(value.name().to_owned()))
+                        })
+                    })
+                    .child(
+                        Icon::new(concept(category_concept(&row)))
+                            .with_size(Size::Small)
+                            .text_color(theme.colors.text.secondary)
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        typography(
+                            div().flex_1().min_w_0().truncate(),
+                            TypographyRole::SectionTitle,
+                            size,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.primary)
+                        .child(title),
+                    )
+                    .child(
+                        Tag::new()
+                            .outline()
+                            .with_size(Size::Small)
+                            .flex_shrink_0()
+                            .child(category.clone()),
+                    )
+                    .into_any_element()
+            };
+            h_flex()
+                .id("semantic-inspector-header")
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .flex_shrink_0()
+                .items_center()
+                .gap_2()
+                .px(theme.style.layout.inspector_padding)
+                .py(theme.style.space.control_gap)
+                .border_b(theme.style.border.divider_width)
+                .border_color(theme.border_hairline())
+                .child(header_navigation)
+                .child(header_group)
+                .when_some(generation_state, |row, (tone, label)| {
+                    row.child(StatusBadge::new(tone, label))
+                })
+                .when_some(save_state.clone(), |row, (label, color)| {
+                    row.child(
+                        typography(div(), TypographyRole::Caption, Size::Small, cx)
+                            .text_color(color)
+                            .flex_shrink_0()
+                            .child(label),
+                    )
+                })
+                .child(header_actions)
+        };
         let id_details = Disclosure::new("semantic-inspector-id-details")
             .with_size(Size::Small)
             .expanded(self.project_id_expanded)
@@ -7052,10 +7118,13 @@ impl Render for SemanticInspector {
         body = body.child(identity);
         let footer = is_generation
             .then(|| self.generation_footer(&row, &snapshot, generation_output, window, cx));
+        let width_probe = inspector_width_probe(cx.weak_entity(), self.inspector_width);
         v_flex()
+            .relative()
             .size_full()
             .min_h_0()
             .bg(theme.colors.surface.panel)
+            .child(width_probe)
             .child(header)
             .child(
                 div().flex_1().min_h_0().w_full().child(
@@ -7172,6 +7241,7 @@ impl SemanticInspector {
             .test_support()
             .w_full()
             .flex_shrink_0()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap_2()
@@ -7183,6 +7253,7 @@ impl SemanticInspector {
             .child(
                 h_flex()
                     .min_w_0()
+                    .flex_wrap()
                     .items_center()
                     .gap(theme.style.space.control_gap)
                     .when_some(active_generation, |row, status| {
@@ -8460,6 +8531,17 @@ impl SemanticInspector {
         self.generation_node
             .as_deref()
             .and_then(|node| app::SymbolId::parse(node).ok())
+    }
+
+    fn generation_recipe_dirty(&self, cx: &App) -> bool {
+        let Some(recipe) = self.generation_recipe.as_ref() else {
+            return false;
+        };
+        let mut next = recipe.clone().with_params(self.schema_params(cx));
+        if let Some(editor) = self.prompt_editor.as_ref() {
+            next = next.with_prompt(editor.read(cx).source_text());
+        }
+        next != *recipe
     }
 
     fn apply_generation_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -10372,54 +10454,81 @@ impl SemanticInspector {
                 .map(|field| {
                     let input = self.generation_param_inputs.get(field.key()).cloned();
                     let incompatible = self.incompatible_params.contains(field.key());
-                    let details = schema_details(field);
-                    let has_details = !details.is_empty();
-                    v_flex()
-                        .id(SharedString::from(format!(
-                            "semantic-generation-param-{}",
-                            field.key()
-                        )))
-                        .test_support()
-                        .w_full()
-                        .min_w_0()
-                        .gap_1()
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .justify_between()
-                                .gap_1()
-                                .child(
-                                    typography(
-                                        div(),
-                                        TypographyRole::Caption,
-                                        ComponentSize::Small,
-                                        cx,
-                                    )
-                                    .text_color(theme.colors.text.secondary)
-                                    .child(SharedString::from(field.key().to_owned())),
-                                )
-                                .when(has_details, |row| {
-                                    row.child(
-                                        typography(
-                                            div(),
-                                            TypographyRole::Caption,
-                                            ComponentSize::Small,
-                                            cx,
-                                        )
-                                        .text_color(if incompatible {
-                                            theme.colors.status.warning
-                                        } else {
-                                            theme.colors.text.muted
-                                        })
-                                        .child(SharedString::from(details)),
-                                    )
-                                }),
+                    let control_kind = parameter_control(field.value_type(), field.allowed_values());
+                    let details = schema_details(field, control_kind);
+                    let row_id = SharedString::from(format!(
+                        "semantic-generation-param-{}",
+                        field.key()
+                    ));
+                    let label = typography(
+                        div(),
+                        TypographyRole::Control,
+                        ComponentSize::Small,
+                        cx,
+                    )
+                    .child(SharedString::from(field.key().to_owned()));
+                    let details_view = (!details.is_empty()).then(|| {
+                        typography(
+                            div(),
+                            TypographyRole::Caption,
+                            ComponentSize::Small,
+                            cx,
                         )
-                        .when_some(input, |row, input| {
-                            row.child(self.generation_parameter_control(field, input, window, cx))
+                        .text_color(if incompatible {
+                            theme.colors.status.warning
+                        } else {
+                            theme.colors.text.muted
                         })
-                        .into_any_element()
+                        .child(SharedString::from(details))
+                    });
+                    let control = input.map(|input| {
+                        self.generation_parameter_control(field, input, window, cx)
+                    });
+                    if control_kind == ParameterControl::Input {
+                        v_flex()
+                            .id(row_id)
+                            .test_support()
+                            .w_full()
+                            .min_w_0()
+                            .gap(theme.style.space.field_label_gap)
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap(theme.style.space.field_detail_gap)
+                                    .child(label)
+                                    .when_some(details_view, |column, details| {
+                                        column.child(details)
+                                    }),
+                            )
+                            .when_some(control, |column, control| column.child(control))
+                            .into_any_element()
+                    } else {
+                        h_flex()
+                            .id(row_id)
+                            .test_support()
+                            .w_full()
+                            .min_w_0()
+                            .min_h(theme.style.space.row_height)
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(theme.style.space.control_gap)
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(theme.style.space.field_detail_gap)
+                                    .child(label)
+                                    .when_some(details_view, |column, details| {
+                                        column.child(details)
+                                    }),
+                            )
+                            .when_some(control, |row, control| {
+                                row.child(div().flex_shrink_0().child(control))
+                            })
+                            .into_any_element()
+                    }
                 })
                 .collect::<Vec<_>>()
         });
@@ -10452,11 +10561,16 @@ impl SemanticInspector {
             .as_ref()
             .map(|schema| schema.parameters().len())
             .filter(|count| *count > 0);
-        let prompt_hint = t!("workspace.inspector.generation.prompt_hint_short").into_owned();
+        let prompt_hint = t!(
+            "workspace.inspector.generation.prompt_hint_short",
+            shortcut = crate::platform::enter_shortcut_label()
+        )
+        .into_owned();
+        let recipe_dirty = self.generation_recipe_dirty(cx);
         let params_body = v_flex()
             .w_full()
             .min_w_0()
-            .gap_1()
+            .gap(theme.style.space.field_gap)
             .when(self.generation_schema_loading, |panel| {
                 panel.child(
                     typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
@@ -10562,15 +10676,13 @@ impl SemanticInspector {
                         .when_some(picker, |panel, picker| panel.child(picker))
                         .when_some(proposal_actions, |panel, actions| panel.child(actions))
                         .child(
-                            h_flex()
+                            v_flex()
                                 .w_full()
                                 .min_w_0()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
+                                .gap(theme.style.space.control_gap)
                                 .child(
                                     typography(
-                                        div().flex_1().min_w_0(),
+                                        div().w_full(),
                                         TypographyRole::Caption,
                                         ComponentSize::Small,
                                         cx,
@@ -10580,9 +10692,11 @@ impl SemanticInspector {
                                 )
                                 .child(
                                     h_flex()
+                                        .w_full()
                                         .min_w_0()
                                         .flex_wrap()
                                         .items_center()
+                                        .justify_end()
                                         .gap(theme.style.space.control_gap)
                                         .child(
                                             action_button(
@@ -10625,9 +10739,10 @@ impl SemanticInspector {
                                             } else {
                                                 None
                                             };
-                                            let mut button = action_button(
+                                            let mut button = action_button_sized(
                                                 "generation-ai-help",
                                                 ai_help_enabled,
+                                                Size::Small,
                                                 cx,
                                             )
                                             .label(
@@ -10650,27 +10765,31 @@ impl SemanticInspector {
                                             }
                                             button
                                         })
-                                        .child(
-                                            action_button(
+                                        .child({
+                                            let mut save = action_button_sized(
                                                 "generation-apply-recipe",
                                                 !self.saving && !self.generation_busy,
+                                                Size::Small,
                                                 cx,
                                             )
-                                            .ghost()
                                             .label(t!("workspace.inspector.generation.apply"))
                                             .on_click(
                                                 cx.listener(|inspector, _, window, cx| {
                                                     inspector.apply_generation_edits(window, cx);
                                                 }),
-                                            ),
-                                        )
+                                            );
+                                            if recipe_dirty {
+                                                save = save.primary();
+                                            }
+                                            save
+                                        })
                                         .child(
-                                            action_button(
+                                            action_button_sized(
                                                 "generation-preview",
                                                 !self.saving && !self.generation_busy,
+                                                Size::Small,
                                                 cx,
                                             )
-                                            .ghost()
                                             .label(if self.generation_preview_expanded {
                                                 t!("workspace.inspector.generation.hide_preview")
                                                     .into_owned()
@@ -10694,7 +10813,7 @@ impl SemanticInspector {
                 v_flex()
                     .w_full()
                     .min_w_0()
-                    .gap(theme.style.space.control_gap)
+                    .gap(theme.style.space.field_gap)
                     .child({
                         let provider_tip = SharedString::from(
                             self.generation_recipe
@@ -11236,11 +11355,16 @@ impl SemanticInspector {
                 .into_any_element()
         } else {
             let media_id_for_name = media.id.clone();
+            let name_tooltip = media.name.clone();
             div()
                 .id(SharedString::from(format!("semantic-media-name-{identity}")))
                 .test_support()
                 .flex_1()
                 .min_w_0()
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(name_tooltip.clone())
+                        .build(window, cx)
+                })
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     if event.click_count() >= 2 {
@@ -11283,14 +11407,43 @@ impl SemanticInspector {
             .child(
                 h_flex()
                     .w_full()
+                    .min_w_0()
                     .items_center()
                     .justify_between()
                     .gap_1()
-                    .child(
-                        typography(div().truncate(), TypographyRole::Caption, Size::Small, cx)
-                            .text_color(theme.colors.text.muted)
-                            .child(media.source.clone()),
-                    )
+                    .child({
+                        let path_tooltip = media.source.clone();
+                        let path_budget = if self
+                            .inspector_width
+                            .is_some_and(|width| width < px(380.))
+                        {
+                            32
+                        } else {
+                            24
+                        };
+                        div()
+                            .id(SharedString::from(format!("semantic-media-path-{identity}")))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(path_tooltip.clone())
+                                    .build(window, cx)
+                            })
+                            .child(
+                                typography(
+                                    div().truncate(),
+                                    TypographyRole::Caption,
+                                    Size::Small,
+                                    cx,
+                                )
+                                .text_color(theme.colors.text.muted)
+                                .child(SharedString::from(compact_path(
+                                    &media.source,
+                                    path_budget,
+                                ))),
+                            )
+                    })
                     .child(menu),
             )
             .when(missing, |card| {
@@ -11507,6 +11660,34 @@ fn target_entity_name(address: &str, snapshot: &app::SemanticSnapshot) -> String
     row.display_name().to_owned()
 }
 
+fn inspector_width_probe(
+    inspector: WeakEntity<SemanticInspector>,
+    known: Option<Pixels>,
+) -> AnyElement {
+    container_query(move |size, window, cx| {
+        if known != Some(size.width) {
+            let width = size.width;
+            if let Some(inspector) = inspector.upgrade() {
+                window.defer(cx, move |_, cx| {
+                    inspector.update(cx, |inspector, cx| {
+                        if inspector.inspector_width != Some(width) {
+                            inspector.inspector_width = Some(width);
+                            cx.notify();
+                        }
+                    });
+                });
+            }
+        }
+        div()
+    })
+    .absolute()
+    .top_0()
+    .left_0()
+    .w_full()
+    .h_0()
+    .into_any_element()
+}
+
 fn no_selection(cx: &mut Context<SemanticInspector>) -> AnyElement {
     let theme = cx.global::<AppTheme>();
     let layout = theme.style.layout;
@@ -11641,6 +11822,32 @@ fn image_extension(path: &Path) -> Option<String> {
         "png" | "jpg" | "jpeg" | "webp" | "avif" | "gif" => Some(extension),
         _ => None,
     }
+}
+
+fn compact_path(path: &str, max_chars: usize) -> String {
+    if path.chars().count() <= max_chars {
+        return path.to_owned();
+    }
+    let Some((_, file_name)) = path.rsplit_once('/') else {
+        return path.to_owned();
+    };
+    let suffix = format!("…/{file_name}");
+    if suffix.chars().count() > max_chars {
+        return suffix;
+    }
+    let mut segments = path.split('/').collect::<Vec<_>>();
+    segments.pop();
+    let mut tail = file_name.to_owned();
+    for segment in segments.into_iter().rev() {
+        let candidate = format!("{segment}/{tail}");
+        let with_ellipsis = format!("…/{candidate}");
+        if with_ellipsis.chars().count() <= max_chars {
+            tail = candidate;
+        } else {
+            break;
+        }
+    }
+    format!("…/{tail}")
 }
 
 fn media_display_name(path: &Path) -> String {
@@ -12212,12 +12419,14 @@ fn parameter_control(
     }
 }
 
-fn schema_details(field: &app::SemanticModelParameter) -> String {
+fn schema_details(field: &app::SemanticModelParameter, control: ParameterControl) -> String {
     let mut details = Vec::new();
     if field.required() {
         details.push(t!("workspace.inspector.generation.required").into_owned());
     }
-    if let Some(default) = field.default_value() {
+    if control != ParameterControl::Fixed
+        && let Some(default) = field.default_value()
+    {
         details.push(
             t!(
                 "workspace.inspector.generation.default_value",
@@ -12531,8 +12740,15 @@ fn card_info_value(text: impl Into<SharedString>, size: Size, cx: &App) -> AnyEl
     .into_any_element()
 }
 
-fn card_copyable_value(path: SharedString, id: ElementId, size: Size, cx: &App) -> AnyElement {
+fn card_copyable_value(
+    path: SharedString,
+    id: ElementId,
+    size: Size,
+    max_chars: usize,
+    cx: &App,
+) -> AnyElement {
     let tooltip = path.clone();
+    let display = SharedString::from(compact_path(&path, max_chars));
     let copy = IconButton::new(
         ElementId::NamedChild(std::sync::Arc::new(id.clone()), "copy".into()),
         concept(Concept::Copy),
@@ -12559,7 +12775,7 @@ fn card_copyable_value(path: SharedString, id: ElementId, size: Size, cx: &App) 
                 .tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
                 })
-                .child(card_info_value(path, size, cx)),
+                .child(card_info_value(display, size, cx)),
         )
         .child(copy)
         .into_any_element()
@@ -12737,6 +12953,11 @@ impl SemanticInspector {
                     SharedString::from(card.path.clone()),
                     ElementId::Name("semantic-inspector-media-path".into()),
                     size,
+                    if self.inspector_width.is_some_and(|width| width < px(380.)) {
+                        20
+                    } else {
+                        34
+                    },
                     cx,
                 ),
             ),
@@ -12851,73 +13072,96 @@ impl SemanticInspector {
         let cache = self.thumbnails.clone();
         let cache_id = cache.entity_id();
         let inspector = cx.weak_entity();
-        let header = h_flex()
-            .id("semantic-inspector-header")
-            .test_support()
-            .w_full()
-            .min_w_0()
+        let media_icon = Icon::new(concept(match card.asset_type {
+            app::AssetType::Image => Concept::Image,
+            app::AssetType::Video => Concept::Video,
+            app::AssetType::Audio => Concept::Audio,
+            _ => Concept::Document,
+        }))
+        .with_size(Size::Small)
+        .text_color(theme.colors.text.secondary)
+        .flex_shrink_0();
+        let media_tag = Tag::new()
+            .outline()
+            .with_size(Size::Small)
             .flex_shrink_0()
-            .items_center()
-            .gap_2()
-            .px(theme.style.layout.inspector_padding)
-            .py(theme.style.space.control_gap)
-            .border_b(theme.style.border.divider_width)
-            .border_color(theme.border_hairline())
-            .child(header_navigation)
+            .child(t!("canvas.semantic.card.media"));
+        let media_title = div()
+            .id("semantic-inspector-media-title")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                this.cancel_media_title(window, cx);
+                cx.stop_propagation();
+            }))
+            .on_key_down(|event: &KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "escape") {
+                    cx.stop_propagation();
+                }
+            })
             .child(
-                Icon::new(concept(match card.asset_type {
-                    app::AssetType::Image => Concept::Image,
-                    app::AssetType::Video => Concept::Video,
-                    app::AssetType::Audio => Concept::Audio,
-                    _ => Concept::Document,
-                }))
-                .with_size(Size::Small)
-                .text_color(theme.colors.text.secondary)
-                .flex_shrink_0(),
-            )
-            .child(
-                div()
-                    .id("semantic-inspector-media-title")
-                    .test_support()
-                    .flex_1()
-                    .min_w_0()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .on_action(cx.listener(|this, _: &Escape, window, cx| {
-                        this.cancel_media_title(window, cx);
-                        cx.stop_propagation();
-                    }))
-                    .on_key_down(|event: &KeyDownEvent, _, cx| {
-                        if matches!(event.keystroke.key.as_str(), "enter" | "escape") {
-                            cx.stop_propagation();
-                        }
-                    })
-                    .child(
-                        InputField::new(&self.media_title_input)
-                            .disabled(self.media_title_saving)
-                            .aria_label(t!("workspace.inspector.media_rename").into_owned())
-                            .with_size(Size::Small)
-                            .w_full(),
-                    ),
-            )
-            .child(
-                Tag::new()
-                    .outline()
+                InputField::new(&self.media_title_input)
+                    .disabled(self.media_title_saving)
+                    .aria_label(t!("workspace.inspector.media_rename").into_owned())
                     .with_size(Size::Small)
-                    .flex_shrink_0()
-                    .child(t!("canvas.semantic.card.media")),
-            )
-            .child(
-                IconButton::new(
-                    "semantic-inspector-locate",
-                    Icon::new(concept(Concept::Focus)),
-                    t!("workspace.inspector.locate"),
-                )
-                .with_size(Size::Small)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.locate_canvas_card(cx);
-                })),
+                    .w_full(),
             );
+        let media_locate = IconButton::new(
+            "semantic-inspector-locate",
+            Icon::new(concept(Concept::Focus)),
+            t!("workspace.inspector.locate"),
+        )
+        .with_size(Size::Small)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.locate_canvas_card(cx);
+        }));
+        let header = if self.inspector_width.is_some_and(|width| width < px(380.)) {
+            v_flex()
+                .id("semantic-inspector-header")
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .flex_shrink_0()
+                .gap(theme.style.space.control_gap)
+                .px(theme.style.layout.inspector_padding)
+                .py(theme.style.space.control_gap)
+                .border_b(theme.style.border.divider_width)
+                .border_color(theme.border_hairline())
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap_2()
+                        .child(header_navigation)
+                        .child(media_icon)
+                        .child(div().flex_1())
+                        .child(media_tag)
+                        .child(media_locate),
+                )
+                .child(h_flex().w_full().min_w_0().child(media_title))
+        } else {
+            h_flex()
+                .id("semantic-inspector-header")
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .flex_shrink_0()
+                .items_center()
+                .gap_2()
+                .px(theme.style.layout.inspector_padding)
+                .py(theme.style.space.control_gap)
+                .border_b(theme.style.border.divider_width)
+                .border_color(theme.border_hairline())
+                .child(header_navigation)
+                .child(media_icon)
+                .child(media_title)
+                .child(media_tag)
+                .child(media_locate)
+        };
         let panel = v_flex()
             .on_children_prepainted(move |_, window, cx| {
                 if cache.read(cx).matches_interest(&interests, &[]) {
@@ -12992,10 +13236,13 @@ impl SemanticInspector {
                         })),
                 )
             });
+        let width_probe = inspector_width_probe(cx.weak_entity(), self.inspector_width);
         v_flex()
+            .relative()
             .size_full()
             .min_h_0()
             .bg(theme.colors.surface.panel)
+            .child(width_probe)
             .child(header)
             .child(
                 div().flex_1().min_h_0().w_full().child(
@@ -13091,71 +13338,105 @@ impl SemanticInspector {
                     SharedString::from(card.src.clone()),
                     ElementId::Name("semantic-inspector-scene-path".into()),
                     size,
+                    if self.inspector_width.is_some_and(|width| width < px(380.)) {
+                        20
+                    } else {
+                        34
+                    },
                     cx,
                 ),
             ),
-            DescriptionItem::new(card_info_label(
-                t!("workspace.inspector.scene.status"),
-                size,
-                cx,
-            ))
-            .value(card_info_value(
-                t!("workspace.inspector.scene.status_unavailable").into_owned(),
-                size,
-                cx,
-            )),
         ];
-        let header = h_flex()
-            .id("semantic-inspector-header")
-            .test_support()
-            .w_full()
-            .min_w_0()
+        let scene_icon = Icon::new(concept(Concept::Scene))
+            .with_size(Size::Small)
+            .text_color(theme.colors.text.secondary)
+            .flex_shrink_0();
+        let scene_tag = Tag::new()
+            .outline()
+            .with_size(Size::Small)
             .flex_shrink_0()
-            .items_center()
-            .gap_2()
-            .px(theme.style.layout.inspector_padding)
-            .py(theme.style.space.control_gap)
-            .border_b(theme.style.border.divider_width)
-            .border_color(theme.border_hairline())
-            .child(header_navigation)
-            .child(
-                Icon::new(concept(Concept::Scene))
-                    .with_size(Size::Small)
-                    .text_color(theme.colors.text.secondary)
-                    .flex_shrink_0(),
-            )
+            .child(t!("canvas.semantic.card.previz"));
+        let scene_locate = IconButton::new(
+            "semantic-inspector-locate",
+            Icon::new(concept(Concept::Focus)),
+            t!("workspace.inspector.locate"),
+        )
+        .with_size(Size::Small)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.locate_canvas_card(cx);
+        }));
+        let title_tooltip = card.title.clone();
+        let scene_title = div()
+            .id("semantic-inspector-scene-title")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(title_tooltip.clone())
+                    .build(window, cx)
+            })
             .child(
                 typography(
-                    div().flex_1().min_w_0().truncate(),
+                    div().truncate(),
                     TypographyRole::SectionTitle,
                     size,
                     cx,
                 )
                 .text_color(theme.colors.text.primary)
                 .child(card.title.clone()),
-            )
-            .child(
-                Tag::new()
-                    .outline()
-                    .with_size(Size::Small)
-                    .flex_shrink_0()
-                    .child(t!("canvas.semantic.card.previz")),
-            )
-            .child(
-                IconButton::new(
-                    "semantic-inspector-locate",
-                    Icon::new(concept(Concept::Focus)),
-                    t!("workspace.inspector.locate"),
-                )
-                .with_size(Size::Small)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.locate_canvas_card(cx);
-                })),
             );
+        let header = if self.inspector_width.is_some_and(|width| width < px(380.)) {
+            v_flex()
+                .id("semantic-inspector-header")
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .flex_shrink_0()
+                .gap(theme.style.space.control_gap)
+                .px(theme.style.layout.inspector_padding)
+                .py(theme.style.space.control_gap)
+                .border_b(theme.style.border.divider_width)
+                .border_color(theme.border_hairline())
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap_2()
+                        .child(header_navigation)
+                        .child(scene_icon)
+                        .child(div().flex_1())
+                        .child(scene_tag)
+                        .child(scene_locate),
+                )
+                .child(h_flex().w_full().min_w_0().child(scene_title))
+        } else {
+            h_flex()
+                .id("semantic-inspector-header")
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .flex_shrink_0()
+                .items_center()
+                .gap_2()
+                .px(theme.style.layout.inspector_padding)
+                .py(theme.style.space.control_gap)
+                .border_b(theme.style.border.divider_width)
+                .border_color(theme.border_hairline())
+                .child(header_navigation)
+                .child(scene_icon)
+                .child(scene_title)
+                .child(scene_tag)
+                .child(scene_locate)
+        };
+        let width_probe = inspector_width_probe(cx.weak_entity(), self.inspector_width);
         v_flex()
+            .relative()
             .size_full()
             .min_h_0()
             .bg(theme.colors.surface.panel)
+            .child(width_probe)
             .child(header)
             .child(
                 div().flex_1().min_h_0().w_full().child(
@@ -13207,7 +13488,7 @@ mod tests {
 
     use super::{
         AppState, CanvasCardSelection, DiffLine, GenerationModelChoice, GenerationPreview,
-        GenerationWarningKind, MediaCardSelection, ParameterControl, PendingEdit,
+        GenerationWarningKind, MediaCardSelection, ParameterControl, PendingEdit, compact_path,
         ResolvedMediaLabel, SemanticInspector, SemanticInspectorEvent, ThumbnailRequest,
         add_input_menu_entries, alias_replacement, canvas_image_candidates,
         description_replacement, empty_state_variant, entity_name_value_range,
@@ -15986,5 +16267,63 @@ summary: First episode
         assert_eq!(direct.len(), 1);
         assert_eq!(direct[0].match_ranges(), &[1usize..2]);
         assert!(!direct[0].pinyin_only());
+    }
+
+    #[test]
+    fn compact_paths_keep_the_file_name_and_elide_middle_directories() {
+        let path = "media/imports/linxiao-portrait.png";
+        assert_eq!(compact_path(path, 34), path);
+        assert_eq!(
+            compact_path(path, 30),
+            "…/imports/linxiao-portrait.png"
+        );
+        assert_eq!(compact_path(path, 24), "…/linxiao-portrait.png");
+        assert_eq!(
+            compact_path("media/imports/portrait.png", 32),
+            "media/imports/portrait.png"
+        );
+        assert_eq!(
+            compact_path("media/imports/a-very-long-file-name-for-a-portrait.png", 20),
+            "…/a-very-long-file-name-for-a-portrait.png"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn inspector_header_uses_two_rows_when_the_name_input_would_be_narrow(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("hero", window, cx));
+        });
+        for width in [320., 400.] {
+            window.simulate_resize(size(px(width), px(800.)));
+            for _ in 0..4 {
+                window.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                });
+                window.run_until_parked();
+            }
+            let header =
+                window.update(|window, _| window.find("semantic-inspector-header").bounds());
+            let input =
+                window.update(|window, _| window.find("semantic-inspector-name").bounds());
+            assert!(
+                input.size.width >= px(160.),
+                "name input width was {} at {width}",
+                input.size.width
+            );
+            assert!(
+                input.top() >= header.top() + px(30.),
+                "the name input should sit on a second header row at {width}"
+            );
+        }
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
     }
 }

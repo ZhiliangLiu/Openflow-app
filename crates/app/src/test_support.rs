@@ -630,7 +630,7 @@ impl TestAppHarness {
                 plugins::test_support::interactive_minimal(),
                 &[
                     ("en", plugins::test_support::NODE_ACTION_LOCALE_EN),
-                    ("zh-CN", plugins::test_support::NODE_ACTION_LOCALE_ZH),
+                    ("zh-CN", plugins::test_support::NODE_ACTION_LOCALE_ZH_CN),
                 ][..],
             ),
             "example.media" => (
