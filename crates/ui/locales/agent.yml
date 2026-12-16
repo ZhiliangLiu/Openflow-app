@@ -476,9 +476,15 @@ agent.command.more:
 agent.model.default:
   en: 'Default model'
   zh-CN: '默认模型'
+agent.model.trigger:
+  en: 'Model: %{model}'
+  zh-CN: '模型：%{model}'
 agent.reasoning.default:
   en: 'Model default'
   zh-CN: '模型默认'
+agent.reasoning.trigger:
+  en: 'Thinking: %{level}'
+  zh-CN: '思考：%{level}'
 agent.reasoning.off:
   en: 'Off'
   zh-CN: '关闭思考'
