@@ -48,7 +48,7 @@ use crate::design::{
     AppDialog, AppMenu, AppMenuItem, AppSplit, ArtTone, DialogActions, DialogSize, DialogVariant,
     DropZone, EmptyState, EmptyStateVariant, FilterBar, FilterChip, GenerativeArt,
     HoldToConfirmButton, InlineAlert, OverlayHeader, OverlayPanel, PageScaffold, PageWidth, Row,
-    ScrollRegion, SearchField, SegmentedControl, SegmentedItem, SelectionBar, SelectTrigger,
+    ScrollRegion, SearchField, SegmentedControl, SegmentedItem, SelectTrigger, SelectionBar,
     SplitPanel, StatusTone, Surface, SurfaceVariant, ToolbarSeparator, action_button,
     contain_vertical_scroll,
 };
@@ -1135,6 +1135,11 @@ impl AssetLibraryView {
                 AppStateEvent::ProjectChanged | AppStateEvent::SnapshotReplaced
             ) {
                 this.sync_project(cx);
+                this.reload(cx);
+            } else if matches!(
+                event,
+                AppStateEvent::TrashChanged | AppStateEvent::ExternalChange { .. }
+            ) {
                 this.reload(cx);
             } else if matches!(event, AppStateEvent::SettingsChanged) {
                 this.on_settings_changed(cx);

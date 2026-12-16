@@ -2972,7 +2972,7 @@ mod tests {
             let subscription = cx.subscribe(&composer, {
                 let changes = changes_for_host.clone();
                 let compacts = compacts_for_host.clone();
-                move |_: &mut ContextGaugeHost, _, event: &ComposerEvent, _| match event {
+                move |_: &mut Root, _, event: &ComposerEvent, _| match event {
                     ComposerEvent::ContextLimitChanged(limit) => changes.borrow_mut().push(*limit),
                     ComposerEvent::Compact => *compacts.borrow_mut() += 1,
                     _ => {}

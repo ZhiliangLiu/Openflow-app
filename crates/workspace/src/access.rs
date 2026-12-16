@@ -86,6 +86,7 @@ pub(crate) fn coordinator_for(identity: EntryIdentity) -> Arc<Coordinator> {
     if let Some(existing) = registry.get(&identity).and_then(Weak::upgrade) {
         return existing;
     }
+    registry.retain(|_, entry| entry.strong_count() > 0);
     let coordinator = Arc::new(Coordinator {
         state: Mutex::new(State {
             entries: HashMap::new(),

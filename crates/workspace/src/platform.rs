@@ -21,6 +21,7 @@ use rustix::fs::RenameFlags;
 use crate::access::Coordinator;
 use crate::access::coordinator_for;
 use crate::error::WorkspaceError;
+use crate::path::WorkspacePath;
 
 const NAME_RESOLUTION_ATTEMPTS: usize = 8;
 
@@ -469,6 +470,7 @@ pub struct WorkspaceRoot {
     handle: Arc<DirectoryHandle>,
     path: Arc<PathBuf>,
     coordinator: Arc<Coordinator>,
+    coordinator_prefix: Option<WorkspacePath>,
 }
 
 impl WorkspaceRoot {
@@ -484,6 +486,7 @@ impl WorkspaceRoot {
             handle: Arc::new(handle),
             path: Arc::new(canonical),
             coordinator,
+            coordinator_prefix: None,
         })
     }
 
@@ -491,11 +494,29 @@ impl WorkspaceRoot {
         handle: DirectoryHandle,
         path: PathBuf,
         coordinator: Arc<Coordinator>,
+        coordinator_prefix: Option<WorkspacePath>,
     ) -> Self {
         Self {
             handle: Arc::new(handle),
             path: Arc::new(path),
             coordinator,
+            coordinator_prefix,
+        }
+    }
+
+    pub(crate) fn coordinator_path(
+        &self,
+        path: &WorkspacePath,
+    ) -> Result<WorkspacePath, WorkspaceError> {
+        match &self.coordinator_prefix {
+            Some(prefix) if !prefix.as_str().is_empty() => {
+                if path.as_str().is_empty() {
+                    Ok(prefix.clone())
+                } else {
+                    WorkspacePath::parse(&format!("{}/{}", prefix.as_str(), path.as_str()))
+                }
+            }
+            Some(_) | None => Ok(path.clone()),
         }
     }
 

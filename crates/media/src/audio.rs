@@ -1,3 +1,6 @@
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::process::Stdio;
@@ -68,8 +71,7 @@ impl AudioConverter {
         if cancel.is_cancelled() {
             return Err(AudioConversionError::Cancelled);
         }
-        let sequence = AUDIO_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let stem = format!("audio-{}-{sequence}", std::process::id());
+        let stem = random_stem();
         let input = self.staging_root.join(format!("{stem}.wav"));
         let output = self.staging_root.join(format!("{stem}.mp3"));
         let encoding = AudioEncoding {
@@ -91,12 +93,7 @@ impl AudioConverter {
         cancel: &CancellationToken,
         limit: Duration,
     ) -> Result<Vec<u8>, AudioConversionError> {
-        std::fs::write(input, bytes).map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
-                AudioConversionError::ToolUnavailable
-            }
-            _ => AudioConversionError::EncodeFailed,
-        })?;
+        write_exclusive_input(input, bytes)?;
         let bitrate = format!("{}k", encoding.bitrate_kbps);
         let mut command = Command::new(&self.ffmpeg);
         command
@@ -159,6 +156,37 @@ impl AudioConverter {
         }
         std::fs::read(output).map_err(|_| AudioConversionError::EncodeFailed)
     }
+}
+
+fn random_stem() -> String {
+    let sequence = AUDIO_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let mut first = RandomState::new().build_hasher();
+    first.write_u32(std::process::id());
+    first.write_u64(sequence);
+    let high = first.finish();
+    let mut second = RandomState::new().build_hasher();
+    second.write_u64(high);
+    second.write_u64(sequence);
+    let low = second.finish();
+    format!("audio-{high:016x}{low:016x}")
+}
+
+fn write_exclusive_input(path: &Path, bytes: &[u8]) -> Result<(), AudioConversionError> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
+            AudioConversionError::ToolUnavailable
+        }
+        _ => AudioConversionError::EncodeFailed,
+    })?;
+    file.write_all(bytes)
+        .map_err(|_| AudioConversionError::EncodeFailed)
 }
 
 fn is_wav(bytes: &[u8]) -> bool {
@@ -243,9 +271,7 @@ mod tests {
         ] {
             assert!(arguments.lines().any(|line| line == expected), "{expected}");
         }
-        let remaining = std::fs::read_dir(&staging)
-            .expect("staging list")
-            .count();
+        let remaining = std::fs::read_dir(&staging).expect("staging list").count();
         assert_eq!(remaining, 0);
     }
 
@@ -282,5 +308,29 @@ mod tests {
             slow.convert_wav(&wav(), None, 128, &cancel, Duration::from_millis(50)),
             Err(AudioConversionError::TimedOut)
         );
+    }
+
+    #[test]
+    fn exclusive_input_rejects_symlinks_and_sets_private_mode() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let target = temp.path().join("target.txt");
+        std::fs::write(&target, b"original").expect("target");
+        let link = temp.path().join("staged.wav");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        assert_eq!(
+            write_exclusive_input(&link, b"overwrite"),
+            Err(AudioConversionError::EncodeFailed)
+        );
+        assert_eq!(std::fs::read(&target).expect("read target"), b"original");
+
+        let fresh = temp.path().join("fresh.wav");
+        write_exclusive_input(&fresh, b"payload").expect("fresh write");
+        let mode = std::fs::metadata(&fresh)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_ne!(random_stem(), random_stem());
     }
 }

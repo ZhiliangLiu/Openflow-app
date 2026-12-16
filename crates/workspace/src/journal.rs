@@ -323,6 +323,7 @@ pub(crate) fn journal_queue(identity: EntryIdentity) -> Arc<AsyncMutex<()>> {
     if let Some(existing) = queues.get(&identity).and_then(Weak::upgrade) {
         return existing;
     }
+    queues.retain(|_, entry| entry.strong_count() > 0);
     let queue = Arc::new(AsyncMutex::new(()));
     queues.insert(identity, Arc::downgrade(&queue));
     queue

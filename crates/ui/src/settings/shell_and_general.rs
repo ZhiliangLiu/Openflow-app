@@ -20,10 +20,10 @@ use crate::design::icons::{Concept, concept};
 use crate::design::status::StatusTone;
 use crate::design::{
     AppDialog, AppSidebar, BrandBackdrop, ChoiceCard, ColorSwatch, DialogActions, DialogSize,
-    DialogVariant, EmptyState, EmptyStateVariant, Field, FormActions, InlineAlert,
-    InputField, NavItem, NavSection, PageScaffold, PageWidth, SectionHeader, SegmentedControl,
-    SegmentedItem, SettingRow, Surface, SurfaceVariant, SwitchField, TextareaField, ThemePreview,
-    action_button, link_button, typography,
+    DialogVariant, EmptyState, EmptyStateVariant, Field, FormActions, InlineAlert, InputField,
+    NavItem, NavSection, PageScaffold, PageWidth, SectionHeader, SegmentedControl, SegmentedItem,
+    SettingRow, Surface, SurfaceVariant, SwitchField, TextareaField, ThemePreview, action_button,
+    link_button, typography,
 };
 use crate::format;
 use crate::i18n::{LocalePreference, LocalizedError, localize_error};
@@ -437,12 +437,14 @@ fn can_save_developer(valid: bool, dirty: bool, loaded: bool, busy: bool) -> boo
     valid && dirty && loaded && !busy
 }
 
-fn set_textarea_text(input: &Entity<TextareaState>, text: String, cx: &mut Context<SettingsShell>) {
-    let Some(window) = cx.active_window() else {
-        return;
-    };
+fn set_textarea_text(
+    window_handle: AnyWindowHandle,
+    input: &Entity<TextareaState>,
+    text: String,
+    cx: &mut Context<SettingsShell>,
+) {
     let input = input.clone();
-    if let Err(error) = window.update(cx, |_, window, cx| {
+    if let Err(error) = window_handle.update(cx, |_, window, cx| {
         input.update(cx, |input, cx| input.set_value(text, window, cx));
     }) {
         logging::warn!(reason = ?error, "settings textarea window unavailable");
@@ -450,15 +452,13 @@ fn set_textarea_text(input: &Entity<TextareaState>, text: String, cx: &mut Conte
 }
 
 fn set_textarea_placeholder(
+    window_handle: AnyWindowHandle,
     input: &Entity<TextareaState>,
     text: String,
     cx: &mut Context<SettingsShell>,
 ) {
-    let Some(window) = cx.active_window() else {
-        return;
-    };
     let input = input.clone();
-    if let Err(error) = window.update(cx, |_, window, cx| {
+    if let Err(error) = window_handle.update(cx, |_, window, cx| {
         input.update(cx, |input, cx| input.set_placeholder(text, window, cx));
     }) {
         logging::warn!(reason = ?error, "settings textarea window unavailable");
@@ -610,6 +610,7 @@ pub struct SettingsShell {
     locale: LocalePreference,
     sidebar_focus: FocusHandle,
     page_focus: FocusHandle,
+    window_handle: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -719,6 +720,7 @@ impl SettingsShell {
             locale,
             sidebar_focus,
             page_focus,
+            window_handle: window.window_handle(),
             _subscriptions: Vec::new(),
         };
         let preferences = shell.prefs.clone();
@@ -734,16 +736,19 @@ impl SettingsShell {
                 if locale != this.locale {
                     this.locale = locale;
                     set_textarea_placeholder(
+                        this.window_handle,
                         &personalization_input,
                         t!("settings.personalization.agents_placeholder").into_owned(),
                         cx,
                     );
                     set_textarea_placeholder(
+                        this.window_handle,
                         &memory_input,
                         t!("settings.personalization.memory_empty").into_owned(),
                         cx,
                     );
                     set_textarea_placeholder(
+                        this.window_handle,
                         &developer_input,
                         t!("settings.developer.prompt_hint").into_owned(),
                         cx,
@@ -751,11 +756,9 @@ impl SettingsShell {
                 }
                 let scale = prefs.read(cx).font_scale();
                 let slider_scale = scale_from_slider(scale_slider.read(cx).value().start());
-                if slider_scale != scale
-                    && let Some(window) = cx.active_window()
-                {
+                if slider_scale != scale {
                     let slider = scale_slider.clone();
-                    let outcome = window.update(cx, |_, window, cx| {
+                    let outcome = this.window_handle.update(cx, |_, window, cx| {
                         slider.update(cx, |slider, cx| {
                             slider.set_value(f32::from(scale), window, cx);
                         });
@@ -773,12 +776,10 @@ impl SettingsShell {
                     .accent_override
                     .map(accent_hex_of)
                     .unwrap_or_default();
-                if accent != this.accent_shown
-                    && let Some(window) = cx.active_window()
-                {
+                if accent != this.accent_shown {
                     let input = accent_input.clone();
                     let next = accent.clone();
-                    let outcome = window.update(cx, |_, window, cx| {
+                    let outcome = this.window_handle.update(cx, |_, window, cx| {
                         input.update(cx, |input, cx| input.set_value(next, window, cx));
                     });
                     if let Err(error) = outcome {
@@ -790,12 +791,10 @@ impl SettingsShell {
                     this.accent_shown = accent;
                 }
                 let edge_color = prefs.read(cx).edge_color().to_owned();
-                if edge_color != this.edge_color_shown
-                    && let Some(window) = cx.active_window()
-                {
+                if edge_color != this.edge_color_shown {
                     let input = edge_color_input.clone();
                     let next = edge_color.clone();
-                    let outcome = window.update(cx, |_, window, cx| {
+                    let outcome = this.window_handle.update(cx, |_, window, cx| {
                         input.update(cx, |input, cx| input.set_value(next, window, cx));
                     });
                     if let Err(error) = outcome {
@@ -888,7 +887,10 @@ impl SettingsShell {
                 }
             }),
             cx.subscribe(&shell.app_state, |_, _, event: &AppStateEvent, cx| {
-                if matches!(event, AppStateEvent::UpdateChanged) {
+                if matches!(
+                    event,
+                    AppStateEvent::UpdateChanged | AppStateEvent::SnapshotReplaced
+                ) {
                     cx.notify();
                 }
             }),
@@ -1186,7 +1188,7 @@ impl SettingsShell {
                                 view.memory_editing = false;
                                 view.memory_delete_error = None;
                             }
-                            set_textarea_text(&input, content, cx);
+                            set_textarea_text(view.window_handle, &input, content, cx);
                             cx.notify();
                         }
                         Err(error) => {
@@ -1370,6 +1372,7 @@ impl SettingsShell {
                         if view.memory_state.saving {
                             return false;
                         }
+                        view.memory_state.generation = view.memory_state.generation.wrapping_add(1);
                         view.memory_state.saving = true;
                         view.memory_delete_error = None;
                         cx.notify();
@@ -1394,7 +1397,12 @@ impl SettingsShell {
                                     state.error = None;
                                     view.memory_editing = false;
                                     view.memory_delete_error = None;
-                                    set_textarea_text(&view.memory, String::new(), cx);
+                                    set_textarea_text(
+                                        view.window_handle,
+                                        &view.memory,
+                                        String::new(),
+                                        cx,
+                                    );
                                     cx.notify();
                                 });
                             }
@@ -1474,7 +1482,7 @@ impl SettingsShell {
                     view.developer_loaded = prompt.clone();
                     view.developer_revision = Some(revision);
                     view.developer_error = None;
-                    set_textarea_text(&input, prompt, cx);
+                    set_textarea_text(view.window_handle, &input, prompt, cx);
                     cx.notify();
                 });
             }
@@ -1731,8 +1739,12 @@ impl SettingsShell {
             let edge_preview = hex_color(self.prefs.read(cx).edge_color())
                 .unwrap_or(theme.colors.canvas.edge_active);
             edge_row = edge_row.child(
-                ColorSwatch::new("general-edge-color-swatch", edge_preview, edge_label.clone())
-                    .preview_only(true),
+                ColorSwatch::new(
+                    "general-edge-color-swatch",
+                    edge_preview,
+                    edge_label.clone(),
+                )
+                .preview_only(true),
             );
             edge_row = edge_row.child(
                 InputField::new(&self.edge_color_hex)
@@ -1812,18 +1824,21 @@ impl SettingsShell {
             let candidate = style_candidate(&preference, style);
             let resolved = self.registry.resolve(&candidate, system_mode);
             styles = styles.child(
-                div().flex_1().min_w(theme.style.layout.reading_width * 0.25).child(
-                    ChoiceCard::new(format!("appearance-style-{}", style_slug(style)), t!(key))
-                        .fill_width(true)
-                        .preview(ThemePreview::new(&resolved))
-                        .selected(preference.style == style)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.prefs.update(cx, |prefs, cx| {
-                                prefs.set_theme_style(style, cx);
-                            });
-                            cx.notify();
-                        })),
-                ),
+                div()
+                    .flex_1()
+                    .min_w(theme.style.layout.reading_width * 0.25)
+                    .child(
+                        ChoiceCard::new(format!("appearance-style-{}", style_slug(style)), t!(key))
+                            .fill_width(true)
+                            .preview(ThemePreview::new(&resolved))
+                            .selected(preference.style == style)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.prefs.update(cx, |prefs, cx| {
+                                    prefs.set_theme_style(style, cx);
+                                });
+                                cx.notify();
+                            })),
+                    ),
             );
         }
         let mut palettes = h_flex()
@@ -1835,18 +1850,21 @@ impl SettingsShell {
             let candidate = palette_candidate(&preference, palette);
             let resolved = self.registry.resolve(&candidate, system_mode);
             palettes = palettes.child(
-                div().flex_1().min_w(theme.style.layout.reading_width * 0.25).child(
-                    ChoiceCard::new(format!("appearance-palette-{palette}"), t!(key))
-                        .fill_width(true)
-                        .preview(ThemePreview::new(&resolved))
-                        .selected(preference.palette.0 == palette)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.prefs.update(cx, |prefs, cx| {
-                                prefs.set_theme_palette(palette, cx);
-                            });
-                            cx.notify();
-                        })),
-                ),
+                div()
+                    .flex_1()
+                    .min_w(theme.style.layout.reading_width * 0.25)
+                    .child(
+                        ChoiceCard::new(format!("appearance-palette-{palette}"), t!(key))
+                            .fill_width(true)
+                            .preview(ThemePreview::new(&resolved))
+                            .selected(preference.palette.0 == palette)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.prefs.update(cx, |prefs, cx| {
+                                    prefs.set_theme_palette(palette, cx);
+                                });
+                                cx.notify();
+                            })),
+                    ),
             );
         }
         let mut modes = h_flex()
@@ -1857,30 +1875,33 @@ impl SettingsShell {
         for (mode, key) in MODE_CHOICES {
             let preview = mode_preview(&self.registry, &preference, mode, system_mode);
             modes = modes.child(
-                div().flex_1().min_w(theme.style.layout.reading_width * 0.25).child(
-                    ChoiceCard::new(
-                        format!(
-                            "appearance-mode-{}",
-                            match mode {
-                                AppearanceMode::System => "system",
-                                AppearanceMode::Light => "light",
-                                AppearanceMode::Dark => "dark",
-                            }
-                        ),
-                        t!(key),
-                    )
-                    .fill_width(true)
-                    .preview(preview)
-                    .selected(preference.appearance == mode)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.prefs.update(cx, |prefs, cx| {
-                            let mut next = prefs.theme_preference().clone();
-                            next.appearance = mode;
-                            prefs.set_theme_preference(next, cx);
-                        });
-                        cx.notify();
-                    })),
-                ),
+                div()
+                    .flex_1()
+                    .min_w(theme.style.layout.reading_width * 0.25)
+                    .child(
+                        ChoiceCard::new(
+                            format!(
+                                "appearance-mode-{}",
+                                match mode {
+                                    AppearanceMode::System => "system",
+                                    AppearanceMode::Light => "light",
+                                    AppearanceMode::Dark => "dark",
+                                }
+                            ),
+                            t!(key),
+                        )
+                        .fill_width(true)
+                        .preview(preview)
+                        .selected(preference.appearance == mode)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.prefs.update(cx, |prefs, cx| {
+                                let mut next = prefs.theme_preference().clone();
+                                next.appearance = mode;
+                                prefs.set_theme_preference(next, cx);
+                            });
+                            cx.notify();
+                        })),
+                    ),
             );
         }
         let scale_control = h_flex()
@@ -1891,11 +1912,11 @@ impl SettingsShell {
                     .w(theme.style.layout.settings_slider_width)
                     .flex_shrink_0()
                     .child(
-                    Slider::new(&self.scale_slider)
-                        .horizontal()
-                        .w_full()
-                        .accessibility_label(t!("settings.appearance.scale").into_owned()),
-                ),
+                        Slider::new(&self.scale_slider)
+                            .horizontal()
+                            .w_full()
+                            .accessibility_label(t!("settings.appearance.scale").into_owned()),
+                    ),
             )
             .child(
                 InputField::read_only_value(format::percentage(u32::from(scale)))
@@ -1998,8 +2019,7 @@ impl SettingsShell {
                 .child(error),
             );
         }
-        let accent_row =
-            SettingRow::new(t!("settings.appearance.accent")).control(accent_control);
+        let accent_row = SettingRow::new(t!("settings.appearance.accent")).control(accent_control);
         let reduce_motion = {
             let mut control = SegmentedControl::new("appearance-reduce-motion", self.reduce_motion);
             for (value, key) in REDUCE_MOTION_CHOICES {
@@ -2234,12 +2254,13 @@ impl SettingsShell {
                 ),
             );
         } else {
-            memory_card =
-                memory_card.child(Field::new(t!("settings.editor.content")).child(
+            memory_card = memory_card.child(
+                Field::new(t!("settings.editor.content")).child(
                     TextareaField::new(&self.memory)
                         .disabled(!memory_ready)
                         .h(theme.style.layout.memory_textarea_height),
-                ));
+                ),
+            );
         }
         if !memory_empty {
             memory_card = memory_card.child(
@@ -2403,7 +2424,12 @@ impl SettingsShell {
                 action_button("developer-restore-default", reset_enabled, cx)
                     .label(t!("settings.developer.restore_default"))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        set_textarea_text(&this.developer_prompt, String::new(), cx);
+                        set_textarea_text(
+                            this.window_handle,
+                            &this.developer_prompt,
+                            String::new(),
+                            cx,
+                        );
                         cx.notify();
                     })),
             )
@@ -2450,8 +2476,8 @@ impl SettingsShell {
                 }))
                 .into_any_element(),
             UpdateControl::Disabled | UpdateControl::Inert => {
-                let button = action_button("about-check-update", false, cx)
-                    .label(t!("update.check"));
+                let button =
+                    action_button("about-check-update", false, cx).label(t!("update.check"));
                 div()
                     .id("about-check-update-wrap")
                     .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
@@ -3969,9 +3995,7 @@ mod tests {
             shell.personalization_state.ready() && shell.memory_state.ready()
         });
         window.update(|window, cx| window.render_frame(cx));
-        assert!(
-            window.update(|window, _| window.try_find("general-edge-color-swatch").is_none())
-        );
+        assert!(window.update(|window, _| window.try_find("general-edge-color-swatch").is_none()));
         focus_and_activate(window, "general-edge-custom");
         wait_for_setting(
             &runtime,
@@ -3985,9 +4009,7 @@ mod tests {
             window.update(|_, cx| prefs.read(cx).edge_color_mode().to_owned()),
             "custom"
         );
-        assert!(
-            window.update(|window, _| window.try_find("general-edge-color-swatch").is_some())
-        );
+        assert!(window.update(|window, _| window.try_find("general-edge-color-swatch").is_some()));
         window.update(|window, cx| {
             let input = shell.read(cx).edge_color_hex.read(cx).focus_handle(cx);
             input.focus(window, cx);

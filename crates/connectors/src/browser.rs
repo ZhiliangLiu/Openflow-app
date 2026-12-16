@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs::DirBuilder;
 use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -45,6 +46,8 @@ use chromiumoxide::handler::HandlerConfig;
 use chromiumoxide::page::{Page, ScreenshotParams};
 use futures::StreamExt;
 use process_wrap::tokio::{CommandWrap, KillOnDrop};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream, lookup_host};
 use tokio::sync::{Notify, mpsc, watch};
 use types::CancellationToken;
 use types::TaskId;
@@ -63,6 +66,12 @@ const READ_PAGE_SIZE: usize = 12_000;
 const TABS_PAGE_SIZE: usize = 20;
 const TAB_URL_LIMIT: usize = 2_000;
 const TAB_TITLE_LIMIT: usize = 300;
+const MAX_READ_TEXT_UTF16: usize = 512_000;
+const MAX_SNAPSHOT_FRAMES: usize = 64;
+const MAX_SNAPSHOT_NODES: usize = 20_000;
+const MAX_SCREENSHOT_BYTES: usize = 16 * 1024 * 1024;
+const EGRESS_PROXY_HEADER_LIMIT: usize = 16 * 1024;
+const EGRESS_PROXY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SESSION_TITLE_LIMIT: usize = 1_000;
 const MAX_TEXT_LENGTH: usize = 20_000;
 const MAX_REFERENCE_LENGTH: usize = 100;
@@ -144,6 +153,7 @@ impl fmt::Display for BrowserTabId {
 pub struct BrowserOptions {
     executable_path: Option<PathBuf>,
     profile_root: Option<PathBuf>,
+    allow_loopback: bool,
 }
 
 impl BrowserOptions {
@@ -164,6 +174,11 @@ impl BrowserOptions {
         }
         self.profile_root = Some(path);
         Ok(self)
+    }
+
+    pub fn with_allow_loopback(mut self, allow: bool) -> Self {
+        self.allow_loopback = allow;
+        self
     }
 }
 
@@ -585,16 +600,22 @@ impl BrowserClient {
         {
             return Err(ConnectorError::new(ConnectorErrorCode::BrowserMissing));
         }
+        let allow_loopback = options.allow_loopback;
         let backend: Arc<dyn BrowserBackend> = Arc::new(RealBackend::new(options));
         Ok(Self {
-            runtime: Arc::new_cyclic(|weak| Runtime::new(backend, weak.clone())),
+            runtime: Arc::new_cyclic(|weak| Runtime::new(backend, allow_loopback, weak.clone())),
         })
     }
 
     #[cfg(test)]
     fn with_backend(backend: Arc<dyn BrowserBackend>) -> Self {
+        Self::with_backend_policy(backend, true)
+    }
+
+    #[cfg(test)]
+    fn with_backend_policy(backend: Arc<dyn BrowserBackend>, allow_loopback: bool) -> Self {
         Self {
-            runtime: Arc::new_cyclic(|weak| Runtime::new(backend, weak.clone())),
+            runtime: Arc::new_cyclic(|weak| Runtime::new(backend, allow_loopback, weak.clone())),
         }
     }
 
@@ -838,7 +859,22 @@ fn split_utf16(text: &str, offset: usize, limit: usize) -> Option<(String, usize
     Some((result, length))
 }
 
-fn validate_web_url(value: &str) -> Result<String, ConnectorError> {
+fn is_blocked_browser_host(url: &Url, allow_loopback: bool) -> bool {
+    match url.host() {
+        None => true,
+        Some(url::Host::Domain(domain)) => {
+            let normalized = domain.trim_end_matches('.').to_ascii_lowercase();
+            if normalized == "localhost" || normalized.ends_with(".localhost") {
+                return !allow_loopback;
+            }
+            false
+        }
+        Some(url::Host::Ipv4(ip)) => !crate::web::public_address(IpAddr::V4(ip), allow_loopback),
+        Some(url::Host::Ipv6(ip)) => !crate::web::public_address(IpAddr::V6(ip), allow_loopback),
+    }
+}
+
+fn validate_web_url(value: &str, allow_loopback: bool) -> Result<String, ConnectorError> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return Err(ConnectorError::invalid_request());
@@ -850,23 +886,27 @@ fn validate_web_url(value: &str) -> Result<String, ConnectorError> {
     {
         return Err(ConnectorError::invalid_request());
     }
+    if is_blocked_browser_host(&parsed, allow_loopback) {
+        return Err(ConnectorError::permission_denied());
+    }
     Ok(trimmed.to_owned())
 }
 
-fn allowed_document_url(value: &str) -> bool {
+fn allowed_document_url_with_policy(value: &str, allow_loopback: bool) -> bool {
     Url::parse(value).is_ok_and(|parsed| {
         matches!(parsed.scheme(), "http" | "https")
             && parsed.username().is_empty()
             && parsed.password().is_none()
+            && !is_blocked_browser_host(&parsed, allow_loopback)
     })
 }
 
-fn is_internal_popup_document(url: Option<&str>) -> bool {
+fn is_internal_popup_document(url: Option<&str>, allow_loopback: bool) -> bool {
     url.is_none_or(|value| {
         value.is_empty()
             || value.starts_with("about:blank")
             || value.starts_with("chrome-error://")
-            || allowed_document_url(value)
+            || allowed_document_url_with_policy(value, allow_loopback)
     })
 }
 
@@ -917,13 +957,18 @@ fn validate_click_count(count: u8) -> Result<(), ConnectorError> {
     }
 }
 
-fn validate_action(action: BrowserAction) -> Result<BrowserAction, ConnectorError> {
+fn validate_action(
+    action: BrowserAction,
+    allow_loopback: bool,
+) -> Result<BrowserAction, ConnectorError> {
     match action {
         BrowserAction::Open { url } => Ok(BrowserAction::Open {
-            url: url.map(|value| validate_web_url(&value)).transpose()?,
+            url: url
+                .map(|value| validate_web_url(&value, allow_loopback))
+                .transpose()?,
         }),
         BrowserAction::Navigate { url } => Ok(BrowserAction::Navigate {
-            url: validate_web_url(&url)?,
+            url: validate_web_url(&url, allow_loopback)?,
         }),
         BrowserAction::Snapshot { offset } => Ok(BrowserAction::Snapshot { offset }),
         BrowserAction::Read { offset } => Ok(BrowserAction::Read { offset }),
@@ -953,7 +998,9 @@ fn validate_action(action: BrowserAction) -> Result<BrowserAction, ConnectorErro
         BrowserAction::Screenshot => Ok(BrowserAction::Screenshot),
         BrowserAction::Tabs { offset } => Ok(BrowserAction::Tabs { offset }),
         BrowserAction::NewTab { url } => Ok(BrowserAction::NewTab {
-            url: url.map(|value| validate_web_url(&value)).transpose()?,
+            url: url
+                .map(|value| validate_web_url(&value, allow_loopback))
+                .transpose()?,
         }),
         BrowserAction::SelectTab { tab_id } => Ok(BrowserAction::SelectTab { tab_id }),
         BrowserAction::CloseTab { tab_id } => Ok(BrowserAction::CloseTab { tab_id }),
@@ -961,7 +1008,7 @@ fn validate_action(action: BrowserAction) -> Result<BrowserAction, ConnectorErro
     }
 }
 
-fn validate_input(input: &BrowserInput) -> Result<(), ConnectorError> {
+fn validate_input(input: &BrowserInput, allow_loopback: bool) -> Result<(), ConnectorError> {
     match input {
         BrowserInput::Mouse {
             x,
@@ -1028,7 +1075,7 @@ fn validate_input(input: &BrowserInput) -> Result<(), ConnectorError> {
         | BrowserInput::Forward
         | BrowserInput::Reload => Ok(()),
         BrowserInput::Navigate { url } => {
-            validate_web_url(url)?;
+            validate_web_url(url, allow_loopback)?;
             Ok(())
         }
     }
@@ -1328,6 +1375,7 @@ fn decode_base64(value: &str) -> Option<Vec<u8>> {
 
 struct Runtime {
     backend: Arc<dyn BrowserBackend>,
+    allow_loopback: bool,
     state: Mutex<RuntimeState>,
     owner_locks: Mutex<HashMap<TaskId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     watcher_started: AtomicBool,
@@ -1347,6 +1395,7 @@ struct Session {
     id: BrowserSessionId,
     owner: TaskId,
     context: ContextKey,
+    allow_loopback: bool,
     state: Mutex<SessionState>,
     exec: tokio::sync::Mutex<()>,
     waiting: AtomicUsize,
@@ -1509,10 +1558,15 @@ impl Subscriber {
 }
 
 impl Runtime {
-    fn new(backend: Arc<dyn BrowserBackend>, weak_self: std::sync::Weak<Runtime>) -> Self {
+    fn new(
+        backend: Arc<dyn BrowserBackend>,
+        allow_loopback: bool,
+        weak_self: std::sync::Weak<Runtime>,
+    ) -> Self {
         let (shutdown, _) = watch::channel(None);
         Self {
             backend,
+            allow_loopback,
             state: Mutex::new(RuntimeState {
                 sessions: HashMap::new(),
                 owners: HashMap::new(),
@@ -1709,7 +1763,7 @@ impl Runtime {
         context: RequestContext,
     ) -> Result<BrowserResult, ConnectorError> {
         let started = Instant::now();
-        let action = validate_action(request.action)?;
+        let action = validate_action(request.action, self.allow_loopback)?;
         let deadline = self.request_deadline(&context);
         let cancel = context.cancellation().clone();
         self.check_deadline(deadline, &cancel)?;
@@ -1863,6 +1917,7 @@ impl Runtime {
             id: BrowserSessionId::new(),
             owner: owner.clone(),
             context,
+            allow_loopback: self.allow_loopback,
             state: Mutex::new(SessionState {
                 tabs: vec![TabEntry {
                     id: BrowserTabId::new(),
@@ -2377,7 +2432,7 @@ impl Runtime {
                     page_info
                         .url
                         .as_deref()
-                        .filter(|url| allowed_document_url(url))
+                        .filter(|url| allowed_document_url_with_policy(url, self.allow_loopback))
                         .unwrap_or("about:blank"),
                     TAB_URL_LIMIT,
                 ),
@@ -2458,25 +2513,38 @@ impl Runtime {
         )
         .await??;
         let tab_id = BrowserTabId::new();
-        {
+        let closed = {
             let mut state = lock(&session.state);
             if state.closed {
-                return Err(connector_error(
-                    ConnectorErrorCode::BrowserSessionUnavailable,
-                ));
+                true
+            } else {
+                state.tabs.push(TabEntry {
+                    id: tab_id.clone(),
+                    page,
+                    url: None,
+                    title: String::new(),
+                });
+                state.active = Some(tab_id);
+                state.input_generation = state.input_generation.wrapping_add(1);
+                state.ref_generation = state.ref_generation.wrapping_add(1);
+                state.refs.clear();
+                state.snapshot = None;
+                state.latest_frame = None;
+                false
             }
-            state.tabs.push(TabEntry {
-                id: tab_id.clone(),
-                page,
-                url: None,
-                title: String::new(),
-            });
-            state.active = Some(tab_id);
-            state.input_generation = state.input_generation.wrapping_add(1);
-            state.ref_generation = state.ref_generation.wrapping_add(1);
-            state.refs.clear();
-            state.snapshot = None;
-            state.latest_frame = None;
+        };
+        if closed {
+            if let Err(error) = self.backend.close_page(page).await {
+                logging::debug!(
+                    session_id = %session.id,
+                    phase = "new_tab_cleanup",
+                    code = %error.code(),
+                    "connectors.browser_page_close_failed"
+                );
+            }
+            return Err(connector_error(
+                ConnectorErrorCode::BrowserSessionUnavailable,
+            ));
         }
         let result = with_deadline(
             self.backend.activate(page),
@@ -2647,7 +2715,7 @@ impl Runtime {
             .await?;
             match page_info {
                 Ok(info) => {
-                    if !is_internal_popup_document(info.raw_url.as_deref()) {
+                    if !is_internal_popup_document(info.raw_url.as_deref(), self.allow_loopback) {
                         if let Err(error) = self.backend.close_page(descriptor.page).await {
                             logging::debug!(session_id = %session.id, phase = "popup", code = %error.code(), "connectors.browser_popup_close_failed");
                         }
@@ -2669,7 +2737,9 @@ impl Runtime {
                 state.tabs.push(TabEntry {
                     id: tab_id.clone(),
                     page: descriptor.page,
-                    url: info.url.filter(|url| allowed_document_url(url)),
+                    url: info
+                        .url
+                        .filter(|url| allowed_document_url_with_policy(url, self.allow_loopback)),
                     title: truncate_utf16(&info.title, TAB_TITLE_LIMIT),
                 });
                 if descriptor.opener == active_page {
@@ -2729,7 +2799,7 @@ impl Runtime {
             Ok(info) => {
                 let url = info
                     .url
-                    .filter(|url| allowed_document_url(url))
+                    .filter(|url| allowed_document_url_with_policy(url, self.allow_loopback))
                     .or(last_url);
                 let title = truncate_utf16(&info.title, SESSION_TITLE_LIMIT);
                 {
@@ -3159,7 +3229,7 @@ impl Runtime {
         input: BrowserInput,
         context: RequestContext,
     ) -> Result<BrowserState, ConnectorError> {
-        validate_input(&input)?;
+        validate_input(&input, self.allow_loopback)?;
         let deadline = self.request_deadline(&context);
         let cancel = context.cancellation().clone();
         self.check_deadline(deadline, &cancel)?;
@@ -3252,7 +3322,7 @@ impl Runtime {
         }
         match input {
             BrowserInput::Navigate { url } => {
-                let url = validate_web_url(&url)?;
+                let url = validate_web_url(&url, self.allow_loopback)?;
                 self.invalidate_for_action(session, deadline, cancel)
                     .await?;
                 {
@@ -3740,7 +3810,7 @@ impl Session {
         let mut url = state.url.clone();
         if url
             .as_deref()
-            .is_some_and(|value| !allowed_document_url(value))
+            .is_some_and(|value| !allowed_document_url_with_policy(value, self.allow_loopback))
         {
             url = None;
         }
@@ -3844,16 +3914,18 @@ async fn install_document_policy(slot: &BrowserSlot, page: &Page) -> Result<(), 
     if lock(&slot.policies).contains(&target) {
         return Ok(());
     }
-    enable_document_policy(page).await?;
-    lock(&slot.policies).insert(target);
+    let handle = enable_document_policy(page, slot.allow_loopback).await?;
+    lock(&slot.policies).insert(target.clone());
+    if let Some(previous) = lock(&slot.policy_tasks).insert(target, handle) {
+        previous.abort();
+    }
     Ok(())
 }
 
-async fn enable_document_policy(page: &Page) -> Result<(), ConnectorError> {
-    let main_frame = match page.execute(GetFrameTreeParams {}).await {
-        Ok(response) => Some(response.result.frame_tree.frame.id),
-        Err(_) => page.mainframe().await.map_err(map_backend_error)?,
-    };
+async fn enable_document_policy(
+    page: &Page,
+    allow_loopback: bool,
+) -> Result<tokio::task::JoinHandle<()>, ConnectorError> {
     let mut events = page
         .event_listener::<EventRequestPaused>()
         .await
@@ -3868,12 +3940,9 @@ async fn enable_document_policy(page: &Page) -> Result<(), ConnectorError> {
     .await
     .map_err(map_backend_error)?;
     let policy_page = page.clone();
-    tokio::spawn(async move {
+    let handle = tokio::spawn(async move {
         while let Some(event) = events.next().await {
-            let top_level = main_frame
-                .as_ref()
-                .is_none_or(|frame| &event.frame_id == frame);
-            let allowed = !top_level || allowed_document_url(&event.request.url);
+            let allowed = allowed_document_url_with_policy(&event.request.url, allow_loopback);
             let outcome = if allowed {
                 policy_page
                     .execute(ContinueRequestParams::new(event.request_id.clone()))
@@ -3901,7 +3970,306 @@ async fn enable_document_policy(page: &Page) -> Result<(), ConnectorError> {
             }
         }
     });
+    Ok(handle)
+}
+
+struct BrowserEgressProxy {
+    address: SocketAddr,
+    shutdown: CancellationToken,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl BrowserEgressProxy {
+    async fn start(allow_loopback: bool) -> Result<Self, ConnectorError> {
+        let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .map_err(|_| connector_error(ConnectorErrorCode::BrowserLaunchFailed))?;
+        let address = listener
+            .local_addr()
+            .map_err(|_| connector_error(ConnectorErrorCode::BrowserLaunchFailed))?;
+        let shutdown = CancellationToken::new();
+        let loop_shutdown = shutdown.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = loop_shutdown.cancelled() => break,
+                    accepted = listener.accept() => {
+                        let Ok((stream, _)) = accepted else {
+                            break;
+                        };
+                        let connection_shutdown = loop_shutdown.clone();
+                        tokio::spawn(async move {
+                            tokio::select! {
+                                _ = connection_shutdown.cancelled() => {}
+                                result = handle_browser_proxy_connection(
+                                    stream,
+                                    allow_loopback,
+                                    connection_shutdown.clone(),
+                                ) => {
+                                    if result.is_err() {
+                                        logging::debug!(
+                                            "connectors.managed_browser_egress_proxy_rejected_connection"
+                                        );
+                                    }
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+        });
+        Ok(Self {
+            address,
+            shutdown,
+            task: Some(task),
+        })
+    }
+
+    fn proxy_url(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
+    async fn stop(mut self) {
+        self.shutdown.cancel();
+        if let Some(task) = self.task.take() {
+            task.abort();
+            if task.await.is_err() {
+                logging::debug!("connectors.managed_browser_egress_proxy_task_stopped");
+            }
+        }
+    }
+}
+
+impl Drop for BrowserEgressProxy {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+async fn handle_browser_proxy_connection(
+    mut client: TcpStream,
+    allow_loopback: bool,
+    shutdown: CancellationToken,
+) -> Result<(), ConnectorError> {
+    let mut reader = BufReader::new((&mut client).take(EGRESS_PROXY_HEADER_LIMIT as u64));
+    let mut request_line = String::new();
+    let read = read_browser_proxy_line(&mut reader, &mut request_line, &shutdown).await?;
+    if read == 0 || request_line.len() > EGRESS_PROXY_HEADER_LIMIT {
+        return Err(ConnectorError::new(ConnectorErrorCode::ProtocolError));
+    }
+    let mut parts = request_line.split_whitespace();
+    let method = parts
+        .next()
+        .ok_or_else(|| ConnectorError::new(ConnectorErrorCode::ProtocolError))?;
+    let target = parts
+        .next()
+        .ok_or_else(|| ConnectorError::new(ConnectorErrorCode::ProtocolError))?;
+    if !method.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return Err(ConnectorError::new(ConnectorErrorCode::ProtocolError));
+    }
+    let mut header_bytes = request_line.len();
+    let mut extra_headers = Vec::new();
+    loop {
+        let mut line = String::new();
+        let count = read_browser_proxy_line(&mut reader, &mut line, &shutdown).await?;
+        if count == 0 {
+            return Err(ConnectorError::new(ConnectorErrorCode::ProtocolError));
+        }
+        header_bytes = header_bytes.saturating_add(count);
+        if header_bytes > EGRESS_PROXY_HEADER_LIMIT {
+            return Err(ConnectorError::new(ConnectorErrorCode::TooLarge));
+        }
+        if line == "\r\n" || line == "\n" {
+            break;
+        }
+        extra_headers.push(line);
+    }
+    let buffered = reader.buffer().to_vec();
+    let client = reader.into_inner().into_inner();
+    if method.eq_ignore_ascii_case("CONNECT") {
+        let (host, port) = parse_proxy_authority(target, 443)?;
+        let mut upstream = match connect_validated_browser_egress(&host, port, allow_loopback).await
+        {
+            Ok(stream) => stream,
+            Err(error) => {
+                if error.kind() == ConnectorErrorCode::PermissionDenied {
+                    write_browser_proxy_error(client, "403 Forbidden").await;
+                } else {
+                    write_browser_proxy_error(client, "502 Bad Gateway").await;
+                }
+                return Err(error);
+            }
+        };
+        client
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+            .map_err(|_| ConnectorError::new(ConnectorErrorCode::ConnectionFailed))?;
+        if !buffered.is_empty() {
+            upstream
+                .write_all(&buffered)
+                .await
+                .map_err(|_| ConnectorError::new(ConnectorErrorCode::ConnectionFailed))?;
+        }
+        tokio::select! {
+            _ = shutdown.cancelled() => {}
+            result = tokio::io::copy_bidirectional(client, &mut upstream) => {
+                if result.is_err() {
+                    return Err(ConnectorError::new(ConnectorErrorCode::ConnectionFailed));
+                }
+            }
+        }
+        return Ok(());
+    }
+    let parsed =
+        Url::parse(target).map_err(|_| ConnectorError::new(ConnectorErrorCode::ProtocolError))?;
+    if !allowed_document_url_with_policy(target, allow_loopback) {
+        write_browser_proxy_error(client, "403 Forbidden").await;
+        return Err(ConnectorError::permission_denied());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| ConnectorError::new(ConnectorErrorCode::ProtocolError))?
+        .to_owned();
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    let mut upstream = match connect_validated_browser_egress(&host, port, allow_loopback).await {
+        Ok(stream) => stream,
+        Err(error) => {
+            if error.kind() == ConnectorErrorCode::PermissionDenied {
+                write_browser_proxy_error(client, "403 Forbidden").await;
+            } else {
+                write_browser_proxy_error(client, "502 Bad Gateway").await;
+            }
+            return Err(error);
+        }
+    };
+    let path_and_query = match parsed.query() {
+        Some(query) => format!("{}?{query}", parsed.path()),
+        None => parsed.path().to_owned(),
+    };
+    let mut forward = format!("{method} {path_and_query} HTTP/1.1\r\n");
+    for header in extra_headers {
+        let lower = header.to_ascii_lowercase();
+        if !lower.starts_with("proxy-") && !lower.starts_with("connection:") {
+            forward.push_str(&header);
+        }
+    }
+    forward.push_str("Connection: close\r\n\r\n");
+    upstream
+        .write_all(forward.as_bytes())
+        .await
+        .map_err(|_| ConnectorError::new(ConnectorErrorCode::ConnectionFailed))?;
+    if !buffered.is_empty() {
+        upstream
+            .write_all(&buffered)
+            .await
+            .map_err(|_| ConnectorError::new(ConnectorErrorCode::ConnectionFailed))?;
+    }
+    tokio::select! {
+        _ = shutdown.cancelled() => {}
+        result = tokio::io::copy_bidirectional(client, &mut upstream) => {
+            if result.is_err() {
+                return Err(ConnectorError::new(ConnectorErrorCode::ConnectionFailed));
+            }
+        }
+    }
     Ok(())
+}
+
+async fn read_browser_proxy_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    buffer: &mut String,
+    shutdown: &CancellationToken,
+) -> Result<usize, ConnectorError> {
+    tokio::select! {
+        _ = shutdown.cancelled() => Err(ConnectorError::cancelled()),
+        result = tokio::time::timeout(EGRESS_PROXY_CONNECT_TIMEOUT, reader.read_line(buffer)) => {
+            match result {
+                Ok(Ok(count)) => Ok(count),
+                Ok(Err(_)) => Err(ConnectorError::new(ConnectorErrorCode::ProtocolError)),
+                Err(_) => Err(ConnectorError::timeout()),
+            }
+        }
+    }
+}
+
+async fn write_browser_proxy_error(stream: &mut TcpStream, status: &str) {
+    let response = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    if stream.write_all(response.as_bytes()).await.is_err() {
+        logging::debug!("connectors.failed_to_write_egress_proxy_error_response");
+    }
+}
+
+fn parse_proxy_authority(
+    authority: &str,
+    default_port: u16,
+) -> Result<(String, u16), ConnectorError> {
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (host, after) = rest
+            .split_once(']')
+            .ok_or_else(|| ConnectorError::new(ConnectorErrorCode::ProtocolError))?;
+        let port = match after.strip_prefix(':') {
+            Some(value) => value
+                .parse::<u16>()
+                .map_err(|_| ConnectorError::new(ConnectorErrorCode::ProtocolError))?,
+            None => {
+                if !after.is_empty() {
+                    return Err(ConnectorError::new(ConnectorErrorCode::ProtocolError));
+                }
+                default_port
+            }
+        };
+        return Ok((format!("[{host}]"), port));
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port_str)) => {
+            let port = port_str
+                .parse::<u16>()
+                .map_err(|_| ConnectorError::new(ConnectorErrorCode::ProtocolError))?;
+            Ok((host.to_owned(), port))
+        }
+        None => Ok((authority.to_owned(), default_port)),
+    }
+}
+
+async fn connect_validated_browser_egress(
+    host: &str,
+    port: u16,
+    allow_loopback: bool,
+) -> Result<TcpStream, ConnectorError> {
+    let trimmed = host.trim_matches(|character| character == '[' || character == ']');
+    let normalized = trimmed.trim_end_matches('.').to_ascii_lowercase();
+    if (normalized == "localhost" || normalized.ends_with(".localhost")) && !allow_loopback {
+        return Err(ConnectorError::permission_denied());
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>()
+        && !crate::web::public_address(ip, allow_loopback)
+    {
+        return Err(ConnectorError::permission_denied());
+    }
+    let resolved: Vec<SocketAddr> = lookup_host((trimmed, port))
+        .await
+        .map_err(|_| ConnectorError::new(ConnectorErrorCode::ConnectionFailed))?
+        .collect();
+    if resolved.is_empty() {
+        return Err(ConnectorError::new(ConnectorErrorCode::ConnectionFailed));
+    }
+    if resolved
+        .iter()
+        .any(|addr| !crate::web::public_address(addr.ip(), allow_loopback))
+    {
+        return Err(ConnectorError::permission_denied());
+    }
+    for addr in resolved {
+        if let Ok(Ok(stream)) =
+            tokio::time::timeout(EGRESS_PROXY_CONNECT_TIMEOUT, TcpStream::connect(addr)).await
+        {
+            return Ok(stream);
+        }
+    }
+    Err(ConnectorError::new(ConnectorErrorCode::ConnectionFailed))
 }
 
 fn create_profile_directory(profile_root: &Path) -> Result<PathBuf, ConnectorError> {
@@ -4050,14 +4418,17 @@ struct RealBackend {
 struct BrowserSlot {
     id: u64,
     owner: TaskId,
+    allow_loopback: bool,
     browser: tokio::sync::Mutex<Option<Browser>>,
     process: Mutex<Option<Box<dyn process_wrap::tokio::ChildWrapper>>>,
+    proxy: Mutex<Option<BrowserEgressProxy>>,
     profile: PathBuf,
     handler: Mutex<Option<tokio::task::JoinHandle<()>>>,
     target_watcher: Mutex<Option<tokio::task::JoinHandle<()>>>,
     disconnected: AtomicBool,
     contexts: Mutex<HashSet<BrowserContextId>>,
     policies: Mutex<HashSet<String>>,
+    policy_tasks: Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     policy_lock: tokio::sync::Mutex<()>,
 }
 
@@ -4113,6 +4484,8 @@ impl RealBackend {
         if !is_executable_file(executable) {
             return Err(connector_error(ConnectorErrorCode::BrowserMissing));
         }
+        let proxy = BrowserEgressProxy::start(self.options.allow_loopback).await?;
+        let proxy_server_arg = format!("--proxy-server={}", proxy.proxy_url());
         let profile_guard = ProfileCleanupGuard::new(create_profile_directory(profile_root)?);
         let mut command = CommandWrap::with_new(executable, |command| {
             command.arg(format!(
@@ -4124,6 +4497,8 @@ impl RealBackend {
             command.arg("--no-default-browser-check");
             command.arg("--headless=new");
             command.arg("--window-size=1280,800");
+            command.arg(&proxy_server_arg);
+            command.arg("--proxy-bypass-list=<-loopback>");
             command.stdin(std::process::Stdio::null());
             command.stdout(std::process::Stdio::null());
             command.stderr(std::process::Stdio::null());
@@ -4186,14 +4561,17 @@ impl RealBackend {
         let slot = Arc::new(BrowserSlot {
             id: self.next_slot.fetch_add(1, Ordering::SeqCst),
             owner: owner.clone(),
+            allow_loopback: self.options.allow_loopback,
             browser: tokio::sync::Mutex::new(Some(browser)),
             process: Mutex::new(Some(process)),
+            proxy: Mutex::new(Some(proxy)),
             profile: profile_guard.disarm(),
             handler: Mutex::new(None),
             target_watcher: Mutex::new(None),
             disconnected: AtomicBool::new(false),
             contexts: Mutex::new(HashSet::new()),
             policies: Mutex::new(HashSet::new()),
+            policy_tasks: Mutex::new(HashMap::new()),
             policy_lock: tokio::sync::Mutex::new(()),
         });
         let handler_slot = Arc::downgrade(&slot);
@@ -4284,8 +4662,13 @@ impl RealBackend {
                             logging::debug!(owner_id = %task_slot.owner, phase = "popup", code = %error.code(), "connectors.browser_popup_policy_failed");
                         }
                         let current_url = page.url().await.ok().flatten();
-                        let disallowed = !is_internal_popup_document(Some(initial_url.as_str()))
-                            || !is_internal_popup_document(current_url.as_deref());
+                        let disallowed = !is_internal_popup_document(
+                            Some(initial_url.as_str()),
+                            task_slot.allow_loopback,
+                        ) || !is_internal_popup_document(
+                            current_url.as_deref(),
+                            task_slot.allow_loopback,
+                        );
                         if disallowed && let Err(error) = page.close().await {
                             logging::debug!(owner_id = %task_slot.owner, phase = "popup", code = %map_backend_error(error).code(), "connectors.browser_popup_close_failed");
                         }
@@ -4337,6 +4720,14 @@ impl RealBackend {
         }
         if let Some(watcher) = lock(&slot.target_watcher).take() {
             watcher.abort();
+        }
+        for (_, handle) in lock(&slot.policy_tasks).drain() {
+            handle.abort();
+        }
+        lock(&slot.policies).clear();
+        let proxy = lock(&slot.proxy).take();
+        if let Some(proxy) = proxy {
+            proxy.stop().await;
         }
         remove_profile_directory(&slot.profile).await;
         self.forget_slot(slot.id).await;
@@ -4417,9 +4808,17 @@ impl RealBackend {
 
     async fn remove_page(&self, key: PageKey) {
         lock(&self.pages).remove(&key);
-        lock(&self.page_contexts).remove(&key);
+        let slot = lock(&self.page_contexts)
+            .remove(&key)
+            .and_then(|context| self.context_slot(context));
         if let Some((slot_id, target)) = lock(&self.page_targets).remove(&key) {
-            lock(&self.targets).remove(&(slot_id, target));
+            lock(&self.targets).remove(&(slot_id, target.clone()));
+            if let Some(slot) = slot {
+                lock(&slot.policies).remove(&target);
+                if let Some(handle) = lock(&slot.policy_tasks).remove(&target) {
+                    handle.abort();
+                }
+            }
         }
         if let Some(handle) = lock(&self.streams).remove(&key) {
             handle.abort();
@@ -4633,7 +5032,6 @@ impl BrowserBackend for RealBackend {
     fn dispose_context(&self, context: ContextKey) -> BackendFuture<'_, ()> {
         Box::pin(async move {
             let id = lock(&self.contexts).remove(&context);
-            let slot = lock(&self.context_slots).remove(&context);
             let page_keys: Vec<PageKey> = lock(&self.page_contexts)
                 .iter()
                 .filter(|(_, value)| **value == context)
@@ -4642,6 +5040,7 @@ impl BrowserBackend for RealBackend {
             for key in page_keys {
                 self.remove_page(key).await;
             }
+            let slot = lock(&self.context_slots).remove(&context);
             let (Some(id), Some(slot)) = (id, slot) else {
                 return Ok(());
             };
@@ -4693,9 +5092,17 @@ impl BrowserBackend for RealBackend {
         Box::pin(async move {
             let key = page;
             let page = lock(&self.pages).remove(&key);
-            lock(&self.page_contexts).remove(&key);
+            let slot = lock(&self.page_contexts)
+                .remove(&key)
+                .and_then(|context| self.context_slot(context));
             if let Some((slot_id, target)) = lock(&self.page_targets).remove(&key) {
-                lock(&self.targets).remove(&(slot_id, target));
+                lock(&self.targets).remove(&(slot_id, target.clone()));
+                if let Some(slot) = slot {
+                    lock(&slot.policies).remove(&target);
+                    if let Some(handle) = lock(&slot.policy_tasks).remove(&target) {
+                        handle.abort();
+                    }
+                }
             }
             if let Some(handle) = lock(&self.streams).remove(&key) {
                 handle.abort();
@@ -4838,10 +5245,14 @@ impl BrowserBackend for RealBackend {
                 .ok()
                 .and_then(|index| history.entries.get(index))
                 .map(|entry| entry.url.clone());
+            let allow_loopback = self.options.allow_loopback;
             let url = raw_url
                 .clone()
-                .filter(|value| allowed_document_url(value))
-                .or_else(|| history_url.filter(|value| allowed_document_url(value)));
+                .filter(|value| allowed_document_url_with_policy(value, allow_loopback))
+                .or_else(|| {
+                    history_url
+                        .filter(|value| allowed_document_url_with_policy(value, allow_loopback))
+                });
             Ok(PageInfo {
                 url,
                 raw_url,
@@ -4865,8 +5276,12 @@ impl BrowserBackend for RealBackend {
                 .frame_tree;
             let mut frames = Vec::new();
             collect_frames(&tree, 0, &mut frames);
+            frames.truncate(MAX_SNAPSHOT_FRAMES);
             let mut result = Vec::new();
             for (index, (frame, level)) in frames.into_iter().enumerate() {
+                if result.len() >= MAX_SNAPSHOT_NODES {
+                    break;
+                }
                 let params = GetFullAxTreeParams {
                     depth: None,
                     frame_id: (index > 0).then_some(frame),
@@ -4886,10 +5301,10 @@ impl BrowserBackend for RealBackend {
     fn text(&self, page: PageKey) -> BackendFuture<'_, String> {
         Box::pin(async move {
             let page = self.page(page)?;
-            let result = page
-                .evaluate("document.body ? document.body.innerText : ''")
-                .await
-                .map_err(map_backend_error)?;
+            let expression = format!(
+                "(document.body && typeof document.body.innerText === 'string') ? document.body.innerText.slice(0, {MAX_READ_TEXT_UTF16}) : ''"
+            );
+            let result = page.evaluate(expression).await.map_err(map_backend_error)?;
             Ok(result
                 .value()
                 .and_then(|value| value.as_str())
@@ -4910,6 +5325,9 @@ impl BrowserBackend for RealBackend {
                 )
                 .await
                 .map_err(map_backend_error)?;
+            if bytes.len() > MAX_SCREENSHOT_BYTES {
+                return Err(connector_error(ConnectorErrorCode::TooLarge));
+            }
             Ok(Arc::from(bytes))
         })
     }
@@ -5278,6 +5696,9 @@ fn flatten_ax_nodes(nodes: &[AxNode], depth_offset: usize, output: &mut Vec<AxSn
         .map(|node| (node, depth_offset))
         .collect();
     while let Some((node, depth)) = stack.pop() {
+        if output.len() >= MAX_SNAPSHOT_NODES {
+            break;
+        }
         if !visited.insert(node.node_id.as_ref()) {
             continue;
         }
@@ -5869,7 +6290,10 @@ mod tests {
                     .filter(|entry| !entry.closed)
                     .ok_or_else(|| connector_error(ConnectorErrorCode::BrowserTabUnavailable))?;
                 Ok(PageInfo {
-                    url: entry.url.clone().filter(|url| allowed_document_url(url)),
+                    url: entry
+                        .url
+                        .clone()
+                        .filter(|url| allowed_document_url_with_policy(url, true)),
                     raw_url: entry.url.clone(),
                     title: entry.title.clone(),
                     can_go_back: entry.index > 0,
@@ -7300,6 +7724,97 @@ mod tests {
             .await
             .expect_err("forbidden navigation on popup must fail");
         assert_eq!(forbidden.kind(), ConnectorErrorCode::InvalidRequest);
+        client.shutdown().await.expect("shutdown");
+    }
+
+    #[test]
+    fn browser_url_policy_blocks_loopback_private_and_metadata_hosts_by_default() {
+        for blocked in [
+            "http://127.0.0.1/",
+            "http://127.0.0.1:8080/admin",
+            "http://[::1]/",
+            "http://localhost/",
+            "http://api.localhost/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1/",
+            "http://172.16.0.1/",
+            "http://192.168.1.1/",
+            "http://100.64.0.1/",
+        ] {
+            assert!(
+                !allowed_document_url_with_policy(blocked, false),
+                "{blocked}"
+            );
+            let error = validate_web_url(blocked, false).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                ConnectorErrorCode::PermissionDenied,
+                "{blocked}"
+            );
+        }
+        assert!(allowed_document_url_with_policy(
+            "https://example.com/",
+            false
+        ));
+        assert!(allowed_document_url_with_policy(
+            "http://127.0.0.1:8080/",
+            true
+        ));
+        assert!(allowed_document_url_with_policy(
+            "http://localhost:8080/",
+            true
+        ));
+        assert!(!allowed_document_url_with_policy(
+            "http://169.254.169.254/",
+            true
+        ));
+        assert!(!allowed_document_url_with_policy("http://10.0.0.1/", true));
+    }
+
+    #[tokio::test]
+    async fn egress_proxy_rejects_loopback_when_disabled() {
+        let target = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = target.local_addr().expect("addr").port();
+        let proxy = BrowserEgressProxy::start(false).await.expect("proxy");
+
+        let mut client = TcpStream::connect(proxy.address).await.expect("connect");
+        let request =
+            format!("CONNECT 127.0.0.1:{port} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        client.write_all(request.as_bytes()).await.expect("write");
+        let mut response = Vec::new();
+        client.read_to_end(&mut response).await.expect("read");
+        assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 403 Forbidden"));
+
+        let mut client = TcpStream::connect(proxy.address)
+            .await
+            .expect("connect http");
+        let request = format!(
+            "GET http://127.0.0.1:{port}/secret HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+        );
+        client.write_all(request.as_bytes()).await.expect("write");
+        let mut response = Vec::new();
+        client.read_to_end(&mut response).await.expect("read");
+        assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 403 Forbidden"));
+
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn default_policy_blocks_loopback_navigation_through_client() {
+        let backend = Arc::new(FakeBackend::new());
+        let client = BrowserClient::with_backend_policy(backend, false);
+        let owner = TaskId::new();
+        let error = client
+            .execute(
+                &owner,
+                BrowserRequest::new(BrowserAction::Open {
+                    url: Some("http://127.0.0.1:8080/".to_owned()),
+                }),
+                context(5),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ConnectorErrorCode::PermissionDenied);
         client.shutdown().await.expect("shutdown");
     }
 }

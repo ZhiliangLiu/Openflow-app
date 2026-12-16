@@ -25,10 +25,10 @@ use crate::design::{
     AppDialog, DialogActions, DialogSize, DialogVariant, EmptyState, EmptyStateVariant, IconButton,
     InlineAlert, InputField, MentionAcceptance, MentionPicker, MentionState, ReferenceAnchor,
     ReferenceDetails, ReferenceDetailsEvent, Row, SegmentedControl, SegmentedItem, StatusTone,
-    action_button, apply_reference_edit, check_menu_item, completion_with_recency, insert_reference,
-    mention_page_size, mention_refinement_marker, recent_mentions, record_recent_mention,
-    reference_addresses, reference_catalog_for, reopen_closed_chip_for_refinement, typography,
-    with_description_only,
+    action_button, apply_reference_edit, check_menu_item, completion_with_recency,
+    insert_reference, mention_page_size, mention_refinement_marker, recent_mentions,
+    record_recent_mention, reference_addresses, reference_catalog_for,
+    reopen_closed_chip_for_refinement, typography, with_description_only,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 use crate::workspace::semantic_library::SemanticLibraryDrag;
@@ -74,12 +74,8 @@ fn toolbar_overflow(
     menu: Pixels,
     gap: Pixels,
 ) -> Vec<DocumentToolbarGroup> {
-    let (
-        Some(available),
-        Some(inline_left),
-        Some(insert_asset),
-        Some(actions),
-    ) = (available, inline_left, insert_asset, actions)
+    let (Some(available), Some(inline_left), Some(insert_asset), Some(actions)) =
+        (available, inline_left, insert_asset, actions)
     else {
         return Vec::new();
     };
@@ -149,11 +145,7 @@ struct AssetPickerDialog {
 }
 
 impl AssetPickerDialog {
-    fn new(
-        handle: app::AppHandle,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(handle: app::AppHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(t!("doc.asset_picker.search_placeholder").into_owned())
@@ -251,14 +243,14 @@ impl Render for AssetPickerDialog {
                     "doc-asset-picker-error",
                     crate::i18n::localize_error(error).message,
                 )
-                    .tone(StatusTone::Danger)
-                    .action(
-                        action_button("doc-asset-picker-retry", true, cx)
-                            .label(t!("agent.retry.button"))
-                            .on_click(move |_, _, cx| {
-                                retry_picker.update(cx, |picker, cx| picker.load(cx));
-                            }),
-                    ),
+                .tone(StatusTone::Danger)
+                .action(
+                    action_button("doc-asset-picker-retry", true, cx)
+                        .label(t!("agent.retry.button"))
+                        .on_click(move |_, _, cx| {
+                            retry_picker.update(cx, |picker, cx| picker.load(cx));
+                        }),
+                ),
             );
         } else if shown.is_empty() {
             body = body.child(
@@ -278,9 +270,8 @@ impl Render for AssetPickerDialog {
                     let path = entry.path().clone();
                     let row_path = path.clone();
                     let row_dialog = dialog.clone();
-                    let row_id = ElementId::Name(
-                        format!("doc-asset-picker-{}", path.as_str()).into(),
-                    );
+                    let row_id =
+                        ElementId::Name(format!("doc-asset-picker-{}", path.as_str()).into());
                     Row::new(row_id)
                         .with_size(size)
                         .multiline()
@@ -334,12 +325,8 @@ impl Render for AssetPickerDialog {
                     typography(div(), TypographyRole::Caption, size, cx)
                         .text_color(theme.colors.text.muted)
                         .child(
-                            t!(
-                                "doc.asset_picker.truncated",
-                                shown = 200,
-                                total = total
-                            )
-                            .into_owned(),
+                            t!("doc.asset_picker.truncated", shown = 200, total = total)
+                                .into_owned(),
                         ),
                 );
             }
@@ -531,8 +518,21 @@ impl DocumentPanel {
                     this.on_external_change(path, change.as_ref(), cx);
                 }
                 AppStateEvent::SnapshotReplaced => {
+                    if let Some(document_id) = this.document.as_ref().map(|document| *document.id())
+                    {
+                        if let Some(save_state) =
+                            this.app_state.read(cx).document_save_state(&document_id)
+                        {
+                            this.conflict = save_state.external_change().is_some();
+                            this.error = save_state.save_error().cloned();
+                        } else {
+                            this.conflict = false;
+                            this.error = None;
+                        }
+                    }
                     this.refresh_references(cx);
                     this.sync_preview(cx);
+                    cx.notify();
                 }
                 AppStateEvent::ProjectChanged
                 | AppStateEvent::ProjectsListChanged
@@ -955,7 +955,11 @@ impl DocumentPanel {
         if self.mode == DocumentViewMode::Source {
             let (composing, text, cursor) = {
                 let state = self.source_editor.read(cx);
-                (state.is_composing(), state.value().to_string(), state.cursor())
+                (
+                    state.is_composing(),
+                    state.value().to_string(),
+                    state.cursor(),
+                )
             };
             if composing {
                 self.clear_mention(cx);
@@ -999,7 +1003,8 @@ impl DocumentPanel {
             self.clear_mention(cx);
             return;
         }
-        let result = completion_with_recency(snapshot.core(), caret.text(), caret.offset(), &recency);
+        let result =
+            completion_with_recency(snapshot.core(), caret.text(), caret.offset(), &recency);
         if result.candidates().is_empty() {
             self.clear_mention(cx);
             return;
@@ -1159,14 +1164,12 @@ impl DocumentPanel {
                 return true;
             }
             if key == "pageup" {
-                self.mention
-                    .move_page_up(mention_page_size(window, cx));
+                self.mention.move_page_up(mention_page_size(window, cx));
                 cx.notify();
                 return true;
             }
             if key == "pagedown" {
-                self.mention
-                    .move_page_down(mention_page_size(window, cx));
+                self.mention.move_page_down(mention_page_size(window, cx));
                 cx.notify();
                 return true;
             }
@@ -1238,12 +1241,9 @@ impl DocumentPanel {
         let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
             return false;
         };
-        let Some(reopened) = reopen_closed_chip_for_refinement(
-            snapshot.core(),
-            &caret_text,
-            caret_offset,
-            marker,
-        ) else {
+        let Some(reopened) =
+            reopen_closed_chip_for_refinement(snapshot.core(), &caret_text, caret_offset, marker)
+        else {
             return false;
         };
         self.mention
@@ -1391,7 +1391,11 @@ impl DocumentPanel {
             Ok(document) => {
                 self.saved_text = document.text().clone();
                 self.saved_revision = saving_revision;
-                if self.editor.as_ref().is_some_and(|editor| editor.read(cx).is_edited()) {
+                if self
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.read(cx).is_edited())
+                {
                     self.saved_matches_initial = false;
                 }
                 self.path = document.path().clone();
@@ -1878,34 +1882,34 @@ impl DocumentPanel {
         let more = IconButton::new("doc-more", concept(Concept::More), t!("doc.action.more"))
             .with_size(style.default_size)
             .dropdown_menu(move |menu, _, cx| {
-            let panel = panel.clone();
-            let insert_label = insert_label.clone();
-            let menu = modes.iter().fold(menu, |menu, (mode, label)| {
                 let panel = panel.clone();
-                let mode = *mode;
-                menu.item(
-                    check_menu_item(label.clone(), mode == current_mode, None, cx).on_click(
-                        move |_, window, cx| {
+                let insert_label = insert_label.clone();
+                let menu = modes.iter().fold(menu, |menu, (mode, label)| {
+                    let panel = panel.clone();
+                    let mode = *mode;
+                    menu.item(
+                        check_menu_item(label.clone(), mode == current_mode, None, cx).on_click(
+                            move |_, window, cx| {
+                                if let Some(panel) = panel.upgrade() {
+                                    panel.update(cx, |panel, cx| panel.set_mode(mode, window, cx));
+                                }
+                            },
+                        ),
+                    )
+                });
+                let panel = panel.clone();
+                menu.separator().item(
+                    check_menu_item(insert_label, false, None, cx)
+                        .disabled(!insert_enabled)
+                        .on_click(move |_, window, cx| {
                             if let Some(panel) = panel.upgrade() {
-                                panel.update(cx, |panel, cx| panel.set_mode(mode, window, cx));
+                                panel.update(cx, |panel, cx| {
+                                    panel.open_insert_asset_dialog(window, cx)
+                                });
                             }
-                        },
-                    ),
+                        }),
                 )
             });
-            let panel = panel.clone();
-            menu.separator().item(
-                check_menu_item(insert_label, false, None, cx)
-                    .disabled(!insert_enabled)
-                    .on_click(move |_, window, cx| {
-                        if let Some(panel) = panel.upgrade() {
-                            panel.update(cx, |panel, cx| {
-                                panel.open_insert_asset_dialog(window, cx)
-                            });
-                        }
-                    }),
-            )
-        });
         let save_shown = save_visible(self.dirty, loaded, conflict);
         let save = action_button("doc-save", save_shown, cx)
             .label(t!("doc.action.save"))
@@ -1921,10 +1925,9 @@ impl DocumentPanel {
         let insert_asset = action_button("doc-insert-asset", insert_enabled, cx)
             .icon(concept(Concept::Add))
             .label(t!("doc.action.insert_asset"))
-            .when(
-                current_mode == DocumentViewMode::Preview,
-                |button| button.tooltip(t!("doc.asset_picker.preview_disabled")),
-            )
+            .when(current_mode == DocumentViewMode::Preview, |button| {
+                button.tooltip(t!("doc.asset_picker.preview_disabled"))
+            })
             .on_click(
                 cx.listener(|panel, _, window, cx| panel.open_insert_asset_dialog(window, cx)),
             );
@@ -1971,13 +1974,19 @@ impl DocumentPanel {
         let theme = SharedAppTheme::get(cx);
         let gap = theme.style.space.control_gap;
         let measured = window.use_keyed_state(
-            (ElementId::from("document"), "toolbar-widths"),
+            (
+                ElementId::from(("document-toolbar-widths", cx.entity_id().as_u64())),
+                "toolbar-widths",
+            ),
             cx,
             |_, _| MeasuredToolbarWidths::default(),
         );
         let widths = *measured.read(cx);
         let menu = crate::design::scaled(
-            theme.style.size_metrics(theme.style.default_size).button_height,
+            theme
+                .style
+                .size_metrics(theme.style.default_size)
+                .button_height,
             cx,
         );
         let overflow = toolbar_overflow(
@@ -2074,8 +2083,7 @@ impl Render for DocumentPanel {
         let loaded = self.document.is_some();
         let handle = self.app_state.read(cx).handle().clone();
         let size = style.default_size;
-        let waiting_for_editor =
-            self.mode == DocumentViewMode::RichText && self.editor.is_none();
+        let waiting_for_editor = self.mode == DocumentViewMode::RichText && self.editor.is_none();
         let content = {
             if (!loaded || waiting_for_editor) && self.error.is_none() {
                 v_flex()

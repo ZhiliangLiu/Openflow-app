@@ -599,7 +599,7 @@ fn workspace() -> WorkspaceId {
 }
 
 fn dependencies(
-    model: Arc<ScriptedModel>,
+    model: Arc<dyn ModelStream>,
     clock: Arc<dyn Clock>,
     tools: Vec<Arc<dyn Tool>>,
     sessions: Arc<MemorySessions>,
@@ -1086,7 +1086,7 @@ async fn local_request_too_large_compacts_and_retries_when_stream_start_fails() 
         ],
     ));
     let runtime = AgentRuntime::new(dependencies(
-        Arc::new(model.clone()),
+        model.clone(),
         Arc::new(clock),
         Vec::new(),
         sessions.clone(),

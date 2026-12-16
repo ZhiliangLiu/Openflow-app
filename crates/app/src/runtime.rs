@@ -40,6 +40,7 @@ pub(crate) struct Shared {
     pub(crate) settings_error: Option<AppError>,
     pub(crate) lifecycle: Mutex<()>,
     pub(crate) personalization_lock: Mutex<()>,
+    pub(crate) connector_settings_lock: Mutex<()>,
     pub(crate) balance_cache: StateMutex<crate::provider_settings::BalanceCache>,
     pub(crate) quote_cache: StateMutex<crate::semantic_run::QuoteCache>,
     pub(crate) media_loopback_downloads: bool,

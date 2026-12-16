@@ -1275,7 +1275,7 @@ async fn adopted_candidate_updates_path_emits_event_and_saves_to_entity() {
     );
     let task_path = directory
         .join(".openflow/tasks")
-        .join(format!("{}.json", take.task().as_str()));
+        .join(format!("{}.json", take.id().task().as_str()));
     let record: Value =
         serde_json::from_str(&std::fs::read_to_string(task_path).expect("task record"))
             .expect("task record json");

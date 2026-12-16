@@ -47,7 +47,7 @@ impl AppHandle {
         let store = self.0.settings.as_ref().ok_or_else(settings_unavailable)?;
         let (current, revision) = self.connector_settings_value()?;
         let legacy = LegacySettings::read(store);
-        let mut updated = current;
+        let mut updated = current.clone();
         let mut report = LegacyImportReport::default();
         import_mcp_servers(&legacy, &mut updated, &mut report)?;
         import_remote_teams(&legacy, &mut updated, &mut report).await?;
@@ -56,7 +56,8 @@ impl AppHandle {
             skip(&mut report, "a2a", "legacy.inbound_not_imported");
         }
         let marked = updated.get(LEGACY_IMPORT_MARKER).is_some();
-        if !report.imported().is_empty() || !marked {
+        let changed = updated != current;
+        if changed || !report.imported().is_empty() || !marked {
             mark_completed(&mut updated)?;
             self.apply_connector_settings_inner(revision, ConnectorSettingsChange::new(updated))
                 .await?;
@@ -188,13 +189,14 @@ fn report_bundles(legacy: &LegacySettings, report: &mut LegacyImportReport) {
         skip(report, "mcpBundles", "legacy.invalid_config");
         return;
     };
-    let Some(Value::Array(servers)) = &legacy.mcp_servers else {
-        return;
+    let known: HashSet<&str> = match &legacy.mcp_servers {
+        Some(Value::Array(servers)) => servers
+            .iter()
+            .filter_map(|server| server.get("id").and_then(Value::as_str))
+            .collect(),
+        Some(Value::Object(servers)) => servers.keys().map(String::as_str).collect(),
+        _ => HashSet::new(),
     };
-    let known: HashSet<&str> = servers
-        .iter()
-        .filter_map(|server| server.get("id").and_then(Value::as_str))
-        .collect();
     for server in bundles.keys() {
         if !known.contains(server.as_str()) {
             skip(report, server.clone(), "legacy.bundle_unavailable");
@@ -597,4 +599,30 @@ fn now_ms() -> i64 {
         .ok()
         .and_then(|duration| i64::try_from(duration.as_millis()).ok())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_bundles_handles_object_format_mcp_servers() {
+        let legacy = LegacySettings {
+            mcp_servers: Some(json!({
+                "known-server": { "command": "node" }
+            })),
+            mcp_bundles: Some(json!({
+                "known-server": {},
+                "orphaned-bundle": {}
+            })),
+            remote_connections: None,
+            inbound_a2a: false,
+            tool_configs: None,
+        };
+        let mut report = LegacyImportReport::default();
+        report_bundles(&legacy, &mut report);
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(report.skipped[0].name, "orphaned-bundle");
+        assert_eq!(report.skipped[0].code, "legacy.bundle_unavailable");
+    }
 }

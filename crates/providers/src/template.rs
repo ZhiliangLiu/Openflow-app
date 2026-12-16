@@ -376,12 +376,13 @@ impl TemplateAdapter {
                     reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
                         ProviderError::invalid_config("template auth header is invalid")
                     })?;
-                let value =
+                let mut value =
                     reqwest::header::HeaderValue::from_str(self.secret()).map_err(|_| {
                         ProviderError::invalid_config(
                             "template secret contains invalid header characters",
                         )
                     })?;
+                value.set_sensitive(true);
                 builder = builder.header(name, value);
             }
         }
@@ -914,10 +915,15 @@ fn validate_operations(operations: &Operations) -> Result<(), ProviderError> {
             }
             match &generate.response {
                 ResponseTemplate::Sync {
-                    assets, asset_url, ..
+                    assets,
+                    asset_url,
+                    asset_mime_type,
                 } => {
                     validate_pointer(assets)?;
                     validate_pointer(asset_url)?;
+                    if let Some(pointer) = asset_mime_type {
+                        validate_pointer(pointer)?;
+                    }
                 }
                 ResponseTemplate::Async { remote_id, poll } => {
                     validate_pointer(remote_id)?;
@@ -1781,4 +1787,58 @@ fn error_message(body: &str, secret: &str) -> String {
         Err(_) => body.to_owned(),
     };
     crate::redact::sanitize(&text, secret)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_operations_rejects_invalid_sync_asset_mime_type_pointer() {
+        let operations = Operations {
+            image: Some(MediaOperations {
+                generate: Some(GenerateOperation {
+                    request: RequestTemplate {
+                        method: "POST".to_owned(),
+                        path: "v1/generate".to_owned(),
+                        query: None,
+                        json: None,
+                        extra: Map::new(),
+                    },
+                    response: ResponseTemplate::Sync {
+                        assets: "/data".to_owned(),
+                        asset_url: "/url".to_owned(),
+                        asset_mime_type: Some("mime_type".to_owned()),
+                    },
+                }),
+                price: None,
+            }),
+            video: None,
+            audio: None,
+        };
+        assert!(validate_operations(&operations).is_err());
+
+        let valid = Operations {
+            image: Some(MediaOperations {
+                generate: Some(GenerateOperation {
+                    request: RequestTemplate {
+                        method: "POST".to_owned(),
+                        path: "v1/generate".to_owned(),
+                        query: None,
+                        json: None,
+                        extra: Map::new(),
+                    },
+                    response: ResponseTemplate::Sync {
+                        assets: "/data".to_owned(),
+                        asset_url: "/url".to_owned(),
+                        asset_mime_type: Some("/mime_type".to_owned()),
+                    },
+                }),
+                price: None,
+            }),
+            video: None,
+            audio: None,
+        };
+        assert!(validate_operations(&valid).is_ok());
+    }
 }

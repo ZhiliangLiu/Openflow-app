@@ -2941,13 +2941,12 @@ impl AppHandle {
                     return ready;
                 }
                 TaskEvent::ResultUnknown { error, .. } => {
-                    store
-                        .mark_terminal(
-                            &CancellationToken::new(),
-                            SemanticTaskState::ResultUnknown,
-                            Some(error.code().as_str()),
-                        )
-                        .await?;
+                    mark_terminal_best_effort(
+                        &store,
+                        SemanticTaskState::ResultUnknown,
+                        Some(error.code().as_str()),
+                    )
+                    .await;
                     return Err(error);
                 }
                 TaskEvent::Failed { error, .. } => {
@@ -2962,22 +2961,20 @@ impl AppHandle {
                             }),
                         }
                         .into();
-                        store
-                            .mark_terminal(
-                                &CancellationToken::new(),
-                                SemanticTaskState::ResultUnknown,
-                                Some(unknown.code().as_str()),
-                            )
-                            .await?;
+                        mark_terminal_best_effort(
+                            &store,
+                            SemanticTaskState::ResultUnknown,
+                            Some(unknown.code().as_str()),
+                        )
+                        .await;
                         return Err(unknown);
                     }
-                    store
-                        .mark_terminal(
-                            &CancellationToken::new(),
-                            SemanticTaskState::Failed,
-                            Some(error.code().as_str()),
-                        )
-                        .await?;
+                    mark_terminal_best_effort(
+                        &store,
+                        SemanticTaskState::Failed,
+                        Some(error.code().as_str()),
+                    )
+                    .await;
                     return Err(error);
                 }
                 TaskEvent::Cancelled { .. } => {
@@ -2986,51 +2983,75 @@ impl AppHandle {
                         .as_ref()
                         .is_some_and(|checkpoint| checkpoint_has_acceptance(checkpoint.clone()));
                     if had_acceptance {
-                        let unknown: AppError =
-                            ProviderError::ResultUnknown { remote_id: None }.into();
-                        store
-                            .mark_terminal(
-                                &CancellationToken::new(),
-                                SemanticTaskState::ResultUnknown,
-                                Some(unknown.code().as_str()),
-                            )
-                            .await?;
-                        return Err(unknown);
-                    }
-                    store
-                        .mark_terminal(
-                            &CancellationToken::new(),
-                            SemanticTaskState::Cancelled,
-                            Some("app.cancelled"),
-                        )
-                        .await?;
-                    return Err(app_error("app.cancelled"));
-                }
-                TaskEvent::Interrupted { error, .. } => {
-                    let unknown: AppError = error.unwrap_or_else(|| {
-                        AppError::from(ProviderError::ResultUnknown { remote_id: None })
-                    });
-                    store
-                        .mark_terminal(
-                            &CancellationToken::new(),
+                        let unknown: AppError = ProviderError::ResultUnknown {
+                            remote_id: checkpoint.and_then(|checkpoint| {
+                                checkpoint.provider_data.and_then(|data| data.remote_id)
+                            }),
+                        }
+                        .into();
+                        mark_terminal_best_effort(
+                            &store,
                             SemanticTaskState::ResultUnknown,
                             Some(unknown.code().as_str()),
                         )
-                        .await?;
+                        .await;
+                        return Err(unknown);
+                    }
+                    mark_terminal_best_effort(
+                        &store,
+                        SemanticTaskState::Cancelled,
+                        Some("app.cancelled"),
+                    )
+                    .await;
+                    return Err(app_error("app.cancelled"));
+                }
+                TaskEvent::Interrupted { error, .. } => {
+                    let remote_id = store.checkpoint().await.and_then(|checkpoint| {
+                        checkpoint.provider_data.and_then(|data| data.remote_id)
+                    });
+                    let unknown: AppError = error.unwrap_or_else(|| {
+                        AppError::from(ProviderError::ResultUnknown { remote_id })
+                    });
+                    mark_terminal_best_effort(
+                        &store,
+                        SemanticTaskState::ResultUnknown,
+                        Some(unknown.code().as_str()),
+                    )
+                    .await;
                     return Err(unknown);
                 }
                 _ => {}
             }
         }
-        let unknown: AppError = ProviderError::ResultUnknown { remote_id: None }.into();
-        store
-            .mark_terminal(
-                &CancellationToken::new(),
-                SemanticTaskState::ResultUnknown,
-                Some(unknown.code().as_str()),
-            )
-            .await?;
+        let remote_id = store
+            .checkpoint()
+            .await
+            .and_then(|checkpoint| checkpoint.provider_data.and_then(|data| data.remote_id));
+        let unknown: AppError = ProviderError::ResultUnknown { remote_id }.into();
+        mark_terminal_best_effort(
+            &store,
+            SemanticTaskState::ResultUnknown,
+            Some(unknown.code().as_str()),
+        )
+        .await;
         Err(unknown)
+    }
+}
+
+async fn mark_terminal_best_effort(
+    store: &SemanticTaskStore,
+    state: SemanticTaskState,
+    error_code: Option<&str>,
+) {
+    if let Err(persist_error) = store
+        .mark_terminal(&CancellationToken::new(), state, error_code)
+        .await
+    {
+        logging::warn!(
+            error.code = %persist_error.code().as_str(),
+            error.id = %persist_error.id(),
+            "app.semantic_media_mark_terminal_failed"
+        );
     }
 }
 impl AppHandle {

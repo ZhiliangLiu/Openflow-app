@@ -1029,14 +1029,17 @@ impl PluginHost {
         verified: &VerifiedPackage,
         budget: Duration,
     ) -> Result<Arc<Component>, PluginError> {
+        let deadline = tokio::time::Instant::now() + budget;
         if let Some(component) = self.cached_component(verified.digest()) {
             return Ok(component);
         }
-        if let Some(component) = self.load_disk_component(verified.digest()) {
+        if let Some(component) = self
+            .load_disk_component_async(verified.digest(), deadline)
+            .await?
+        {
             self.cache_component(verified.digest(), &component);
             return Ok(component);
         }
-        let deadline = tokio::time::Instant::now() + budget;
         let permit =
             match tokio::time::timeout_at(deadline, self.compile_semaphore.clone().acquire_owned())
                 .await
@@ -1049,7 +1052,10 @@ impl PluginHost {
             drop(permit);
             return Ok(component);
         }
-        if let Some(component) = self.load_disk_component(verified.digest()) {
+        if let Some(component) = self
+            .load_disk_component_async(verified.digest(), deadline)
+            .await?
+        {
             self.cache_component(verified.digest(), &component);
             drop(permit);
             return Ok(component);
@@ -1233,63 +1239,28 @@ impl PluginHost {
 
     fn load_disk_component(&self, digest: &PackageDigest) -> Option<Arc<Component>> {
         let target = self.component_cache_target(digest)?;
-        let path = target.directory.join(&target.file_name);
-        let link_metadata = match std::fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-            Err(error) => {
-                logging::warn!(reason = %error, "plugins.component_cache_metadata_failed");
-                return None;
-            }
+        load_disk_component_target(&self.engine, &target)
+    }
+
+    async fn load_disk_component_async(
+        &self,
+        digest: &PackageDigest,
+        deadline: tokio::time::Instant,
+    ) -> Result<Option<Arc<Component>>, PluginError> {
+        let Some(target) = self.component_cache_target(digest) else {
+            return Ok(None);
         };
-        if link_metadata.file_type().is_symlink()
-            || !component_cache_entry_is_trusted(&link_metadata)
+        let engine = self.engine.clone();
+        match tokio::time::timeout_at(
+            deadline,
+            tokio::task::spawn_blocking(move || load_disk_component_target(&engine, &target)),
+        )
+        .await
         {
-            remove_component_cache_file(&path);
-            return None;
+            Err(_) => Err(timeout_error()),
+            Ok(Err(_)) => Err(capability_unavailable()),
+            Ok(Ok(component)) => Ok(component),
         }
-        let file = match std::fs::File::open(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-            Err(error) => {
-                logging::warn!(reason = %error, "plugins.component_cache_read_failed");
-                remove_component_cache_file(&path);
-                return None;
-            }
-        };
-        let fd_metadata = match file.metadata() {
-            Ok(metadata) => metadata,
-            Err(error) => {
-                logging::warn!(reason = %error, "plugins.component_cache_metadata_failed");
-                remove_component_cache_file(&path);
-                return None;
-            }
-        };
-        if !component_cache_entry_is_trusted(&fd_metadata)
-            || !component_cache_same_entry(&link_metadata, &fd_metadata)
-            || fd_metadata.len() > MAX_COMPONENT_CACHE_BYTES
-        {
-            remove_component_cache_file(&path);
-            return None;
-        }
-        let mut envelope = Vec::new();
-        if let Err(error) = file
-            .take(MAX_COMPONENT_CACHE_BYTES.saturating_add(1))
-            .read_to_end(&mut envelope)
-        {
-            logging::warn!(reason = %error, "plugins.component_cache_read_failed");
-            remove_component_cache_file(&path);
-            return None;
-        }
-        if envelope.len() as u64 > MAX_COMPONENT_CACHE_BYTES {
-            remove_component_cache_file(&path);
-            return None;
-        }
-        let component = verify_component_cache_envelope(&self.engine, &target.key, &envelope);
-        if component.is_none() {
-            remove_component_cache_file(&path);
-        }
-        component.map(Arc::new)
     }
 
     fn lock_state(&self) -> MutexGuard<'_, HostState> {
@@ -1305,6 +1276,67 @@ impl PluginHost {
             Err(poisoned) => poisoned.into_inner(),
         }
     }
+}
+
+fn load_disk_component_target(
+    engine: &Engine,
+    target: &ComponentCacheTarget,
+) -> Option<Arc<Component>> {
+    let path = target.directory.join(&target.file_name);
+    let link_metadata = match std::fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            logging::warn!(reason = %error, "plugins.component_cache_metadata_failed");
+            return None;
+        }
+    };
+    if link_metadata.file_type().is_symlink() || !component_cache_entry_is_trusted(&link_metadata) {
+        remove_component_cache_file(&path);
+        return None;
+    }
+    let file = match std::fs::File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            logging::warn!(reason = %error, "plugins.component_cache_read_failed");
+            remove_component_cache_file(&path);
+            return None;
+        }
+    };
+    let fd_metadata = match file.metadata() {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            logging::warn!(reason = %error, "plugins.component_cache_metadata_failed");
+            remove_component_cache_file(&path);
+            return None;
+        }
+    };
+    if !component_cache_entry_is_trusted(&fd_metadata)
+        || !component_cache_same_entry(&link_metadata, &fd_metadata)
+        || fd_metadata.len() > MAX_COMPONENT_CACHE_BYTES
+    {
+        remove_component_cache_file(&path);
+        return None;
+    }
+    let mut envelope = Vec::new();
+    if let Err(error) = file
+        .take(MAX_COMPONENT_CACHE_BYTES.saturating_add(1))
+        .read_to_end(&mut envelope)
+    {
+        logging::warn!(reason = %error, "plugins.component_cache_read_failed");
+        remove_component_cache_file(&path);
+        return None;
+    }
+    if envelope.len() as u64 > MAX_COMPONENT_CACHE_BYTES {
+        remove_component_cache_file(&path);
+        return None;
+    }
+    let component = verify_component_cache_envelope(engine, &target.key, &envelope);
+    if component.is_none() {
+        remove_component_cache_file(&path);
+    }
+    component.map(Arc::new)
 }
 
 struct ComponentCacheTarget {
@@ -1676,12 +1708,13 @@ async fn activate_world(
 ) -> Result<WorldStore, PluginError> {
     let mut store = new_store(engine, config, meta.clone())?;
     let fuel = call_fuel(config, meta.manifest.world());
+    let activation_deadline = Instant::now() + config.activation_timeout;
     let call = CallContext::new(
         meta.manifest.id().clone(),
         meta.digest.clone(),
         meta.generation,
         CallPurpose::Activate,
-        Instant::now() + config.activation_timeout,
+        activation_deadline,
         CancellationToken::new(),
     );
     store.data_mut().begin_call(call.clone());
@@ -1694,16 +1727,20 @@ async fn activate_world(
                 .map_err(|_| incompatible_version())?;
             let pre = interactive_abi::InteractivePluginPre::new(pre)
                 .map_err(|_| incompatible_version())?;
-            let bindings = match pre.instantiate_async(&mut store).await {
-                Ok(bindings) => bindings,
-                Err(error) => {
-                    let exceeded = store.data().limits.exceeded();
-                    return Err(classify_call_error(&error, &call, exceeded));
-                }
-            };
+            let remaining = activation_deadline.saturating_duration_since(Instant::now());
+            let bindings =
+                match tokio::time::timeout(remaining, pre.instantiate_async(&mut store)).await {
+                    Err(_) => return Err(timeout_error()),
+                    Ok(Ok(bindings)) => bindings,
+                    Ok(Err(error)) => {
+                        let exceeded = store.data().limits.exceeded();
+                        return Err(classify_call_error(&error, &call, exceeded));
+                    }
+                };
             reset_fuel(&mut store, fuel);
+            let remaining = activation_deadline.saturating_duration_since(Instant::now());
             let activated = tokio::time::timeout(
-                config.activation_timeout,
+                remaining,
                 bindings
                     .openflow_plugin_guest_lifecycle()
                     .call_activate(&mut store),
@@ -1724,15 +1761,17 @@ async fn activate_world(
             WorldInstance::Interactive(bindings)
         }
         PluginWorld::MediaProvider => {
+            let remaining = activation_deadline.saturating_duration_since(Instant::now());
             let bindings = if meta.manifest.wit_version() == &Version::new(1, 2, 0) {
                 let pre = media_linker_v1_2
                     .instantiate_pre(component)
                     .map_err(|_| incompatible_version())?;
                 let pre = media_abi_v1_2::MediaProviderPluginPre::new(pre)
                     .map_err(|_| incompatible_version())?;
-                match pre.instantiate_async(&mut store).await {
-                    Ok(bindings) => MediaGuest::V1_2(bindings),
-                    Err(error) => {
+                match tokio::time::timeout(remaining, pre.instantiate_async(&mut store)).await {
+                    Err(_) => return Err(timeout_error()),
+                    Ok(Ok(bindings)) => MediaGuest::V1_2(bindings),
+                    Ok(Err(error)) => {
                         let exceeded = store.data().limits.exceeded();
                         return Err(classify_call_error(&error, &call, exceeded));
                     }
@@ -1743,9 +1782,10 @@ async fn activate_world(
                     .map_err(|_| incompatible_version())?;
                 let pre = media_abi_v1_1::MediaProviderPluginPre::new(pre)
                     .map_err(|_| incompatible_version())?;
-                match pre.instantiate_async(&mut store).await {
-                    Ok(bindings) => MediaGuest::V1_1(bindings),
-                    Err(error) => {
+                match tokio::time::timeout(remaining, pre.instantiate_async(&mut store)).await {
+                    Err(_) => return Err(timeout_error()),
+                    Ok(Ok(bindings)) => MediaGuest::V1_1(bindings),
+                    Ok(Err(error)) => {
                         let exceeded = store.data().limits.exceeded();
                         return Err(classify_call_error(&error, &call, exceeded));
                     }
@@ -1756,18 +1796,18 @@ async fn activate_world(
                     .map_err(|_| incompatible_version())?;
                 let pre = media_abi::MediaProviderPluginPre::new(pre)
                     .map_err(|_| incompatible_version())?;
-                match pre.instantiate_async(&mut store).await {
-                    Ok(bindings) => MediaGuest::V1_0(bindings),
-                    Err(error) => {
+                match tokio::time::timeout(remaining, pre.instantiate_async(&mut store)).await {
+                    Err(_) => return Err(timeout_error()),
+                    Ok(Ok(bindings)) => MediaGuest::V1_0(bindings),
+                    Ok(Err(error)) => {
                         let exceeded = store.data().limits.exceeded();
                         return Err(classify_call_error(&error, &call, exceeded));
                     }
                 }
             };
             reset_fuel(&mut store, fuel);
-            let activated =
-                tokio::time::timeout(config.activation_timeout, bindings.activate(&mut store))
-                    .await;
+            let remaining = activation_deadline.saturating_duration_since(Instant::now());
+            let activated = tokio::time::timeout(remaining, bindings.activate(&mut store)).await;
             store.data_mut().call = None;
             match activated {
                 Err(_) => return Err(timeout_error()),
@@ -1788,16 +1828,20 @@ async fn activate_world(
                 .map_err(|_| incompatible_version())?;
             let pre =
                 browser_abi::BrowserPluginPre::new(pre).map_err(|_| incompatible_version())?;
-            let bindings = match pre.instantiate_async(&mut store).await {
-                Ok(bindings) => bindings,
-                Err(error) => {
-                    let exceeded = store.data().limits.exceeded();
-                    return Err(classify_call_error(&error, &call, exceeded));
-                }
-            };
+            let remaining = activation_deadline.saturating_duration_since(Instant::now());
+            let bindings =
+                match tokio::time::timeout(remaining, pre.instantiate_async(&mut store)).await {
+                    Err(_) => return Err(timeout_error()),
+                    Ok(Ok(bindings)) => bindings,
+                    Ok(Err(error)) => {
+                        let exceeded = store.data().limits.exceeded();
+                        return Err(classify_call_error(&error, &call, exceeded));
+                    }
+                };
             reset_fuel(&mut store, fuel);
+            let remaining = activation_deadline.saturating_duration_since(Instant::now());
             let activated = tokio::time::timeout(
-                config.activation_timeout,
+                remaining,
                 bindings
                     .openflow_plugin_guest_lifecycle()
                     .call_activate(&mut store),
@@ -5096,9 +5140,14 @@ impl interactive_abi::openflow::plugin::host_node::Host for StoreData {
     }
 }
 
+const MAX_INSTANCES: usize = 64;
+const MAX_TABLES: usize = 32;
+const MAX_MEMORIES: usize = 16;
+
 struct MemoryLimiter {
     max_memory_bytes: usize,
     total_bytes: usize,
+    total_table_elements: usize,
     exceeded: Arc<AtomicBool>,
 }
 
@@ -5107,6 +5156,7 @@ impl MemoryLimiter {
         Self {
             max_memory_bytes,
             total_bytes: 0,
+            total_table_elements: 0,
             exceeded: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -5142,20 +5192,37 @@ impl ResourceLimiter for MemoryLimiter {
 
     fn table_growing(
         &mut self,
-        _current: usize,
+        current: usize,
         desired: usize,
         _maximum: Option<usize>,
     ) -> wasmtime::Result<bool> {
-        if desired > MAX_TABLE_ELEMENTS {
+        let total = self
+            .total_table_elements
+            .saturating_sub(current)
+            .saturating_add(desired);
+        if desired > MAX_TABLE_ELEMENTS || total > MAX_TABLE_ELEMENTS {
             self.exceeded.store(true, Ordering::Relaxed);
             return Ok(false);
         }
+        self.total_table_elements = total;
         Ok(true)
     }
 
     fn table_grow_failed(&mut self, _error: wasmtime::Error) -> wasmtime::Result<()> {
         self.exceeded.store(true, Ordering::Relaxed);
         Ok(())
+    }
+
+    fn instances(&self) -> usize {
+        MAX_INSTANCES
+    }
+
+    fn tables(&self) -> usize {
+        MAX_TABLES
+    }
+
+    fn memories(&self) -> usize {
+        MAX_MEMORIES
     }
 }
 
@@ -6228,5 +6295,20 @@ id = "example-cache"
         assert!(cache_directory.join(&active_target.file_name).is_file());
         assert!(!cache_directory.join(&stale_target.file_name).exists());
         assert!(!leftover.exists());
+    }
+
+    #[test]
+    fn memory_limiter_caps_cumulative_table_elements_and_resource_counts() {
+        let mut limiter = MemoryLimiter::new(1024 * 1024);
+        assert_eq!(limiter.instances(), MAX_INSTANCES);
+        assert_eq!(limiter.tables(), MAX_TABLES);
+        assert_eq!(limiter.memories(), MAX_MEMORIES);
+        assert!(limiter.table_growing(0, 6_000, None).expect("first table"));
+        assert!(
+            !limiter
+                .table_growing(0, 5_000, None)
+                .expect("second table exceeds cumulative cap")
+        );
+        assert!(limiter.exceeded());
     }
 }

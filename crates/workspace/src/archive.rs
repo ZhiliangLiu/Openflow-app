@@ -579,6 +579,7 @@ fn stage_archive(
         staging,
         staging_path,
         crate::access::coordinator_for(staging_identity),
+        None,
     );
     let staged_workspace = Workspace::new(staging_root);
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);

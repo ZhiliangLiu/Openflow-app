@@ -4283,32 +4283,43 @@ impl SemanticCanvasPanel {
     ) {
         cx.spawn_in(window, async move |this, cx| {
             let result = handle
-                .delete_semantic_symbol_permanently(epoch, symbol, Default::default())
+                .delete_semantic_symbol_permanently(epoch.clone(), symbol, Default::default())
                 .await;
             if let Err(error) = this.update_in(cx, |panel, window, cx| match result {
-                Ok(_) => {
+                Ok(receipt) => {
                     panel.reload(cx);
-                    let undo_handle = handle.clone();
-                    Toast::success(t!(
+                    let toast = Toast::success(t!(
                         "canvas.semantic.library_delete.done",
                         name = name.clone()
-                    ))
-                    .action(t!("shell.action.undo"), move |_, cx| {
-                        let handle = undo_handle.clone();
-                        cx.spawn(async move |cx| {
-                            if let Err(error) = handle.undo_project().await {
-                                cx.update(|cx| {
-                                    ErrorCenter::report(
-                                        "canvas.semantic.library_delete.undo",
-                                        error,
-                                        cx,
-                                    );
-                                });
-                            }
-                        })
-                        .detach();
-                    })
-                    .push(window, cx);
+                    ));
+                    if receipt.recorded_in_history() {
+                        let undo_handle = handle.clone();
+                        let undo_epoch = epoch.clone();
+                        let undo_transaction = receipt.transaction().clone();
+                        toast
+                            .action(t!("shell.action.undo"), move |_, cx| {
+                                let handle = undo_handle.clone();
+                                let epoch = undo_epoch.clone();
+                                let transaction = undo_transaction.clone();
+                                cx.spawn(async move |cx| {
+                                    if let Err(error) =
+                                        handle.undo_project_transaction(epoch, transaction).await
+                                    {
+                                        cx.update(|cx| {
+                                            ErrorCenter::report(
+                                                "canvas.semantic.library_delete.undo",
+                                                error,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                })
+                                .detach();
+                            })
+                            .push(window, cx);
+                    } else {
+                        toast.push(window, cx);
+                    }
                 }
                 Err(error) => ErrorCenter::report("canvas.semantic.library_delete", error, cx),
             }) {
@@ -6275,7 +6286,13 @@ impl SemanticCanvasPanel {
                                         div()
                                             .flex()
                                             .justify_center()
-                                            .min_w(theme.style.size_metrics(theme.style.default_size).button_height + theme.style.space.control_gap)
+                                            .min_w(
+                                                theme
+                                                    .style
+                                                    .size_metrics(theme.style.default_size)
+                                                    .button_height
+                                                    + theme.style.space.control_gap,
+                                            )
                                             .px(theme.style.space.control_gap)
                                             .child(
                                                 typography(
@@ -6609,9 +6626,10 @@ fn media_from_path(path: &str) -> ReferenceMedia {
         Some("mp4" | "mov" | "webm" | "mkv" | "avi" | "m4v" | "mpeg" | "mpg" | "wmv" | "flv") => {
             ReferenceMedia::Video
         }
-        Some("wav" | "mp3" | "aac" | "flac" | "ogg" | "opus" | "weba" | "aif" | "aiff" | "m4a" | "wma") => {
-            ReferenceMedia::Audio
-        }
+        Some(
+            "wav" | "mp3" | "aac" | "flac" | "ogg" | "opus" | "weba" | "aif" | "aiff" | "m4a"
+            | "wma",
+        ) => ReferenceMedia::Audio,
         Some(_) => ReferenceMedia::Text,
         None => ReferenceMedia::Image,
     }
@@ -10740,7 +10758,8 @@ mod tests {
                     );
                 }
                 assert_eq!(
-                    menu.try_find_by_label("Undo").and_then(|item| item.disabled()),
+                    menu.try_find_by_label("Undo")
+                        .and_then(|item| item.disabled()),
                     Some(true),
                     "undo should be disabled before any edit"
                 );
@@ -11476,8 +11495,8 @@ mod tests {
 
     #[test]
     fn edge_highlight_color_follows_mode_and_preference() {
-        let theme = theme::ThemeRegistry::with_builtins()
-            .resolve(&theme::ThemePreference::default(), None);
+        let theme =
+            theme::ThemeRegistry::with_builtins().resolve(&theme::ThemePreference::default(), None);
         assert_eq!(edge_highlight_color("theme", "#ff8800", &theme), None);
         assert_eq!(
             edge_highlight_color("none", "#ff8800", &theme),
@@ -11523,8 +11542,7 @@ mod tests {
         });
         let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
         let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle, None, cx)));
-        let document =
-            CanvasDocumentV2::new("main".to_owned(), "Main".to_owned()).expect("canvas");
+        let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned()).expect("canvas");
         let panel = cx.update(|cx| {
             cx.new(|cx| {
                 SemanticCanvasPanel::build(
@@ -11549,11 +11567,7 @@ mod tests {
         });
         cx.update(|cx| {
             prefs.update(cx, |prefs, cx| {
-                prefs.store_layout(
-                    "project".to_owned(),
-                    WorkspaceLayoutState::default(),
-                    cx,
-                );
+                prefs.store_layout("project".to_owned(), WorkspaceLayoutState::default(), cx);
             });
         });
         cx.run_until_parked();
@@ -11565,16 +11579,11 @@ mod tests {
         assert_eq!(notifications.get(), 1);
         cx.update(|cx| {
             prefs.update(cx, |prefs, cx| {
-                prefs.store_layout(
-                    "project".to_owned(),
-                    WorkspaceLayoutState::default(),
-                    cx,
-                );
+                prefs.store_layout("project".to_owned(), WorkspaceLayoutState::default(), cx);
             });
         });
         cx.run_until_parked();
         assert_eq!(notifications.get(), 1);
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
-
 }

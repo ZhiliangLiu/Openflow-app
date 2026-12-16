@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::contracts::{Diagnostic, SemanticSnapshot, SymbolCategory, SymbolId};
+use crate::compiler::resolve;
+use crate::contracts::{Diagnostic, SemanticSnapshot, SymbolCategory, SymbolId, Target};
 use crate::graph::{Freshness, RunLayers, SkipReason, plan_run};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -444,6 +445,53 @@ mod tests {
             "consumed #desc change must invalidate"
         );
     }
+
+    #[test]
+    fn swapped_entity_media_invalidates_even_when_old_file_digest_remains() {
+        use crate::compiler::{MediaFactEntry, MediaFactResult};
+        use crate::{SemanticUpdate, update_snapshot};
+
+        let entity_v1 = r#"<entity id="hero" kind="character" name="Hero">
+  <variant id="default" name="Default">
+    <desc>Hero</desc>
+    <media id="m1" src="media/imports/a.png" name="a" />
+  </variant>
+</entity>"#;
+        let snap1 = update_snapshot(
+            Some(&snapshot_with_entity(None, entity_v1)),
+            SemanticUpdate::new()
+                .with_media_facts(MediaFactResult::new(
+                    "media/imports/a.png",
+                    "rev-a",
+                    MediaFactEntry::new().with_source_digest("digest-a"),
+                ))
+                .with_media_facts(MediaFactResult::new(
+                    "media/imports/b.png",
+                    "rev-b",
+                    MediaFactEntry::new().with_source_digest("digest-b"),
+                )),
+        );
+        let consumed = ConsumedReferenceDigest {
+            canonical_address: "hero/default/m1".to_owned(),
+            root_symbol: "hero".to_owned(),
+            field_kind: ConsumedFieldKind::ExplicitMedia,
+            media_path: Some("media/imports/a.png".to_owned()),
+            content_digest: "digest-a".to_owned(),
+        };
+        assert!(!consumed_reference_changed(&snap1, &consumed));
+
+        let entity_swapped = r#"<entity id="hero" kind="character" name="Hero">
+  <variant id="default" name="Default">
+    <desc>Hero</desc>
+    <media id="m1" src="media/imports/b.png" name="b" />
+  </variant>
+</entity>"#;
+        let snap2 = snapshot_with_entity(Some(&snap1), entity_swapped);
+        assert!(
+            consumed_reference_changed(&snap2, &consumed),
+            "swapping media target must invalidate even when old media digest is unchanged"
+        );
+    }
 }
 
 fn consumed_reference_changed(
@@ -464,6 +512,23 @@ fn consumed_reference_changed(
             let Some(expected_path) = consumed.media_path.as_deref() else {
                 return true;
             };
+            if consumed.canonical_address != expected_path {
+                let current_path = snapshot
+                    .row(&consumed.canonical_address)
+                    .and_then(|row| row.media_source())
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        Target::parse(&consumed.canonical_address)
+                            .ok()
+                            .and_then(|target| resolve(snapshot, &target).ok())
+                            .and_then(|resolved| {
+                                resolved.media().map(|media| media.path().to_owned())
+                            })
+                    });
+                if current_path.as_deref() != Some(expected_path) {
+                    return true;
+                }
+            }
             let current_digest = snapshot
                 .facts()
                 .get(expected_path)

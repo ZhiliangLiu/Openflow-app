@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::base::MotionReveal;
 use gpui_kit::base::motion::{Presence, Transition, transition};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::{Icon, IconName, Sizable as _, Size};
+use gpui_kit::component::{Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement,
@@ -13,6 +13,7 @@ use gpui_kit::{
 };
 use theme::{AppTheme, TypographyRole};
 
+use super::icons::{Concept, concept};
 use crate::layout::WindowClass;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 
@@ -468,7 +469,7 @@ impl RenderOnce for FormSection {
                         .child(
                             header
                                 .child(
-                                    Icon::new(IconName::ChevronRight)
+                                    Icon::new(concept(Concept::Expand))
                                         .with_size(Size::Small)
                                         .text_color(theme.colors.text.secondary)
                                         .rotate(gpui_kit::radians(FRAC_PI_2 * rotation)),

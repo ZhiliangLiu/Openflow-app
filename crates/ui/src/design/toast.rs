@@ -29,6 +29,7 @@ const INFO_TIMEOUT: Duration = Duration::from_secs(5);
 const ERROR_TIMEOUT: Duration = Duration::from_secs(8);
 const UNDO_TIMEOUT: Duration = Duration::from_secs(8);
 const CLOCK_INTERVAL: Duration = Duration::from_millis(50);
+const PAUSED_CLOCK_INTERVAL: Duration = Duration::from_secs(1);
 const TOAST_LIMIT: usize = 3;
 const OVERLAY_PRIORITY: usize = gpui_kit::base::POPUP_PRIORITY - 1;
 
@@ -159,6 +160,7 @@ pub(crate) struct ToastLayer {
     next_sequence: u64,
     advancing: bool,
     _escape: Subscription,
+    _blur: Subscription,
 }
 
 impl ToastLayer {
@@ -170,9 +172,11 @@ impl ToastLayer {
         let handle = window.window_handle();
         let layer = cx.weak_entity();
         let motion = toast_motion(cx.global::<AppTheme>());
+        let focus = cx.focus_handle();
         let escape = App::observe_keystrokes(cx, move |event, window, cx| {
             if window.window_handle() == handle
                 && event.action.is_none()
+                && !event.keystroke.modifiers.modified()
                 && event.keystroke.key == "escape"
                 && !window.has_active_dialog(cx)
                 && !window.has_active_sheet(cx)
@@ -182,13 +186,17 @@ impl ToastLayer {
                 layer.update(cx, |layer, cx| layer.dismiss_top(window, cx));
             }
         });
+        let blur = cx.on_blur(&focus, window, |layer, window, cx| {
+            layer.resume_clock_if_needed(window, cx);
+        });
         Self {
             entries: ToastManager::new(motion),
             stack: ToastStackState::default(),
-            focus: cx.focus_handle(),
+            focus,
             next_sequence: 0,
             advancing: false,
             _escape: escape,
+            _blur: blur,
         }
     }
 
@@ -281,6 +289,15 @@ impl ToastLayer {
         }
     }
 
+    fn resume_clock_if_needed(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let needs_clock = self.entries.iter().any(|(_, entry, phase)| {
+            phase != ToastTransitionStatus::Present || entry.toast.timeout().is_some()
+        });
+        if needs_clock {
+            self.start_clock(window, cx);
+        }
+    }
+
     fn start_clock(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.advancing {
             return;
@@ -288,7 +305,20 @@ impl ToastLayer {
         self.advancing = true;
         cx.spawn_in(window, async move |layer, cx| {
             loop {
-                cx.background_executor().timer(CLOCK_INTERVAL).await;
+                let clock = layer.update_in(cx, |layer, window, cx| {
+                    let paused =
+                        layer.stack.is_expanded() || layer.focus.contains_focused(window, cx);
+                    let transitioning = layer
+                        .entries
+                        .iter()
+                        .any(|(_, _, phase)| phase != ToastTransitionStatus::Present);
+                    paused && !transitioning
+                });
+                let interval = match clock {
+                    Ok(true) => PAUSED_CLOCK_INTERVAL,
+                    _ => CLOCK_INTERVAL,
+                };
+                cx.background_executor().timer(interval).await;
                 let advancing = layer.update_in(cx, |layer, window, cx| {
                     layer.advance(window, cx);
                     layer.advancing = layer.entries.iter().any(|(_, entry, phase)| {
@@ -498,9 +528,15 @@ impl Render for ToastLayer {
             layer.child(
                 deferred(
                     div()
+                        .id("toast-layer-host")
                         .absolute()
                         .bottom(bottom_inset + margin)
                         .right(right_inset + margin)
+                        .on_hover(cx.listener(|layer, hovered: &bool, window, cx| {
+                            if !*hovered {
+                                layer.resume_clock_if_needed(window, cx);
+                            }
+                        }))
                         .child(stack),
                 )
                 .with_priority(OVERLAY_PRIORITY),

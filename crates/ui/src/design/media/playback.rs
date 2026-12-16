@@ -626,14 +626,10 @@ impl PlaybackRuntime {
         cx.notify();
     }
 
-    pub fn return_to_source(&self, session: SessionId, window: &mut Window, cx: &mut App) {
-        if let Some(action) = self
-            .sessions
+    pub fn return_action(&self, session: SessionId) -> Option<Rc<Handler>> {
+        self.sessions
             .get(&session)
             .and_then(|entry| entry.return_action.clone())
-        {
-            action(window, cx);
-        }
     }
 
     pub fn close(&mut self, session: SessionId, cx: &mut Context<Self>) {
@@ -859,10 +855,11 @@ impl PlaybackRuntime {
                 {
                     return;
                 }
-                if entry.snapshot.status == PlaybackStatus::Paused && !entry.still_frame {
-                    return;
-                }
-                if entry.snapshot.status == PlaybackStatus::Ended {
+                if matches!(
+                    entry.snapshot.status,
+                    PlaybackStatus::Paused | PlaybackStatus::Ended
+                ) && !entry.still_frame
+                {
                     return;
                 }
                 if entry.snapshot.status == PlaybackStatus::Error {
@@ -1019,6 +1016,20 @@ impl PlaybackState {
         let runtime = runtime.read(cx);
         let session = runtime.current_kind(kind)?;
         Some((session.source.label_ref().clone(), session.snapshot.clone()))
+    }
+
+    pub fn current_source_snapshot(
+        cx: &App,
+        kind: PlaybackKind,
+    ) -> Option<(PathBuf, SharedString, PlaybackSnapshot)> {
+        let runtime = Self::runtime(cx)?;
+        let runtime = runtime.read(cx);
+        let session = runtime.current_kind(kind)?;
+        Some((
+            session.source.path().to_path_buf(),
+            session.source.label_ref().clone(),
+            session.snapshot.clone(),
+        ))
     }
 }
 

@@ -352,7 +352,9 @@ async fn replace_one(
     if is_binary_extension(&file.path) || file.exceeded_cap || file.expected_matches.is_empty() {
         return ReplaceFileOutcome::Failed(app_error("app.replace_mismatch"));
     }
-    if !valid_ranges(&file.expected_matches) {
+    let mut ordered = file.expected_matches.clone();
+    ordered.sort_by_key(|item| item.match_range.start);
+    if !valid_ranges(&ordered) {
         return ReplaceFileOutcome::Failed(app_error("app.replace_mismatch"));
     }
     let guard = app.lock_document_for_replace(&file.path).await;
@@ -380,18 +382,13 @@ async fn replace_one(
             current_revision: Some(revision),
         };
     }
+    if is_canvas_bytes(&file.path, &bytes) {
+        return ReplaceFileOutcome::Failed(app_error("app.replace_mismatch"));
+    }
     let (text, encoding) = match crate::documents::decode_text_bytes(&bytes) {
         Ok(decoded) => decoded,
         Err(_) => return ReplaceFileOutcome::SkippedMismatch,
     };
-    if is_canvas_text(&file.path, &text) {
-        return ReplaceFileOutcome::Failed(app_error("app.replace_mismatch"));
-    }
-    let mut ordered = file.expected_matches.clone();
-    ordered.sort_by_key(|item| item.match_range.start);
-    if !valid_ranges(&ordered) {
-        return ReplaceFileOutcome::Failed(app_error("app.replace_mismatch"));
-    }
     for expected in &ordered {
         let range = expected.match_range.clone();
         if range.end > text.len()
@@ -637,14 +634,6 @@ pub fn is_binary_extension(path: &WorkspacePath) -> bool {
 fn is_canvas_bytes(path: &WorkspacePath, bytes: &[u8]) -> bool {
     path.as_str().to_ascii_lowercase().ends_with(".json")
         && canvas::CanvasDocumentV2::parse(bytes).is_ok()
-}
-
-fn is_canvas_text(path: &WorkspacePath, text: &str) -> bool {
-    path.as_str().to_ascii_lowercase().ends_with(".json")
-        && serde_json::from_str::<serde_json::Value>(text)
-            .ok()
-            .and_then(|value| value.get("openflowCanvas").and_then(|flag| flag.as_bool()))
-            == Some(true)
 }
 
 fn project_is_current(app: &AppHandle, project_id: u64) -> bool {

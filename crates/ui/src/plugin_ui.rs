@@ -822,9 +822,14 @@ pub(crate) fn show_install_confirmation(
                                 .push(window, cx);
                             }
                             Err(error) => {
+                                let localized = localize_error(&error);
                                 state.borrow_mut().submitting = false;
-                                state.borrow_mut().error = Some(localize_error(&error));
-                                window.refresh();
+                                state.borrow_mut().error = Some(localized.clone());
+                                if closed.get() {
+                                    Toast::error(localized.message).push(window, cx);
+                                } else {
+                                    window.refresh();
+                                }
                             }
                         }) {
                             logging::warn!(reason = ?error, "plugin install dialog window unavailable");
@@ -1002,9 +1007,14 @@ pub(crate) fn show_uninstall_confirmation(
                                 .push(window, cx);
                             }
                             Err(error) => {
+                                let localized = localize_error(&error);
                                 state.borrow_mut().submitting = false;
-                                state.borrow_mut().error = Some(localize_error(&error));
-                                window.refresh();
+                                state.borrow_mut().error = Some(localized.clone());
+                                if closed.get() {
+                                    Toast::error(localized.message).push(window, cx);
+                                } else {
+                                    window.refresh();
+                                }
                             }
                         }) {
                             logging::warn!(reason = ?error, "plugin uninstall dialog window unavailable");
@@ -1140,9 +1150,14 @@ pub(crate) fn show_delete_data_confirmation(
                                 .push(window, cx);
                             }
                             Err(error) => {
+                                let localized = localize_error(&error);
                                 state.borrow_mut().submitting = false;
-                                state.borrow_mut().error = Some(localize_error(&error));
-                                window.refresh();
+                                state.borrow_mut().error = Some(localized.clone());
+                                if closed.get() {
+                                    Toast::error(localized.message).push(window, cx);
+                                } else {
+                                    window.refresh();
+                                }
                             }
                         }) {
                             logging::warn!(reason = ?error, "plugin delete data dialog window unavailable");
@@ -1457,7 +1472,7 @@ mod tests {
                 window.render_frame(cx);
                 (
                     !window.has_active_dialog(cx),
-                    window.try_find(error_id).is_some(),
+                    window.try_find(error_id.to_owned()).is_some(),
                 )
             });
             assert!(!error_visible, "dialog reported an error");
@@ -1474,9 +1489,8 @@ mod tests {
         let (runtime, harness) = start_app();
         let plugin = install_differing_generation_fixture(&runtime, &harness);
         let handle = harness.handle();
-        let (_, window) = cx.add_window_view(|window, cx| {
-            Root::new(cx.new(|_| DialogHost), window, cx)
-        });
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
         let mut window = window.clone();
         {
             let handle = handle.clone();
@@ -1514,9 +1528,8 @@ mod tests {
         let (runtime, harness) = start_app();
         let plugin = install_differing_generation_fixture(&runtime, &harness);
         let handle = harness.handle();
-        let (_, window) = cx.add_window_view(|window, cx| {
-            Root::new(cx.new(|_| DialogHost), window, cx)
-        });
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
         let mut window = window.clone();
         {
             let handle = handle.clone();
@@ -1525,14 +1538,7 @@ mod tests {
                 let app_state = cx.new(|cx| AppState::new(handle, cx));
                 let restore = cx.focus_handle();
                 let fallback = cx.focus_handle();
-                show_delete_data_confirmation(
-                    plugin,
-                    app_state,
-                    restore,
-                    fallback,
-                    window,
-                    cx,
-                );
+                show_delete_data_confirmation(plugin, app_state, restore, fallback, window, cx);
             });
         }
         assert!(wait_for_dialog_primary(

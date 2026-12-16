@@ -414,6 +414,58 @@ fn safe_error_message(value: &str) -> bool {
         .any(|pattern| lower.contains(pattern))
 }
 
+pub(crate) fn sanitize_panic_message(value: &str) -> String {
+    let mut end = value.len().min(MAX_TEXT_BYTES);
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    let truncated = match value.get(..end) {
+        Some(slice) => slice,
+        None => return REDACTED.to_owned(),
+    };
+    if safe_error_message(truncated) {
+        truncated.to_owned()
+    } else {
+        REDACTED.to_owned()
+    }
+}
+
+pub(crate) fn sanitize_panic_location(location: &str) -> Option<String> {
+    let mut parts = location.rsplitn(3, ':');
+    let column = parts.next()?;
+    let line = parts.next()?;
+    let file = parts.next()?;
+    if !line.bytes().all(|byte| byte.is_ascii_digit())
+        || !column.bytes().all(|byte| byte.is_ascii_digit())
+        || line.is_empty()
+        || column.is_empty()
+    {
+        return None;
+    }
+    let normalized = file.replace('\\', "/");
+    let relative = normalized
+        .rsplit_once("/crates/")
+        .map(|(_, tail)| format!("crates/{tail}"))
+        .or_else(|| {
+            normalized
+                .strip_prefix("crates/")
+                .map(|tail| format!("crates/{tail}"))
+        })
+        .or_else(|| {
+            normalized
+                .rsplit('/')
+                .next()
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+        })?;
+    let candidate = format!("{relative}:{line}:{column}");
+    if safe_error_message(&candidate) {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn safe_span_name(value: &str) -> &str {
     match value {
         "task" | "session" | "run" | "query" | "request" | "export" | "project" | "turn"
@@ -580,5 +632,42 @@ mod tests {
         assert_eq!(safe_span_name("generate"), "generate");
         assert_eq!(safe_span_name("perf"), "perf");
         assert_eq!(safe_span_name("secret_span"), "span");
+    }
+
+    #[test]
+    fn panic_message_and_location_sanitization_redacts_secrets_and_paths() {
+        assert_eq!(
+            sanitize_panic_message("index out of bounds"),
+            "index out of bounds"
+        );
+        assert_eq!(
+            sanitize_panic_message("failed with sk-live-secret"),
+            "[redacted]"
+        );
+        assert_eq!(
+            sanitize_panic_message("https://user:pass@example.com/api"),
+            "[redacted]"
+        );
+        assert_eq!(sanitize_panic_message("bad\0control"), "[redacted]");
+        let oversized = "a".repeat(MAX_TEXT_BYTES + 128);
+        assert_eq!(sanitize_panic_message(&oversized).len(), MAX_TEXT_BYTES);
+
+        assert_eq!(
+            sanitize_panic_location(
+                "/Users/alice/dev/openflow-app/crates/logging/src/writer.rs:42:7"
+            ),
+            Some("crates/logging/src/writer.rs:42:7".to_owned())
+        );
+        assert_eq!(
+            sanitize_panic_location(
+                "C:\\Users\\alice\\openflow\\crates\\text\\src\\markdown.rs:10:2"
+            ),
+            Some("crates/text/src/markdown.rs:10:2".to_owned())
+        );
+        assert_eq!(
+            sanitize_panic_location("/Users/alice/private/main.rs:9:1"),
+            Some("main.rs:9:1".to_owned())
+        );
+        assert_eq!(sanitize_panic_location("invalid"), None);
     }
 }

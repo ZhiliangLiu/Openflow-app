@@ -341,25 +341,11 @@ impl AppHandle {
                 .map_err(join_error)
                 .and_then(|result| result);
             let cancelled = cancel.is_cancelled();
-            let terminal = if cancelled {
-                TaskState::Cancelled
-            } else {
-                match &outcome {
-                    Ok(_) => TaskState::Succeeded,
-                    Err(error) if error.code().as_str() == "app.cancelled" => TaskState::Cancelled,
-                    Err(error) => TaskState::Failed(error.clone()),
-                }
-            };
+            let (terminal, emitted, delivery) =
+                resolve_install_outcome(outcome, cancelled, || app.0.updates.status());
             app.finish_task_execution(&task_id, execution_id, terminal);
-            match &outcome {
-                Ok(status) => app.emit_update(status.clone()),
-                Err(_) => app.emit_update(app.0.updates.status()),
-            }
-            drop(result_tx.send(if cancelled {
-                Err(app_error("app.cancelled"))
-            } else {
-                outcome
-            }));
+            app.emit_update(emitted);
+            drop(result_tx.send(delivery));
         });
         Ok(task_handle)
     }
@@ -493,4 +479,79 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0)
+}
+
+fn resolve_install_outcome<F>(
+    outcome: Result<UpdateStatus, AppError>,
+    cancelled: bool,
+    fallback_status: F,
+) -> (TaskState, UpdateStatus, Result<UpdateStatus, AppError>)
+where
+    F: FnOnce() -> UpdateStatus,
+{
+    match outcome {
+        Ok(status) => (TaskState::Succeeded, status.clone(), Ok(status)),
+        Err(error) => {
+            let status = fallback_status();
+            if cancelled || error.code().as_str() == "app.cancelled" {
+                (
+                    TaskState::Cancelled,
+                    status,
+                    Err(app_error("app.cancelled")),
+                )
+            } else {
+                (TaskState::Failed(error.clone()), status, Err(error))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_cancellation_after_install_success_reports_succeeded() {
+        let installing = UpdateStatus::Installing {
+            channel: "stable".to_owned(),
+            version: "1.2.3".to_owned(),
+        };
+        let (terminal, emitted, delivery) =
+            resolve_install_outcome(Ok(installing.clone()), true, || UpdateStatus::Idle {
+                channel: "stable".to_owned(),
+                checked_at_ms: None,
+            });
+        assert!(matches!(terminal, TaskState::Succeeded));
+        assert!(matches!(
+            emitted,
+            UpdateStatus::Installing { channel, version }
+                if channel == "stable" && version == "1.2.3"
+        ));
+        assert!(matches!(
+            delivery.expect("delivery"),
+            UpdateStatus::Installing { channel, version }
+                if channel == "stable" && version == "1.2.3"
+        ));
+    }
+
+    #[test]
+    fn cancellation_on_install_error_reports_cancelled() {
+        let fallback = UpdateStatus::Idle {
+            channel: "stable".to_owned(),
+            checked_at_ms: None,
+        };
+        let (terminal, emitted, delivery) =
+            resolve_install_outcome(Err(app_error("app.update_failed")), true, || {
+                fallback.clone()
+            });
+        assert!(matches!(terminal, TaskState::Cancelled));
+        assert!(matches!(
+            emitted,
+            UpdateStatus::Idle { channel, checked_at_ms: None } if channel == "stable"
+        ));
+        assert_eq!(
+            delivery.expect_err("cancelled").code().as_str(),
+            "app.cancelled"
+        );
+    }
 }

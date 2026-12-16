@@ -815,12 +815,14 @@ impl Render for ExportForm {
             .w_full()
             .min_w_0()
             .gap(cx.global::<AppTheme>().style.space.section_gap)
-            .child(Field::new(t!("logs.export.scope")).child(
-                SelectField::new(&self.scope_select).w_full(),
-            ))
-            .child(Field::new(t!("logs.export.range")).child(
-                SelectField::new(&self.range_select).w_full(),
-            ))
+            .child(
+                Field::new(t!("logs.export.scope"))
+                    .child(SelectField::new(&self.scope_select).w_full()),
+            )
+            .child(
+                Field::new(t!("logs.export.range"))
+                    .child(SelectField::new(&self.range_select).w_full()),
+            )
             .child(caption(t!("logs.export.hint"), cx))
     }
 }
@@ -847,6 +849,7 @@ pub struct LogsDiagnosticsPage {
     exporting: bool,
     export_state: ActionState,
     cancel: Arc<AtomicBool>,
+    window_handle: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -948,6 +951,7 @@ impl LogsDiagnosticsPage {
             exporting: false,
             export_state: ActionState::Idle,
             cancel: Arc::new(AtomicBool::new(false)),
+            window_handle: window.window_handle(),
             _subscriptions: subscriptions,
         };
         page.query(cx);
@@ -1146,7 +1150,10 @@ impl LogsDiagnosticsPage {
 
     fn widen_time_range(&mut self, range: TimeRange, window: &mut Window, cx: &mut Context<Self>) {
         self.range = range;
-        if let Some(index) = TimeRange::ALL.iter().position(|candidate| *candidate == range) {
+        if let Some(index) = TimeRange::ALL
+            .iter()
+            .position(|candidate| *candidate == range)
+        {
             self.range_select.update(cx, |select, cx| {
                 select.set_selected_index(Some(IndexPath::default().row(index)), window, cx);
             });
@@ -1225,7 +1232,7 @@ impl LogsDiagnosticsPage {
                                 records = report.record_count(),
                                 "diagnostics exported"
                             );
-                            open_export_done_dialog(&reveal_handle, report, cx);
+                            open_export_done_dialog(page.window_handle, &reveal_handle, report, cx);
                         }
                         Err(logging::LogError::ExportCancelled) => {
                             page.export_state = ActionState::Idle;
@@ -1410,10 +1417,7 @@ impl LogsDiagnosticsPage {
             ))
             .child(
                 action_button("logs-summary-errors", true, cx)
-                    .label(t!(
-                        "logs.summary.errors",
-                        count = summary.error_count()
-                    ))
+                    .label(t!("logs.summary.errors", count = summary.error_count()))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.apply_level_filter(LevelFilter::Error, window, cx);
                     })),
@@ -1537,8 +1541,7 @@ impl LogsDiagnosticsPage {
 
     fn render_empty_state(&self, cx: &mut Context<Self>) -> AnyElement {
         let search_text = self.search.read(cx).value().trim().to_owned();
-        let filters_active =
-            filters_are_active(self.scope, self.range, self.level, &search_text);
+        let filters_active = filters_are_active(self.scope, self.range, self.level, &search_text);
         let kind = empty_state_kind(self.has_any_logs, filters_active);
         match kind {
             EmptyStateKind::NoData => EmptyState::new(
@@ -1747,14 +1750,11 @@ impl Render for LogsDiagnosticsPage {
 }
 
 fn open_export_done_dialog(
+    window_handle: AnyWindowHandle,
     handle: &app::AppHandle,
     report: logging::DiagnosticsReport,
     cx: &mut Context<LogsDiagnosticsPage>,
 ) {
-    let Some(window) = cx.active_window() else {
-        logging::warn!("diagnostics export dialog needs an active window");
-        return;
-    };
     let file_name = report
         .files()
         .last()
@@ -1764,7 +1764,7 @@ fn open_export_done_dialog(
     let directory = report.directory().to_path_buf();
     let record_count = report.record_count();
     let handle = handle.clone();
-    let result = window.update(cx, |_, window, cx| {
+    let result = window_handle.update(cx, |_, window, cx| {
         window.open_app_dialog(cx, move |_, cx| {
             let handle = handle.clone();
             let directory = directory.clone();

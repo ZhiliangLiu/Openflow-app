@@ -211,6 +211,7 @@ pub struct ProjectSearchPanel {
     results: SearchResultsState,
     running: bool,
     replacing: bool,
+    replace_generation: u64,
     task: Option<Task<()>>,
     app_task: Option<app::TaskId>,
     notice: Option<String>,
@@ -240,6 +241,8 @@ impl ProjectSearchPanel {
         subscriptions.push(
             cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
                 if matches!(event, AppStateEvent::ProjectChanged) {
+                    this.replace_generation = this.replace_generation.wrapping_add(1);
+                    this.replacing = false;
                     this.clear_search(cx);
                 }
             }),
@@ -253,6 +256,7 @@ impl ProjectSearchPanel {
             results: SearchResultsState::default(),
             running: false,
             replacing: false,
+            replace_generation: 0,
             task: None,
             app_task: None,
             notice: None,
@@ -445,6 +449,8 @@ impl ProjectSearchPanel {
             .project()
             .map(|project| project.directory().to_path_buf());
         let handle = self.app_state.read(cx).handle().clone();
+        self.replace_generation = self.replace_generation.wrapping_add(1);
+        let generation = self.replace_generation;
         self.replacing = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -454,18 +460,15 @@ impl ProjectSearchPanel {
             };
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {
-                    panel.replacing = false;
                     let current_project = panel
                         .app_state
                         .read(cx)
                         .project()
                         .map(|project| project.directory().to_path_buf());
-                    if current_project != origin_project {
-                        panel.results.clear();
-                        panel.report = None;
-                        cx.notify();
+                    if panel.replace_generation != generation || current_project != origin_project {
                         return;
                     }
+                    panel.replacing = false;
                     match result {
                         Ok(report) => {
                             panel.search(cx);
@@ -801,14 +804,9 @@ impl Render for ProjectSearchPanel {
                                 } else {
                                     t!(
                                         "doc.search.confirm_replace",
-                                        matches = localize_count(
-                                            "doc.search.match_count",
-                                            match_count
-                                        ),
-                                        files = localize_count(
-                                            "doc.search.file_count",
-                                            file_count
-                                        )
+                                        matches =
+                                            localize_count("doc.search.match_count", match_count),
+                                        files = localize_count("doc.search.file_count", file_count)
                                     )
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),

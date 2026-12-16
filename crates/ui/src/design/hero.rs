@@ -1,5 +1,4 @@
 extern crate gpui_kit as gpui;
-use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -231,7 +230,11 @@ impl HeroHeader {
         if !first_reveal || variant != HeroHeaderVariant::Display {
             return false;
         }
-        let seen = HERO_SEEN.with(|seen| seen.borrow().contains(id));
+        let seen_registry =
+            window.use_keyed_state(ElementId::from("hero-seen-registry"), cx, |_, _| {
+                HashSet::<ElementId>::new()
+            });
+        let seen = seen_registry.read(cx).contains(id);
         let eligible = reveal_eligible(
             seen,
             first_reveal,
@@ -244,9 +247,10 @@ impl HeroHeader {
         let reveal = *latch.read(cx);
         if !seen {
             let id = id.clone();
-            window.defer(cx, move |_, _| {
-                HERO_SEEN.with(|seen| {
-                    seen.borrow_mut().insert(id);
+            let seen_registry = seen_registry.clone();
+            window.defer(cx, move |_, cx| {
+                seen_registry.update(cx, |seen, _| {
+                    seen.insert(id);
                 });
             });
         }
@@ -271,10 +275,6 @@ fn reveal_eligible(
 fn ease(curve: theme::CubicBezier) -> gpui_kit::base::motion::Easing {
     gpui_kit::base::motion::Easing::cubic_bezier(curve.x1, curve.y1, curve.x2, curve.y2)
         .unwrap_or_default()
-}
-
-thread_local! {
-    static HERO_SEEN: RefCell<HashSet<ElementId>> = RefCell::new(HashSet::new());
 }
 
 #[cfg(test)]

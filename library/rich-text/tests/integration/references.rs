@@ -1372,9 +1372,11 @@ fn focusing_without_reveal_prefers_the_tracked_duplicate(cx: &mut TestAppContext
             host.editor.read(cx).reference_bounds_at_selection()
         })
         .expect("selection bounds");
+    let bounds_center = bounds.center();
+    let second_center = second.center();
     assert!(
-        (bounds.left() - second.left()).abs() <= px(2.)
-            && (bounds.top() - second.top()).abs() <= px(2.),
+        (bounds_center.x - second_center.x).abs() <= px(2.)
+            && (bounds_center.y - second_center.y).abs() <= px(2.),
         "{bounds:?} should settle on the tracked chip {second:?}"
     );
 }

@@ -99,7 +99,7 @@ fn set_locale(preference: LocalePreference, system_locale: Option<&str>) -> &'st
 pub fn notify_async_error(cx: &mut gpui_kit::AsyncApp, error: &AppError) {
     let message = localize_error(error).message;
     cx.update(|cx| {
-        let Some(window) = cx.active_window() else {
+        let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
             return;
         };
         if let Err(window_error) = window.update(cx, |_, window, cx| {

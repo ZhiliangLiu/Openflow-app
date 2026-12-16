@@ -3,9 +3,9 @@ use std::rc::Rc;
 
 use gpui_kit::base::{TestSupportExt as _, h_flex, v_flex};
 use gpui_kit::component::input::{InputState, TextareaState};
-use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable, Icon, Sizable, Size, WindowExt};
+use gpui_kit::component::{Disableable, Icon, IndexPath, Sizable, Size, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -61,7 +61,7 @@ pub(crate) async fn pick_folder(prompt: SharedString, cx: &mut AsyncApp) -> Fold
 pub(crate) fn surface_picker_failure(cx: &mut AsyncApp) {
     let message = t!("projects.new.picker_error").into_owned();
     cx.update(|cx| {
-        let Some(window) = cx.active_window() else {
+        let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
             logging::warn!("folder picker error had no active window");
             return;
         };
@@ -287,7 +287,7 @@ pub(crate) async fn open_project_with_prompts(
 
 fn present_in_active_window(cx: &mut AsyncApp, present: impl FnOnce(&mut Window, &mut App)) {
     cx.update(|cx| {
-        let Some(window) = cx.active_window() else {
+        let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
             logging::warn!("project dialog had no active window");
             return;
         };
@@ -398,7 +398,7 @@ pub(crate) fn show_identity_conflict_dialog(
 
 fn open_in_active_window(cx: &mut AsyncApp, on_opened: &OpenProjectCallback) {
     cx.update(|cx| {
-        let Some(window) = cx.active_window() else {
+        let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
             return;
         };
         let on_opened = on_opened.clone();
@@ -449,6 +449,7 @@ pub(crate) fn show_legacy_migration_dialog(
                     .primary(t!("projects.legacy.start")),
             )
             .on_confirm(move |_, window, cx| {
+                let window_handle = window.window_handle();
                 window.close_dialog(cx);
                 let app_state = app_state.clone();
                 let handle = handle.clone();
@@ -476,10 +477,7 @@ pub(crate) fn show_legacy_migration_dialog(
                     match task.result().await {
                         Ok(outcome) => {
                             cx.update(|cx| {
-                                let Some(window) = cx.active_window() else {
-                                    return;
-                                };
-                                if let Err(error) = window.update(cx, |_, window, cx| {
+                                if let Err(error) = window_handle.update(cx, |_, window, cx| {
                                     show_legacy_migration_result_dialog(
                                         app_state.clone(),
                                         outcome,
@@ -692,33 +690,32 @@ impl Render for MigrationResultContent {
                             ),
                     ),
             );
-        let diagnostics_section =
-            (!self.diagnostics.is_empty()).then(|| {
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap(item_gap)
-                    .child(
-                        typography(div(), TypographyRole::FieldLabel, size, cx)
-                            .id("migration-issues-title")
-                            .text_color(theme.colors.text.primary)
-                            .child(t!("projects.legacy.issues_title").into_owned()),
-                    )
-                    .children(self.diagnostics.iter().map(|diagnostic| {
-                        div()
-                            .id(SharedString::from(format!(
-                                "migration-issue-{}-{}",
-                                diagnostic.path(),
-                                diagnostic.code()
-                            )))
-                            .min_w_0()
-                            .child(
-                                typography(div(), TypographyRole::Caption, size, cx)
-                                    .text_color(theme.colors.text.secondary)
-                                    .child(migration_issue_line(diagnostic)),
-                            )
-                    }))
-            });
+        let diagnostics_section = (!self.diagnostics.is_empty()).then(|| {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(item_gap)
+                .child(
+                    typography(div(), TypographyRole::FieldLabel, size, cx)
+                        .id("migration-issues-title")
+                        .text_color(theme.colors.text.primary)
+                        .child(t!("projects.legacy.issues_title").into_owned()),
+                )
+                .children(self.diagnostics.iter().map(|diagnostic| {
+                    div()
+                        .id(SharedString::from(format!(
+                            "migration-issue-{}-{}",
+                            diagnostic.path(),
+                            diagnostic.code()
+                        )))
+                        .min_w_0()
+                        .child(
+                            typography(div(), TypographyRole::Caption, size, cx)
+                                .text_color(theme.colors.text.secondary)
+                                .child(migration_issue_line(diagnostic)),
+                        )
+                }))
+        });
         let media_section = (!self.unresolved_media.is_empty()).then(|| {
             v_flex()
                 .w_full()
@@ -784,83 +781,85 @@ impl Render for MigrationResultContent {
                         .padding(style.space.control_gap)
                         .w_full()
                         .min_w_0()
-                        .child(
-                            v_flex()
-                                .w_full()
-                                .min_w_0()
-                                .gap(section_gap)
-                                .children(self.adoptions.iter().map(|adoption| {
-                                    let source = adoption.source().to_owned();
-                                    let source_display = crate::format::middle_ellipsis(&source, 40);
-                                    let source_tooltip = source.clone();
-                                    div()
-                                        .id(SharedString::from(format!(
-                                            "migration-adoption-{}",
-                                            adoption.node()
-                                        )))
-                                        .w_full()
-                                        .min_w_0()
-                                        .child(
-                                            v_flex()
-                                                .w_full()
-                                                .min_w_0()
-                                                .gap(item_gap)
-                                                .child(
-                                                    typography(
-                                                        div(),
-                                                        TypographyRole::Control,
-                                                        size,
-                                                        cx,
-                                                    )
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .child(adoption.node().to_owned()),
+                        .child(v_flex().w_full().min_w_0().gap(section_gap).children(
+                            self.adoptions.iter().map(|adoption| {
+                                let source = adoption.source().to_owned();
+                                let source_display = crate::format::middle_ellipsis(&source, 40);
+                                let source_tooltip = source.clone();
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "migration-adoption-{}",
+                                        adoption.node()
+                                    )))
+                                    .w_full()
+                                    .min_w_0()
+                                    .child(
+                                        v_flex()
+                                            .w_full()
+                                            .min_w_0()
+                                            .gap(item_gap)
+                                            .child(
+                                                typography(
+                                                    div(),
+                                                    TypographyRole::Control,
+                                                    size,
+                                                    cx,
                                                 )
-                                                .child(
-                                                    h_flex()
-                                                        .w_full()
-                                                        .min_w_0()
-                                                        .items_center()
-                                                        .gap(item_gap)
-                                                        .child(
-                                                            typography(
-                                                                div(),
-                                                                TypographyRole::Caption,
-                                                                size,
-                                                                cx,
-                                                            )
-                                                            .flex_shrink_0()
-                                                            .text_color(theme.colors.text.muted)
-                                                            .child(t!("projects.legacy.source_from").into_owned()),
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(adoption.node().to_owned()),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .items_center()
+                                                    .gap(item_gap)
+                                                    .child(
+                                                        typography(
+                                                            div(),
+                                                            TypographyRole::Caption,
+                                                            size,
+                                                            cx,
                                                         )
+                                                        .flex_shrink_0()
+                                                        .text_color(theme.colors.text.muted)
                                                         .child(
-                                                            div()
-                                                                .id(SharedString::from(format!(
-                                                                    "migration-adoption-path-{}",
-                                                                    adoption.node()
-                                                                )))
-                                                                .flex_1()
-                                                                .min_w_0()
-                                                                .tooltip(move |window, cx| {
-                                                                    Tooltip::new(
-                                                                        source_tooltip.clone(),
-                                                                    )
-                                                                    .build(window, cx)
-                                                                })
-                                                                .child(
-                                                                    typography(
-                                                                        div().w_full().min_w_0().truncate(),
-                                                                        TypographyRole::Code,
-                                                                        size,
-                                                                        cx,
-                                                                    )
-                                                                    .text_color(theme.colors.text.secondary)
-                                                                    .child(source_display),
-                                                                ),
+                                                            t!("projects.legacy.source_from")
+                                                                .into_owned(),
                                                         ),
-                                                ),
-                                        )
-                                })),
-                        ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(SharedString::from(format!(
+                                                                "migration-adoption-path-{}",
+                                                                adoption.node()
+                                                            )))
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .tooltip(move |window, cx| {
+                                                                Tooltip::new(source_tooltip.clone())
+                                                                    .build(window, cx)
+                                                            })
+                                                            .child(
+                                                                typography(
+                                                                    div()
+                                                                        .w_full()
+                                                                        .min_w_0()
+                                                                        .truncate(),
+                                                                    TypographyRole::Code,
+                                                                    size,
+                                                                    cx,
+                                                                )
+                                                                .text_color(
+                                                                    theme.colors.text.secondary,
+                                                                )
+                                                                .child(source_display),
+                                                            ),
+                                                    ),
+                                            ),
+                                    )
+                            }),
+                        )),
                 )
         });
         let report_disclosure = if report_for_disclosure.is_empty() {
@@ -1066,6 +1065,7 @@ pub struct NewProjectDialog {
     resolution: String,
     fps: u32,
     model_pairs: Vec<ModelChoiceInputs>,
+    models_generation: u64,
     models_expanded: bool,
     directory: Option<PathBuf>,
     status: Option<app::ProjectDirectoryStatus>,
@@ -1134,18 +1134,9 @@ impl NewProjectDialog {
                 t!("projects.new.language_option_zh_cn"),
                 Some("zh-CN".to_owned()),
             ),
-            SettingsChoice::new(
-                t!("projects.new.language_option_en"),
-                Some("en".to_owned()),
-            ),
-            SettingsChoice::new(
-                t!("projects.new.language_option_ja"),
-                Some("ja".to_owned()),
-            ),
-            SettingsChoice::new(
-                t!("projects.new.language_option_ko"),
-                Some("ko".to_owned()),
-            ),
+            SettingsChoice::new(t!("projects.new.language_option_en"), Some("en".to_owned())),
+            SettingsChoice::new(t!("projects.new.language_option_ja"), Some("ja".to_owned())),
+            SettingsChoice::new(t!("projects.new.language_option_ko"), Some("ko".to_owned())),
             SettingsChoice::new(t!("projects.new.language_custom"), None),
         ];
         let language_selected = language_choice_index(&presets.language);
@@ -1179,11 +1170,7 @@ impl NewProjectDialog {
         input_subscriptions.push(cx.subscribe_in(
             &language_select,
             window,
-            |this,
-             _,
-             event: &SelectEvent<Vec<SettingsChoice<Option<String>>>>,
-             window,
-             cx| {
+            |this, _, event: &SelectEvent<Vec<SettingsChoice<Option<String>>>>, window, cx| {
                 let Some(value) = is_select_confirm(event) else {
                     return;
                 };
@@ -1240,9 +1227,9 @@ impl NewProjectDialog {
                 AppStateEvent::PluginsChanged
                 | AppStateEvent::PluginSettingsChanged { .. }
                 | AppStateEvent::SettingsChanged
-                | AppStateEvent::CapabilitiesChanged => this.load_models(window, cx),
-                AppStateEvent::SnapshotReplaced
-                | AppStateEvent::ProjectChanged
+                | AppStateEvent::CapabilitiesChanged
+                | AppStateEvent::SnapshotReplaced => this.load_models(window, cx),
+                AppStateEvent::ProjectChanged
                 | AppStateEvent::SessionOpenRequested
                 | AppStateEvent::ProjectsListChanged
                 | AppStateEvent::DocumentChanged
@@ -1269,6 +1256,7 @@ impl NewProjectDialog {
             resolution: presets.resolution,
             fps: presets.fps,
             model_pairs,
+            models_generation: 0,
             models_expanded: false,
             directory: None,
             status: None,
@@ -1311,11 +1299,16 @@ impl NewProjectDialog {
     }
 
     fn load_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.models_generation = self.models_generation.wrapping_add(1);
+        let generation = self.models_generation;
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn_in(window, async move |this, cx| {
             let text = handle.text_model_choices().await;
             let media = handle.media_provider_settings().await;
             if let Err(error) = this.update_in(cx, |dialog, window, cx| {
+                if dialog.models_generation != generation {
+                    return;
+                }
                 dialog.apply_model_choices(text, media, window, cx);
             }) {
                 logging::warn!(reason = ?error, "new project model choices update failed");
@@ -1352,11 +1345,21 @@ impl NewProjectDialog {
             }
         };
         for pair in &mut self.model_pairs {
+            let previous_value = pair.select.read(cx).selected_value().cloned();
             let choices = task_model_choices(pair.task, &text, media.as_deref());
+            let preserved_index = previous_value.and_then(|previous| {
+                choices
+                    .iter()
+                    .position(|choice| choice.value() == &previous)
+                    .map(|row| IndexPath::default().row(row))
+            });
             pair.loading = false;
             pair.configured = choices.len() > 1;
             pair.select.update(cx, |state, cx| {
                 state.set_items(choices, window, cx);
+                if let Some(index) = preserved_index {
+                    state.set_selected_index(Some(index), window, cx);
+                }
             });
         }
         window.refresh();
@@ -1559,24 +1562,61 @@ impl NewProjectDialog {
                 }
                 let result = handle.create_semantic_project(request).await;
                 let created = result.is_ok();
+                let mut model_defaults_error = None;
                 if created {
                     let edits = draft.model_edits();
-                    if !edits.is_empty()
-                        && let Ok(manifest_path) = app::WorkspacePath::parse(OPENFLOW_MANIFEST)
-                        && let Ok(Some(revision)) = handle.semantic_source_revision(&manifest_path)
-                        && let Ok(epoch) = handle.project_epoch()
-                    {
-                        let transaction = app::ProjectTransaction::new(epoch)
-                            .with_patch(app::ProjectPatch::manifest(revision, edits));
-                        if let Err(error) = handle
-                            .commit_project_edit(transaction, Default::default())
-                            .await
-                        {
-                            logging::warn!(
-                                error.code = %error.code(),
-                                "new project model defaults were not written"
-                            );
+                    if !edits.is_empty() {
+                        match (
+                            app::WorkspacePath::parse(OPENFLOW_MANIFEST),
+                            handle.project_epoch(),
+                        ) {
+                            (Ok(manifest_path), Ok(epoch)) => {
+                                match handle.semantic_source_revision(&manifest_path) {
+                                    Ok(Some(revision)) => {
+                                        let transaction = app::ProjectTransaction::new(epoch)
+                                            .with_patch(app::ProjectPatch::manifest(
+                                                revision, edits,
+                                            ));
+                                        if let Err(error) = handle
+                                            .commit_project_edit(transaction, Default::default())
+                                            .await
+                                        {
+                                            logging::warn!(
+                                                error.code = %error.code(),
+                                                "new project model defaults were not written"
+                                            );
+                                            model_defaults_error = Some(error);
+                                        }
+                                    }
+                                    Ok(None) => {}
+                                    Err(error) => {
+                                        logging::warn!(
+                                            error.code = %error.code(),
+                                            "new project manifest revision unavailable"
+                                        );
+                                        model_defaults_error = Some(error);
+                                    }
+                                }
+                            }
+                            (_, Err(error)) => {
+                                logging::warn!(
+                                    error.code = %error.code(),
+                                    "new project epoch unavailable for model defaults"
+                                );
+                                model_defaults_error = Some(error);
+                            }
+                            (Err(_), Ok(_)) => {}
                         }
+                    }
+                }
+                if let Some(error) = model_defaults_error {
+                    if let Err(update_error) = cx.update(|_, cx| {
+                        ErrorCenter::report("home.new_project", error, cx);
+                    }) {
+                        logging::warn!(
+                            reason = %update_error,
+                            "new project model defaults error report failed"
+                        );
                     }
                 }
                 if let Err(error) = this.update_in(cx, |dialog, window, cx| match result {
@@ -1766,15 +1806,13 @@ impl Render for NewProjectDialog {
                 .draft(cx)
                 .validate()
                 .contains(&CreationIssue::NameRequired);
-        let name_field = Field::new(t!("projects.new.name"))
-            .required()
-            .child(
-                InputField::new(&self.name)
-                    .invalid(name_invalid)
-                    .disabled(!enabled)
-                    .aria_label(t!("projects.new.name").into_owned())
-                    .w_full(),
-            );
+        let name_field = Field::new(t!("projects.new.name")).required().child(
+            InputField::new(&self.name)
+                .invalid(name_invalid)
+                .disabled(!enabled)
+                .aria_label(t!("projects.new.name").into_owned())
+                .w_full(),
+        );
         let description_field = Field::new(t!("projects.new.description")).child(
             InputField::new(&self.description)
                 .disabled(!enabled)
@@ -1858,19 +1896,16 @@ impl Render for NewProjectDialog {
         let creative_row_one = FieldRow::new()
             .child(Field::new(t!("projects.new.aspect_ratio")).child(aspect_ratio))
             .child(Field::new(t!("projects.new.resolution")).child(resolution));
-        let language_invalid = self.language_custom
-            && self
-                .draft(cx)
-                .validate()
-                .contains(&CreationIssue::Language);
+        let language_invalid =
+            self.language_custom && self.draft(cx).validate().contains(&CreationIssue::Language);
         let language_code = self.language.read(cx).value().trim().to_owned();
         let language_description = if self.language_custom {
             t!("projects.new.language_custom_hint").into_owned()
         } else {
             t!("projects.new.language_hint_with_code", code = language_code).into_owned()
         };
-        let language_error: Option<SharedString> = language_invalid
-            .then(|| t!("projects.new.language_invalid").into_owned().into());
+        let language_error: Option<SharedString> =
+            language_invalid.then(|| t!("projects.new.language_invalid").into_owned().into());
         let language_control = v_flex()
             .w_full()
             .min_w_0()
@@ -2167,7 +2202,11 @@ mod tests {
             assert!(visible.iter().any(|text| text.contains("迁移完成")));
             assert!(visible.iter().any(|text| text.contains("雨夜客栈")));
             assert!(visible.iter().any(|text| text.contains("采纳的输出")));
-            assert!(visible.iter().any(|text| text.contains("查看迁移报告（原文）")));
+            assert!(
+                visible
+                    .iter()
+                    .any(|text| text.contains("查看迁移报告（原文）"))
+            );
         });
     }
 

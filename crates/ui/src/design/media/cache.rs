@@ -664,6 +664,7 @@ impl ThumbnailCache {
         };
         let job = self.jobs.swap_remove(position);
         if job.cancel.swap(true, Ordering::Relaxed) {
+            self.launch_jobs(cx);
             return;
         }
         self.states.insert(key.revision, MediaState::TooLarge);

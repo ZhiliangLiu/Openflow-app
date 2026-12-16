@@ -1155,6 +1155,10 @@ async fn download_asset(
     }
 }
 
+fn hop_allows_loopback(allow_loopback_downloads: bool, url: &Url) -> bool {
+    allow_loopback_downloads && is_loopback_host(url)
+}
+
 async fn download_once(
     client: &MediaClient,
     task_id: &TaskId,
@@ -1163,8 +1167,8 @@ async fn download_once(
     deadline: Instant,
     cancel: &CancellationToken,
 ) -> Result<(Vec<u8>, String), DownloadFailure> {
-    let allow_loopback = client.allow_loopback_downloads && is_loopback_host(url);
-    validate_download_url(url, allow_loopback).map_err(DownloadFailure::Fatal)?;
+    let initial_allow_loopback = hop_allows_loopback(client.allow_loopback_downloads, url);
+    validate_download_url(url, initial_allow_loopback).map_err(DownloadFailure::Fatal)?;
     let mut current = url.clone();
     let mut redirects = 0;
     let mut headers = reqwest::header::HeaderMap::new();
@@ -1173,7 +1177,9 @@ async fn download_once(
         if remaining.is_zero() {
             return Err(DownloadFailure::Retryable(download_timeout()));
         }
-        let hop_http = resolve_and_pin_client(&current, allow_loopback, remaining, cancel).await?;
+        let hop_allow_loopback = hop_allows_loopback(client.allow_loopback_downloads, &current);
+        let hop_http =
+            resolve_and_pin_client(&current, hop_allow_loopback, remaining, cancel).await?;
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(DownloadFailure::Retryable(download_timeout()));
@@ -1217,7 +1223,8 @@ async fn download_once(
                     "media download redirect is not a valid url",
                 ))
             })?;
-            validate_download_url(&next, allow_loopback).map_err(DownloadFailure::Fatal)?;
+            let next_allow_loopback = hop_allows_loopback(client.allow_loopback_downloads, &next);
+            validate_download_url(&next, next_allow_loopback).map_err(DownloadFailure::Fatal)?;
             apply_download_headers(&mut headers, &current, &next);
             redirects += 1;
             current = next;
@@ -2150,5 +2157,23 @@ mod tests {
         video.extend_from_slice(b"ftypisom");
         assert_eq!(detect_mime(&video, ""), Some("video/mp4"));
         assert_eq!(detect_mime(b"not a media file", ""), None);
+    }
+
+    #[test]
+    fn hop_loopback_allowance_does_not_persist_to_external_redirects() {
+        let initial = parse("http://127.0.0.1:8080/start");
+        let external_http = parse("http://attacker.example/rebind");
+        let external_https = parse("https://attacker.example/file.png");
+        assert!(hop_allows_loopback(true, &initial));
+        assert!(!hop_allows_loopback(true, &external_http));
+        assert!(!hop_allows_loopback(true, &external_https));
+        assert!(
+            validate_download_url(&external_http, hop_allows_loopback(true, &external_http))
+                .is_err()
+        );
+        assert!(
+            validate_download_url(&external_https, hop_allows_loopback(true, &external_https))
+                .is_ok()
+        );
     }
 }

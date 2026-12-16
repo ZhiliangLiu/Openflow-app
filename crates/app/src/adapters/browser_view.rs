@@ -215,7 +215,8 @@ impl AppHandle {
         &self,
         session: BrowserSessionId,
     ) -> Result<ConnectorBrowserView, AppError> {
-        let (client, owner_id) = self.ensure_connector_browser().await?;
+        let init_guard = browser_init().lock().await;
+        let (client, owner_id) = self.ensure_connector_browser_locked(&init_guard).await?;
         self.revoke_browser_views(&client, &owner_id, &session)
             .await;
         let events = client
@@ -232,6 +233,7 @@ impl AppHandle {
                 client: client.clone(),
                 owner_id: owner_id.clone(),
             });
+        drop(init_guard);
         let inner = ClientBrowserSession {
             client: client.clone(),
             owner: owner_id.clone(),
@@ -336,7 +338,14 @@ impl AppHandle {
     }
 
     async fn ensure_connector_browser(&self) -> Result<(BrowserClient, TaskId), AppError> {
-        let _init_guard = browser_init().lock().await;
+        let init_guard = browser_init().lock().await;
+        self.ensure_connector_browser_locked(&init_guard).await
+    }
+
+    async fn ensure_connector_browser_locked(
+        &self,
+        _init_guard: &tokio::sync::MutexGuard<'_, ()>,
+    ) -> Result<(BrowserClient, TaskId), AppError> {
         let (project, revision, executable) = {
             let state = self.state();
             let project = state.project()?.root.path().to_path_buf();

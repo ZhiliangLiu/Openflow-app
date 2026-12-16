@@ -5,9 +5,7 @@ use std::sync::Arc;
 use gpui_kit::base::motion::transition_with_status;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{
-    Disableable, FocusableExt as _, Icon, IconName as KitIcon, Sizable, Size,
-};
+use gpui_kit::component::{Disableable, FocusableExt as _, Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, ElementId, FocusHandle, InteractiveElement as _, IntoElement, ParentElement,
@@ -15,6 +13,7 @@ use gpui_kit::{
 };
 use theme::{AppTheme, FocusRingPlacement};
 
+use super::icons::{Concept, concept};
 use super::scaled;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing, transition_policy};
 
@@ -145,7 +144,7 @@ impl RenderOnce for Disclosure {
                         .items_center()
                         .gap(gap)
                         .child(
-                            Icon::new(KitIcon::ChevronRight)
+                            Icon::new(concept(Concept::Expand))
                                 .with_size(Size::Size(icon_size))
                                 .rotate(radians(chevron_target)),
                         )
@@ -278,7 +277,7 @@ impl RenderOnce for Disclosure {
                     .items_center()
                     .gap(gap)
                     .child(
-                        Icon::new(KitIcon::ChevronRight)
+                        Icon::new(concept(Concept::Expand))
                             .with_size(Size::Size(icon_size))
                             .rotate(radians(chevron)),
                     )

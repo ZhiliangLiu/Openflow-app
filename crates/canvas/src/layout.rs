@@ -850,7 +850,9 @@ fn build_hub_component(
 }
 
 fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
-    if input.roots.is_empty() {
+    if input.roots.is_empty()
+        || (input.roots.len() < 2 && !matches!(&input.scope, ArrangeScope::All))
+    {
         return Ok(Arrangement::default());
     }
     let mut widths = Vec::with_capacity(input.roots.len());
@@ -2172,5 +2174,24 @@ mod tests {
             (y2 - y1).abs() < 1e-6,
             "expected slot 2 to align with slot 1, got y1={y1}, y2={y2}"
         );
+    }
+
+    #[test]
+    fn single_root_smart_selection_is_noop_without_dimensions() {
+        let root_id = NodeId::parse("node-1").expect("node id");
+        let input = LayoutInput {
+            scope: ArrangeScope::SmartSelection(vec![root_id.clone()]),
+            nodes: Vec::new(),
+            index: HashMap::new(),
+            edges: Vec::new(),
+            measured: HashMap::new(),
+            available: None,
+            roots: vec![root_id],
+            groups: Vec::new(),
+            hints: HashMap::new(),
+            snap_grid: None,
+        };
+        let arrangement = compute_smart(&input).expect("single root smart selection is a no-op");
+        assert!(arrangement.positions.is_empty());
     }
 }

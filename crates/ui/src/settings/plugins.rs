@@ -3,11 +3,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::{Disableable as _, Icon};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{Disableable as _, Icon};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{AnyWindowHandle, AppContext as _, *};
 use rust_i18n::t;
@@ -105,7 +105,7 @@ impl PluginsSettingsPage {
             cx.subscribe(
                 &app_state,
                 |this, _, event: &AppStateEvent, cx| match event {
-                    AppStateEvent::PluginsChanged => {
+                    AppStateEvent::PluginsChanged | AppStateEvent::SnapshotReplaced => {
                         this.sync_row_focus(cx);
                         let selected_active = this.selected.as_ref().is_some_and(|selected| {
                             this.app_state
@@ -116,6 +116,11 @@ impl PluginsSettingsPage {
                         });
                         if this.selected.is_some() && !selected_active {
                             this.clear(cx);
+                        } else if matches!(event, AppStateEvent::SnapshotReplaced)
+                            && this.selected.is_some()
+                            && this.pending.is_none()
+                        {
+                            this.reload(cx);
                         }
                         cx.notify();
                     }
@@ -131,8 +136,7 @@ impl PluginsSettingsPage {
                         }
                         cx.notify();
                     }
-                    AppStateEvent::SnapshotReplaced
-                    | AppStateEvent::ProjectChanged
+                    AppStateEvent::ProjectChanged
                     | AppStateEvent::ProjectsListChanged
                     | AppStateEvent::DocumentChanged
                     | AppStateEvent::TasksUpdated

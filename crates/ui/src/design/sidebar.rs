@@ -164,7 +164,9 @@ impl NavSection {
                 })
             })
             .on_key_down(move |event, window, cx| {
-                if !matches!(event.keystroke.key.as_str(), "up" | "down") {
+                if event.keystroke.modifiers.modified()
+                    || !matches!(event.keystroke.key.as_str(), "up" | "down")
+                {
                     return;
                 }
                 let current = focus_targets
@@ -187,11 +189,7 @@ impl NavSection {
                     cx.stop_propagation();
                 }
             })
-            .child(
-                v_flex()
-                    .gap(theme.style.space.control_gap)
-                    .children(rows),
-            )
+            .child(v_flex().gap(theme.style.space.control_gap).children(rows))
             .into_any_element()
     }
 }

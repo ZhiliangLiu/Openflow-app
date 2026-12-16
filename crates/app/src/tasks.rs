@@ -1115,10 +1115,7 @@ impl AppHandle {
         };
         let mut values = serde_json::Map::new();
         values.insert("skipped".to_owned(), serde_json::Value::Bool(true));
-        if responder
-            .send(Ok(QuestionAnswer { values }))
-            .is_err()
-        {
+        if responder.send(Ok(QuestionAnswer { values })).is_err() {
             return Err(app_error("app.request_expired"));
         }
         Ok(())
@@ -1194,9 +1191,13 @@ impl AppHandle {
     pub fn approve_all_sandboxed_for_session(&self, id: ApprovalId) -> Result<(), AppError> {
         let session = {
             let state = self.state();
+            let current_project_id = state.project.as_ref().map(|project| project.id);
             let Some(record) = state.tasks.pending_approvals.get(&id) else {
                 return Err(AgentError::ApprovalInvalid.into());
             };
+            if record.project_id.is_some() && record.project_id != current_project_id {
+                return Err(approval_expired_error(record.kind));
+            }
             match record.approval.request() {
                 ApprovalRequest::AgentCommand { approval } if !approval.unsandboxed => record
                     .approval
@@ -1217,8 +1218,8 @@ impl AppHandle {
             }
         };
         let manager = AgentManager::for_handle(self)?;
-        manager.runtime().allow_sandboxed_commands(&session);
         self.answer_approval(id, ApprovalDecision::Approve)?;
+        manager.runtime().allow_sandboxed_commands(&session);
         Ok(())
     }
 }
@@ -2012,10 +2013,7 @@ mod tests {
         let (id, receiver) =
             handle.register_question(None, None, None, None, request, Some(validator));
         handle.skip_question(id.clone()).expect("skip");
-        let answer = receiver
-            .await
-            .expect("receiver")
-            .expect("skipped answer");
+        let answer = receiver.await.expect("receiver").expect("skipped answer");
         assert_eq!(
             answer.values.get("skipped"),
             Some(&serde_json::Value::Bool(true))

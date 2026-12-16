@@ -8,8 +8,6 @@ use std::time::Instant;
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::Theme as KitTheme;
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, IconName, Sizable as _, Size};
 use gpui_kit::base::text::editor_host::{
     BlockNode, CodeBlock, ColumnAlign, FlowPosition, ImageNode, InlineNode, LeafGeometry, LinkMark,
     Paragraph, RenderContext, Table, TextMark, collect_leaf_geometry, parse_markdown,
@@ -17,6 +15,8 @@ use gpui_kit::base::text::editor_host::{
 use gpui_kit::base::{
     MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, h_flex, markdown_ast,
 };
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, IconName, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AbsoluteLength, AnyElement, App, AppContext as _, Bounds, ClipboardEntry, ClipboardItem,
@@ -348,7 +348,7 @@ impl RichTextEditor {
     ) -> Entity<Self> {
         let RichTextSession { session } = session;
         let initial_viewport_width = window.viewport_size().width;
-        cx.new(|cx| {
+        let entity = cx.new(|cx| {
             let focus_handle = cx.focus_handle();
             let theme = app_theme(cx);
             let rendered = Rc::new(build_rendered(&session, &theme));
@@ -402,7 +402,13 @@ impl RichTextEditor {
                 source_highlights: Vec::new(),
                 _subscriptions: vec![subscription],
             }
-        })
+        });
+        entity.update(cx, |_editor, cx| {
+            cx.defer_in(window, |editor, _window, cx| {
+                editor.request_missing_images(cx);
+            });
+        });
+        entity
     }
 
     pub fn edited_source(&self) -> Option<&str> {
@@ -444,7 +450,9 @@ impl RichTextEditor {
         cx: &mut Context<Self>,
     ) {
         self.source_highlights = highlights;
-        let change = self.session.set_source_highlights(self.source_highlights.clone());
+        let change = self
+            .session
+            .set_source_highlights(self.source_highlights.clone());
         if change == SessionChange::Unchanged {
             return;
         }
@@ -566,6 +574,7 @@ impl RichTextEditor {
         self.search = None;
         self.images_scanned_revision = None;
         self.refresh_rendered(cx);
+        self.request_missing_images(cx);
         self.scroll_to_caret();
         window.notify_text_input_changed(&self.focus_handle);
         window.notify_text_selection_changed(&self.focus_handle);
@@ -1639,6 +1648,7 @@ impl RichTextEditor {
         }
         match &change {
             SessionChange::Content(_) => {
+                self.request_missing_images(cx);
                 cx.emit(EditorEvent::Changed);
                 window.notify_text_input_changed(&self.focus_handle);
             }
@@ -1675,7 +1685,10 @@ impl RichTextEditor {
             self.chip_widths.clear_cells();
         }
         match &change {
-            SessionChange::Content(_) => cx.emit(EditorEvent::Changed),
+            SessionChange::Content(_) => {
+                self.request_missing_images(cx);
+                cx.emit(EditorEvent::Changed);
+            }
             SessionChange::Selection | SessionChange::Projection => {
                 self.sync_active_reference();
             }
@@ -1910,6 +1923,21 @@ impl RichTextEditor {
             let previous_top = self.list_state.logical_scroll_top();
             self.list_state.reset(count);
             self.restore_scroll_offset(previous_top);
+        }
+    }
+
+    fn request_missing_images(&mut self, cx: &mut Context<Self>) {
+        let revision = self.session.revision();
+        if self.images_scanned_revision == Some(revision) {
+            return;
+        }
+        self.images_scanned_revision = Some(revision);
+        let sources = self.requested_image_sources();
+        if !sources.is_empty() {
+            tracing::debug!(count = sources.len(), "rich text images requested");
+            for source in sources {
+                cx.emit(EditorEvent::ImageRequested(source));
+            }
         }
     }
 
@@ -3093,19 +3121,6 @@ fn render_table_viewport(
 
 impl Render for RichTextEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let revision = self.session.revision();
-        if self.images_scanned_revision != Some(revision) {
-            self.images_scanned_revision = Some(revision);
-            let sources = self.requested_image_sources();
-            if !sources.is_empty() {
-                tracing::debug!(count = sources.len(), "rich text images requested");
-                for source in sources {
-                    cx.defer_in(window, move |_editor, _window, cx| {
-                        cx.emit(EditorEvent::ImageRequested(source));
-                    });
-                }
-            }
-        }
         let (render_context, theme) = self.render_context(cx);
         let selected_cells =
             table::cell_selection(self.session.document(), &self.session.selection());
@@ -4517,7 +4532,13 @@ fn push_inline_runs(
         run_start = offset + character.len_utf8();
     }
     if run_start < text.len() {
-        push_text_run(paragraph, projection, run_start..text.len(), theme, highlights);
+        push_text_run(
+            paragraph,
+            projection,
+            run_start..text.len(),
+            theme,
+            highlights,
+        );
     }
 }
 
@@ -4813,16 +4834,20 @@ fn image_node(atom: &Atom, marks: &[crate::document::MarkSpan], offset: usize) -
 }
 
 fn definite_length(value: &str) -> Option<DefiniteLength> {
-    if let Some(percent) = value.strip_suffix('%') {
+    let trimmed = value.trim();
+    if let Some(percent) = trimmed.strip_suffix('%') {
         return percent
+            .trim()
             .parse::<f32>()
             .ok()
+            .filter(|percent| percent.is_finite() && *percent > 0.0)
             .map(|percent| DefiniteLength::Fraction(percent / 100.));
     }
-    let number = value.strip_suffix("px").unwrap_or(value);
+    let number = trimmed.strip_suffix("px").unwrap_or(trimmed).trim();
     number
         .parse::<f32>()
         .ok()
+        .filter(|number| number.is_finite() && *number > 0.0)
         .map(|number| DefiniteLength::Absolute(AbsoluteLength::Pixels(px(number))))
 }
 
@@ -5994,10 +6019,7 @@ mod tests {
     }
     #[gpui_kit::test]
     fn source_highlights_render_read_only_with_reference_chips(cx: &mut TestAppContext) {
-        let (host, window) = mount_nested_editor(
-            cx,
-            "alpha @{entity/short} beta",
-        );
+        let (host, window) = mount_nested_editor(cx, "alpha @{entity/short} beta");
         window.update(|_, cx| {
             let editor = host.read(cx).editor.clone();
             editor.update(cx, |editor, cx| {
@@ -6025,7 +6047,35 @@ mod tests {
         assert_eq!(editor.1.len(), 2);
         assert_eq!(editor.2, "alpha @{entity/short} beta");
         let texts = window.update(|window, _| texts(window));
-        assert!(texts.iter().any(|snapshot| snapshot.text().contains("alpha")));
+        assert!(
+            texts
+                .iter()
+                .any(|snapshot| snapshot.text().contains("alpha"))
+        );
     }
 
+    #[test]
+    fn definite_length_rejects_non_finite_and_non_positive_values() {
+        assert_eq!(definite_length("NaN"), None);
+        assert_eq!(definite_length("inf"), None);
+        assert_eq!(definite_length("-inf"), None);
+        assert_eq!(definite_length("NaN%"), None);
+        assert_eq!(definite_length("inf%"), None);
+        assert_eq!(definite_length("0"), None);
+        assert_eq!(definite_length("0%"), None);
+        assert_eq!(definite_length("-10px"), None);
+        assert_eq!(definite_length("-50%"), None);
+        assert_eq!(
+            definite_length(" 50% "),
+            Some(DefiniteLength::Fraction(0.5))
+        );
+        assert_eq!(
+            definite_length(" 24.5px "),
+            Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(px(24.5))))
+        );
+        assert_eq!(
+            definite_length("100"),
+            Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(px(100.))))
+        );
+    }
 }

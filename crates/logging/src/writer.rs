@@ -14,7 +14,7 @@ use crate::contracts::{
     MaintenanceOutcome, MaintenanceReport, MaintenanceTrigger, RunInfo, StorageFailure,
     level_number, now_micros,
 };
-use crate::{crash, database, fallback};
+use crate::{crash, database, fallback, redact};
 
 const BATCH_LIMIT: usize = 500;
 const BATCH_INTERVAL: Duration = Duration::from_millis(50);
@@ -626,10 +626,14 @@ impl<'a> Worker<'a> {
     fn record_panic(&mut self, observation: &crash::Observation) {
         let mut fields = vec![(
             "error.message".to_owned(),
-            observation.message.clone(),
+            redact::sanitize_panic_message(&observation.message),
         )];
-        if let Some(location) = &observation.location {
-            fields.push(("error.location".to_owned(), location.clone()));
+        if let Some(location) = observation
+            .location
+            .as_deref()
+            .and_then(redact::sanitize_panic_location)
+        {
+            fields.push(("error.location".to_owned(), location));
         }
         let record = Arc::new(LogRecord {
             id: None,
@@ -1032,11 +1036,9 @@ mod tests {
                 .any(|(key, value)| key == "error.message" && value == "assertion failed")
         );
         assert!(
-            record
-                .fields()
-                .iter()
-                .any(|(key, value)| key == "error.location"
-                    && value == "crates/ui/src/main.rs:12:9")
+            record.fields().iter().any(
+                |(key, value)| key == "error.location" && value == "crates/ui/src/main.rs:12:9"
+            )
         );
         drop(worker);
         fs::remove_dir_all(directory)?;

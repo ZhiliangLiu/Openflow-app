@@ -358,10 +358,12 @@ pub struct WorkspaceShell {
     project_switcher_open: bool,
     error: Option<app::AppError>,
     save_badge_settle: Option<Task<()>>,
+    project_switch_task: Option<Task<()>>,
     local_state_generation: u64,
     local_state_saving: bool,
     pending_local_state: Vec<PendingLocalStateUpdate>,
     creative_studio_generation: u64,
+    lightbox_load_generation: u64,
     rough_cut_preview_in_flight: bool,
     matrix_shoot_in_flight: bool,
     rerun_stale_in_flight: bool,
@@ -468,10 +470,12 @@ impl WorkspaceShell {
             project_switcher_open: false,
             error: None,
             save_badge_settle: None,
+            project_switch_task: None,
             local_state_generation: 0,
             local_state_saving: false,
             pending_local_state: Vec::new(),
             creative_studio_generation: 0,
+            lightbox_load_generation: 0,
             rough_cut_preview_in_flight: false,
             matrix_shoot_in_flight: false,
             rerun_stale_in_flight: false,
@@ -555,11 +559,7 @@ impl WorkspaceShell {
                     this.attach_template_to_chat(id, window, cx);
                 }
                 TemplatePreviewEvent::OpenDocument(path) => {
-                    this.open_target(
-                        WorkspaceTabTarget::Document(path.clone()),
-                        window,
-                        cx,
-                    );
+                    this.open_target(WorkspaceTabTarget::Document(path.clone()), window, cx);
                 }
                 TemplatePreviewEvent::TemplatesChanged => {
                     this.refresh_templates(cx);
@@ -752,11 +752,7 @@ impl WorkspaceShell {
             &search_for_subscription,
             window,
             |this, _, event: &OpenSearchDocument, window, cx| {
-                this.open_target(
-                    WorkspaceTabTarget::Document(event.0.clone()),
-                    window,
-                    cx,
-                );
+                this.open_target(WorkspaceTabTarget::Document(event.0.clone()), window, cx);
                 this.show_search = false;
                 cx.notify();
             },
@@ -893,6 +889,7 @@ impl WorkspaceShell {
             self.local_state_saving = false;
             self.pending_local_state.clear();
             self.creative_studio_generation = self.creative_studio_generation.wrapping_add(1);
+            self.lightbox_load_generation = self.lightbox_load_generation.wrapping_add(1);
             self.rough_cut_preview_in_flight = false;
             self.matrix_shoot_in_flight = false;
             self.rerun_stale_in_flight = false;
@@ -1137,11 +1134,13 @@ impl WorkspaceShell {
         panel.update(cx, |panel, cx| panel.attach_preferences(prefs, cx));
         let subscription = subscribe_canvas_events(&panel, cx);
         let observation = cx.observe(&panel, |this, _, cx| {
+            this.refresh_status_nodes_edges_cache(cx);
             this.sync_inspector_canvas(cx);
         });
         let canvas_observation =
             cx.observe(&panel, |this, _, cx| this.sync_inspector_canvas_media(cx));
         self.semantic_canvas = Some(panel);
+        self.refresh_status_nodes_edges_cache(cx);
         self.canvas_observation = Some(observation);
         self.sync_inspector_run_bar(cx);
         self.sync_inspector_canvas(cx);
@@ -1487,6 +1486,47 @@ impl WorkspaceShell {
         self.script_index_drawer_synced = false;
     }
 
+    fn compute_status_nodes_edges(&self, cx: &App) -> Option<StatusNodesEdgesCache> {
+        let canvas = self.semantic_canvas.as_ref()?;
+        let canvas_entity_id = canvas.entity_id();
+        let metrics_version = canvas.read(cx).status_metrics_version(cx);
+        let locale = rust_i18n::locale().to_string();
+        let projection = canvas.read(cx).projection();
+        let text = t!(
+            "workspace.status.nodes_edges",
+            nodes = localize_count("workspace.status.nodes", projection.cards().len()),
+            edges = localize_count("workspace.status.edges", projection.lines().len())
+        )
+        .into_owned();
+        Some(StatusNodesEdgesCache {
+            canvas_entity_id,
+            metrics_version,
+            locale,
+            text,
+        })
+    }
+
+    fn refresh_status_nodes_edges_cache(&mut self, cx: &App) {
+        let Some(canvas) = self.semantic_canvas.as_ref() else {
+            self.status_nodes_edges_cache = None;
+            return;
+        };
+        let canvas_entity_id = canvas.entity_id();
+        let metrics_version = canvas.read(cx).status_metrics_version(cx);
+        let locale = rust_i18n::locale().to_string();
+        let cache_hit = self
+            .status_nodes_edges_cache
+            .as_ref()
+            .is_some_and(|cached| {
+                cached.canvas_entity_id == canvas_entity_id
+                    && cached.metrics_version == metrics_version
+                    && cached.locale == locale
+            });
+        if !cache_hit {
+            self.status_nodes_edges_cache = self.compute_status_nodes_edges(cx);
+        }
+    }
+
     fn touch_document_lru(&mut self, path: &app::WorkspacePath) {
         self.document_lru.retain(|entry| entry != path);
         self.document_lru.push_back(path.clone());
@@ -1658,9 +1698,7 @@ impl WorkspaceShell {
                 snapshot
                     .core()
                     .generation_nodes()
-                    .find(|row| {
-                        row.generation_kind() == Some(project_model::GenerationKind::Image)
-                    })
+                    .find(|row| row.generation_kind() == Some(project_model::GenerationKind::Image))
                     .map(|row| row.root().as_str().to_owned())
             })
         else {
@@ -2814,8 +2852,8 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
 
     fn ensure_assistant_visible(&mut self, cx: &mut Context<Self>) {
         let needs_tab = self.right_tab != WorkspaceRightTab::Assistant;
-        let needs_compact = self.is_compact()
-            && (!self.compact_right_open || self.compact_left_overlay);
+        let needs_compact =
+            self.is_compact() && (!self.compact_right_open || self.compact_left_overlay);
         if !needs_tab && !needs_compact {
             return;
         }
@@ -3420,7 +3458,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             return;
         }
         let app_state = self.app_state.clone();
-        cx.spawn(async move |this, cx| {
+        self.project_switch_task = Some(cx.spawn(async move |this, cx| {
             let navigate = this.clone();
             let on_opened: OpenProjectCallback = Rc::new(move |_: &mut Window, cx: &mut App| {
                 if let Some(this) = navigate.upgrade() {
@@ -3428,8 +3466,12 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 }
             });
             open_project_with_prompts(app_state, directory, on_opened, cx).await;
-        })
-        .detach();
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |workspace, _| {
+                    workspace.project_switch_task = None;
+                });
+            }
+        }));
     }
 
     fn open_new_project_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3487,7 +3529,9 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                         h_flex()
                             .items_center()
                             .gap(theme.style.space.control_gap)
-                            .when(modified, |row| row.child(StatusDot::new(StatusTone::Warning)))
+                            .when(modified, |row| {
+                                row.child(StatusDot::new(StatusTone::Warning))
+                            })
                             .child(close),
                     )
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -3523,66 +3567,66 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 .suffix(h_flex().items_center().child(self.mode_control(cx))),
             |tabs, item| tabs.item(item),
         );
-        tabs
-            .context_menu(move |index, menu, _window, _cx| {
-                let Some(target) = context_targets.get(index).cloned() else {
-                    return menu;
-                };
-                let Some(label) = labels.get(index) else {
-                    return menu;
-                };
-                let close_item = AppMenuItem::new(t!("workspace.tab.close_target", name = label));
-                let close_item = if active_index == Some(index) {
-                    close_item.action(Box::new(CloseWorkspaceTab))
-                } else {
-                    close_item
-                };
-                let close = context_workspace.clone();
-                let close_target = target.clone();
-                let close_others = context_workspace.clone();
-                let close_others_target = target.clone();
-                let close_all = context_workspace.clone();
-                let reopen = context_workspace.clone();
-                AppMenu::new()
-                    .item(close_item.on_select(move |_, _, cx| {
-                        run_workspace_action(&close, cx, |this, window, cx| {
-                            this.close_tab(close_target.clone(), window, cx)
-                        });
-                    }))
-                    .item(
-                        AppMenuItem::new(t!("workspace.tab.close_others"))
-                            .disabled(context_targets.len() <= 1)
-                            .on_select(move |_, _, cx| {
-                                run_workspace_action(&close_others, cx, |this, window, cx| {
-                                    this.close_others(close_others_target.clone(), window, cx)
-                                });
-                            }),
-                    )
-                    .item(AppMenuItem::new(t!("workspace.tab.close_all")).on_select(
-                        move |_, _, cx| {
-                            run_workspace_action(&close_all, cx, |this, window, cx| {
-                                this.close_all(window, cx)
+        tabs.context_menu(move |index, menu, _window, _cx| {
+            let Some(target) = context_targets.get(index).cloned() else {
+                return menu;
+            };
+            let Some(label) = labels.get(index) else {
+                return menu;
+            };
+            let close_item = AppMenuItem::new(t!("workspace.tab.close_target", name = label));
+            let close_item = if active_index == Some(index) {
+                close_item.action(Box::new(CloseWorkspaceTab))
+            } else {
+                close_item
+            };
+            let close = context_workspace.clone();
+            let close_target = target.clone();
+            let close_others = context_workspace.clone();
+            let close_others_target = target.clone();
+            let close_all = context_workspace.clone();
+            let reopen = context_workspace.clone();
+            AppMenu::new()
+                .item(close_item.on_select(move |_, _, cx| {
+                    run_workspace_action(&close, cx, |this, window, cx| {
+                        this.close_tab(close_target.clone(), window, cx)
+                    });
+                }))
+                .item(
+                    AppMenuItem::new(t!("workspace.tab.close_others"))
+                        .disabled(context_targets.len() <= 1)
+                        .on_select(move |_, _, cx| {
+                            run_workspace_action(&close_others, cx, |this, window, cx| {
+                                this.close_others(close_others_target.clone(), window, cx)
                             });
-                        },
-                    ))
-                    .separator()
-                    .item(
-                        AppMenuItem::new(t!("workspace.tab.reopen"))
-                            .action(Box::new(ReopenWorkspaceTab))
-                            .disabled(closed_count == 0)
-                            .on_select(move |_, _, cx| {
-                                run_workspace_action(&reopen, cx, |this, window, cx| {
-                                    this.reopen_closed(window, cx)
-                                });
-                            }),
-                    )
-                    .build(menu)
-            })
-            .into_any_element()
+                        }),
+                )
+                .item(
+                    AppMenuItem::new(t!("workspace.tab.close_all")).on_select(move |_, _, cx| {
+                        run_workspace_action(&close_all, cx, |this, window, cx| {
+                            this.close_all(window, cx)
+                        });
+                    }),
+                )
+                .separator()
+                .item(
+                    AppMenuItem::new(t!("workspace.tab.reopen"))
+                        .action(Box::new(ReopenWorkspaceTab))
+                        .disabled(closed_count == 0)
+                        .on_select(move |_, _, cx| {
+                            run_workspace_action(&reopen, cx, |this, window, cx| {
+                                this.reopen_closed(window, cx)
+                            });
+                        }),
+                )
+                .build(menu)
+        })
+        .into_any_element()
     }
 
     fn mode_control(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let control = SegmentedControl::new("workspace-mode", self.mode).with_size(ControlSize::Small);
+        let control =
+            SegmentedControl::new("workspace-mode", self.mode).with_size(ControlSize::Small);
         let control = WORKSPACE_MODE_CONTROLS
             .into_iter()
             .fold(control, |control, (mode, label)| {
@@ -3719,8 +3763,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         let inspector = self.inspector_active(cx);
         let compact = self.is_compact();
         let drawer_open = self.creative_studio.read(cx).is_drawer_open();
-        let studio_forces_collapse =
-            drawer_open && self.studio_drawer_left_collapse_needed(cx);
+        let studio_forces_collapse = drawer_open && self.studio_drawer_left_collapse_needed(cx);
         let show_left = if compact {
             !self.compact_right_open
                 && !self.library_overlay
@@ -4115,14 +4158,21 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                             return;
                         }
                         workspace.creative_studio.update(cx, |panel, cx| {
-                            match &result {
-                                Ok(_) => panel.state_mut().mark_take_adopted(&take_id),
-                                Err(error) => panel.state_mut().mark_take_adoption_failed(
-                                    &take_id,
-                                    crate::i18n::localize_error(error).message,
-                                ),
+                            let same_node = panel
+                                .state()
+                                .lightbox
+                                .as_ref()
+                                .is_some_and(|session| session.node_id == node_id);
+                            if same_node {
+                                match &result {
+                                    Ok(_) => panel.state_mut().mark_take_adopted(&take_id),
+                                    Err(error) => panel.state_mut().mark_take_adoption_failed(
+                                        &take_id,
+                                        crate::i18n::localize_error(error).message,
+                                    ),
+                                }
+                                cx.notify();
                             }
-                            cx.notify();
                         });
                         if let Err(error) = result {
                             ErrorCenter::report("creative_studio.adopt", error, cx);
@@ -4869,6 +4919,8 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                     &node,
                 );
                 let generation = self.creative_studio_generation;
+                self.lightbox_load_generation = self.lightbox_load_generation.wrapping_add(1);
+                let lightbox_generation = self.lightbox_load_generation;
                 let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();
                 self.creative_studio.update(cx, |panel, cx| {
@@ -4904,6 +4956,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                         .collect::<Vec<_>>();
                     if let Err(update_error) = this.update(cx, |workspace, cx| {
                         if workspace.creative_studio_generation != generation
+                            || workspace.lightbox_load_generation != lightbox_generation
                             || workspace.active_project_key != expected_project
                             || workspace.creative_studio.read(cx).state().active_drawer
                                 != CreativeStudioDrawer::LightboxTriage
@@ -5564,7 +5617,9 @@ fn subscribe_canvas_events(
         };
         let workspace = cx.weak_entity();
         cx.spawn(async move |_this, cx| {
-            let Some(window) = cx.update(|cx| cx.active_window()) else {
+            let Some(window) =
+                cx.update(|cx| cx.active_window().or_else(|| cx.windows().first().copied()))
+            else {
                 return;
             };
             let Some(workspace) = workspace.upgrade() else {
@@ -5880,38 +5935,19 @@ impl Render for WorkspaceShell {
                 let canvas_entity_id = canvas.entity_id();
                 let metrics_version = canvas.read(cx).status_metrics_version(cx);
                 let locale = rust_i18n::locale().to_string();
-                let cache_hit = self
-                    .status_nodes_edges_cache
-                    .as_ref()
-                    .is_some_and(|cached| {
-                        cached.canvas_entity_id == canvas_entity_id
-                            && cached.metrics_version == metrics_version
-                            && cached.locale == locale
-                    });
-                if !cache_hit {
-                    let projection = canvas.read(cx).projection();
-                    let text = t!(
-                        "workspace.status.nodes_edges",
-                        nodes = localize_count("workspace.status.nodes", projection.cards().len()),
-                        edges = localize_count("workspace.status.edges", projection.lines().len())
-                    )
-                    .into_owned();
-                    self.status_nodes_edges_cache = Some(StatusNodesEdgesCache {
-                        canvas_entity_id,
-                        metrics_version,
-                        locale,
-                        text,
-                    });
+                if let Some(cached) = self.status_nodes_edges_cache.as_ref().filter(|cached| {
+                    cached.canvas_entity_id == canvas_entity_id
+                        && cached.metrics_version == metrics_version
+                        && cached.locale == locale
+                }) {
+                    cached.text.clone()
+                } else {
+                    self.compute_status_nodes_edges(cx)
+                        .map(|computed| computed.text)
+                        .unwrap_or_default()
                 }
-                self.status_nodes_edges_cache
-                    .as_ref()
-                    .map(|cached| cached.text.clone())
-                    .unwrap_or_default()
             }
-            None => {
-                self.status_nodes_edges_cache = None;
-                String::new()
-            }
+            None => String::new(),
         };
         let show_canvas = self.semantic_canvas.is_some()
             && self.mode != CenterMode::Document
@@ -5989,8 +6025,11 @@ impl Render for WorkspaceShell {
             .read(cx)
             .project()
             .map(|project| project.directory().to_path_buf());
-        let project_switcher_tooltip =
-            t!("workspace.titlebar.switch_project", name = project_name.as_str()).into_owned();
+        let project_switcher_tooltip = t!(
+            "workspace.titlebar.switch_project",
+            name = project_name.as_str()
+        )
+        .into_owned();
         let project_switcher_view = cx.weak_entity();
         let project_switcher_open_view = project_switcher_view.clone();
         let project_switcher_all_view = project_switcher_view.clone();
@@ -6007,8 +6046,7 @@ impl Render for WorkspaceShell {
                 for (directory, name) in &project_switcher_projects {
                     let view = project_switcher_view.clone();
                     let target = directory.clone();
-                    let current =
-                        active_project_directory.as_deref() == Some(directory.as_path());
+                    let current = active_project_directory.as_deref() == Some(directory.as_path());
                     app = app.item(
                         AppMenuItem::new(name.clone())
                             .concept(Concept::Folder)
@@ -6046,9 +6084,9 @@ impl Render for WorkspaceShell {
                         AppMenuItem::new(t!("workspace.titlebar.all_projects"))
                             .concept(Concept::Projects)
                             .on_select(move |_, _, cx| {
-                                if let Err(error) = all_projects_view.update(cx, |_, cx| {
-                                    cx.emit(Navigate(Route::Projects))
-                                }) {
+                                if let Err(error) = all_projects_view
+                                    .update(cx, |_, cx| cx.emit(Navigate(Route::Projects)))
+                                {
                                     logging::debug!(
                                         reason = ?error,
                                         "workspace all projects navigation dropped"
@@ -6512,14 +6550,9 @@ fn split_empty_pane(icon: Icon, message: String, theme: &AppTheme, cx: &App) -> 
                 .text_color(theme.colors.text.muted),
         )
         .child(
-            typography(
-                div().text_center(),
-                TypographyRole::Caption,
-                size,
-                cx,
-            )
-            .text_color(theme.colors.text.muted)
-            .child(message),
+            typography(div().text_center(), TypographyRole::Caption, size, cx)
+                .text_color(theme.colors.text.muted)
+                .child(message),
         )
         .into_any_element()
 }
@@ -6545,9 +6578,8 @@ mod tests {
     use super::{
         ToggleLeftPanel, WORKSPACE_MODE_CONTROLS, WORKSPACE_MORE_ACTIONS, WorkspaceChromeSurface,
         WorkspaceMoreAction, WorkspaceRegion, WorkspaceRightTab, WorkspaceShell, column_widths,
-        creative_drawer_inset, creative_drawer_left_collapse_needed,
-        creative_studio_drawer_width, workspace_left_open, workspace_panel_toggle,
-        workspace_surface_selected,
+        creative_drawer_inset, creative_drawer_left_collapse_needed, creative_studio_drawer_width,
+        workspace_left_open, workspace_panel_toggle, workspace_surface_selected,
     };
     use crate::design::StatusTone;
     use crate::design::icons::{Concept, concept};
@@ -7223,7 +7255,10 @@ mod tests {
                 shell.set_mode(CenterMode::Canvas, cx);
                 assert!(!shell.show_search);
                 assert_eq!(
-                    shell.tabs().active_target().map(|target| target.path().as_str()),
+                    shell
+                        .tabs()
+                        .active_target()
+                        .map(|target| target.path().as_str()),
                     Some("canvases/main.json")
                 );
             });
@@ -7541,9 +7576,9 @@ mod tests {
             )))
             .expect("create second project");
         runtime
-            .block_on(handle.open_semantic_project(app::ProjectLocation::new(
-                first_directory.clone(),
-            )))
+            .block_on(
+                handle.open_semantic_project(app::ProjectLocation::new(first_directory.clone())),
+            )
             .expect("open first project");
         let events = Rc::new(RefCell::new(Vec::new()));
         let shell_slot = Rc::new(RefCell::new(None));
@@ -7568,15 +7603,7 @@ mod tests {
             })
         });
         wait_until(&runtime, window, "workspace projects loaded", |window| {
-            window.update(|_, cx| {
-                shell
-                    .read(cx)
-                    .app_state
-                    .read(cx)
-                    .projects()
-                    .len()
-                    == 2
-            })
+            window.update(|_, cx| shell.read(cx).app_state.read(cx).projects().len() == 2)
         });
         window.update(|window, cx| {
             window.render_frame(cx);
@@ -7642,7 +7669,10 @@ mod tests {
                     .is_some_and(|project| project.directory() == second_directory.as_path())
                     && shell.read(cx).active_project_key.as_deref()
                         == Some(second_directory.to_string_lossy().as_ref())
-                    && events.borrow().iter().any(|route| *route == Route::Workspace)
+                    && events
+                        .borrow()
+                        .iter()
+                        .any(|route| *route == Route::Workspace)
             })
         });
         window.update(|_, cx| {

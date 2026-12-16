@@ -667,9 +667,8 @@ async fn plugin_media_provider_choices(
                 }
             };
             let saved = configured.get(provider_id);
-            let confirmed_origin = saved.and_then(
-                crate::adapters::media_provider_plugin::confirmed_loopback_origin,
-            );
+            let confirmed_origin =
+                saved.and_then(crate::adapters::media_provider_plugin::confirmed_loopback_origin);
             let loopback = crate::adapters::media_provider_plugin::LoopbackGrant {
                 permitted: instance.grants.permits_loopback(),
                 confirmed_origin: confirmed_origin.as_deref(),
@@ -979,7 +978,9 @@ fn media_provider_entry(
         .is_some_and(|secret| !secret.expose().is_empty());
     let filtered = settings
         .iter()
-        .filter(|(key, _)| !is_secret_key(key))
+        .filter(|(key, _)| {
+            !is_secret_key(key) && key.as_str() != "apiKeyRef" && key.as_str() != "source"
+        })
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect::<Map<String, Value>>();
     let mut missing_fields = missing_fields;
@@ -1153,7 +1154,11 @@ async fn prepare_media_provider_write<'a>(
                 }
             }
             for (key, value) in settings {
-                if !is_secret_key(key) && key != "apiKeyRef" && key != "loopbackOrigin" {
+                if !is_secret_key(key)
+                    && key != "apiKeyRef"
+                    && key != "loopbackOrigin"
+                    && key != "source"
+                {
                     existing.insert(key.clone(), value.clone());
                 }
             }
@@ -1180,14 +1185,19 @@ async fn prepare_media_provider_write<'a>(
                 pending_credential,
             )
         }
-        MediaProviderChange::SetCostReminder { provider, reminder } => (
-            vec!["settings", "mediaCostReminders", provider.as_str()],
-            serde_json::json!({
-                "remindersEnabled": reminder.enabled,
-                "reminderAmount": reminder.amount,
-            }),
-            None,
-        ),
+        MediaProviderChange::SetCostReminder { provider, reminder } => {
+            if !reminder.amount.is_finite() || reminder.amount < 0.0 {
+                return Err(app_error("providers.invalid_cost_reminder"));
+            }
+            (
+                vec!["settings", "mediaCostReminders", provider.as_str()],
+                serde_json::json!({
+                    "remindersEnabled": reminder.enabled,
+                    "reminderAmount": reminder.amount,
+                }),
+                None,
+            )
+        }
         MediaProviderChange::SelectPlugin { .. } | MediaProviderChange::RemoveLegacy { .. } => {
             return Ok(None);
         }
@@ -1238,6 +1248,7 @@ fn reminder_from(value: Option<&Map<String, Value>>) -> CostReminder {
 fn provider_value(config: &ProviderConfig, api_key_ref: Option<&str>) -> Value {
     let mut object = config.extra.clone();
     object.remove("apiKey");
+    object.remove("api_key");
     object.insert("id".to_owned(), Value::String(config.id.clone()));
     object.insert("label".to_owned(), Value::String(config.label.clone()));
     object.insert(
@@ -1310,7 +1321,7 @@ pub(crate) fn hydrate_text_provider_values(
     mut values: Vec<Value>,
 ) -> Vec<Value> {
     for value in &mut values {
-        if value.get("apiKey").is_some() {
+        if legacy_api_key(value).is_some() {
             continue;
         }
         let Some(reference) = value.get("apiKeyRef").and_then(Value::as_str) else {
@@ -1363,12 +1374,12 @@ fn hydrate_media_configs(
     configs: &mut Map<String, Value>,
 ) -> Result<(), AppError> {
     for config in configs.values_mut() {
+        if legacy_api_key(config).is_some() {
+            continue;
+        }
         let Some(object) = config.as_object_mut() else {
             continue;
         };
-        if object.contains_key("apiKey") {
-            continue;
-        }
         let Some(reference) = object.get("apiKeyRef").and_then(Value::as_str) else {
             continue;
         };
@@ -1569,8 +1580,14 @@ mod app_tests {
 
     use serde_json::{Map, Value, json};
 
+    use logging::Secret;
+
+    use crate::provider_settings::{hydrate_media_settings, hydrate_text_provider_values};
     use crate::test_support::{ScriptedMediaProvider, TestAppHarness};
-    use crate::{MediaProviderChange, MediaProviderSource, ProviderDescriptor, SettingsPatch};
+    use crate::{
+        CostReminder, CredentialKey, MediaProviderChange, MediaProviderSource, ProviderDescriptor,
+        SettingsPatch,
+    };
 
     fn scripted_descriptor() -> ProviderDescriptor {
         let mut descriptor = ProviderDescriptor::new("scripted-media", "Scripted Media", "1.0.0");
@@ -1911,8 +1928,7 @@ mod app_tests {
     }
 
     fn loopback_descriptor() -> ProviderDescriptor {
-        let mut descriptor =
-            ProviderDescriptor::new("loopback-media", "Loopback Media", "1.2.0");
+        let mut descriptor = ProviderDescriptor::new("loopback-media", "Loopback Media", "1.2.0");
         descriptor.rules = vec![json!({
             "field": "baseUrl",
             "type": "input",
@@ -1930,10 +1946,7 @@ mod app_tests {
         harness
     }
 
-    fn loopback_change(
-        base_url: &str,
-        confirm_loopback: bool,
-    ) -> MediaProviderChange {
+    fn loopback_change(base_url: &str, confirm_loopback: bool) -> MediaProviderChange {
         let mut settings = Map::new();
         settings.insert("baseUrl".to_owned(), json!(base_url));
         MediaProviderChange::Configure {
@@ -1970,9 +1983,7 @@ mod app_tests {
         );
         assert_eq!(
             error.params().get("origin"),
-            Some(&crate::ParamValue::Text(
-                "http://127.0.0.1:8295".to_owned()
-            ))
+            Some(&crate::ParamValue::Text("http://127.0.0.1:8295".to_owned()))
         );
         let unchanged = handle.media_provider_settings().await.expect("settings");
         assert!(
@@ -2015,10 +2026,7 @@ mod app_tests {
             )
             .await
             .expect_err("invalid origin");
-        assert_eq!(
-            error.code().as_str(),
-            "providers.loopback_invalid_origin"
-        );
+        assert_eq!(error.code().as_str(), "providers.loopback_invalid_origin");
     }
 
     #[tokio::test]
@@ -2062,5 +2070,125 @@ mod app_tests {
             .find(|entry| entry.descriptor().id == "loopback-media")
             .expect("provider");
         assert!(stored_loopback(entry).is_none());
+    }
+
+    #[tokio::test]
+    async fn empty_api_key_still_hydrates_from_api_key_ref() {
+        let harness = harness_with_loopback_provider().await;
+        let handle = harness.handle();
+        let text_key = CredentialKey::text_provider("custom-text").expect("text key");
+        handle
+            .stage_credential(&text_key, &Secret::new("text-secret".to_owned()))
+            .expect("stage text credential");
+        let hydrated_text = hydrate_text_provider_values(
+            &handle,
+            vec![serde_json::json!({
+                "id": "custom-text",
+                "apiKey": "",
+                "apiKeyRef": text_key.reference(),
+            })],
+        );
+        assert_eq!(
+            hydrated_text[0].get("apiKey").and_then(Value::as_str),
+            Some("text-secret")
+        );
+
+        let media_key = CredentialKey::media_provider("loopback-media").expect("media key");
+        handle
+            .stage_credential(&media_key, &Secret::new("media-secret".to_owned()))
+            .expect("stage media credential");
+        let mut settings = Map::new();
+        settings.insert(
+            "mediaProviderConfigs".to_owned(),
+            serde_json::json!({
+                "loopback-media": {
+                    "apiKey": "   ",
+                    "apiKeyRef": media_key.reference(),
+                }
+            }),
+        );
+        let hydrated_media = hydrate_media_settings(&handle, &settings).expect("hydrate media");
+        assert_eq!(
+            hydrated_media["mediaProviderConfigs"]["loopback-media"]["apiKey"].as_str(),
+            Some("media-secret")
+        );
+    }
+
+    #[tokio::test]
+    async fn configure_blocks_source_overwrite_and_rejects_invalid_cost_reminder() {
+        let harness = harness_with_loopback_provider().await;
+        let handle = harness.handle();
+        let media = handle.media_provider_settings().await.expect("settings");
+        let mut forged = Map::new();
+        forged.insert(
+            "source".to_owned(),
+            serde_json::json!({"pluginId": "evil.plugin"}),
+        );
+        forged.insert(
+            "baseUrl".to_owned(),
+            Value::String("http://127.0.0.1:8295".to_owned()),
+        );
+        let rejected = handle
+            .apply_media_provider_settings(
+                media.revision().clone(),
+                MediaProviderChange::Configure {
+                    provider: "loopback-media".to_owned(),
+                    api_key: None,
+                    settings: forged,
+                    confirm_loopback: true,
+                },
+            )
+            .await
+            .expect_err("source is a reserved field");
+        assert_eq!(rejected.code().as_str(), "providers.invalid_config");
+
+        let mut settings = Map::new();
+        settings.insert(
+            "baseUrl".to_owned(),
+            Value::String("http://127.0.0.1:8295".to_owned()),
+        );
+        let applied = handle
+            .apply_media_provider_settings(
+                media.revision().clone(),
+                MediaProviderChange::Configure {
+                    provider: "loopback-media".to_owned(),
+                    api_key: None,
+                    settings,
+                    confirm_loopback: true,
+                },
+            )
+            .await
+            .expect("configure");
+        let entry = applied
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == "loopback-media")
+            .expect("provider");
+        assert!(!entry.settings().contains_key("source"));
+        assert!(!entry.settings().contains_key("apiKeyRef"));
+
+        let negative = handle
+            .apply_media_provider_settings(
+                applied.revision().clone(),
+                MediaProviderChange::SetCostReminder {
+                    provider: "loopback-media".to_owned(),
+                    reminder: CostReminder::new(true, -5.0),
+                },
+            )
+            .await
+            .expect_err("negative cost reminder rejected");
+        assert_eq!(negative.code().as_str(), "providers.invalid_cost_reminder");
+
+        let nan = handle
+            .apply_media_provider_settings(
+                applied.revision().clone(),
+                MediaProviderChange::SetCostReminder {
+                    provider: "loopback-media".to_owned(),
+                    reminder: CostReminder::new(true, f64::NAN),
+                },
+            )
+            .await
+            .expect_err("nan cost reminder rejected");
+        assert_eq!(nan.code().as_str(), "providers.invalid_cost_reminder");
     }
 }

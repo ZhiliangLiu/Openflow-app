@@ -27,8 +27,8 @@ use crate::design::media::frame::{MediaFit, MediaItem, MediaSource};
 use crate::design::{
     AppMenu, AppMenuItem, ArtTone, CheckboxField, CountBadge, CoverArt, EmptyState,
     EmptyStateVariant, Field, FilterBar, GenerativeArt, IconButton, InlineAlert, InputField,
-    InteractiveSurface, Row, SearchField, SegmentedControl, SegmentedItem, StatusBadge,
-    SelectTrigger, StatusTone, Surface, SurfaceVariant, action_button, typography,
+    InteractiveSurface, Row, SearchField, SegmentedControl, SegmentedItem, SelectTrigger,
+    StatusBadge, StatusTone, Surface, SurfaceVariant, action_button, typography,
 };
 use crate::format::{self, integer};
 use crate::home::new_project::{
@@ -240,6 +240,7 @@ pub struct ProjectsView {
     open_menu: Option<PathBuf>,
     initial_registry: InitialRegistry,
     saw_registry_event: bool,
+    window_handle: AnyWindowHandle,
     _new_project_dialog: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -407,11 +408,7 @@ fn rename_has_invalid_characters(name: &str) -> bool {
     name.chars().any(char::is_control)
 }
 
-fn rename_disabled_reason(
-    name: &str,
-    original: &str,
-    submitting: bool,
-) -> Option<&'static str> {
+fn rename_disabled_reason(name: &str, original: &str, submitting: bool) -> Option<&'static str> {
     if submitting {
         return None;
     }
@@ -510,6 +507,7 @@ impl ProjectsView {
             open_menu: None,
             initial_registry,
             saw_registry_event: false,
+            window_handle: window.window_handle(),
             _new_project_dialog: None,
             _subscriptions: subscriptions,
         };
@@ -772,6 +770,7 @@ impl ProjectsView {
     fn open_project(&mut self, directory: PathBuf, cx: &mut Context<Self>) {
         let handle = self.app_state.read(cx).handle().clone();
         let app_state = self.app_state.clone();
+        let window_handle = self.window_handle;
         cx.spawn(async move |this, cx| {
             match open_project_request(&handle, directory.clone()).await {
                 Ok(()) => {
@@ -789,10 +788,7 @@ impl ProjectsView {
                         })
                     };
                     cx.update(|cx| {
-                        let Some(window) = cx.active_window() else {
-                            return;
-                        };
-                        if let Err(error) = window.update(cx, |_, window, cx| {
+                        if let Err(error) = window_handle.update(cx, |_, window, cx| {
                             show_identity_conflict_dialog(
                                 app_state, directory, conflicts, on_opened, window, cx,
                             );
@@ -811,10 +807,7 @@ impl ProjectsView {
                         })
                     };
                     cx.update(|cx| {
-                        let Some(window) = cx.active_window() else {
-                            return;
-                        };
-                        if let Err(error) = window.update(cx, move |_, window, cx| {
+                        if let Err(error) = window_handle.update(cx, move |_, window, cx| {
                             show_legacy_migration_dialog(
                                 app_state, inspection, on_opened, window, cx,
                             );
@@ -1492,10 +1485,15 @@ impl ProjectsView {
                                 move |window, cx| Tooltip::new(name.clone()).build(window, cx)
                             })
                             .child(
-                                typography(div().w_full().min_w_0(), TypographyRole::Control, size, cx)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .truncate()
-                                    .child(data.name.clone()),
+                                typography(
+                                    div().w_full().min_w_0(),
+                                    TypographyRole::Control,
+                                    size,
+                                    cx,
+                                )
+                                .font_weight(FontWeight::MEDIUM)
+                                .truncate()
+                                .child(data.name.clone()),
                             ),
                     )
                     .when_some(metadata, |body, metadata| {
@@ -1509,13 +1507,20 @@ impl ProjectsView {
                                 .min_w_0()
                                 .tooltip({
                                     let metadata = metadata.clone();
-                                    move |window, cx| Tooltip::new(metadata.clone()).build(window, cx)
+                                    move |window, cx| {
+                                        Tooltip::new(metadata.clone()).build(window, cx)
+                                    }
                                 })
                                 .child(
-                                    typography(div().w_full().min_w_0(), TypographyRole::Caption, size, cx)
-                                        .text_color(theme.colors.text.muted)
-                                        .truncate()
-                                        .child(metadata),
+                                    typography(
+                                        div().w_full().min_w_0(),
+                                        TypographyRole::Caption,
+                                        size,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.muted)
+                                    .truncate()
+                                    .child(metadata),
                                 ),
                         )
                     }),
@@ -1839,8 +1844,14 @@ pub async fn project_card_summary(
                 cover: overview
                     .cover()
                     .map(|cover| directory.join(cover.as_str()))
-                    .or_else(|| project_overview.as_ref().and_then(|overview| overview.cover().map(Path::to_path_buf))),
-                canvas_count: project_overview.as_ref().map(|overview| overview.canvas_count()),
+                    .or_else(|| {
+                        project_overview
+                            .as_ref()
+                            .and_then(|overview| overview.cover().map(Path::to_path_buf))
+                    }),
+                canvas_count: project_overview
+                    .as_ref()
+                    .map(|overview| overview.canvas_count()),
                 last_opened_ms: project_overview
                     .as_ref()
                     .and_then(|overview| overview.last_opened_ms()),
@@ -3008,7 +3019,10 @@ mod tests {
             project_metadata([None, Some("just now")]),
             Some("just now".to_owned())
         );
-        assert_eq!(project_metadata([Some(""), Some("just now")]), Some("just now".to_owned()));
+        assert_eq!(
+            project_metadata([Some(""), Some("just now")]),
+            Some("just now".to_owned())
+        );
         assert_eq!(project_metadata([None, None]), None);
     }
 
@@ -3022,12 +3036,13 @@ mod tests {
         let handle = harness.handle();
         let directory = harness.data_directory().join("card-summary-project");
         std::fs::create_dir_all(&directory).expect("project directory");
-        let project = runtime
-            .block_on(handle.create_semantic_project(app::NewSemanticProject::new(
-                directory,
-                "Card Summary",
-            )))
-            .expect("create project");
+        let project =
+            runtime
+                .block_on(handle.create_semantic_project(app::NewSemanticProject::new(
+                    directory,
+                    "Card Summary",
+                )))
+                .expect("create project");
         let summary = runtime
             .block_on(project_card_summary(&handle, project.directory()))
             .expect("project summary");
@@ -3038,9 +3053,18 @@ mod tests {
 
     #[test]
     fn rename_disabled_reason_explains_empty_and_unchanged_names() {
-        assert_eq!(rename_disabled_reason("", "Inn", false), Some("projects.rename.empty"));
-        assert_eq!(rename_disabled_reason("Inn", "Inn", false), Some("projects.rename.unchanged"));
-        assert_eq!(rename_disabled_reason(" Inn ", "Inn", false), Some("projects.rename.unchanged"));
+        assert_eq!(
+            rename_disabled_reason("", "Inn", false),
+            Some("projects.rename.empty")
+        );
+        assert_eq!(
+            rename_disabled_reason("Inn", "Inn", false),
+            Some("projects.rename.unchanged")
+        );
+        assert_eq!(
+            rename_disabled_reason(" Inn ", "Inn", false),
+            Some("projects.rename.unchanged")
+        );
         assert_eq!(rename_disabled_reason("New", "Inn", false), None);
         assert_eq!(rename_disabled_reason("New", "Inn", true), None);
     }

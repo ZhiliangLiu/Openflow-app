@@ -367,9 +367,53 @@ impl HttpRequest {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AllowedOrigin {
+    scheme: String,
+    host: String,
+    port: u16,
+}
+
+impl AllowedOrigin {
+    pub fn parse(raw: &str) -> Result<Self, ConnectorError> {
+        let url = Url::parse(raw).map_err(|_| ConnectorError::invalid_request())?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.path() != "/"
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(ConnectorError::invalid_request());
+        }
+        let host = url.host_str().ok_or_else(ConnectorError::invalid_request)?;
+        let normalized = normalize_policy_host(host)?;
+        let port = url
+            .port_or_known_default()
+            .ok_or_else(ConnectorError::invalid_request)?;
+        Ok(Self {
+            scheme: url.scheme().to_owned(),
+            host: normalized,
+            port,
+        })
+    }
+
+    fn matches(&self, url: &Url) -> bool {
+        let Some(host) = url.host_str() else {
+            return false;
+        };
+        let Some(port) = url.port_or_known_default() else {
+            return false;
+        };
+        url.scheme() == self.scheme
+            && host.trim_end_matches('.').eq_ignore_ascii_case(&self.host)
+            && port == self.port
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct HttpPolicy {
-    hosts: Vec<String>,
+    origins: Vec<AllowedOrigin>,
     max_response_bytes: usize,
     max_request_bytes: usize,
     follow_redirects: bool,
@@ -378,15 +422,20 @@ pub struct HttpPolicy {
 
 impl HttpPolicy {
     pub fn new(hosts: Vec<String>) -> Result<Self, ConnectorError> {
-        let mut normalized = Vec::with_capacity(hosts.len());
+        let mut origins = Vec::with_capacity(hosts.len());
         for host in hosts {
             let host = normalize_policy_host(&host)?;
-            if !normalized.contains(&host) {
-                normalized.push(host);
+            let origin = AllowedOrigin {
+                scheme: "https".to_owned(),
+                host,
+                port: 443,
+            };
+            if !origins.contains(&origin) {
+                origins.push(origin);
             }
         }
         Ok(Self {
-            hosts: normalized,
+            origins,
             max_response_bytes: DEFAULT_RESPONSE_LIMIT,
             max_request_bytes: DEFAULT_REQUEST_LIMIT,
             follow_redirects: true,
@@ -394,9 +443,25 @@ impl HttpPolicy {
         })
     }
 
+    pub fn new_origins(origins: Vec<AllowedOrigin>) -> Self {
+        let mut unique = Vec::with_capacity(origins.len());
+        for origin in origins {
+            if !unique.contains(&origin) {
+                unique.push(origin);
+            }
+        }
+        Self {
+            origins: unique,
+            max_response_bytes: DEFAULT_RESPONSE_LIMIT,
+            max_request_bytes: DEFAULT_REQUEST_LIMIT,
+            follow_redirects: true,
+            loopback: None,
+        }
+    }
+
     pub fn new_loopback(port: u16) -> Self {
         Self {
-            hosts: Vec::new(),
+            origins: Vec::new(),
             max_response_bytes: DEFAULT_RESPONSE_LIMIT,
             max_request_bytes: DEFAULT_REQUEST_LIMIT,
             follow_redirects: true,
@@ -430,9 +495,9 @@ impl HttpPolicy {
     }
 
     fn allows(&self, url: &Url) -> Result<(), ConnectorError> {
-        let Some(host) = url.host_str() else {
+        if url.host_str().is_none() {
             return Err(ConnectorError::permission_denied());
-        };
+        }
         if self.loopback.is_some_and(|port| {
             url.scheme() == "http"
                 && matches!(url.host(), Some(Host::Ipv4(address)) if address == std::net::Ipv4Addr::LOCALHOST)
@@ -440,8 +505,7 @@ impl HttpPolicy {
         }) {
             return Ok(());
         }
-        let host = host.trim_end_matches('.').to_ascii_lowercase();
-        if self.hosts.iter().any(|allowed| allowed == &host) {
+        if self.origins.iter().any(|allowed| allowed.matches(url)) {
             Ok(())
         } else {
             Err(ConnectorError::permission_denied())
@@ -1102,7 +1166,17 @@ impl WebClient {
             let client = self.hop_client(&url, "request").await?;
             let mut builder = client.request(method.clone(), url.clone());
             for (name, value) in &headers {
-                builder = builder.header(name, value);
+                let header_name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+                    .map_err(|_| ConnectorError::invalid_request())?;
+                let mut header_value = reqwest::header::HeaderValue::from_str(value)
+                    .map_err(|_| ConnectorError::invalid_request())?;
+                if matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "authorization" | "proxy-authorization" | "x-api-key" | "api-key" | "cookie"
+                ) {
+                    header_value.set_sensitive(true);
+                }
+                builder = builder.header(header_name, header_value);
             }
             if let Some(payload) = &body {
                 builder = builder.body(payload.clone());
@@ -2018,7 +2092,7 @@ fn response_headers(headers: &reqwest::header::HeaderMap) -> Vec<(String, String
         .collect()
 }
 
-fn public_address(address: IpAddr, allow_loopback: bool) -> bool {
+pub(crate) fn public_address(address: IpAddr, allow_loopback: bool) -> bool {
     match address {
         IpAddr::V4(address) => public_ipv4(address) || (allow_loopback && address.is_loopback()),
         IpAddr::V6(address) => {
@@ -2030,7 +2104,7 @@ fn public_address(address: IpAddr, allow_loopback: bool) -> bool {
     }
 }
 
-fn public_ipv4(address: std::net::Ipv4Addr) -> bool {
+pub(crate) fn public_ipv4(address: std::net::Ipv4Addr) -> bool {
     let octets = address.octets();
     !(address.is_private()
         || address.is_loopback()
@@ -2046,7 +2120,7 @@ fn public_ipv4(address: std::net::Ipv4Addr) -> bool {
         || octets[0] >= 240)
 }
 
-fn public_ipv6(address: std::net::Ipv6Addr) -> bool {
+pub(crate) fn public_ipv6(address: std::net::Ipv6Addr) -> bool {
     if address.is_loopback()
         || address.is_multicast()
         || address.is_unique_local()
@@ -3643,7 +3717,9 @@ mod tests {
         let response = client
             .request(
                 HttpRequest::new(Method::GET, "http://public.example:8080/plugin"),
-                HttpPolicy::new(vec!["public.example".to_owned()]).unwrap(),
+                HttpPolicy::new_origins(vec![
+                    AllowedOrigin::parse("http://public.example:8080").unwrap(),
+                ]),
                 context(),
             )
             .await
@@ -3822,7 +3898,9 @@ mod tests {
             root_certificate: None,
         };
         let client = fetch_client(40_000, network);
-        let policy = HttpPolicy::new(vec!["target.example".to_owned()]).unwrap();
+        let policy = HttpPolicy::new_origins(vec![
+            AllowedOrigin::parse(&format!("http://target.example:{port}")).unwrap(),
+        ]);
         let request = HttpRequest::new(Method::GET, format!("http://target.example:{port}/start"))
             .with_header("x-plugin", "one")
             .unwrap();
@@ -3833,17 +3911,16 @@ mod tests {
         assert_eq!(error.kind(), ConnectorErrorCode::PermissionDenied);
         assert_eq!(server.requests().len(), 1);
 
-        let allowed = HttpPolicy::new(vec![
-            "target.example".to_owned(),
-            "other.example".to_owned(),
-        ])
-        .unwrap();
         let server = TestServer::start(vec![
             Reply::status(302).header("location", "/second"),
             Reply::status(200).body(b"done".to_vec()),
         ])
         .await;
         let port = server.address.port();
+        let allowed = HttpPolicy::new_origins(vec![
+            AllowedOrigin::parse(&format!("http://target.example:{port}")).unwrap(),
+            AllowedOrigin::parse(&format!("http://other.example:{port}")).unwrap(),
+        ]);
         let resolver = Arc::new(SequenceResolver::new(
             Vec::new(),
             vec![SocketAddr::from(([127, 0, 0, 1], port))],
@@ -3895,9 +3972,10 @@ mod tests {
             root_certificate: None,
         };
         let client = fetch_client(40_000, network);
-        let policy = HttpPolicy::new(vec!["target.example".to_owned()])
-            .unwrap()
-            .with_follow_redirects(false);
+        let policy = HttpPolicy::new_origins(vec![
+            AllowedOrigin::parse(&format!("http://target.example:{port}")).unwrap(),
+        ])
+        .with_follow_redirects(false);
         let request = HttpRequest::new(Method::GET, format!("http://target.example:{port}/start"));
         let response = client.request(request, policy, context()).await.unwrap();
         assert_eq!(response.status_code(), 302);
@@ -3944,6 +4022,51 @@ mod tests {
         );
     }
 
+    #[test]
+    fn host_policies_require_https_and_standard_port() {
+        let policy = HttpPolicy::new(vec!["api.example.com".to_owned()]).unwrap();
+        assert!(
+            policy
+                .allows(&Url::parse("https://api.example.com/v1").unwrap())
+                .is_ok()
+        );
+        assert!(
+            policy
+                .allows(&Url::parse("https://api.example.com:443/v1").unwrap())
+                .is_ok()
+        );
+        for url in [
+            "http://api.example.com/v1",
+            "https://api.example.com:8443/v1",
+            "http://api.example.com:8080/v1",
+            "https://other.example.com/v1",
+        ] {
+            assert!(
+                policy.allows(&Url::parse(url).unwrap()).is_err(),
+                "allowed {url}"
+            );
+        }
+
+        let explicit = HttpPolicy::new_origins(vec![
+            AllowedOrigin::parse("https://api.example.com:8443").unwrap(),
+        ]);
+        assert!(
+            explicit
+                .allows(&Url::parse("https://api.example.com:8443/v1").unwrap())
+                .is_ok()
+        );
+        assert!(
+            explicit
+                .allows(&Url::parse("https://api.example.com/v1").unwrap())
+                .is_err()
+        );
+        assert!(
+            explicit
+                .allows(&Url::parse("http://api.example.com:8443/v1").unwrap())
+                .is_err()
+        );
+    }
+
     #[tokio::test]
     async fn request_enforces_body_and_response_limits() {
         let server =
@@ -3961,10 +4084,11 @@ mod tests {
             root_certificate: None,
         };
         let client = fetch_client(40_000, network);
-        let policy = HttpPolicy::new(vec!["target.example".to_owned()])
-            .unwrap()
-            .with_request_limit(2)
-            .unwrap();
+        let policy = HttpPolicy::new_origins(vec![
+            AllowedOrigin::parse(&format!("http://target.example:{port}")).unwrap(),
+        ])
+        .with_request_limit(2)
+        .unwrap();
         let request =
             HttpRequest::new(Method::POST, format!("http://target.example:{port}/upload"))
                 .with_body(b"abc".to_vec());
@@ -3975,10 +4099,11 @@ mod tests {
         assert_eq!(error.kind(), ConnectorErrorCode::TooLarge);
         assert!(server.requests().is_empty());
 
-        let policy = HttpPolicy::new(vec!["target.example".to_owned()])
-            .unwrap()
-            .with_response_limit(8)
-            .unwrap();
+        let policy = HttpPolicy::new_origins(vec![
+            AllowedOrigin::parse(&format!("http://target.example:{port}")).unwrap(),
+        ])
+        .with_response_limit(8)
+        .unwrap();
         let request = HttpRequest::new(
             Method::GET,
             format!("http://target.example:{port}/download"),

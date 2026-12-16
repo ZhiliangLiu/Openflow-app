@@ -210,7 +210,7 @@ impl WorkspaceRoot {
             return Err(WorkspaceError::Conflict);
         }
         let coordinator = coordinator_for(handle.identity());
-        Ok(Self::from_handle(handle, canonical, coordinator))
+        Ok(Self::from_handle(handle, canonical, coordinator, None))
     }
 }
 
@@ -296,10 +296,17 @@ impl Workspace {
             for segment in requested.segments() {
                 display.push(segment);
             }
+            let prefix = workspace.root().coordinator_path(&requested)?;
+            let coordinator_prefix = if prefix.as_str().is_empty() {
+                None
+            } else {
+                Some(prefix)
+            };
             Ok(WorkspaceRoot::from_handle(
                 handle,
                 display,
                 workspace.root().coordinator().clone(),
+                coordinator_prefix,
             ))
         })
         .await
@@ -640,5 +647,55 @@ mod tests {
             workspace.coordinator(),
             child.coordinator()
         ));
+    }
+
+    #[tokio::test]
+    async fn open_directory_root_isolates_and_aligns_coordinator_paths() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let root = WorkspaceRoot::open_blocking(directory.path()).expect("root");
+        let workspace = Workspace::new(root);
+        let assets = WorkspacePath::parse("assets").expect("assets");
+        workspace.create_directory(&assets).await.expect("create");
+        let child_root = workspace
+            .open_directory_root(&assets)
+            .await
+            .expect("child root");
+        let child = Workspace::new(child_root);
+        let child_file = WorkspacePath::parse("data.json").expect("child file");
+        let root_file = WorkspacePath::parse("data.json").expect("root file");
+        let cancel = CancellationToken::new();
+
+        child
+            .write(&child_file, b"child", crate::files::WriteMode::CreateNew)
+            .await
+            .expect("write child file");
+        workspace
+            .write(&root_file, b"root", crate::files::WriteMode::CreateNew)
+            .await
+            .expect("write root file");
+
+        let parent_structural = workspace
+            .lock_structure(&[&assets])
+            .expect("parent structural lock on assets");
+        assert!(matches!(
+            child.read(&child_file, &cancel).await,
+            Err(WorkspaceError::Busy)
+        ));
+        drop(parent_structural);
+
+        let child_structural = child
+            .lock_structure(&[&child_file])
+            .expect("child structural lock on data.json");
+        assert!(workspace.read(&root_file, &cancel).await.is_ok());
+        assert!(matches!(
+            workspace
+                .read(
+                    &WorkspacePath::parse("assets/data.json").expect("full path"),
+                    &cancel
+                )
+                .await,
+            Err(WorkspaceError::Busy)
+        ));
+        drop(child_structural);
     }
 }

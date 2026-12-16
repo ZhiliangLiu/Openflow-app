@@ -89,6 +89,10 @@ pub enum Concept {
     Voice,
     Selected,
     Unselected,
+    Repeat,
+    VolumeOn,
+    VolumeMuted,
+    SortAscending,
 }
 
 pub fn concept(concept: Concept) -> IconName {
@@ -176,6 +180,10 @@ pub fn concept(concept: Concept) -> IconName {
         Concept::Voice => IconName::Mic,
         Concept::Selected => IconName::CircleCheck,
         Concept::Unselected => IconName::Circle,
+        Concept::Repeat => IconName::Repeat,
+        Concept::VolumeOn => IconName::Volume2,
+        Concept::VolumeMuted => IconName::VolumeX,
+        Concept::SortAscending => IconName::ChevronUp,
     }
 }
 
@@ -425,6 +433,12 @@ mod tests {
             Concept::Prop,
             Concept::Style,
             Concept::Voice,
+            Concept::Selected,
+            Concept::Unselected,
+            Concept::Repeat,
+            Concept::VolumeOn,
+            Concept::VolumeMuted,
+            Concept::SortAscending,
         ] {
             let path = concept(concept_value).path();
             assert!(

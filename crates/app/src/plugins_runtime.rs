@@ -72,10 +72,7 @@ fn abort_session_listener(state: &PluginBrowserSessionState) {
     }
 }
 
-fn discard_staged_downloads(
-    state: &PluginBrowserSessionState,
-    capture_id: &str,
-) {
+fn discard_staged_downloads(state: &PluginBrowserSessionState, capture_id: &str) {
     let discarded: Vec<PathBuf> = {
         let mut downloads = state
             .staged_downloads
@@ -2189,9 +2186,7 @@ impl PluginCoordinator {
                 }
                 // A NodeAction that disarms or adopts its own capture is still running;
                 // its entry and lease are cleaned up when the invocation returns.
-                if cancel_actions
-                    && let Some(entry) = state.actions.remove(&lease)
-                {
+                if cancel_actions && let Some(entry) = state.actions.remove(&lease) {
                     entry.cancel.cancel();
                     removed.push(entry);
                 }
@@ -2215,9 +2210,7 @@ impl PluginCoordinator {
         }
         let session_state = {
             let sessions = self.browser_sessions.lock().await;
-            sessions
-                .get(&(plugin.clone(), runtime_generation))
-                .cloned()
+            sessions.get(&(plugin.clone(), runtime_generation)).cloned()
         };
         let Some(session_state) = session_state else {
             return;
@@ -2770,15 +2763,23 @@ impl PluginCoordinator {
                     }
                     self.restore_binding(&plugin, &digest, &previous_binding);
                 }
-                cleanup_candidate(
+                if let Err(cleanup_error) = cleanup_candidate(
                     &storage,
                     &plugin,
                     &digest,
                     package_was_present,
                     config_was_present,
-                    &cancel,
+                    &CancellationToken::new(),
                 )
-                .await?;
+                .await
+                {
+                    logging::warn!(
+                        plugin_id = %plugin,
+                        error.code = %cleanup_error.code().as_str(),
+                        error.id = %cleanup_error.id(),
+                        "app.plugin_install_rollback_cleanup_failed"
+                    );
+                }
                 self.sweep_compiled_cache().await;
                 return Err(error);
             }
@@ -2808,15 +2809,23 @@ impl PluginCoordinator {
                 }
                 self.restore_binding(&plugin, &digest, &previous_binding);
             }
-            cleanup_candidate(
+            if let Err(cleanup_error) = cleanup_candidate(
                 &storage,
                 &plugin,
                 &digest,
                 package_was_present,
                 config_was_present,
-                &cancel,
+                &CancellationToken::new(),
             )
-            .await?;
+            .await
+            {
+                logging::warn!(
+                    plugin_id = %plugin,
+                    error.code = %cleanup_error.code().as_str(),
+                    error.id = %cleanup_error.id(),
+                    "app.plugin_install_rollback_cleanup_failed"
+                );
+            }
             self.sweep_compiled_cache().await;
             return Err(if error.code() == plugins::PluginErrorCode::StaleHandle {
                 app_error("app.conflict")
@@ -3690,9 +3699,8 @@ impl PluginCoordinator {
                 }
                 if let Some(entry) = state.actions.remove(&lease) {
                     entry.cancel.cancel();
-                    previous_captures.extend(
-                        entry.handle.scope().take_captures_for_node(&entry.node),
-                    );
+                    previous_captures
+                        .extend(entry.handle.scope().take_captures_for_node(&entry.node));
                     plugin_handle.scope().revoke_node(&entry.lease);
                 }
             }
@@ -3715,12 +3723,8 @@ impl PluginCoordinator {
             (previous_statuses, previous_captures)
         };
         emit_status_events(handle, previous_statuses);
-        self.disarm_session_captures(
-            request.plugin(),
-            runtime_generation,
-            &previous_captures,
-        )
-        .await;
+        self.disarm_session_captures(request.plugin(), runtime_generation, &previous_captures)
+            .await;
         let still_current = handle
             .project_epoch()
             .map(|epoch| epoch == before)
@@ -3746,9 +3750,7 @@ impl PluginCoordinator {
             .await;
         let has_status = self.state().statuses.contains_key(&app_lease);
         let keep_capture = match &outcome {
-            Ok(()) => {
-                has_status || plugin_handle.scope().has_capture_for_node(&node_binding)
-            }
+            Ok(()) => has_status || plugin_handle.scope().has_capture_for_node(&node_binding),
             Err(error) => {
                 !cancel.is_cancelled()
                     && !plugin_call_dropped_store(error.code())
@@ -3782,12 +3784,8 @@ impl PluginCoordinator {
         };
         emit_status_events(handle, statuses);
         let captures = plugin_handle.scope().take_captures_for_node(&node_binding);
-        self.disarm_session_captures(
-            request.plugin(),
-            runtime_generation,
-            &captures,
-        )
-        .await;
+        self.disarm_session_captures(request.plugin(), runtime_generation, &captures)
+            .await;
         match outcome {
             Ok(()) => Ok(()),
             Err(error) => {

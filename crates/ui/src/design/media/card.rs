@@ -599,7 +599,7 @@ impl RenderOnce for MediaCard {
                 (
                     theme.colors.surface.raised,
                     theme.colors.text.muted,
-                    gpui::assets::IconName::Circle,
+                    concept(Concept::Unselected),
                 )
             };
             let label = if selected {
@@ -669,7 +669,7 @@ impl RenderOnce for MediaCard {
                 }
             })
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if disabled {
+                if disabled || event.keystroke.modifiers.modified() {
                     return;
                 }
                 if event.keystroke.key == "enter" {

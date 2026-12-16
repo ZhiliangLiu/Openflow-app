@@ -224,15 +224,24 @@ impl AppState {
     fn apply_event(&mut self, event: AppEvent, cx: &mut gpui_kit::Context<Self>) -> bool {
         match event {
             AppEvent::ProjectChanged(project) => {
-                if project.is_none() {
+                let same_project = match (&self.project, &project) {
+                    (Some(current), Some(next)) => {
+                        current.directory() == next.directory()
+                            && current.project_id() == next.project_id()
+                    }
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !same_project {
                     self.can_undo = false;
                     self.can_redo = false;
+                    self.document_saves.clear();
+                    self.prompt_drafts.clear();
+                    self.semantic_candidates.clear();
+                    self.active_generation_tasks.clear();
+                    self.starting_generation_nodes.clear();
                 }
                 self.project = project;
-                self.prompt_drafts.clear();
-                self.semantic_candidates.clear();
-                self.active_generation_tasks.clear();
-                self.starting_generation_nodes.clear();
                 self.refresh_active_canvas();
                 self.refresh_semantic_snapshot();
                 self.sync_plugin_canvas_state();
@@ -249,8 +258,8 @@ impl AppState {
                 } else {
                     self.tasks.push(task);
                 }
-                prune_finished_tasks(&mut self.tasks);
                 self.prune_generation_tasks(true);
+                prune_finished_tasks(&mut self.tasks);
                 cx.emit(AppStateEvent::TasksUpdated);
                 true
             }
@@ -356,9 +365,7 @@ impl AppState {
                 false
             }
             AppEvent::ProjectHistoryChanged {
-                can_undo,
-                can_redo,
-                ..
+                can_undo, can_redo, ..
             } => {
                 self.can_undo = can_undo;
                 self.can_redo = can_redo;
@@ -440,11 +447,7 @@ impl AppState {
         self.prompt_drafts.get(node).map(String::as_str)
     }
 
-    pub fn clear_prompt_draft(
-        &mut self,
-        node: &app::SymbolId,
-        cx: &mut gpui_kit::Context<Self>,
-    ) {
+    pub fn clear_prompt_draft(&mut self, node: &app::SymbolId, cx: &mut gpui_kit::Context<Self>) {
         if self.prompt_drafts.remove(node).is_some() {
             cx.notify();
         }
@@ -525,7 +528,16 @@ impl AppState {
         cx: &mut gpui_kit::Context<Self>,
     ) {
         let ended_start = self.starting_generation_nodes.remove(&node);
-        let tracked = track_generation_task(&mut self.active_generation_tasks, node, task_id);
+        let already_finished = self
+            .tasks
+            .iter()
+            .find(|snapshot| snapshot.id() == &task_id)
+            .is_some_and(|snapshot| !is_generating_state(snapshot.state()));
+        let tracked = if already_finished {
+            self.active_generation_tasks.remove(&node).is_some()
+        } else {
+            track_generation_task(&mut self.active_generation_tasks, node, task_id)
+        };
         if ended_start || tracked {
             cx.emit(AppStateEvent::TasksUpdated);
             cx.notify();

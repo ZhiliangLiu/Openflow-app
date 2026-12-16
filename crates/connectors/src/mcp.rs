@@ -2899,8 +2899,9 @@ fn http_transport_config(
     let mut custom_headers = HashMap::new();
     for (name, value) in &config.secret_headers {
         let header_name = validate_header_name(name)?;
-        let header_value =
+        let mut header_value =
             HeaderValue::from_str(value.expose()).map_err(|_| ConnectorError::invalid_request())?;
+        header_value.set_sensitive(true);
         custom_headers.insert(header_name, header_value);
     }
     Ok(

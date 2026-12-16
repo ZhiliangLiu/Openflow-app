@@ -68,6 +68,7 @@ impl SettingsStore {
         if let Some(existing) = registry.get(&identity).and_then(Weak::upgrade) {
             return Ok(Self { state: existing });
         }
+        registry.retain(|_, entry| entry.strong_count() > 0);
         registry.insert(identity, Arc::downgrade(&state));
         Ok(Self { state })
     }

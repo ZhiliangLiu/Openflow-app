@@ -461,6 +461,7 @@ async fn conflict_states_are_reported_before_writing() {
         .path()
         .join(".openflow/journal/00000000-0000-4000-8000-000000000000");
     std::fs::create_dir_all(&record).expect("journal record");
+    std::fs::write(record.join("commit"), b"commit").expect("journal commit");
     let error = workspace
         .checkpoint_tree(
             CheckpointRequest::new("Checkpoint: recovering")

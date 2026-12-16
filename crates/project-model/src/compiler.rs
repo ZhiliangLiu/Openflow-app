@@ -4735,10 +4735,7 @@ impl CompilePlan {
         &self.diagnostics
     }
 
-    pub fn with_diagnostics(
-        mut self,
-        diagnostics: impl IntoIterator<Item = Diagnostic>,
-    ) -> Self {
+    pub fn with_diagnostics(mut self, diagnostics: impl IntoIterator<Item = Diagnostic>) -> Self {
         self.diagnostics.extend(diagnostics);
         self
     }
@@ -6337,6 +6334,7 @@ fn collect_consumed_references(
             SlotSource::Marker { address } => {
                 if let Some(digest) = slot.digest().map(str::to_owned) {
                     let root_symbol = address.split('/').next().unwrap_or(address).to_owned();
+                    let media_path = slot_media_path(snapshot, slot.source());
                     let key = (
                         root_symbol.clone(),
                         address.clone(),
@@ -6347,7 +6345,7 @@ fn collect_consumed_references(
                             root_symbol,
                             canonical_address: address.clone(),
                             field_kind: crate::staleness::ConsumedFieldKind::ExplicitMedia,
-                            media_path: None,
+                            media_path,
                             content_digest: digest,
                         });
                     }

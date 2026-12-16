@@ -23,7 +23,6 @@ const MAX_MEDIA_STAGED_RESPONSE: usize = 128 * 1024 * 1024;
 const MAX_MEDIA_STAGED_FILE: u64 = 100 * 1024 * 1024;
 const MAX_RESPONSE_HEADERS: usize = 64;
 const MAX_RESPONSE_HEADER_VALUE: usize = 8 * 1024;
-const MAX_REDACTED_BODY: usize = 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct PluginHttpCall {
@@ -536,28 +535,59 @@ fn redact_response_body(body: Vec<u8>, secret: Option<&str>) -> Vec<u8> {
     let Some(secret) = secret.filter(|secret| !secret.is_empty()) else {
         return body;
     };
-    if body.len() > MAX_REDACTED_BODY {
-        return body;
-    }
     let needle = secret.as_bytes();
     if needle.len() > body.len() {
         return body;
     }
-    let mut output = Vec::with_capacity(body.len());
-    let mut index = 0;
-    while index < body.len() {
-        let Some(offset) = body[index..]
-            .windows(needle.len())
-            .position(|window| window == needle)
-        else {
-            output.extend_from_slice(&body[index..]);
-            break;
-        };
-        output.extend_from_slice(&body[index..index + offset]);
-        output.extend_from_slice(b"[redacted]");
-        index += offset + needle.len();
+    let lps = build_kmp_table(needle);
+    let mut output: Option<Vec<u8>> = None;
+    let mut copy_from = 0usize;
+    let mut i = 0usize;
+    let mut j = 0usize;
+    while i < body.len() {
+        if body[i] == needle[j] {
+            i += 1;
+            j += 1;
+            if j == needle.len() {
+                let match_start = i - needle.len();
+                let buffer = output.get_or_insert_with(|| Vec::with_capacity(body.len()));
+                buffer.extend_from_slice(&body[copy_from..match_start]);
+                buffer.extend_from_slice(b"[redacted]");
+                copy_from = i;
+                j = 0;
+            }
+        } else if j > 0 {
+            j = lps[j - 1];
+        } else {
+            i += 1;
+        }
     }
-    output
+    match output {
+        Some(mut buffer) => {
+            buffer.extend_from_slice(&body[copy_from..]);
+            buffer
+        }
+        None => body,
+    }
+}
+
+fn build_kmp_table(needle: &[u8]) -> Vec<usize> {
+    let mut lps = vec![0usize; needle.len()];
+    let mut len = 0usize;
+    let mut i = 1usize;
+    while i < needle.len() {
+        if needle[i] == needle[len] {
+            len += 1;
+            lps[i] = len;
+            i += 1;
+        } else if len > 0 {
+            len = lps[len - 1];
+        } else {
+            lps[i] = 0;
+            i += 1;
+        }
+    }
+    lps
 }
 
 async fn resolve_addresses(
@@ -1072,6 +1102,20 @@ mod tests {
         assert_eq!(
             redact_response_body(large.clone(), Some("secret-key")),
             large
+        );
+    }
+
+    #[test]
+    fn response_bodies_larger_than_one_mib_are_still_redacted() {
+        let mut large = vec![b'a'; 1024 * 1024 + 32];
+        large.extend_from_slice(b"secret-key");
+        large.extend_from_slice(b"-tail");
+        let redacted = redact_response_body(large, Some("secret-key"));
+        assert!(redacted.ends_with(b"[redacted]-tail"));
+        assert!(
+            !redacted
+                .windows(b"secret-key".len())
+                .any(|window| window == b"secret-key")
         );
     }
 }

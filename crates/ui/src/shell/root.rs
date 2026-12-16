@@ -424,6 +424,7 @@ impl AppShell {
                     }
                 },
             ),
+            cx.observe(&errors, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &errors,
                 window,
@@ -482,10 +483,17 @@ impl AppShell {
                             this.navigate(Route::Welcome, cx);
                         }
                     }
+                    cx.notify();
                 }
                 AppStateEvent::TasksUpdated => cx.notify(),
-                AppStateEvent::SnapshotReplaced
-                | AppStateEvent::DocumentChanged
+                AppStateEvent::SnapshotReplaced => {
+                    if this.app_state.read(cx).project().is_none() && this.route == Route::Workspace
+                    {
+                        this.navigate(Route::Home, cx);
+                    }
+                    cx.notify();
+                }
+                AppStateEvent::DocumentChanged
                 | AppStateEvent::PendingInteractionsUpdated
                 | AppStateEvent::CapabilitiesChanged
                 | AppStateEvent::LocalModelsChanged
@@ -681,11 +689,7 @@ impl AppShell {
         .detach();
     }
 
-    pub fn open_pose_studio_from_previz(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn open_pose_studio_from_previz(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.navigate(Route::Workspace, cx);
         self.ensure_route_view(window, cx);
         if let Some(workspace) = &self.workspace {
@@ -1240,7 +1244,10 @@ impl AppShell {
             return;
         }
         match item.channel() {
-            ErrorChannel::Banner | ErrorChannel::InlineAlert => return,
+            ErrorChannel::Banner | ErrorChannel::InlineAlert => {
+                cx.notify();
+                return;
+            }
             ErrorChannel::Toast => {}
         }
         let title = if item.count > 1 {
@@ -1450,9 +1457,10 @@ impl AppShell {
             }
             Route::Previz => {
                 let created = self.previz.is_none();
-                let previz = ensure_view(&mut self.previz, subscriptions, window, cx, |window, cx| {
-                    cx.new(|cx| PrevizHomeView::new(app_state, window, cx))
-                });
+                let previz =
+                    ensure_view(&mut self.previz, subscriptions, window, cx, |window, cx| {
+                        cx.new(|cx| PrevizHomeView::new(app_state, window, cx))
+                    });
                 if created {
                     subscriptions.push(cx.subscribe_in(
                         &previz,
@@ -1910,11 +1918,13 @@ impl Render for AppShell {
                             this.set_region(ShellRegion::Sidebar, cx);
                         }),
                     )
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         if event.keystroke.key != "escape" {
                             return;
                         }
                         this.sidebar_collapsed = true;
+                        this.set_region(ShellRegion::Main, cx);
+                        this.main_focus.focus(window, cx);
                         cx.stop_propagation();
                         cx.notify();
                     }))

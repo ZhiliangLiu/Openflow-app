@@ -365,6 +365,9 @@ error.app.task_wrong_project:
 error.providers.invalid_config:
   en: 'The provider configuration is invalid.'
   zh-CN: '供应商配置无效。'
+error.providers.invalid_cost_reminder:
+  en: 'The cost reminder amount must be a non-negative number.'
+  zh-CN: '费用提醒金额必须是非负数。'
 error.providers.source_disabled:
   en: 'The source for this provider is disabled. Enable its plugin, then save the provider again.'
   zh-CN: '该供应商的来源已停用。请启用对应插件，然后重新保存该供应商。'

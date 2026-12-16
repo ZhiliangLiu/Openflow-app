@@ -479,7 +479,7 @@ impl RunBar {
         self.targets = targets;
         if matches!(
             self.phase,
-            RunBarPhase::Idle | RunBarPhase::Planned | RunBarPhase::Failed
+            RunBarPhase::Idle | RunBarPhase::Planning | RunBarPhase::Planned | RunBarPhase::Failed
         ) {
             self.clear_generation_tasks(cx);
             self.plan_generation = self.plan_generation.wrapping_add(1);
@@ -1346,10 +1346,12 @@ impl Render for RunBar {
                                                 ComponentSize::Small,
                                                 cx,
                                             )
-                                                .label(t!("node.run_bar.automatic"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
+                                            .label(t!("node.run_bar.automatic"))
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
                                                     this.start_automatic(cx);
-                                                })),
+                                                }),
+                                            ),
                                         )
                                         .child(
                                             action_button_sized(
@@ -1358,10 +1360,12 @@ impl Render for RunBar {
                                                 ComponentSize::Small,
                                                 cx,
                                             )
-                                                .label(t!("node.run_bar.step"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
+                                            .label(t!("node.run_bar.step"))
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
                                                     this.start_step_gate(cx);
-                                                })),
+                                                }),
+                                            ),
                                         ),
                                 )
                             })
@@ -1413,11 +1417,13 @@ impl Render for RunBar {
                                                 ComponentSize::Small,
                                                 cx,
                                             )
-                                                .danger()
-                                                .label(t!("node.run_bar.cancel"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
+                                            .danger()
+                                            .label(t!("node.run_bar.cancel"))
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
                                                     this.cancel(cx);
-                                                })),
+                                                }),
+                                            ),
                                         ),
                                 )
                             })
@@ -1462,10 +1468,10 @@ impl Render for RunBar {
                                                     ComponentSize::Small,
                                                     cx,
                                                 )
-                                                    .label(t!("node.run_bar.continue"))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.continue_gate(cx);
-                                                    })),
+                                                .label(t!("node.run_bar.continue"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.continue_gate(cx);
+                                                })),
                                             )
                                             .child(
                                                 action_button_sized(
@@ -1474,10 +1480,10 @@ impl Render for RunBar {
                                                     ComponentSize::Small,
                                                     cx,
                                                 )
-                                                    .label(t!("node.run_bar.cancel"))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.cancel_gate(cx);
-                                                    })),
+                                                .label(t!("node.run_bar.cancel"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.cancel_gate(cx);
+                                                })),
                                             ),
                                     )
                                 })
@@ -1507,10 +1513,10 @@ impl Render for RunBar {
                                                     ComponentSize::Small,
                                                     cx,
                                                 )
-                                                    .label(t!("node.run_bar.requote_confirm"))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.confirm_requote(cx);
-                                                    })),
+                                                .label(t!("node.run_bar.requote_confirm"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.confirm_requote(cx);
+                                                })),
                                             )
                                             .child(
                                                 action_button_sized(
@@ -1519,10 +1525,10 @@ impl Render for RunBar {
                                                     ComponentSize::Small,
                                                     cx,
                                                 )
-                                                    .label(t!("node.run_bar.cancel"))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.cancel_requote(cx);
-                                                    })),
+                                                .label(t!("node.run_bar.cancel"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.cancel_requote(cx);
+                                                })),
                                             ),
                                     )
                                 })
@@ -1562,10 +1568,10 @@ impl Render for RunBar {
                                                     ComponentSize::Small,
                                                     cx,
                                                 )
-                                                    .label(t!("node.run_bar.retry_failed"))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.retry_failed(cx);
-                                                    })),
+                                                .label(t!("node.run_bar.retry_failed"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.retry_failed(cx);
+                                                })),
                                             )
                                         })
                                         .child(
@@ -1575,10 +1581,12 @@ impl Render for RunBar {
                                                 ComponentSize::Small,
                                                 cx,
                                             )
-                                                .label(t!("node.run_bar.dismiss"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
+                                            .label(t!("node.run_bar.dismiss"))
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
                                                     this.dismiss(cx);
-                                                })),
+                                                }),
+                                            ),
                                         ),
                                 )
                             })

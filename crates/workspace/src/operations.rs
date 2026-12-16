@@ -457,9 +457,10 @@ impl Workspace {
         })
         .await?;
         let (parent, leaf, key, structural_path, source_file, source_len) = prepared;
+        let coordinator_path = self.root().coordinator_path(&structural_path)?;
         let permit = self
             .coordinator()
-            .acquire_write(key, structural_path, cancel)
+            .acquire_write(key, coordinator_path, cancel)
             .await?;
         let cancel = cancel.clone();
         let target_path = target.clone();

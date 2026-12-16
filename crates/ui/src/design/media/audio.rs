@@ -458,17 +458,18 @@ impl AudioPlayer {
         } else {
             t!("media.player.play").into_owned().into()
         };
-        let play = action_button_sized(child_id(&self.id, "play"), true, TRANSPORT_CONTROL_SIZE, cx)
-            .ghost()
-            .icon(if playing {
-                concept(Concept::Pause)
-            } else {
-                concept(Concept::Run)
-            })
-            .tooltip(play_label.clone())
-            .accessibility_label(play_label)
-            .flex_shrink_0()
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx)));
+        let play =
+            action_button_sized(child_id(&self.id, "play"), true, TRANSPORT_CONTROL_SIZE, cx)
+                .ghost()
+                .icon(if playing {
+                    concept(Concept::Pause)
+                } else {
+                    concept(Concept::Run)
+                })
+                .tooltip(play_label.clone())
+                .accessibility_label(play_label)
+                .flex_shrink_0()
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx)));
         let time_label = typography(div(), TypographyRole::Metadata, size, cx)
             .text_color(theme.colors.text.secondary)
             .whitespace_nowrap()
@@ -479,7 +480,7 @@ impl AudioPlayer {
         let loop_button = selected_control(
             action_button_sized(child_id(&self.id, "loop"), true, TRANSPORT_CONTROL_SIZE, cx)
                 .ghost()
-                .icon(gpui::assets::IconName::Repeat)
+                .icon(concept(Concept::Repeat))
                 .tooltip(loop_label.clone())
                 .accessibility_label(loop_label)
                 .flex_shrink_0()
@@ -494,17 +495,18 @@ impl AudioPlayer {
         } else {
             t!("media.player.mute").into_owned().into()
         };
-        let mute_button = action_button_sized(child_id(&self.id, "mute"), true, TRANSPORT_CONTROL_SIZE, cx)
-            .ghost()
-            .icon(if muted {
-                gpui::assets::IconName::VolumeX
-            } else {
-                gpui::assets::IconName::Volume2
-            })
-            .tooltip(mute_label.clone())
-            .accessibility_label(mute_label)
-            .flex_shrink_0()
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx)));
+        let mute_button =
+            action_button_sized(child_id(&self.id, "mute"), true, TRANSPORT_CONTROL_SIZE, cx)
+                .ghost()
+                .icon(if muted {
+                    concept(Concept::VolumeMuted)
+                } else {
+                    concept(Concept::VolumeOn)
+                })
+                .tooltip(mute_label.clone())
+                .accessibility_label(mute_label)
+                .flex_shrink_0()
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx)));
         let rate_text: SharedString =
             t!("media.player.rate", rate = rate_label(self.snapshot.rate))
                 .into_owned()
@@ -724,9 +726,10 @@ impl MiniPlayer {
         let Some(session) = self.audio_session(cx) else {
             return;
         };
-        self.runtime.update(cx, |runtime, cx| {
-            runtime.return_to_source(session, window, cx)
-        });
+        let action = self.runtime.read(cx).return_action(session);
+        if let Some(action) = action {
+            action(window, cx);
+        }
     }
 }
 

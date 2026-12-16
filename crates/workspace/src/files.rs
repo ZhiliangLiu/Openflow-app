@@ -431,9 +431,10 @@ impl Workspace {
             workspace.prepare_read(&requested)
         })
         .await?;
+        let coordinator_path = self.root.coordinator_path(&prepared.path)?;
         let permit = self
             .coordinator
-            .acquire_read(prepared.key.clone(), prepared.path.clone(), cancel)
+            .acquire_read(prepared.key.clone(), coordinator_path, cancel)
             .await?;
         let cancel = cancel.clone();
         blocking("read file", move || {
@@ -460,9 +461,10 @@ impl Workspace {
             workspace.prepare_read(&requested)
         })
         .await?;
+        let coordinator_path = self.root.coordinator_path(&prepared.path)?;
         let permit = self
             .coordinator
-            .acquire_read(prepared.key.clone(), prepared.path.clone(), cancel)
+            .acquire_read(prepared.key.clone(), coordinator_path, cancel)
             .await?;
         let cancel = cancel.clone();
         blocking("read file", move || {
@@ -495,9 +497,10 @@ impl Workspace {
             workspace.prepare_read(&requested)
         })
         .await?;
+        let coordinator_path = self.root.coordinator_path(&prepared.path)?;
         let permit = self
             .coordinator
-            .acquire_read(prepared.key.clone(), prepared.path.clone(), cancel)
+            .acquire_read(prepared.key.clone(), coordinator_path, cancel)
             .await?;
         let cancel = cancel.clone();
         blocking("read file range", move || {
@@ -536,9 +539,10 @@ impl Workspace {
             workspace.prepare_read(&requested)
         })
         .await?;
+        let coordinator_path = self.root.coordinator_path(&prepared.path)?;
         let permit = self
             .coordinator
-            .acquire_read(prepared.key.clone(), prepared.path.clone(), cancel)
+            .acquire_read(prepared.key.clone(), coordinator_path, cancel)
             .await?;
         let cancel = cancel.clone();
         blocking("hash file", move || {
@@ -566,9 +570,10 @@ impl Workspace {
             workspace.prepare_read(&requested)
         })
         .await?;
+        let coordinator_path = self.root.coordinator_path(&prepared.path)?;
         let permit = self
             .coordinator
-            .acquire_read(prepared.key.clone(), prepared.path.clone(), cancel)
+            .acquire_read(prepared.key.clone(), coordinator_path, cancel)
             .await?;
         let cancel = cancel.clone();
         blocking("digest file", move || {
@@ -595,9 +600,10 @@ impl Workspace {
             workspace.prepare_read(&requested)
         })
         .await?;
+        let coordinator_path = self.root.coordinator_path(&prepared.path)?;
         let permit = self
             .coordinator
-            .acquire_read(prepared.key.clone(), prepared.path.clone(), cancel)
+            .acquire_read(prepared.key.clone(), coordinator_path, cancel)
             .await?;
         let expected = expected.cloned();
         let cancel = cancel.clone();
@@ -629,9 +635,10 @@ impl Workspace {
             workspace.prepare_read(&requested)
         })
         .await?;
+        let coordinator_path = self.root.coordinator_path(&prepared.path)?;
         let permit = self
             .coordinator
-            .acquire_read(prepared.key.clone(), prepared.path.clone(), cancel)
+            .acquire_read(prepared.key.clone(), coordinator_path, cancel)
             .await?;
         let target = directory.target();
         let cancel = cancel.clone();
@@ -857,9 +864,10 @@ impl Workspace {
             workspace.prepare_write(&requested, &prepare_mode, expected_entry.as_ref())
         })
         .await?;
+        let coordinator_path = self.root.coordinator_path(&prepared.path)?;
         let permit = self
             .coordinator
-            .acquire_write(prepared.key.clone(), prepared.path.clone(), &cancel)
+            .acquire_write(prepared.key.clone(), coordinator_path, &cancel)
             .await?;
         let bytes = bytes.to_vec();
         let workspace = self.clone();
@@ -1307,8 +1315,12 @@ impl Workspace {
     }
 
     fn structural_request(&self, path: &WorkspacePath) -> Result<StructuralEntry, WorkspaceError> {
-        self.resolve_lock_path(path, false)
-            .map(|resolved| resolved.structural)
+        let mut entry = self.resolve_lock_path(path, false)?.structural;
+        entry.path = self.root.coordinator_path(&entry.path)?;
+        if let StructuralKey::Existing(_) = entry.key {
+            entry.key = StructuralKey::Existing(entry.path.as_str().to_owned());
+        }
+        Ok(entry)
     }
 
     pub(crate) fn resolve_access_parent(
@@ -1789,9 +1801,13 @@ mod tests {
         let prepared = workspace
             .prepare_write(&path, &mode, Some(snapshot.entry_key()))
             .expect("prepare");
+        let coordinator_path = workspace
+            .root
+            .coordinator_path(&prepared.path)
+            .expect("coordinator path");
         let permit = workspace
             .coordinator
-            .acquire_write(prepared.key.clone(), prepared.path.clone(), &cancel)
+            .acquire_write(prepared.key.clone(), coordinator_path, &cancel)
             .await
             .expect("permit");
         std::fs::rename(&original, &moved).expect("move parent");
@@ -1926,9 +1942,13 @@ mod tests {
         let alias_file = WorkspacePath::parse("assets/canvas.json").expect("path");
         let cancel = CancellationToken::new();
         let prepared = workspace.prepare_read(&alias_file).expect("prepare read");
+        let coordinator_path = workspace
+            .root
+            .coordinator_path(&prepared.path)
+            .expect("coordinator path");
         let reader = workspace
             .coordinator
-            .acquire_read(prepared.key, prepared.path, &cancel)
+            .acquire_read(prepared.key, coordinator_path, &cancel)
             .await
             .expect("reader");
         assert!(matches!(

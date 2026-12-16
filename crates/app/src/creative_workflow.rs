@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 
 use media::probe::{
     ConcatAudio, ConcatSegment, FfmpegQualityProber, MediaProbeError, encode_silence_wav,
@@ -8,15 +9,15 @@ use project_model::{
     AdoptedDigestRecord, BudgetStatus, CanvasSelectionPrompt, CascadeImpactSummary,
     ContinuityProbeMetrics, ContinuityReport, ContinuityThresholds, Diagnostic, DialogueLine,
     EntityContactSheet, GenerationKind, IncrementalScriptCanvasIndex, InstantiatedSubgraph,
-    MatrixCell, MatrixShootPlan,
-    MatrixShootSpec, ProjectBudgetLedger, RoughCutTimeline, RunLayers, ScriptCanvasLinkIndex,
-    SemanticSnapshot, ShotDurationEstimate, ShotMediaOverlay, ShotSourceKind, SpendCategory,
-    SpendEntry, StalenessExplanation, SubgraphRecipe, SymbolCategory, SymbolId, TakeAnnotation,
-    TimedCaption, VoiceBinding, build_entity_contact_sheet, build_patch_prompt_hint,
-    content_digest_hex, escape_xml_attribute, escape_xml_text, estimate_line_speech_ms,
-    estimate_shot_durations, evaluate_continuity, explain_staleness, export_capcut_draft_json,
-    export_fcpxml, export_otio_json, extract_dialogue_lines, format_srt,
-    is_generation_parameter_name, parse_entity, summarize_cascade_impact,
+    MatrixCell, MatrixShootPlan, MatrixShootSpec, ProjectBudgetLedger, RoughCutTimeline, RunLayers,
+    ScriptCanvasLinkIndex, SemanticSnapshot, ShotDurationEstimate, ShotMediaOverlay,
+    ShotSourceKind, SpendCategory, SpendEntry, StalenessExplanation, SubgraphRecipe,
+    SymbolCategory, SymbolId, TakeAnnotation, TimedCaption, VoiceBinding,
+    build_entity_contact_sheet, build_patch_prompt_hint, content_digest_hex, escape_xml_attribute,
+    escape_xml_text, estimate_line_speech_ms, estimate_shot_durations, evaluate_continuity,
+    explain_staleness, export_capcut_draft_json, export_fcpxml, export_otio_json,
+    extract_dialogue_lines, format_srt, is_generation_parameter_name, parse_entity,
+    summarize_cascade_impact,
 };
 use serde::{Deserialize, Serialize};
 use types::CancellationToken;
@@ -93,9 +94,16 @@ struct BudgetReservation {
     take_id: String,
     category: SpendCategory,
     cost_cents: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    runtime_nonce: Option<String>,
 }
 
 const BUDGET_RESERVATIONS_KEY: &str = "budget_reservations";
+
+fn current_runtime_nonce() -> &'static str {
+    static NONCE: OnceLock<String> = OnceLock::new();
+    NONCE.get_or_init(|| Uuid::new_v4().to_string()).as_str()
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct CreativeWorkflowService;
@@ -352,9 +360,15 @@ impl AppHandle {
 
     async fn reserve_budget_batch(
         &self,
-        entries: Vec<BudgetReservation>,
+        mut entries: Vec<BudgetReservation>,
         enforce_budget_cap: bool,
     ) -> Result<(ProjectBudgetLedger, BudgetStatus), AppError> {
+        let nonce = current_runtime_nonce().to_owned();
+        for entry in &mut entries {
+            if entry.runtime_nonce.is_none() {
+                entry.runtime_nonce = Some(nonce.clone());
+            }
+        }
         self.update_local_project_state(move |local| {
             let ledger = local.budget_ledger();
             let mut reservations = budget_reservations(local);
@@ -381,7 +395,7 @@ impl AppHandle {
         &self,
         batch_id: String,
         settled: Vec<SpendEntry>,
-    ) -> Result<ProjectBudgetLedger, AppError> {
+    ) -> Result<(ProjectBudgetLedger, BudgetStatus), AppError> {
         self.update_local_project_state(move |local| {
             let mut ledger = local.budget_ledger();
             let mut reservations = budget_reservations(local);
@@ -391,7 +405,12 @@ impl AppHandle {
             }
             local.set_budget_ledger(&ledger);
             store_budget_reservations(local, &reservations)?;
-            Ok(ledger)
+            let remaining_reserved = reservations
+                .iter()
+                .map(|reservation| reservation.cost_cents)
+                .fold(0u64, u64::saturating_add);
+            let status = ledger.evaluate_planned_run(remaining_reserved);
+            Ok((ledger, status))
         })
         .await
     }
@@ -721,6 +740,7 @@ impl AppHandle {
                         take_id,
                         category,
                         cost_cents,
+                        runtime_nonce: Some(current_runtime_nonce().to_owned()),
                     });
                 }
                 RunQuoteReason::Reused { locked: true } => skipped_locked_nodes.push(node_id),
@@ -740,8 +760,7 @@ impl AppHandle {
                 budget_status: self.load_budget_ledger()?.evaluate_planned_run(0),
             });
         }
-        let (_, budget_status) = self
-            .reserve_budget_batch(reservations.clone(), enforce_budget_cap)
+        self.reserve_budget_batch(reservations.clone(), enforce_budget_cap)
             .await?;
         let run_result = match self.run_semantic_plan(quote, CascadeMode::Automatic) {
             Ok(task) => task.result().await,
@@ -793,7 +812,7 @@ impl AppHandle {
             });
             actual_cost_cents = actual_cost_cents.saturating_add(reservation.cost_cents);
         }
-        let _ledger = self.settle_budget_batch(batch_id, settled).await?;
+        let (_, budget_status) = self.settle_budget_batch(batch_id, settled).await?;
         Ok(CascadeRerunDispatch {
             launched_nodes,
             skipped_locked_nodes,
@@ -953,6 +972,7 @@ impl AppHandle {
                 node_id,
                 category: spend_category(target_kind),
                 cost_cents,
+                runtime_nonce: Some(current_runtime_nonce().to_owned()),
             });
         }
         if !reservations.is_empty() {
@@ -1023,7 +1043,7 @@ impl AppHandle {
             }
             let generation_error = (!produced && !reservations.is_empty())
                 .then(|| app_error("creative.matrix.generation_failed"));
-            let _ledger = self.settle_budget_batch(batch_id.clone(), settled).await?;
+            self.settle_budget_batch(batch_id.clone(), settled).await?;
             return Ok(MatrixShootDispatchResult {
                 created_nodes,
                 batch_id,
@@ -1173,10 +1193,14 @@ fn provider_price_cents(price: &ProviderPrice) -> Option<u64> {
 }
 
 fn budget_reservations(local: &ProjectLocalState) -> Vec<BudgetReservation> {
+    let active_nonce = current_runtime_nonce();
     local
         .creative_studio_value(BUDGET_RESERVATIONS_KEY)
-        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .and_then(|value| serde_json::from_value::<Vec<BudgetReservation>>(value.clone()).ok())
         .unwrap_or_default()
+        .into_iter()
+        .filter(|reservation| reservation.runtime_nonce.as_deref() == Some(active_nonce))
+        .collect()
 }
 
 fn store_budget_reservations(
@@ -1750,5 +1774,38 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn budget_reservations_drop_stale_and_legacy_entries_and_preserve_active_entries() {
+        let mut local = ProjectLocalState::new("project");
+        let active = BudgetReservation {
+            batch_id: "batch-active".to_owned(),
+            node_id: "shot_01".to_owned(),
+            take_id: "batch-active:shot_01".to_owned(),
+            category: SpendCategory::Image,
+            cost_cents: 150,
+            runtime_nonce: Some(current_runtime_nonce().to_owned()),
+        };
+        let stale = BudgetReservation {
+            batch_id: "batch-stale".to_owned(),
+            node_id: "shot_02".to_owned(),
+            take_id: "batch-stale:shot_02".to_owned(),
+            category: SpendCategory::Image,
+            cost_cents: 300,
+            runtime_nonce: Some("stale-process-nonce".to_owned()),
+        };
+        let legacy = BudgetReservation {
+            batch_id: "batch-legacy".to_owned(),
+            node_id: "shot_03".to_owned(),
+            take_id: "batch-legacy:shot_03".to_owned(),
+            category: SpendCategory::Image,
+            cost_cents: 100,
+            runtime_nonce: None,
+        };
+        store_budget_reservations(&mut local, &[active.clone(), stale, legacy])
+            .expect("store reservations");
+        let loaded = budget_reservations(&local);
+        assert_eq!(loaded, vec![active]);
     }
 }

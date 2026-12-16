@@ -1582,9 +1582,11 @@ impl crate::contracts::Tool for AgentMessageTool {
             if let Err(error) = run_handle.start() {
                 return Err(ToolError::Failed(error.code().to_owned()));
             }
+            let mut cancel_guard = PeerRunCancelGuard::new(inner.clone(), child_run_id.clone());
             let cancel = context.cancel.clone();
             match select(run_handle.completion(), Box::pin(cancel.cancelled())).await {
                 Either::Left((outcome, _)) => {
+                    cancel_guard.disarm();
                     let status = subagent_status_name(match &outcome {
                         RunOutcome::Completed => SubAgentStatus::Completed,
                         RunOutcome::Cancelled | RunOutcome::Interrupted => {
@@ -1612,13 +1614,41 @@ impl crate::contracts::Tool for AgentMessageTool {
                     .with_usage(usage))
                 }
                 Either::Right((_, _)) => {
-                    if let Some(control) = lock(&inner.runs).get(&child_run_id).cloned() {
-                        control.cancel();
-                    }
+                    drop(cancel_guard);
                     Err(ToolError::Cancelled)
                 }
             }
         })
+    }
+}
+
+struct PeerRunCancelGuard {
+    inner: Arc<RuntimeInner>,
+    child_run_id: types::RunId,
+    armed: bool,
+}
+
+impl PeerRunCancelGuard {
+    fn new(inner: Arc<RuntimeInner>, child_run_id: types::RunId) -> Self {
+        Self {
+            inner,
+            child_run_id,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PeerRunCancelGuard {
+    fn drop(&mut self) {
+        if self.armed
+            && let Some(control) = lock(&self.inner.runs).get(&self.child_run_id).cloned()
+        {
+            control.cancel();
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 use gpui_kit::base::{StyledExt as _, TestSupportExt as _, h_flex, v_flex};
-use gpui_kit::component::{IconName, button::ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement as _, IntoElement,
@@ -10,6 +10,7 @@ use theme::{AppTheme, TypographyRole};
 
 use super::action_button;
 use super::hero::HeroHeader;
+use super::icons::{Concept, concept};
 use super::surface::{Surface, SurfaceVariant, layout_style};
 use super::typography;
 use crate::layout::{HeightClass, WindowClass};
@@ -152,7 +153,7 @@ impl PageScaffold {
             action_button((self.id.clone(), "back"), true, cx)
                 .ghost()
                 .cursor_default()
-                .icon(IconName::ChevronLeft)
+                .icon(concept(Concept::Back))
                 .label(label)
                 .on_click(handler)
         });
@@ -260,13 +261,19 @@ impl RenderOnce for PageScaffold {
                 .overflow_y_scroll()
                 .child(page_column(max_width, centered, content))
         } else {
-            div().id(self.id).flex_1().min_h_0().flex().flex_col().child(
-                page_column(max_width, centered, content)
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0(),
-            )
+            div()
+                .id(self.id)
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(
+                    page_column(max_width, centered, content)
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0(),
+                )
         };
         v_flex()
             .size_full()
@@ -383,23 +390,20 @@ impl RenderOnce for FloatingToolbar {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
         let layout = theme.style.layout;
-        div()
-            .id(self.id)
-            .test_support()
-            .child(
-                Surface::new()
-                    .variant(SurfaceVariant::Floating)
-                    .padding(layout.floating_toolbar_padding_x)
-                    .h(layout.floating_toolbar_height)
-                    .when_some(self.min_width, |surface, width| surface.min_w(width))
-                    .child(
-                        h_flex()
-                            .h_full()
-                            .items_center()
-                            .gap(layout.floating_toolbar_gap)
-                            .children(self.children),
-                    ),
-            )
+        div().id(self.id).test_support().child(
+            Surface::new()
+                .variant(SurfaceVariant::Floating)
+                .padding(layout.floating_toolbar_padding_x)
+                .h(layout.floating_toolbar_height)
+                .when_some(self.min_width, |surface, width| surface.min_w(width))
+                .child(
+                    h_flex()
+                        .h_full()
+                        .items_center()
+                        .gap(layout.floating_toolbar_gap)
+                        .children(self.children),
+                ),
+        )
     }
 }
 
@@ -439,8 +443,8 @@ mod tests {
     use gpui_kit::component::Root;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-        Render, Styled as _, TestAppContext, TestSupportExt as _, Window, div, px, size,
+        AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+        Styled as _, TestAppContext, TestSupportExt as _, Window, div, px, size,
     };
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
@@ -536,7 +540,8 @@ mod tests {
             assert_eq!(probe.origin.x, theme.style.layout.page_padding_x);
             assert_eq!(
                 probe.size.height,
-                px(800.) - theme.style.layout.page_padding_top
+                px(800.)
+                    - theme.style.layout.page_padding_top
                     - theme.style.layout.page_padding_bottom
             );
         });

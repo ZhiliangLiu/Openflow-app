@@ -2,23 +2,21 @@ use std::f32::consts::PI;
 use std::rc::Rc;
 
 use gpui_kit::base::{
-    Button, Checkbox, CheckboxIndicator, CheckboxState, NumberInput as BaseNumberInput, StyledExt as _,
-    Switch, SwitchThumb, SwitchTrack, TestSupportExt as _, Toggle, h_flex,
+    Button, Checkbox, CheckboxIndicator, CheckboxState, NumberInput as BaseNumberInput,
+    StyledExt as _, Switch, SwitchThumb, SwitchTrack, TestSupportExt as _, Toggle, h_flex,
 };
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::select::{Select, SelectDelegate, SelectItem, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{
-    Disableable, FocusableExt as _, Icon, Selectable, Sizable, Size,
-};
+use gpui_kit::component::{Disableable, FocusableExt as _, Icon, Selectable, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, Entity, FocusHandle, Focusable as _,
-    Hsla, InteractiveElement, Interactivity, IntoElement, ParentElement, Pixels,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
-    Toggled, Window, div, px, radians,
+    Hsla, InteractiveElement, Interactivity, IntoElement, ParentElement, Pixels, RenderOnce, Role,
+    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Toggled, Window, div, px,
+    radians,
 };
 use rust_i18n::t;
 use theme::{AppTheme, FocusRingPlacement, Interaction, StyleTokens, TypographyRole};
@@ -334,9 +332,10 @@ impl RenderOnce for InputField {
         let metrics = theme.style.size_metrics(size);
         let static_value =
             read_only_value.or_else(|| state.as_ref().map(|state| state.read(cx).value()));
-        let static_id = match state.as_ref() {
-            Some(state) => ElementId::from(("input-field-readonly", state.entity_id())),
-            None => ElementId::Name(
+        let static_id = match (field_id.clone(), state.as_ref()) {
+            (Some(id), _) => id,
+            (None, Some(state)) => ElementId::from(("input-field-readonly", state.entity_id())),
+            (None, None) => ElementId::Name(
                 format!(
                     "input-field-readonly-value-{}",
                     static_value
@@ -813,14 +812,7 @@ impl RenderOnce for NumberField {
         if let Some(suffix) = suffix {
             input = input.suffix(suffix);
         }
-        let input = field_control(
-            input,
-            TypographyRole::Control,
-            size,
-            Some(inner),
-            color,
-            cx,
-        );
+        let input = field_control(input, TypographyRole::Control, size, Some(inner), color, cx);
         let button_text = if disabled {
             theme.colors.text.muted
         } else {
@@ -1052,8 +1044,7 @@ impl RenderOnce for CheckboxField {
             .when(!disabled && !active, {
                 let group = group.clone();
                 move |indicator| {
-                    indicator
-                        .group_hover(group, move |style| style.border_color(hover_border))
+                    indicator.group_hover(group, move |style| style.border_color(hover_border))
                 }
             })
             .child(
@@ -1082,9 +1073,10 @@ impl RenderOnce for CheckboxField {
         let checkbox = Checkbox::new(id.clone())
             .state(state)
             .disabled(disabled)
-            .when_some(accessibility_label.or_else(|| label.clone()), |checkbox, label| {
-                checkbox.accessibility_label(label)
-            })
+            .when_some(
+                accessibility_label.or_else(|| label.clone()),
+                |checkbox, label| checkbox.accessibility_label(label),
+            )
             .on_change(move |next, _, window, cx| {
                 if let Some(handler) = on_change.as_ref() {
                     handler(&(next == CheckboxState::Checked), window, cx);
@@ -1365,9 +1357,7 @@ impl RenderOnce for SwitchField {
             );
         }
         switch = switch.child(track);
-        switch
-            .refine_style(&layout_style(style))
-            .into_any_element()
+        switch.refine_style(&layout_style(style)).into_any_element()
     }
 }
 
@@ -1627,10 +1617,7 @@ impl ToggleChip {
         self
     }
 
-    pub fn on_change(
-        mut self,
-        handler: impl Fn(bool, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_change(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_change = Some(Rc::new(handler));
         self
     }
@@ -2108,8 +2095,8 @@ mod tests {
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
         App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-        ParentElement as _, Pixels, Render, Role, Styled as _, TestAppContext, Window, div,
-        point, px,
+        ParentElement as _, Pixels, Render, Role, Styled as _, TestAppContext, Window, div, point,
+        px,
     };
     use theme::{AppTheme, FocusRingPlacement, Interaction, ThemePreference, ThemeRegistry};
 
@@ -2264,9 +2251,9 @@ mod tests {
 
     impl Render for ReadOnlyHost {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().w(px(300.)).child(
-                InputField::read_only_value("Static value").aria_label("Static value"),
-            )
+            div()
+                .w(px(300.))
+                .child(InputField::read_only_value("Static value").aria_label("Static value"))
         }
     }
 
@@ -2406,7 +2393,11 @@ mod tests {
             div()
                 .w(px(220.))
                 .debug_selector(|| "number-probe".into())
-                .child(NumberField::new(&self.0).suffix("kg").aria_label("Batch size"))
+                .child(
+                    NumberField::new(&self.0)
+                        .suffix("kg")
+                        .aria_label("Batch size"),
+                )
         }
     }
 
@@ -2488,9 +2479,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn icon_only_select_trigger_keeps_its_height_and_accessible_label(
-        cx: &mut TestAppContext,
-    ) {
+    fn icon_only_select_trigger_keeps_its_height_and_accessible_label(cx: &mut TestAppContext) {
         cx.update(install_theme);
         let (_, window) = cx.add_window_view(|_, _| IconOnlySelectTriggerHost);
         window.update(|window, cx| {
@@ -2579,7 +2568,12 @@ mod tests {
         window.run_until_parked();
         window.update(|window, cx| {
             window.render_frame(cx);
-            assert!(window.within("popup-menu").try_find_by_label("Option").is_some());
+            assert!(
+                window
+                    .within("popup-menu")
+                    .try_find_by_label("Option")
+                    .is_some()
+            );
             window.press("down", cx);
             window.press("enter", cx);
         });

@@ -566,14 +566,9 @@ fn render_panel(
         }
     });
     let clear_handle = handle.clone();
-    let clear = action_button_sized(
-        "task-center-clear-completed",
-        can_clear,
-        Size::Small,
-        cx,
-    )
-    .ghost()
-    .label(t!("tasks.action.clear_completed"))
+    let clear = action_button_sized("task-center-clear-completed", can_clear, Size::Small, cx)
+        .ghost()
+        .label(t!("tasks.action.clear_completed"))
         .on_click(move |_, _, _| {
             let count = clear_handle.clear_finished_tasks();
             logging::debug!(count, "task center clear completed");
@@ -1032,8 +1027,8 @@ fn task_type_icon(task_type: TaskType) -> ConceptIcon {
         TaskType::Quote => Concept::Generate,
         TaskType::ProviderSetup => Concept::Model,
         TaskType::Update => Concept::Settings,
-        TaskType::Other => return ConceptIcon::Inbox,
-        _ => return ConceptIcon::Inbox,
+        TaskType::Other => Concept::Tasks,
+        _ => Concept::Tasks,
     };
     concept(icon)
 }

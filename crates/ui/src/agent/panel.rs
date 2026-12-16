@@ -20,12 +20,12 @@ use theme::{AppTheme, ResolvedMode, TypographyRole};
 
 use crate::agent::cards;
 use crate::agent::composer::{Composer, ComposerEvent, PendingMention};
+use crate::agent::history_and_auto::HistoryView;
+use crate::agent::markdown_block::render_markdown_block;
 use crate::agent::prompt_help::{
     PromptProposalCardActions, composer_models, live_prompt_for_node, node_locked, node_missing,
     preferred_agent_model, proposal_node_name, render_prompt_proposal_card,
 };
-use crate::agent::history_and_auto::HistoryView;
-use crate::agent::markdown_block::render_markdown_block;
 use crate::agent::transcript::{LIVE_ENTRY_ID, TranscriptEvent, TranscriptModel, TranscriptRow};
 use crate::assets::{EmptyArtScene, empty_art_path};
 use crate::design::brand::{BrandBackdrop, card_media_radius};
@@ -302,7 +302,10 @@ struct QuestionDraft {
 
 impl QuestionDraft {
     fn is_multi(field: &app::QuestionField) -> bool {
-        matches!(field.field_type.as_str(), "checkbox" | "multiselect" | "multiSelect")
+        matches!(
+            field.field_type.as_str(),
+            "checkbox" | "multiselect" | "multiSelect"
+        )
     }
 
     fn is_switch(field: &app::QuestionField) -> bool {
@@ -553,6 +556,9 @@ pub struct AgentPanel {
     queue_busy: bool,
     project_generation: u64,
     generation: u64,
+    stop_generation: u64,
+    finished_turn: bool,
+    submit_serial: u64,
     opening: bool,
     error: Option<ChatError>,
     retry_task: Option<Task<()>>,
@@ -648,6 +654,9 @@ impl AgentPanel {
             queue_busy: false,
             project_generation: 0,
             generation: 0,
+            stop_generation: 0,
+            finished_turn: false,
+            submit_serial: 0,
             opening: false,
             error: None,
             retry_task: None,
@@ -1115,11 +1124,7 @@ impl AgentPanel {
         self.open_target(SessionTarget::Existing(file), cx);
     }
 
-    pub(crate) fn open_subagent(
-        &mut self,
-        file: app::SessionFile,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn open_subagent(&mut self, file: app::SessionFile, cx: &mut Context<Self>) {
         if self.opening {
             return;
         }
@@ -1519,6 +1524,10 @@ impl AgentPanel {
                             app::AgentEvent::Done { outcome, .. } => Some(outcome.clone()),
                             _ => None,
                         };
+                        let finished_run = match &event {
+                            app::AgentEvent::Done { run_id, .. } => Some(run_id.clone()),
+                            _ => None,
+                        };
                         let queue = match &event {
                             app::AgentEvent::Queue(queue) => Some(queue.clone()),
                             _ => None,
@@ -1587,7 +1596,13 @@ impl AgentPanel {
                                 });
                             }
                             if let Some(outcome) = outcome {
-                                panel.finish_run(outcome, cx);
+                                let current_run = panel.run_id.as_ref();
+                                if current_run.is_none()
+                                    || current_run == finished_run.as_ref()
+                                {
+                                    panel.finished_turn = true;
+                                    panel.finish_run(outcome, cx);
+                                }
                             }
                             if done && panel.prompt_help_node().is_some() {
                                 panel.refresh_prompt_help_session(cx);
@@ -1635,7 +1650,12 @@ impl AgentPanel {
                         }
                     }
                     app::SessionDelivery::ResyncRequired => {
-                        if let Err(error) = this.update(cx, |panel, cx| panel.open_session(cx)) {
+                        if let Err(error) = this.update(cx, |panel, cx| {
+                            if !panel.is_current_generation(generation, project_generation) {
+                                return;
+                            }
+                            panel.open_session(cx);
+                        }) {
                             logging::warn!(reason = ?error, "agent panel released before resync");
                         }
                         break;
@@ -1826,7 +1846,8 @@ impl AgentPanel {
     }
 
     pub(crate) fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.composer.update(cx, |composer, cx| composer.focus(window, cx));
+        self.composer
+            .update(cx, |composer, cx| composer.focus(window, cx));
     }
 
     pub fn insert_skill_command(
@@ -2197,7 +2218,17 @@ impl AgentPanel {
         }));
     }
 
-    pub fn jump_to_approval(&mut self, _approval_id: &app::ApprovalId, _cx: &mut Context<Self>) {}
+    pub fn jump_to_approval(&mut self, approval_id: &app::ApprovalId, cx: &mut Context<Self>) {
+        if self
+            .approvals
+            .iter()
+            .any(|approval| approval.id() == approval_id)
+        {
+            self.transcript
+                .update(cx, |transcript, cx| transcript.jump_to_latest(cx));
+            cx.notify();
+        }
+    }
 
     fn refresh_approvals(&mut self, cx: &mut Context<Self>) {
         self.approvals = self.app_state.read(cx).approvals().to_vec();
@@ -2614,11 +2645,7 @@ impl AgentPanel {
             return;
         };
         let prompt_help = self.prompt_help_node().is_some();
-        if self.session_running
-            || self.stopping
-            || self.queue_recovering
-            || self.run.is_some()
-        {
+        if self.session_running || self.stopping || self.queue_recovering || self.run.is_some() {
             if !prompt_help && message.mentions.is_empty() && !self.queue_recovering {
                 self.enqueue_runtime(session, message, cx);
             } else {
@@ -2707,6 +2734,9 @@ impl AgentPanel {
             selection: selection.clone(),
         });
         self.session_running = true;
+        self.finished_turn = false;
+        self.submit_serial = self.submit_serial.wrapping_add(1);
+        let submit_serial = self.submit_serial;
         self.composer
             .update(cx, |composer, cx| composer.set_running(true, cx));
         let prompt_help_node = self.prompt_help_node();
@@ -2723,6 +2753,7 @@ impl AgentPanel {
             app::PromptHelpTurn::new(node, live_prompt, app::PromptHelpIntent::Refine)
         });
         let fallback_message = message.clone();
+        let stop_generation = self.stop_generation;
         cx.spawn(async move |this, cx| {
             let mut resolved = Vec::with_capacity(message.mentions.len());
             for item in &message.mentions {
@@ -2751,6 +2782,7 @@ impl AgentPanel {
             }
             match this.update(cx, |panel, _cx| {
                 panel.is_current_generation(generation, project_generation)
+                    && panel.stop_generation == stop_generation
             }) {
                 Ok(true) => {}
                 Ok(false) => {
@@ -2784,7 +2816,12 @@ impl AgentPanel {
             match handle.send_agent_message(request).await {
                 Ok(run) => {
                     if let Err(error) = this.update(cx, |panel, _cx| {
-                        if !panel.is_current_generation(generation, project_generation) {
+                        if !panel.is_current_generation(generation, project_generation)
+                            || panel.stop_generation != stop_generation
+                            || panel.submit_serial != submit_serial
+                            || (panel.finished_turn && !panel.session_running)
+                        {
+                            run.cancel();
                             return;
                         }
                         panel.run = Some(run);
@@ -2973,6 +3010,7 @@ impl AgentPanel {
         if self.stopping || !self.session_running {
             return;
         }
+        self.stop_generation = self.stop_generation.wrapping_add(1);
         if let Some(run) = self.run.take() {
             run.cancel();
         } else if let Some(run_id) = self.run_id.clone() {
@@ -3399,69 +3437,74 @@ impl AgentPanel {
                                 concept(Concept::Back),
                                 t!("agent.subagent.back").into_owned(),
                             )
-                            .on_click(cx.listener(move |panel, _, _, cx| {
-                                panel.history_open = false;
-                                panel.open_target(SessionTarget::Existing(parent.clone()), cx);
-                            })),
+                            .on_click(cx.listener(
+                                move |panel, _, _, cx| {
+                                    panel.history_open = false;
+                                    panel.open_target(SessionTarget::Existing(parent.clone()), cx);
+                                },
+                            )),
                         )
                     })
-                    .map(|row| {
-                match renaming {
-                    Some(input) => row.child(
-                        div()
-                            .id("agent-header-rename")
-                            .test_support()
-                            .w_full()
-                            .min_w_0()
-                            .on_action(cx.listener(|panel, _: &Escape, window, cx| {
-                                panel.history.update(cx, |history, cx| {
-                                    history.cancel_rename(window, cx);
-                                });
-                                cx.stop_propagation();
-                            }))
-                            .on_key_down(|event: &KeyDownEvent, _, cx| {
-                                if matches!(event.keystroke.key.as_str(), "enter" | "escape") {
-                                    cx.stop_propagation();
-                                }
-                            })
-                            .child(
-                                typography(
-                                    Input::new(&input)
-                                        .aria_label(t!("agent.history.rename").into_owned())
-                                        .appearance(false)
-                                        .bordered(false)
-                                        .focus_bordered(false)
-                                        .with_size(size)
-                                        .h(rename_line_height)
-                                        .px_0()
-                                        .py_0(),
-                                    TypographyRole::PanelTitle,
-                                    size,
-                                    cx,
-                                )
-                                .text_color(rename_text_color),
-                            ),
-                    ),
-                    None => row.when_some(name, |row, name| {
-                        row.child(
-                            typography(div(), TypographyRole::PanelTitle, size, cx)
+                    .map(|row| match renaming {
+                        Some(input) => row.child(
+                            div()
+                                .id("agent-header-rename")
+                                .test_support()
+                                .w_full()
                                 .min_w_0()
-                                .truncate()
-                                .child(name),
-                        )
+                                .on_action(cx.listener(|panel, _: &Escape, window, cx| {
+                                    panel.history.update(cx, |history, cx| {
+                                        history.cancel_rename(window, cx);
+                                    });
+                                    cx.stop_propagation();
+                                }))
+                                .on_key_down(|event: &KeyDownEvent, _, cx| {
+                                    if matches!(event.keystroke.key.as_str(), "enter" | "escape") {
+                                        cx.stop_propagation();
+                                    }
+                                })
+                                .child(
+                                    typography(
+                                        Input::new(&input)
+                                            .aria_label(t!("agent.history.rename").into_owned())
+                                            .appearance(false)
+                                            .bordered(false)
+                                            .focus_bordered(false)
+                                            .with_size(size)
+                                            .h(rename_line_height)
+                                            .px_0()
+                                            .py_0(),
+                                        TypographyRole::PanelTitle,
+                                        size,
+                                        cx,
+                                    )
+                                    .text_color(rename_text_color),
+                                ),
+                        ),
+                        None => row.when_some(name, |row, name| {
+                            row.child(
+                                typography(div(), TypographyRole::PanelTitle, size, cx)
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(name),
+                            )
+                        }),
                     }),
-                }
-            }))
+            )
             .child(
                 h_flex()
                     .flex_shrink_0()
                     .items_center()
                     .gap_1()
                     .child(
-                        IconButton::new("agent-new-chat", concept(Concept::Add), t!("agent.new_chat"))
-                            .on_click(cx.listener(|panel, _, window, cx| {
-                                panel.new_chat(window, cx);
-                            })),
+                        IconButton::new(
+                            "agent-new-chat",
+                            concept(Concept::Add),
+                            t!("agent.new_chat"),
+                        )
+                        .on_click(cx.listener(|panel, _, window, cx| {
+                            panel.new_chat(window, cx);
+                        })),
                     )
                     .child(
                         IconButton::new(
@@ -3526,7 +3569,11 @@ impl AgentPanel {
             .filter(|question| !self.question_answers.answered(question.id()))
     }
 
-    fn render_interactions(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_interactions(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let has_questions = self.visible_questions().next().is_some();
         let has_approvals = self.visible_approvals().next().is_some();
         if !has_questions && !has_approvals {
@@ -3537,10 +3584,7 @@ impl AgentPanel {
         let padding = theme.style.space.panel_padding;
         let max_height = window.viewport_size().height * 0.45;
         let next = self.next_approval().map(|approval| approval.id());
-        let questions = self
-            .visible_questions()
-            .cloned()
-            .collect::<Vec<_>>();
+        let questions = self.visible_questions().cloned().collect::<Vec<_>>();
         let question_cards = questions
             .into_iter()
             .map(|question| self.render_question_card(&question, window, cx))
@@ -3604,7 +3648,11 @@ impl AgentPanel {
         let question_id = question.id().clone();
         let id_text = question_id.to_string();
         let expired = self.question_answers.expired(&question_id);
-        let draft = self.question_drafts.get(&question_id).cloned().unwrap_or_default();
+        let draft = self
+            .question_drafts
+            .get(&question_id)
+            .cloned()
+            .unwrap_or_default();
         let placeholder = SharedString::from(t!("agent.question.answer_placeholder").into_owned());
         let mut text_inputs = HashMap::new();
         let mut field_elements = Vec::new();
@@ -3740,10 +3788,8 @@ impl AgentPanel {
                         let state = window.use_keyed_state(key, cx, |window, cx| {
                             TextareaState::new(window, cx).placeholder(placeholder)
                         });
-                        text_inputs.insert(
-                            field.field.clone(),
-                            QuestionInput::Multi(state.clone()),
-                        );
+                        text_inputs
+                            .insert(field.field.clone(), QuestionInput::Multi(state.clone()));
                         column = column.child(
                             TextareaField::new(&state)
                                 .aria_label(SharedString::from(field.title.clone()))
@@ -3755,7 +3801,8 @@ impl AgentPanel {
                         let state = window.use_keyed_state(key, cx, |window, cx| {
                             InputState::new(window, cx).placeholder(placeholder)
                         });
-                        text_inputs.insert(field.field.clone(), QuestionInput::Single(state.clone()));
+                        text_inputs
+                            .insert(field.field.clone(), QuestionInput::Single(state.clone()));
                         column = column.child(
                             InputField::new(&state)
                                 .aria_label(SharedString::from(field.title.clone()))
@@ -4471,13 +4518,18 @@ fn plan_progress(checklist: &app::Checklist, cx: &App) -> AnyElement {
                             .text_color(tone.color(theme)),
                     )
                     .child(
-                        typography(div().min_w_0().whitespace_normal(), TypographyRole::Body, size, cx)
-                            .text_color(if matches!(item.status, app::ChecklistStatus::Pending) {
-                                theme.colors.text.secondary
-                            } else {
-                                theme.colors.text.primary
-                            })
-                            .child(SharedString::from(item.step.clone())),
+                        typography(
+                            div().min_w_0().whitespace_normal(),
+                            TypographyRole::Body,
+                            size,
+                            cx,
+                        )
+                        .text_color(if matches!(item.status, app::ChecklistStatus::Pending) {
+                            theme.colors.text.secondary
+                        } else {
+                            theme.colors.text.primary
+                        })
+                        .child(SharedString::from(item.step.clone())),
                     )
                     .into_any_element()
             })
@@ -4877,9 +4929,14 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                     )
                     .when(!view.task.trim().is_empty(), |column| {
                         column.child(
-                            typography(div().min_w_0().whitespace_normal(), TypographyRole::Caption, size, cx)
-                                .text_color(secondary)
-                                .child(SharedString::from(view.task.clone())),
+                            typography(
+                                div().min_w_0().whitespace_normal(),
+                                TypographyRole::Caption,
+                                size,
+                                cx,
+                            )
+                            .text_color(secondary)
+                            .child(SharedString::from(view.task.clone())),
                         )
                     })
                     .when_some(
@@ -5078,91 +5135,87 @@ impl Render for TranscriptViewportView {
                     jump_panel.update(cx, |state, cx| state.scroll_to_end(cx));
                 })
         });
-        let rows = MessageScroller::new(
-            "agent-transcript",
-            scroller,
-            {
-                let transcript = transcript.clone();
-                let composer = composer.clone();
-                let thumbnails = thumbnails.clone();
-                let handle = handle.clone();
-                let panel = panel.clone();
-                let app_state = app_state.clone();
-                move |index, window, cx| {
-                    let (element_id, horizontal, top, bottom, entrance_spec, rendered) = {
-                        let model = transcript.read(cx);
-                        let Some(row) = model.rows().get(index) else {
-                            return div().into_any_element();
-                        };
-                        let show_actions = match row {
-                            TranscriptRow::UserMessage { .. } => true,
-                            TranscriptRow::AssistantChunk { sealed: true, .. } => {
-                                model.is_assistant_turn_tail(index)
-                            }
-                            TranscriptRow::AssistantChunk { sealed: false, .. }
-                            | TranscriptRow::Welcome
-                            | TranscriptRow::AssistantReferences { .. }
-                            | TranscriptRow::ThinkingCard { .. }
-                            | TranscriptRow::ThinkingDetailChunk { .. }
-                            | TranscriptRow::ToolCall { .. }
-                            | TranscriptRow::ToolDetailChunk { .. }
-                            | TranscriptRow::BrowserTurn { .. }
-                            | TranscriptRow::CommandCall { .. }
-                            | TranscriptRow::PlanChecklist { .. }
-                            | TranscriptRow::SubAgent { .. }
-                            | TranscriptRow::PromptProposal { .. }
-                            | TranscriptRow::StatusNotice { .. } => false,
-                        };
-                        let actions_always = model.is_last_assistant_chunk(index);
-                        let entrance_spec = match row {
-                            TranscriptRow::AssistantChunk {
-                                entry_id,
-                                chunk_ix,
-                                entered_at: Some(start),
-                                ..
-                            } => Some((entry_id.clone(), *chunk_ix, *start)),
-                            _ => None,
-                        };
-                        let horizontal = if matches!(row, TranscriptRow::Welcome) {
-                            Pixels::ZERO
-                        } else {
-                            padding
-                        };
-                        let element_id = row_element_id(row);
-                        let (top, bottom) = row_spacing(row, model.rows().get(index + 1), cx);
-                        let rendered = render_row(
-                            row,
-                            &RowRenderContext {
-                                app_state: &app_state,
-                                transcript: &transcript,
-                                composer: &composer,
-                                thumbnails: &thumbnails,
-                                panel: &panel,
-                                app: &handle,
-                                window: &*window,
-                                show_actions,
-                                actions_always,
-                                streaming: running,
-                            },
-                            cx,
-                        );
-                        (element_id, horizontal, top, bottom, entrance_spec, rendered)
+        let rows = MessageScroller::new("agent-transcript", scroller, {
+            let transcript = transcript.clone();
+            let composer = composer.clone();
+            let thumbnails = thumbnails.clone();
+            let handle = handle.clone();
+            let panel = panel.clone();
+            let app_state = app_state.clone();
+            move |index, window, cx| {
+                let (element_id, horizontal, top, bottom, entrance_spec, rendered) = {
+                    let model = transcript.read(cx);
+                    let Some(row) = model.rows().get(index) else {
+                        return div().into_any_element();
                     };
-                    let (opacity, offset) = sample_row_entrance(entrance_spec, window, cx);
-                    div()
-                        .id(element_id)
-                        .relative()
-                        .top(offset)
-                        .opacity(opacity)
-                        .px(horizontal)
-                        .pt(top)
-                        .pb(bottom)
-                        .min_w_0()
-                        .child(rendered)
-                        .into_any_element()
-                }
-            },
-        )
+                    let show_actions = match row {
+                        TranscriptRow::UserMessage { .. } => true,
+                        TranscriptRow::AssistantChunk { sealed: true, .. } => {
+                            model.is_assistant_turn_tail(index)
+                        }
+                        TranscriptRow::AssistantChunk { sealed: false, .. }
+                        | TranscriptRow::Welcome
+                        | TranscriptRow::AssistantReferences { .. }
+                        | TranscriptRow::ThinkingCard { .. }
+                        | TranscriptRow::ThinkingDetailChunk { .. }
+                        | TranscriptRow::ToolCall { .. }
+                        | TranscriptRow::ToolDetailChunk { .. }
+                        | TranscriptRow::BrowserTurn { .. }
+                        | TranscriptRow::CommandCall { .. }
+                        | TranscriptRow::PlanChecklist { .. }
+                        | TranscriptRow::SubAgent { .. }
+                        | TranscriptRow::PromptProposal { .. }
+                        | TranscriptRow::StatusNotice { .. } => false,
+                    };
+                    let actions_always = model.is_last_assistant_chunk(index);
+                    let entrance_spec = match row {
+                        TranscriptRow::AssistantChunk {
+                            entry_id,
+                            chunk_ix,
+                            entered_at: Some(start),
+                            ..
+                        } => Some((entry_id.clone(), *chunk_ix, *start)),
+                        _ => None,
+                    };
+                    let horizontal = if matches!(row, TranscriptRow::Welcome) {
+                        Pixels::ZERO
+                    } else {
+                        padding
+                    };
+                    let element_id = row_element_id(row);
+                    let (top, bottom) = row_spacing(row, model.rows().get(index + 1), cx);
+                    let rendered = render_row(
+                        row,
+                        &RowRenderContext {
+                            app_state: &app_state,
+                            transcript: &transcript,
+                            composer: &composer,
+                            thumbnails: &thumbnails,
+                            panel: &panel,
+                            app: &handle,
+                            window: &*window,
+                            show_actions,
+                            actions_always,
+                            streaming: running,
+                        },
+                        cx,
+                    );
+                    (element_id, horizontal, top, bottom, entrance_spec, rendered)
+                };
+                let (opacity, offset) = sample_row_entrance(entrance_spec, window, cx);
+                div()
+                    .id(element_id)
+                    .relative()
+                    .top(offset)
+                    .opacity(opacity)
+                    .px(horizontal)
+                    .pt(top)
+                    .pb(bottom)
+                    .min_w_0()
+                    .child(rendered)
+                    .into_any_element()
+            }
+        })
         .with_row_style(StyleRefinement::default().pb(px(0.)))
         .scrollbar(true)
         .jump_button(false)
@@ -5272,10 +5325,10 @@ mod tests {
     use theme::{AppTheme, ResolvedMode, StyleTheme, ThemePreference, ThemeRegistry};
 
     use super::{
-        AgentPanel, ApprovalAnswers, ApprovalChoice, QuestionAnswers, QuestionDraft,
-        QUESTION_FREE_TEXT_FIELD, QueueAction, QueueTarget, TranscriptRow, banner_scrim,
-        error_tone, header_title, retry_seconds, single_line_queue_preview,
-        suggestion_affordance, tick_retry_remaining,
+        AgentPanel, ApprovalAnswers, ApprovalChoice, QUESTION_FREE_TEXT_FIELD, QuestionAnswers,
+        QuestionDraft, QueueAction, QueueTarget, TranscriptRow, banner_scrim, error_tone,
+        header_title, retry_seconds, single_line_queue_preview, suggestion_affordance,
+        tick_retry_remaining,
     };
     use crate::agent::history_and_auto::{can_delete, can_fork};
     use crate::design::StatusTone;

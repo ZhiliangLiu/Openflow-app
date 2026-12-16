@@ -14,17 +14,15 @@ use theme::{AppTheme, TypographyRole};
 use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    ActionState, AppDialog, CheckboxField, ColumnWidth, DialogActions,
-    DialogSize, DialogVariant, EmptyState, EmptyStateVariant, Field, FieldRow, FilterChip,
-    FormActions, InlineAlert, InputField, MultiStateButton, NumberField, Row, SectionHeader,
-    SegmentedControl, SegmentedItem, SelectField, SimpleTable, StatusBadge, StatusTone, Surface,
-    SwitchField, TableColumn, TableRow, TextareaField, action_button, typography,
+    ActionState, AppDialog, CheckboxField, ColumnWidth, DialogActions, DialogSize, DialogVariant,
+    EmptyState, EmptyStateVariant, Field, FieldRow, FilterChip, FormActions, InlineAlert,
+    InputField, MultiStateButton, NumberField, Row, SectionHeader, SegmentedControl, SegmentedItem,
+    SelectField, SimpleTable, StatusBadge, StatusTone, Surface, SwitchField, TableColumn, TableRow,
+    TextareaField, action_button, typography,
 };
 use crate::format;
 use crate::i18n::localize_count;
-use crate::settings::{
-    SettingsChoice, caption, choice_select, is_select_confirm, page_header,
-};
+use crate::settings::{SettingsChoice, caption, choice_select, is_select_confirm, page_header};
 use crate::shell::root::{RouteTransitionDirection, sample_content_transition};
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 
@@ -158,10 +156,8 @@ fn media_type_label(media_type: app::MediaType) -> String {
 
 fn localized_key(key: &str) -> Option<String> {
     let translated = crate::i18n::localize_key(key);
-    (!translated.is_empty()
-        && translated != key
-        && !translated.contains("translation missing"))
-    .then_some(translated)
+    (!translated.is_empty() && translated != key && !translated.contains("translation missing"))
+        .then_some(translated)
 }
 
 fn rule_label(rule: &serde_json::Value, field: &str) -> String {
@@ -199,9 +195,11 @@ fn missing_field_label(descriptor: &app::ProviderDescriptor, field: &str) -> Str
     if field.eq_ignore_ascii_case("apiKey") || field.eq_ignore_ascii_case("api_key") {
         return t!("models.text.api_key").into_owned();
     }
-    if let Some(rule) = descriptor.rules.iter().find(|rule| {
-        rule_field_name(rule).is_some_and(|name| name.eq_ignore_ascii_case(field))
-    }) {
+    if let Some(rule) = descriptor
+        .rules
+        .iter()
+        .find(|rule| rule_field_name(rule).is_some_and(|name| name.eq_ignore_ascii_case(field)))
+    {
         return rule_label(rule, rule_field_name(rule).unwrap_or(field));
     }
     field.to_owned()
@@ -365,12 +363,11 @@ fn source_disabled(source: &app::MediaProviderSource) -> bool {
     )
 }
 
-fn source_plugin_id(settings: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
-    settings
-        .get("source")
-        .and_then(serde_json::Value::as_object)
-        .and_then(|source| source.get("plugin"))
-        .and_then(serde_json::Value::as_str)
+fn source_plugin_id(source: &app::MediaProviderSource) -> Option<&str> {
+    match source {
+        app::MediaProviderSource::Plugin { plugin, .. } => Some(plugin.as_str()),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1149,12 +1146,9 @@ impl Render for ProviderEditor {
                         .aria_label(t!("models.text.provider_id").into_owned()),
                 ),
             )
-            .child(
-                Field::new(t!("models.text.label")).required().child(
-                    InputField::new(&self.label)
-                        .aria_label(t!("models.text.label").into_owned()),
-                ),
-            )
+            .child(Field::new(t!("models.text.label")).required().child(
+                InputField::new(&self.label).aria_label(t!("models.text.label").into_owned()),
+            ))
             .child(
                 Field::new(t!("models.text.protocol")).child(protocol.on_change(cx.listener(
                     |this, protocol, _, cx| {
@@ -1163,12 +1157,9 @@ impl Render for ProviderEditor {
                     },
                 ))),
             )
-            .child(
-                Field::new(t!("models.text.base_url")).required().child(
-                    InputField::new(&self.url)
-                        .aria_label(t!("models.text.base_url").into_owned()),
-                ),
-            )
+            .child(Field::new(t!("models.text.base_url")).required().child(
+                InputField::new(&self.url).aria_label(t!("models.text.base_url").into_owned()),
+            ))
             .child({
                 let key_hint = if editing {
                     t!("models.text.api_key_keep")
@@ -1531,12 +1522,9 @@ impl Render for ModelEditor {
                         .aria_label(t!("models.text.model_id").into_owned()),
                 )
             })
-            .child(
-                Field::new(t!("models.text.model_label")).required().child(
-                    InputField::new(&self.label)
-                        .aria_label(t!("models.text.model_label").into_owned()),
-                ),
-            )
+            .child(Field::new(t!("models.text.model_label")).required().child(
+                InputField::new(&self.label).aria_label(t!("models.text.model_label").into_owned()),
+            ))
             .child(
                 v_flex()
                     .w_full()
@@ -1544,18 +1532,14 @@ impl Render for ModelEditor {
                     .gap(theme.style.space.field_detail_gap)
                     .child(
                         FieldRow::new()
-                            .child(
-                                Field::new(t!("models.text.table.context")).child(tokens(
-                                    &self.context_window,
-                                    t!("models.text.table.context").into_owned(),
-                                )),
-                            )
-                            .child(
-                                Field::new(t!("models.text.table.max_output")).child(tokens(
-                                    &self.max_output,
-                                    t!("models.text.table.max_output").into_owned(),
-                                )),
-                            ),
+                            .child(Field::new(t!("models.text.table.context")).child(tokens(
+                                &self.context_window,
+                                t!("models.text.table.context").into_owned(),
+                            )))
+                            .child(Field::new(t!("models.text.table.max_output")).child(tokens(
+                                &self.max_output,
+                                t!("models.text.table.max_output").into_owned(),
+                            ))),
                     )
                     .child(caption(t!("models.text.token_limits_hint"), cx)),
             )
@@ -1583,7 +1567,10 @@ impl TextModelsPage {
     pub fn new(app_state: Entity<AppState>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings_subscription =
             cx.subscribe(&app_state, |page, _, event: &AppStateEvent, cx| {
-                if let AppStateEvent::SettingsChanged = event {
+                if matches!(
+                    event,
+                    AppStateEvent::SettingsChanged | AppStateEvent::SnapshotReplaced
+                ) {
                     page.reload(cx);
                 }
             });
@@ -2346,7 +2333,10 @@ impl RuleField {
                     .into_any_element()
             }
             RuleField::Boolean {
-                field, label, value, ..
+                field,
+                label,
+                value,
+                ..
             } => SwitchField::new(format!("media-rule-{field}"), *value)
                 .label(label.clone())
                 .divider(false)
@@ -2565,13 +2555,24 @@ impl ConfigureEditor {
         if self.submitting {
             return false;
         }
-        if self.pending_loopback_origin.is_some() && !self.allow_loopback {
-            return false;
-        }
         let Some(values) = self.collect(cx) else {
             cx.notify();
             return false;
         };
+        let submitted_base_url = values
+            .get("baseUrl")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        if self.pending_loopback_origin.is_some() {
+            if self.pending_loopback_base_url != submitted_base_url {
+                self.pending_loopback_origin = None;
+                self.pending_loopback_base_url = None;
+                self.allow_loopback = false;
+            } else if !self.allow_loopback {
+                cx.notify();
+                return false;
+            }
+        }
         let api_key = if self.requires_secret {
             let key = self.key.read(cx).value().trim().to_owned();
             (!key.is_empty()).then_some(key)
@@ -2583,10 +2584,6 @@ impl ConfigureEditor {
         cx.notify();
         let handle = self.app_state.read(cx).handle().clone();
         let revision = self.revision.clone();
-        let submitted_base_url = values
-            .get("baseUrl")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned);
         let confirm_loopback = self.confirm_loopback(&values);
         let change = app::MediaProviderChange::Configure {
             provider: self.provider.clone(),
@@ -2598,6 +2595,11 @@ impl ConfigureEditor {
         cx.spawn(async move |this, cx| {
             let result = handle.apply_media_provider_settings(revision, change).await;
             let Some(this) = this.upgrade() else {
+                if let Err(error) = result {
+                    cx.update(|cx| {
+                        ErrorCenter::report("settings.models", error, cx);
+                    });
+                }
                 return;
             };
             if let Err(error) = cx.update_window(window_handle, move |_, window, cx| {
@@ -2871,6 +2873,11 @@ impl AddProviderDialog {
         cx.spawn(async move |this, cx| {
             let result = handle.apply_media_provider_settings(revision, change).await;
             let Some(this) = this.upgrade() else {
+                if let Err(error) = result {
+                    cx.update(|cx| {
+                        ErrorCenter::report("settings.models", error, cx);
+                    });
+                }
                 return;
             };
             if let Err(error) = cx.update_window(window_handle, move |_, window, cx| {
@@ -2912,6 +2919,12 @@ impl AddProviderDialog {
                         page.error = None;
                         page.selected_provider = Some(provider.clone());
                         page.sync_selection();
+                        let choices = page.provider_choices();
+                        let index = page.provider_index();
+                        page.provider_select.update(cx, |select, cx| {
+                            select.set_items(choices, window, cx);
+                            select.set_selected_index(index, window, cx);
+                        });
                         cx.notify();
                     });
                     if !self.dismissed {
@@ -3092,6 +3105,7 @@ pub struct MediaModelsPage {
     error: Option<app::AppError>,
     reload_generation: u64,
     add_provider_dialog: Option<Entity<AddProviderDialog>>,
+    window_handle: AnyWindowHandle,
     _provider_subscription: Subscription,
     _app_subscription: Subscription,
 }
@@ -3297,7 +3311,12 @@ impl MediaModelsPage {
             },
         );
         let app_subscription = cx.subscribe(&app_state, |page, _, event: &AppStateEvent, cx| {
-            if matches!(event, AppStateEvent::PluginsChanged) {
+            if matches!(
+                event,
+                AppStateEvent::PluginsChanged
+                    | AppStateEvent::SettingsChanged
+                    | AppStateEvent::SnapshotReplaced
+            ) {
                 page.reload(cx);
             }
         });
@@ -3315,6 +3334,7 @@ impl MediaModelsPage {
             error: None,
             reload_generation: 0,
             add_provider_dialog: None,
+            window_handle: window.window_handle(),
             _provider_subscription: provider_subscription,
             _app_subscription: app_subscription,
         };
@@ -3327,6 +3347,7 @@ impl MediaModelsPage {
         let generation = self.reload_generation;
         let handle = self.app_state.read(cx).handle().clone();
         let provider_select = self.provider_select.clone();
+        let window_handle = self.window_handle;
         cx.spawn(async move |this, cx| {
             let result = handle.media_provider_settings().await;
             let Some(this) = this.upgrade() else {
@@ -3357,10 +3378,7 @@ impl MediaModelsPage {
             let choices = this.read_with(cx, |page, _| page.provider_choices());
             let index = this.read_with(cx, |page, _| page.provider_index());
             let outcome = cx.update(|cx| {
-                let Some(window) = cx.active_window() else {
-                    return Ok(());
-                };
-                window.update(cx, |_, window, cx| {
+                window_handle.update(cx, |_, window, cx| {
                     provider_select.update(cx, |select, cx| {
                         select.set_items(choices, window, cx);
                         select.set_selected_index(index, window, cx);
@@ -4089,7 +4107,7 @@ impl MediaModelsPage {
                 cx,
             ),
         ];
-        if let Some(plugin) = source_plugin_id(entry.settings()) {
+        if let Some(plugin) = source_plugin_id(entry.source()) {
             items.push(detail_item(
                 t!("models.media.source_plugin_id"),
                 detail_text_value(plugin.to_owned(), TypographyRole::Code, false, cx),
@@ -4284,10 +4302,7 @@ impl MediaModelsPage {
             ));
         }
         if !supports_balance {
-            status_value = status_value.child(caption(
-                t!("models.media.balance_unsupported"),
-                cx,
-            ));
+            status_value = status_value.child(caption(t!("models.media.balance_unsupported"), cx));
         }
         let mut items = vec![
             detail_item(
@@ -4333,7 +4348,7 @@ impl MediaModelsPage {
                 cx,
             ),
         ];
-        if let Some(plugin) = source_plugin_id(entry.settings()) {
+        if let Some(plugin) = source_plugin_id(entry.source()) {
             items.push(detail_item(
                 t!("models.media.source_plugin_id"),
                 detail_text_value(plugin.to_owned(), TypographyRole::Code, false, cx),
@@ -4352,11 +4367,7 @@ impl MediaModelsPage {
             if balance_stale {
                 balance_value = balance_value.child(caption(t!("models.media.balance_stale"), cx));
             }
-            items.push(detail_item(
-                t!("models.media.balance"),
-                balance_value,
-                cx,
-            ));
+            items.push(detail_item(t!("models.media.balance"), balance_value, cx));
         }
         let mut detail = Surface::new()
             .w_full()
@@ -4578,7 +4589,7 @@ mod tests {
         AddProviderBody, HeaderProblem, MediaAvailability, RuleNumberError, TextModelsPage,
         add_provider_body, format_legacy_config_keys, media_availability, model_availability,
         parse_request_headers, parse_rule_number, reserved_rule_field, selected_discovered_count,
-        short_digest, source_disabled, source_plugin_id, truncate_sha256, valid_api_key_header,
+        short_digest, source_disabled, truncate_sha256, valid_api_key_header,
     };
     use crate::state::AppState;
 
@@ -4707,7 +4718,10 @@ mod tests {
             "type": "input",
             "label": "Custom label"
         });
-        assert_eq!(super::rule_label(&custom_rule, "customField"), "Custom label");
+        assert_eq!(
+            super::rule_label(&custom_rule, "customField"),
+            "Custom label"
+        );
         let mut descriptor = app::ProviderDescriptor::new("test", "Test", "1.0.0");
         descriptor.rules = vec![json!({
             "field": "region",
@@ -4855,19 +4869,6 @@ mod tests {
         };
         assert!(!source_disabled(&failed));
         assert!(!source_disabled(&app::MediaProviderSource::Builtin));
-    }
-
-    #[test]
-    fn plugin_source_ids_come_from_the_stored_source() {
-        let mut settings = serde_json::Map::new();
-        assert_eq!(source_plugin_id(&settings), None);
-        settings.insert(
-            "source".to_owned(),
-            json!({ "kind": "plugin", "plugin": "example.media", "provider": "example" }),
-        );
-        assert_eq!(source_plugin_id(&settings), Some("example.media"));
-        settings.insert("source".to_owned(), json!({ "kind": "template" }));
-        assert_eq!(source_plugin_id(&settings), None);
     }
 
     #[test]

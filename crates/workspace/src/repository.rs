@@ -449,7 +449,7 @@ impl Workspace {
             queue = queue.lock() => queue,
             _ = cancel.cancelled() => return Err(WorkspaceError::Cancelled),
         };
-        self.ensure_no_pending_recovery().await?;
+        self.ensure_no_pending_recovery(cancel).await?;
         let changes = self
             .collect_checkpoint_changes(&request.entries, cancel)
             .await?;
@@ -618,16 +618,26 @@ impl Workspace {
         }
     }
 
-    async fn ensure_no_pending_recovery(&self) -> Result<(), WorkspaceError> {
-        let Ok(path) = WorkspacePath::parse(".openflow/journal") else {
-            return Ok(());
-        };
-        match self.list(&path).await {
-            Ok(entries) if entries.is_empty() => Ok(()),
-            Ok(_) => Err(WorkspaceError::Conflict),
-            Err(WorkspaceError::NotFound) => Ok(()),
-            Err(error) => Err(error),
+    async fn ensure_no_pending_recovery(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<(), WorkspaceError> {
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
         }
+        let workspace = self.clone();
+        let cancel = cancel.clone();
+        blocking("check pending journal recovery", move || {
+            if cancel.is_cancelled() {
+                return Err(WorkspaceError::Cancelled);
+            }
+            match workspace.ensure_no_committed_record() {
+                Ok(()) => Ok(()),
+                Err(WorkspaceError::RecoveryRequired) => Err(WorkspaceError::Conflict),
+                Err(error) => Err(error),
+            }
+        })
+        .await
     }
 
     async fn collect_checkpoint_changes(
@@ -1775,4 +1785,29 @@ fn repository_error(error: gix::Error) -> WorkspaceError {
 
 fn repository_io(operation: &'static str, error: gix::Error) -> WorkspaceError {
     WorkspaceError::io(operation, None, io::Error::other(error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::WorkspaceRoot;
+
+    #[tokio::test]
+    async fn uncommitted_journal_staging_does_not_block_pending_recovery_check() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(
+            directory
+                .path()
+                .join(".openflow/journal/00000000-0000-4000-8000-000000000000"),
+        )
+        .expect("staging dir");
+        let root = WorkspaceRoot::open_blocking(directory.path()).expect("root");
+        let workspace = Workspace::new(root);
+        let cancel = CancellationToken::new();
+
+        assert!(
+            workspace.ensure_no_pending_recovery(&cancel).await.is_ok(),
+            "uncommitted staging directory should not block checkpoints"
+        );
+    }
 }

@@ -12,16 +12,11 @@ pub(crate) fn validate_http_url_limited(value: &str, max_bytes: usize) -> Result
     {
         return Err(invalid());
     }
-    let lower = value.to_ascii_lowercase();
-    let authority = if let Some(rest) = lower.strip_prefix("https://") {
-        rest
-    } else if let Some(rest) = lower.strip_prefix("http://") {
-        rest
-    } else {
+    let parsed = url::Url::parse(value).map_err(|_| invalid())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
         return Err(invalid());
-    };
-    let host_port = authority.split(['/', '?', '#']).next().unwrap_or_default();
-    if host_port.is_empty() || host_port.starts_with(':') || host_port.contains('@') {
+    }
+    if parsed.host().is_none() || !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(invalid());
     }
     Ok(())
@@ -59,6 +54,8 @@ mod tests {
             "https://example.com/a b",
             "https://example.com/\\path",
             "https://example.com/\nheader",
+            "https://example.com:notaport/",
+            "https://[invalid/",
         ] {
             assert_eq!(
                 validate_http_url(url).expect_err(url).code().as_str(),

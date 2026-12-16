@@ -2,11 +2,14 @@ extern crate gpui_kit as gpui;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::component::{Disableable, Sizable, Size, h_flex, v_flex};
+use gpui::component::{Disableable, Icon, Sizable, Size, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, ElementId, FocusHandle, InteractiveElement as _,
@@ -283,6 +286,7 @@ pub struct MediaGridState {
     anchor: Option<ElementId>,
     grid_scroll: UniformListScrollHandle,
     rows_scroll: ListState,
+    rows_signature: RefCell<u64>,
     list_scroll: UniformListScrollHandle,
     visible: HashMap<ElementId, Bounds<Pixels>>,
     interest_key: RefCell<Option<GridInterestKey>>,
@@ -310,6 +314,7 @@ impl MediaGridState {
             anchor: None,
             grid_scroll: UniformListScrollHandle::new(),
             rows_scroll: ListState::new(0, ListAlignment::Top, px(0.)),
+            rows_signature: RefCell::new(0),
             list_scroll: UniformListScrollHandle::new(),
             visible: HashMap::new(),
             interest_key: RefCell::default(),
@@ -1038,15 +1043,31 @@ impl RenderOnce for MediaGrid {
                 let row_state = state.read(cx).rows_scroll.clone();
                 let known_rows = row_state.item_count();
                 let row_count = rows.len();
-                if known_rows != row_count {
+                let mut hasher = DefaultHasher::new();
+                row_count.hash(&mut hasher);
+                for row in rows.iter() {
+                    row.start.hash(&mut hasher);
+                    row.end.hash(&mut hasher);
+                    row.height.to_bits().hash(&mut hasher);
+                }
+                let signature = hasher.finish();
+                let signature_changed = *state.read(cx).rows_signature.borrow() != signature;
+                if known_rows != row_count || signature_changed {
                     let row_state_for_defer = row_state.clone();
                     let state_for_defer = state.downgrade();
                     window.defer(cx, move |_, cx| {
                         let current = row_state_for_defer.item_count();
-                        if current != row_count {
+                        let should_splice = current != row_count
+                            || state_for_defer.upgrade().is_some_and(|state| {
+                                *state.read(cx).rows_signature.borrow() != signature
+                            });
+                        if should_splice {
                             row_state_for_defer.splice(0..current, row_count);
                             if let Some(state) = state_for_defer.upgrade() {
-                                state.update(cx, |_, cx| cx.notify());
+                                state.update(cx, |state, cx| {
+                                    *state.rows_signature.borrow_mut() = signature;
+                                    cx.notify();
+                                });
                             }
                         }
                     });
@@ -1108,12 +1129,21 @@ impl RenderOnce for MediaGrid {
                 let open = open.clone();
                 let change = change.clone();
                 let sort_column = self.sort.map(|(column, _)| column);
+                let sort_descending = self.sort.is_some_and(|(_, descending)| descending);
                 let list_id = ElementId::NamedChild(Arc::new(self.id.clone()), "list".into());
                 let scroll = state.read(cx).list_scroll.clone();
                 root.child(
                     v_flex()
                         .size_full()
-                        .child(list_header(&theme, density, sort_column, sort_changes, cx))
+                        .child(list_header(
+                            &self.id,
+                            &theme,
+                            density,
+                            sort_column,
+                            sort_descending,
+                            sort_changes,
+                            cx,
+                        ))
                         .child(
                             uniform_list(
                                 list_id,
@@ -1127,6 +1157,7 @@ impl RenderOnce for MediaGrid {
                                                     &items_for_render,
                                                     density,
                                                     size,
+                                                    selection_mode,
                                                     disabled,
                                                     selected_for_render.contains(item.id()),
                                                     &selected_for_render,
@@ -1220,14 +1251,16 @@ fn grid_card(
                     .measure_raster(&item, bounds, presentation, window);
             }
         })
-        .on_hover_fraction(move |fraction, _, cx| {
-            if fraction.is_some() {
-                hover_extractor.update(cx, |service, cx| {
-                    service.request_frames(hover_item.clone(), cx)
-                });
-            }
-            let hover = fraction.map(|fraction| (hover_id.clone(), fraction));
-            hover_state.update(cx, |state, cx| state.set_hover(hover, cx));
+        .when(item.asset_type() == app::AssetType::Video, |card| {
+            card.on_hover_fraction(move |fraction, _, cx| {
+                if fraction.is_some() {
+                    hover_extractor.update(cx, |service, cx| {
+                        service.request_frames(hover_item.clone(), cx)
+                    });
+                }
+                let hover = fraction.map(|fraction| (hover_id.clone(), fraction));
+                hover_state.update(cx, |state, cx| state.set_hover(hover, cx));
+            })
         })
         .on_open({
             let id = item.id().clone();
@@ -1306,12 +1339,32 @@ fn grid_card(
     card.into_any_element()
 }
 
+fn source_matches_path(
+    source: &super::frame::MediaSource,
+    playing_path: &Path,
+    playing_label: &SharedString,
+    item_label: &SharedString,
+) -> bool {
+    match source {
+        super::frame::MediaSource::LocalFile(path) => path == playing_path,
+        super::frame::MediaSource::Asset(path) => {
+            !path.as_str().is_empty() && playing_path.ends_with(path.as_str())
+        }
+        super::frame::MediaSource::ProjectFile(path) => {
+            !path.as_str().is_empty() && playing_path.ends_with(path.as_str())
+        }
+        super::frame::MediaSource::Encoded(_) | super::frame::MediaSource::Placeholder(_) => {
+            playing_label == item_label
+        }
+    }
+}
+
 fn item_audio_progress(item: &MediaItem, cx: &App) -> Option<f32> {
     if item.asset_type() != app::AssetType::Audio {
         return None;
     }
-    let (label, snapshot) = PlaybackState::current_snapshot(cx, PlaybackKind::Audio)?;
-    if label != *item.label()
+    let (path, label, snapshot) = PlaybackState::current_source_snapshot(cx, PlaybackKind::Audio)?;
+    if !source_matches_path(item.source(), &path, &label, item.label())
         || !matches!(
             snapshot.status,
             app::playback::PlaybackStatus::Playing
@@ -1354,10 +1407,22 @@ fn extent_aspect(item: &MediaItem) -> Option<f32> {
         .filter(|aspect| aspect.is_finite() && *aspect > 0.)
 }
 
+fn sort_column_key(column: MediaSortColumn) -> &'static str {
+    match column {
+        MediaSortColumn::Name => "name",
+        MediaSortColumn::Type => "type",
+        MediaSortColumn::Extent => "extent",
+        MediaSortColumn::Size => "size",
+        MediaSortColumn::Modified => "modified",
+    }
+}
+
 fn list_header(
+    grid_id: &ElementId,
     theme: &AppTheme,
     density: Density,
-    _sort: Option<MediaSortColumn>,
+    sort: Option<MediaSortColumn>,
+    descending: bool,
     on_sort: Option<Rc<SortHandler>>,
     cx: &App,
 ) -> AnyElement {
@@ -1373,23 +1438,46 @@ fn list_header(
             Column::Modified,
         ]
     };
+    let row_height = theme
+        .style
+        .size_metrics(theme.style.default_size)
+        .list_row_height;
     h_flex()
         .w_full()
-        .h(px(32.))
-        .px(px(8.))
+        .h(row_height)
+        .px(theme.style.space.control_gap)
+        .items_center()
         .border_b(theme.style.border.divider_width)
         .border_color(theme.colors.border.subtle)
         .children(columns.into_iter().map(|column| {
             let handler = on_sort.clone();
+            let active = sort == Some(column);
+            let text_color = if active {
+                theme.colors.text.primary
+            } else {
+                theme.colors.text.secondary
+            };
             let text = typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
-                .text_color(theme.colors.text.secondary)
+                .text_color(text_color)
                 .child(column.label());
-            div()
-                .id(ElementId::Name(
-                    format!("media-grid-header-{}", column.label()).into(),
+            let direction = active.then(|| {
+                Icon::new(if descending {
+                    concept(Concept::Collapse)
+                } else {
+                    concept(Concept::SortAscending)
+                })
+                .xsmall()
+                .text_color(theme.colors.text.secondary)
+            });
+            h_flex()
+                .id(ElementId::NamedChild(
+                    Arc::new(grid_id.clone()),
+                    format!("header-{}", sort_column_key(column)).into(),
                 ))
                 .flex_1()
                 .min_w_0()
+                .items_center()
+                .gap(theme.style.space.control_gap)
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
                     if let Some(handler) = &handler {
@@ -1397,6 +1485,7 @@ fn list_header(
                     }
                 })
                 .child(text)
+                .children(direction)
         }))
         .into_any_element()
 }
@@ -1410,6 +1499,7 @@ fn list_row(
     items: &Arc<[MediaItem]>,
     density: Density,
     size: Size,
+    selection_mode: bool,
     disabled: bool,
     selected: bool,
     selected_ids: &Arc<[ElementId]>,
@@ -1473,7 +1563,7 @@ fn list_row(
         ))
         .w_full()
         .h(px(LIST_ROW_HEIGHT))
-        .px(px(8.))
+        .px(theme.style.space.control_gap)
         .gap(theme.style.space.control_gap)
         .items_center()
         .bg(base_color)
@@ -1513,7 +1603,7 @@ fn list_row(
                         let anchor = anchor.unwrap_or_else(|| id.clone());
                         handler(&range_selection(&items, &anchor, &id), window, cx);
                     }
-                } else if event.modifiers().secondary(cx) {
+                } else if event.modifiers().secondary(cx) || selection_mode {
                     if let Some(handler) = &change {
                         handler(&toggle(&selected_ids, &id), window, cx);
                     }

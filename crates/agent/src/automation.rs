@@ -543,6 +543,9 @@ async fn validate_session_binding(
     workspace: &WorkspaceId,
     file: &SessionFile,
 ) -> Result<(), AgentError> {
+    if file.prompt_help_node().is_some() {
+        return Err(AgentError::InvalidCommand("session_file".to_owned()));
+    }
     let stored = inner
         .dependencies
         .sessions

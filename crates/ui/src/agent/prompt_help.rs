@@ -9,7 +9,12 @@ use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::{AnyElement, App, Bounds, Context, ElementId, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, deferred, div, rems};
+use gpui_kit::{
+    AnyElement, App, Bounds, Context, ElementId, Entity, EventEmitter, Focusable as _,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    TestSupportExt as _, Window, deferred, div, rems,
+};
 use project_model::{SemanticSnapshot, SymbolId, completion_context};
 use rich_text::{EditorEvent, RichTextEditor, SourceHighlight, SourceHighlightTone};
 use rust_i18n::t;
@@ -74,11 +79,11 @@ fn tokenize_diff(source: &str) -> Vec<&str> {
     let mut kind = 0u8;
     let mut index = 0usize;
     while index < source.len() {
-        let character = source[index..]
-            .chars()
-            .next()
-            .expect("index is on a char boundary");
-        if character == '@' && source[index..].starts_with("@{")
+        let Some(character) = source[index..].chars().next() else {
+            break;
+        };
+        if character == '@'
+            && source[index..].starts_with("@{")
             && let Some(close) = source[index + 2..].find('}')
         {
             if let Some(start) = start.take() {
@@ -100,7 +105,7 @@ fn tokenize_diff(source: &str) -> Vec<&str> {
         } else {
             4
         };
-        if kind != 0 && next_kind != kind && !(next_kind == 2 && kind == 3) {
+        if kind != 0 && next_kind != kind {
             if let Some(start) = start.take() {
                 tokens.push(&source[start..index]);
             }
@@ -175,14 +180,13 @@ pub(crate) fn word_diff(before: &str, after: &str) -> Vec<DiffSegment> {
         let mut lengths = vec![0u16; rows * columns];
         for left_index in (0..left_mid.len()).rev() {
             for right_index in (0..right_mid.len()).rev() {
-                lengths[left_index * columns + right_index] = if left_mid[left_index]
-                    == right_mid[right_index]
-                {
-                    lengths[(left_index + 1) * columns + right_index + 1].saturating_add(1)
-                } else {
-                    lengths[(left_index + 1) * columns + right_index]
-                        .max(lengths[left_index * columns + right_index + 1])
-                };
+                lengths[left_index * columns + right_index] =
+                    if left_mid[left_index] == right_mid[right_index] {
+                        lengths[(left_index + 1) * columns + right_index + 1].saturating_add(1)
+                    } else {
+                        lengths[(left_index + 1) * columns + right_index]
+                            .max(lengths[left_index * columns + right_index + 1])
+                    };
             }
         }
         let mut left_index = 0usize;
@@ -238,10 +242,7 @@ pub(crate) fn build_proposal_diff(before: &str, after: &str) -> ProposalDiffDisp
             DiffKind::Equal => {}
             DiffKind::Insert => {
                 added = added.saturating_add(segment.text.chars().count());
-                highlights.push(SourceHighlight::new(
-                    start..end,
-                    SourceHighlightTone::Added,
-                ));
+                highlights.push(SourceHighlight::new(start..end, SourceHighlightTone::Added));
             }
             DiffKind::Delete => {
                 removed = removed.saturating_add(segment.text.chars().count());
@@ -319,10 +320,7 @@ fn localized_proposal_diagnostic(diagnostic: &app::PromptProposalDiagnostic) -> 
     let error_key = format!("error.{code}");
     let error_probe = t!(&error_key).into_owned();
     if error_probe != error_key && !error_probe.contains("translation missing") {
-        return SharedString::from(crate::i18n::localize_code(
-            &code,
-            &serde_json::Map::new(),
-        ));
+        return SharedString::from(crate::i18n::localize_code(&code, &serde_json::Map::new()));
     }
     SharedString::from(diagnostic.message().to_owned())
 }
@@ -390,7 +388,11 @@ pub(crate) fn live_prompt_for_node(
 pub(crate) fn node_locked(app_state: &AppState, node: &SymbolId) -> bool {
     app_state
         .semantic_snapshot()
-        .and_then(|snapshot| snapshot.row(node.as_str()).map(|row| row.generation_locked()))
+        .and_then(|snapshot| {
+            snapshot
+                .row(node.as_str())
+                .map(|row| row.generation_locked())
+        })
         .unwrap_or(false)
 }
 
@@ -400,7 +402,9 @@ pub(crate) fn node_missing(app_state: &AppState, node: &SymbolId) -> bool {
         .is_some_and(|snapshot| snapshot.row(node.as_str()).is_none())
 }
 
-pub(crate) fn composer_models(choices: Vec<app::TextModelChoice>) -> Vec<crate::agent::composer::ComposerModel> {
+pub(crate) fn composer_models(
+    choices: Vec<app::TextModelChoice>,
+) -> Vec<crate::agent::composer::ComposerModel> {
     choices
         .into_iter()
         .map(|choice| {
@@ -484,7 +488,9 @@ fn render_compact_diff(display: &ProposalDiffDisplay, max_lines: usize, cx: &App
         let mut highlights = display
             .highlights
             .iter()
-            .filter(|highlight| highlight.range.start < range.end && highlight.range.end > range.start)
+            .filter(|highlight| {
+                highlight.range.start < range.end && highlight.range.end > range.start
+            })
             .peekable();
         while cursor < range.end {
             let Some(highlight) = highlights.peek() else {
@@ -626,6 +632,9 @@ pub(crate) struct PromptHelpBar {
     last_active_proposal: Option<String>,
     active_assistant_turn: Option<usize>,
     generation: u64,
+    stop_generation: u64,
+    finished_turn: bool,
+    dispatch_serial: u64,
     _input_subscription: Option<Subscription>,
     _input_observation: Option<Subscription>,
     _app_state_observation: Subscription,
@@ -664,38 +673,45 @@ impl PromptHelpBar {
             }
         };
         let input_subscription = input.as_ref().map(|input| {
-            cx.subscribe_in(input, window, |_bar, editor, event: &EditorEvent, window, cx| match event {
-                EditorEvent::Changed => {
-                    let bar_weak = cx.weak_entity();
-                    cx.defer(move |cx| {
-                        if let Some(bar) = bar_weak.upgrade() {
-                            bar.update(cx, |bar, cx| {
-                                bar.refresh_references(cx);
-                                bar.refresh_mention(cx);
-                                cx.notify();
-                            });
-                        }
-                    });
-                }
-                EditorEvent::ReferenceActivated(_) | EditorEvent::ReferenceJumpRequested(_) => {}
-                EditorEvent::PasteRequested { text, .. } => {
-                    if let Some(text) = text.as_ref().filter(|text| !text.is_empty()) {
-                        let editor = editor.clone();
-                        let text = text.clone();
-                        window.defer(cx, move |window, cx| {
-                            if let Err(error) = editor.update(cx, |editor, cx| {
-                                editor.insert_pasted_text(&text, window, cx)
-                            }) {
-                                logging::warn!(reason = ?error, "prompt help paste refused");
+            cx.subscribe_in(
+                input,
+                window,
+                |_bar, editor, event: &EditorEvent, window, cx| match event {
+                    EditorEvent::Changed => {
+                        let bar_weak = cx.weak_entity();
+                        cx.defer(move |cx| {
+                            if let Some(bar) = bar_weak.upgrade() {
+                                bar.update(cx, |bar, cx| {
+                                    bar.refresh_references(cx);
+                                    bar.refresh_mention(cx);
+                                    cx.notify();
+                                });
                             }
                         });
                     }
-                }
-                EditorEvent::LinkActivated(_) | EditorEvent::ImageRequested(_) => {}
-                _ => {}
-            })
+                    EditorEvent::ReferenceActivated(_) | EditorEvent::ReferenceJumpRequested(_) => {
+                    }
+                    EditorEvent::PasteRequested { text, .. } => {
+                        if let Some(text) = text.as_ref().filter(|text| !text.is_empty()) {
+                            let editor = editor.clone();
+                            let text = text.clone();
+                            window.defer(cx, move |window, cx| {
+                                if let Err(error) = editor.update(cx, |editor, cx| {
+                                    editor.insert_pasted_text(&text, window, cx)
+                                }) {
+                                    logging::warn!(reason = ?error, "prompt help paste refused");
+                                }
+                            });
+                        }
+                    }
+                    EditorEvent::LinkActivated(_) | EditorEvent::ImageRequested(_) => {}
+                    _ => {}
+                },
+            )
         });
-        let input_observation = input.as_ref().map(|input| cx.observe(input, |_, _, cx| cx.notify()));
+        let input_observation = input
+            .as_ref()
+            .map(|input| cx.observe(input, |_, _, cx| cx.notify()));
         let app_state_observation = cx.observe(&app_state, |_, _, cx| cx.notify());
         let mut bar = Self {
             app_state,
@@ -738,6 +754,9 @@ impl PromptHelpBar {
             last_active_proposal: None,
             active_assistant_turn: None,
             generation: 1,
+            stop_generation: 0,
+            finished_turn: false,
+            dispatch_serial: 0,
             _input_subscription: input_subscription,
             _input_observation: input_observation,
             _app_state_observation: app_state_observation,
@@ -908,7 +927,15 @@ impl PromptHelpBar {
                                 app::AgentEvent::PromptDecision(_) => {
                                     refresh_proposals = true;
                                 }
-                                app::AgentEvent::Done { outcome, .. } => {
+                                app::AgentEvent::Done { run_id, outcome } => {
+                                    if bar
+                                        .run_id
+                                        .as_ref()
+                                        .is_some_and(|current| current != &run_id)
+                                    {
+                                        return;
+                                    }
+                                    bar.finished_turn = true;
                                     bar.running = false;
                                     bar.stopping = false;
                                     bar.run_task = None;
@@ -954,14 +981,53 @@ impl PromptHelpBar {
                         }
                     }
                     app::SessionDelivery::ResyncRequired => {
-                        resync = true;
-                        if let Err(error) = this.update(cx, |bar, cx| {
-                            if bar.generation != generation {
-                                return;
+                        match handle.subscribe_agent_session(&session).await {
+                            Ok((snapshot, next_events)) => {
+                                events = next_events;
+                                let still_current = match this.update(cx, |bar, cx| {
+                                    if bar.generation != generation {
+                                        return false;
+                                    }
+                                    bar.apply_snapshot(snapshot, cx);
+                                    true
+                                }) {
+                                    Ok(current) => current,
+                                    Err(error) => {
+                                        logging::warn!(
+                                            reason = ?error,
+                                            "prompt help bar released before resync"
+                                        );
+                                        false
+                                    }
+                                };
+                                if !still_current {
+                                    resync = true;
+                                }
                             }
-                            bar.refresh_session(cx);
-                        }) {
-                            logging::warn!(reason = ?error, "prompt help bar released before resync");
+                            Err(error) => {
+                                logging::warn!(
+                                    error.code = error.code().as_str(),
+                                    "prompt help bar resync resubscribe failed"
+                                );
+                                resync = true;
+                                if let Err(update) = this.update(cx, |bar, cx| {
+                                    if bar.generation != generation {
+                                        return;
+                                    }
+                                    bar.session = None;
+                                    bar.session_file = None;
+                                    bar.action_error = Some(SharedString::from(
+                                        crate::i18n::localize_error(&error).message,
+                                    ));
+                                    bar.action_retry = Some(ActionRetry::Connect);
+                                    cx.notify();
+                                }) {
+                                    logging::warn!(
+                                        reason = ?update,
+                                        "prompt help bar released before resync error"
+                                    );
+                                }
+                            }
                         }
                     }
                     _ => {}
@@ -1196,9 +1262,9 @@ impl PromptHelpBar {
 
     pub(crate) fn diff_visible(&self) -> bool {
         self.show_diff
-            && self
-                .active_proposal()
-                .is_some_and(|proposal| matches!(proposal.status(), app::PromptProposalStatus::Valid))
+            && self.active_proposal().is_some_and(|proposal| {
+                matches!(proposal.status(), app::PromptProposalStatus::Valid)
+            })
     }
 
     pub(crate) fn proposal_diff_display(&self) -> Option<ProposalDiffDisplay> {
@@ -1227,9 +1293,13 @@ impl PromptHelpBar {
     pub(crate) fn node_block_reason(&self, cx: &App) -> Option<SharedString> {
         let app_state = self.app_state.read(cx);
         if node_missing(app_state, &self.node) {
-            Some(SharedString::from(t!("prompt_help.disabled.missing").into_owned()))
+            Some(SharedString::from(
+                t!("prompt_help.disabled.missing").into_owned(),
+            ))
         } else if node_locked(app_state, &self.node) {
-            Some(SharedString::from(t!("prompt_help.disabled.locked").into_owned()))
+            Some(SharedString::from(
+                t!("prompt_help.disabled.locked").into_owned(),
+            ))
         } else {
             None
         }
@@ -1257,28 +1327,44 @@ impl PromptHelpBar {
             return None;
         }
         let Some(proposal) = self.active_proposal() else {
-            return Some(SharedString::from(t!("prompt_help.disabled.no_proposal").into_owned()));
+            return Some(SharedString::from(
+                t!("prompt_help.disabled.no_proposal").into_owned(),
+            ));
         };
         let app_state = self.app_state.read(cx);
         if matches!(proposal.status(), app::PromptProposalStatus::Pending) {
-            return Some(SharedString::from(t!("prompt_help.disabled.pending").into_owned()));
+            return Some(SharedString::from(
+                t!("prompt_help.disabled.pending").into_owned(),
+            ));
         }
         if !matches!(proposal.status(), app::PromptProposalStatus::Valid) {
-            return Some(SharedString::from(t!("prompt_help.disabled.invalid").into_owned()));
+            return Some(SharedString::from(
+                t!("prompt_help.disabled.invalid").into_owned(),
+            ));
         }
         if proposal_stale(&self.live_prompt, proposal) {
-            return Some(SharedString::from(t!("prompt_help.disabled.stale").into_owned()));
+            return Some(SharedString::from(
+                t!("prompt_help.disabled.stale").into_owned(),
+            ));
         }
         if node_locked(app_state, &self.node) {
-            return Some(SharedString::from(t!("prompt_help.disabled.locked").into_owned()));
+            return Some(SharedString::from(
+                t!("prompt_help.disabled.locked").into_owned(),
+            ));
         }
         if node_missing(app_state, &self.node) {
-            return Some(SharedString::from(t!("prompt_help.disabled.missing").into_owned()));
+            return Some(SharedString::from(
+                t!("prompt_help.disabled.missing").into_owned(),
+            ));
         }
         if self.running || self.stopping || self.sending || self.opening {
-            return Some(SharedString::from(t!("prompt_help.disabled.running").into_owned()));
+            return Some(SharedString::from(
+                t!("prompt_help.disabled.running").into_owned(),
+            ));
         }
-        Some(SharedString::from(t!("prompt_help.disabled.busy").into_owned()))
+        Some(SharedString::from(
+            t!("prompt_help.disabled.busy").into_owned(),
+        ))
     }
 
     pub(crate) fn toggle_diff(&mut self, cx: &mut Context<Self>) {
@@ -1335,6 +1421,7 @@ impl PromptHelpBar {
             return;
         };
         let handle = self.app_state.read(cx).handle().clone();
+        let origin_epoch = handle.project_epoch().ok();
         let node = self.node.clone();
         let call_id = proposal.call_id().to_owned();
         let proposed_prompt = proposal.proposed_prompt().to_owned();
@@ -1361,24 +1448,35 @@ impl PromptHelpBar {
                             node: node.clone(),
                             prompt: proposed_prompt.clone(),
                         });
-                        let undo_handle = handle.clone();
-                        Toast::success(t!("prompt_help.accepted").into_owned())
-                            .action(t!("prompt_help.undo"), move |_, cx| {
-                                let handle = undo_handle.clone();
-                                cx.spawn(async move |cx| {
-                                    if let Err(error) = handle.undo_project().await {
-                                        cx.update(|cx| {
-                                            crate::state::ErrorCenter::report(
-                                                "prompt_help.undo",
-                                                error,
-                                                cx,
-                                            );
-                                        });
-                                    }
+                        let toast = Toast::success(t!("prompt_help.accepted").into_owned());
+                        if let Some(undo_epoch) = origin_epoch.clone() {
+                            let undo_handle = handle.clone();
+                            toast
+                                .action(t!("prompt_help.undo"), move |_, cx| {
+                                    let handle = undo_handle.clone();
+                                    let expected_epoch = undo_epoch.clone();
+                                    cx.spawn(async move |cx| {
+                                        if handle.project_epoch().ok().as_ref()
+                                            != Some(&expected_epoch)
+                                        {
+                                            return;
+                                        }
+                                        if let Err(error) = handle.undo_project().await {
+                                            cx.update(|cx| {
+                                                crate::state::ErrorCenter::report(
+                                                    "prompt_help.undo",
+                                                    error,
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                    })
+                                    .detach();
                                 })
-                                .detach();
-                            })
-                            .push(window, cx);
+                                .push(window, cx);
+                        } else {
+                            toast.push(window, cx);
+                        }
                     }
                     Err(error) => {
                         bar.action_error = Some(SharedString::from(
@@ -1450,8 +1548,7 @@ impl PromptHelpBar {
                         ));
                         let retryable = !matches!(
                             error.code().as_str(),
-                            "app.prompt_help_proposal_decided"
-                                | "app.prompt_help_target_missing"
+                            "app.prompt_help_proposal_decided" | "app.prompt_help_target_missing"
                         );
                         bar.action_retry = retryable.then_some(ActionRetry::Discard);
                     }
@@ -1468,6 +1565,7 @@ impl PromptHelpBar {
         if self.stopping || !self.running {
             return;
         }
+        self.stop_generation = self.stop_generation.wrapping_add(1);
         self.stopping = true;
         let handle = self.app_state.read(cx).handle().clone();
         let generation = self.generation;
@@ -1497,6 +1595,11 @@ impl PromptHelpBar {
             .detach();
         } else if let Some(run) = self.run_task.take() {
             run.cancel();
+        } else {
+            self.stopping = false;
+            self.running = false;
+            self.stopped = true;
+            self.refresh_session(cx);
         }
         cx.notify();
     }
@@ -1560,12 +1663,8 @@ impl PromptHelpBar {
         }
         let snapshot = self.app_state.read(cx).semantic_snapshot()?;
         let recency = crate::design::recent_mentions(snapshot.project_id());
-        let result = completion_with_recency(
-            snapshot.core(),
-            caret.text(),
-            caret.offset(),
-            &recency,
-        );
+        let result =
+            completion_with_recency(snapshot.core(), caret.text(), caret.offset(), &recency);
         if result.candidates().is_empty() {
             return None;
         }
@@ -1636,7 +1735,8 @@ impl PromptHelpBar {
                         })
                         .unwrap_or_default();
                     if !trigger.query.contains('/') && !trigger.query.contains('#') {
-                        let canvas_images = canvas_image_candidates(self.canvas.as_deref(), &trigger.query);
+                        let canvas_images =
+                            canvas_image_candidates(self.canvas.as_deref(), &trigger.query);
                         if !canvas_images.is_empty() {
                             let mut combined = canvas_images;
                             combined.extend(symbols);
@@ -1656,7 +1756,9 @@ impl PromptHelpBar {
                         self.mention.refresh_with_navigation(
                             candidates,
                             trigger.range.clone(),
-                            result.as_ref().and_then(|result| result.breadcrumb().cloned()),
+                            result
+                                .as_ref()
+                                .and_then(|result| result.breadcrumb().cloned()),
                             result.as_ref().and_then(|result| result.step_back()),
                             result
                                 .as_ref()
@@ -1681,16 +1783,13 @@ impl PromptHelpBar {
             return;
         };
         let recency = crate::design::recent_mentions(snapshot.project_id());
-        let result = completion_with_recency(
-            snapshot.core(),
-            caret.text(),
-            caret.offset(),
-            &recency,
-        );
+        let result =
+            completion_with_recency(snapshot.core(), caret.text(), caret.offset(), &recency);
         if result.candidates().is_empty() {
             self.mention.clear();
         } else {
-            let mut candidates = with_description_only(snapshot.core(), result.candidates().to_vec());
+            let mut candidates =
+                with_description_only(snapshot.core(), result.candidates().to_vec());
             let context = completion_context(caret.text(), caret.offset());
             if let Some(context) = context.as_ref()
                 && !context.body().contains('/')
@@ -1864,10 +1963,8 @@ impl PromptHelpBar {
                 marker,
             )
         {
-            self.mention.set_reopen_restore(
-                reopened.restore_start(),
-                reopened.restore_text().to_owned(),
-            );
+            self.mention
+                .set_reopen_restore(reopened.restore_start(), reopened.restore_text().to_owned());
             let acceptance = reopened.acceptance().clone();
             self.apply_mention_acceptance(&acceptance, window, cx);
             return true;
@@ -2023,6 +2120,7 @@ impl PromptHelpBar {
         let node = self.node.clone();
         let live_prompt = self.live_prompt.clone();
         let generation = self.generation;
+        let stop_generation = self.stop_generation;
         let superseded = self
             .active_proposal()
             .filter(|proposal| {
@@ -2039,6 +2137,9 @@ impl PromptHelpBar {
             self.emit_diff(cx, false);
         }
         self.sending = true;
+        self.finished_turn = false;
+        self.dispatch_serial = self.dispatch_serial.wrapping_add(1);
+        let dispatch_serial = self.dispatch_serial;
         self.action_error = None;
         self.action_retry = None;
         self.run_error = None;
@@ -2138,28 +2239,37 @@ impl PromptHelpBar {
                 bar.sending = false;
                 match result {
                     Ok(run) => {
-                        bar.run_task = Some(run);
-                        bar.running = true;
-                        bar.stopping = false;
-                        bar.stopped = false;
-                        bar.run_error = None;
-                        bar.last_turn = Some(turn.clone());
-                        if clear_input {
-                            if let Some(input) = bar.input.clone() {
-                                if let Err(error) = input.update(cx, |editor, cx| {
-                                    editor.set_source_text("", window, cx)
-                                }) {
-                                    logging::warn!(reason = ?error, "prompt help input reset refused");
+                        if bar.stop_generation != stop_generation {
+                            run.cancel();
+                            bar.running = false;
+                            bar.stopping = false;
+                            bar.stopped = true;
+                        } else if bar.dispatch_serial != dispatch_serial || bar.finished_turn {
+                            run.cancel();
+                        } else {
+                            bar.run_task = Some(run);
+                            bar.running = true;
+                            bar.stopping = false;
+                            bar.stopped = false;
+                            bar.run_error = None;
+                            bar.last_turn = Some(turn.clone());
+                            if clear_input {
+                                if let Some(input) = bar.input.clone() {
+                                    if let Err(error) = input.update(cx, |editor, cx| {
+                                        editor.set_source_text("", window, cx)
+                                    }) {
+                                        logging::warn!(reason = ?error, "prompt help input reset refused");
+                                    }
                                 }
+                                bar.pending_mentions.clear();
+                                bar.pending_intent = None;
+                                bar.dismiss_mention();
+                                bar.refresh_references(cx);
+                                bar.refresh_mention(cx);
                             }
-                            bar.pending_mentions.clear();
-                            bar.pending_intent = None;
-                            bar.dismiss_mention();
-                            bar.refresh_references(cx);
-                            bar.refresh_mention(cx);
-                        }
-                        if matches!(bar.model_available, Some(false)) {
-                            bar.model_available = Some(true);
+                            if matches!(bar.model_available, Some(false)) {
+                                bar.model_available = Some(true);
+                            }
                         }
                     }
                     Err(error) => {
@@ -2198,7 +2308,10 @@ impl PromptHelpBar {
     fn render_turns(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
-        let mut column = v_flex().w_full().min_w_0().gap(theme.style.space.control_gap);
+        let mut column = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap);
         if self.turns.is_empty() {
             column = column.child(
                 typography(div(), TypographyRole::Caption, size, cx)
@@ -2213,48 +2326,41 @@ impl PromptHelpBar {
         for (index, turn) in self.turns.iter().enumerate() {
             if turn.user {
                 column = column.child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .justify_end()
-                        .child(
-                            Surface::new()
-                                .variant(SurfaceVariant::Inset)
-                                .padding(theme.style.space.control_gap)
-                                .max_w(theme.style.layout.popover_width)
-                                .min_w_0()
-                                .child(
-                                    v_flex()
-                                        .w_full()
-                                        .min_w_0()
-                                        .gap_1()
-                                        .when(!turn.mention_labels.is_empty(), |card| {
-                                            card.child(
-                                                h_flex()
-                                                    .flex_wrap()
-                                                    .gap_1()
-                                                    .children(turn.mention_labels.iter().map(|label| {
-                                                        Tag::new()
-                                                            .outline()
-                                                            .with_size(Size::XSmall)
-                                                            .child(SharedString::from(label.clone()))
-                                                            .into_any_element()
-                                                    })),
+                    h_flex().w_full().min_w_0().justify_end().child(
+                        Surface::new()
+                            .variant(SurfaceVariant::Inset)
+                            .padding(theme.style.space.control_gap)
+                            .max_w(theme.style.layout.popover_width)
+                            .min_w_0()
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .when(!turn.mention_labels.is_empty(), |card| {
+                                        card.child(h_flex().flex_wrap().gap_1().children(
+                                            turn.mention_labels.iter().map(|label| {
+                                                Tag::new()
+                                                    .outline()
+                                                    .with_size(Size::XSmall)
+                                                    .child(SharedString::from(label.clone()))
+                                                    .into_any_element()
+                                            }),
+                                        ))
+                                    })
+                                    .when(!turn.text.trim().is_empty(), |card| {
+                                        card.child(
+                                            typography(
+                                                div().min_w_0().whitespace_normal(),
+                                                TypographyRole::Body,
+                                                size,
+                                                cx,
                                             )
-                                        })
-                                        .when(!turn.text.trim().is_empty(), |card| {
-                                            card.child(
-                                                typography(
-                                                    div().min_w_0().whitespace_normal(),
-                                                    TypographyRole::Body,
-                                                    size,
-                                                    cx,
-                                                )
-                                                .child(SharedString::from(turn.text.clone())),
-                                            )
-                                        }),
-                                ),
-                        ),
+                                            .child(SharedString::from(turn.text.clone())),
+                                        )
+                                    }),
+                            ),
+                    ),
                 );
             } else {
                 let source: Arc<str> = Arc::from(turn.text.as_str());
@@ -2316,12 +2422,7 @@ impl PromptHelpBar {
                     .tone(StatusTone::Danger)
                     .when(retry, |alert| {
                         alert.action(
-                            action_button_sized(
-                                "prompt-help-action-retry",
-                                true,
-                                Size::Small,
-                                cx,
-                            )
+                            action_button_sized("prompt-help-action-retry", true, Size::Small, cx)
                                 .label(t!("prompt_help.retry").into_owned())
                                 .on_click(cx.listener(|bar, _, window, cx| {
                                     bar.retry_action(window, cx);
@@ -2330,12 +2431,7 @@ impl PromptHelpBar {
                     })
                     .when(!retry && self.active_proposal().is_some(), |alert| {
                         alert.action(
-                            action_button_sized(
-                                "prompt-help-error-refine",
-                                true,
-                                Size::Small,
-                                cx,
-                            )
+                            action_button_sized("prompt-help-error-refine", true, Size::Small, cx)
                                 .label(t!("prompt_help.refine").into_owned())
                                 .on_click(cx.listener(|bar, _, window, cx| {
                                     bar.action_error = None;
@@ -2387,7 +2483,9 @@ impl PromptHelpBar {
         let input_bounds = self.input_bounds.clone();
         let input_bounds_owner = cx.weak_entity();
         let scroll = self.input_scroll.clone();
-        let overflowing = self.input_height.is_some_and(|measured| measured > max_height);
+        let overflowing = self
+            .input_height
+            .is_some_and(|measured| measured > max_height);
         let scrollbar_gutter = Scrollbar::width();
         v_flex()
             .relative()
@@ -2472,9 +2570,14 @@ impl PromptHelpBar {
                         .overflow_hidden()
                         .on_click(cx.listener(|bar, _, window, cx| bar.focus(window, cx)))
                         .child(
-                            typography(div().min_w_0().truncate(), TypographyRole::Control, size, cx)
-                                .text_color(colors.text.muted)
-                                .child(t!("prompt_help.placeholder").into_owned()),
+                            typography(
+                                div().min_w_0().truncate(),
+                                TypographyRole::Control,
+                                size,
+                                cx,
+                            )
+                            .text_color(colors.text.muted)
+                            .child(t!("prompt_help.placeholder").into_owned()),
                         ),
                 )
             })
@@ -2640,9 +2743,14 @@ impl Render for PromptHelpBar {
                     .child(t!("prompt_help.title").into_owned()),
             )
             .child(
-                typography(div().flex_1().min_w_0().truncate(), TypographyRole::Caption, size, cx)
-                    .text_color(theme.colors.text.muted)
-                    .child(SharedString::from(self.node_name.clone())),
+                typography(
+                    div().flex_1().min_w_0().truncate(),
+                    TypographyRole::Caption,
+                    size,
+                    cx,
+                )
+                .text_color(theme.colors.text.muted)
+                .child(SharedString::from(self.node_name.clone())),
             )
             .child(
                 action_button_sized(
@@ -2651,9 +2759,9 @@ impl Render for PromptHelpBar {
                     Size::Small,
                     cx,
                 )
-                    .ghost()
-                    .label(t!("prompt_help.open_in_assistant").into_owned())
-                    .on_click(cx.listener(|bar, _, _, cx| bar.open_in_assistant(cx))),
+                .ghost()
+                .label(t!("prompt_help.open_in_assistant").into_owned())
+                .on_click(cx.listener(|bar, _, _, cx| bar.open_in_assistant(cx))),
             )
             .child(
                 IconButton::new(
@@ -2682,8 +2790,8 @@ impl Render for PromptHelpBar {
                     Size::Small,
                     cx,
                 )
-                    .label(t!("prompt_help.open_in_assistant").into_owned())
-                    .on_click(cx.listener(|bar, _, _, cx| bar.open_in_assistant(cx))),
+                .label(t!("prompt_help.open_in_assistant").into_owned())
+                .on_click(cx.listener(|bar, _, _, cx| bar.open_in_assistant(cx))),
             )
         });
         let chips = [
@@ -2710,11 +2818,7 @@ impl Render for PromptHelpBar {
                 cx,
             )
             .label(intent_label(key));
-            let button = if selected {
-                button.secondary()
-            } else {
-                button
-            };
+            let button = if selected { button.secondary() } else { button };
             button
                 .on_click(cx.listener(move |bar, _, window, cx| {
                     if key == "change_scene" {
@@ -2751,7 +2855,15 @@ impl Render for PromptHelpBar {
             .children(node_alert)
             .children(model_alert)
             .when_some(pending_mentions, |column, tray| column.child(tray))
-            .child(h_flex().w_full().min_w_0().items_end().gap_2().child(div().flex_1().min_w_0().child(input)).child(action))
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_end()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(input))
+                    .child(action),
+            )
             .when_some(picker, |column, picker| column.child(picker))
             .child(quick_chips)
             .child(caption);
@@ -2829,10 +2941,9 @@ pub(crate) fn render_prompt_proposal_actions(
             return Some(row.into_any_element());
         }
         app::PromptProposalStatus::Invalid => {
-            let first = diagnostics
-                .first()
-                .cloned()
-                .unwrap_or_else(|| SharedString::from(t!("prompt_help.status.invalid").into_owned()));
+            let first = diagnostics.first().cloned().unwrap_or_else(|| {
+                SharedString::from(t!("prompt_help.status.invalid").into_owned())
+            });
             let detail = if diagnostics.len() > 1 {
                 Some(SharedString::from(
                     diagnostics[1..]
@@ -2856,12 +2967,12 @@ pub(crate) fn render_prompt_proposal_actions(
                             Size::Small,
                             cx,
                         )
-                            .label(t!("prompt_help.refine").into_owned())
-                            .on_click(move |_, window, cx| {
-                                if let Some(bar) = refine_weak.upgrade() {
-                                    bar.update(cx, |bar, cx| bar.refine(window, cx));
-                                }
-                            }),
+                        .label(t!("prompt_help.refine").into_owned())
+                        .on_click(move |_, window, cx| {
+                            if let Some(bar) = refine_weak.upgrade() {
+                                bar.update(cx, |bar, cx| bar.refine(window, cx));
+                            }
+                        }),
                     ),
             );
         }
@@ -2884,7 +2995,10 @@ pub(crate) fn render_prompt_proposal_actions(
         | app::PromptProposalStatus::Discarded
         | app::PromptProposalStatus::Superseded => return None,
     }
-    if matches!(status, app::PromptProposalStatus::Valid | app::PromptProposalStatus::Invalid) {
+    if matches!(
+        status,
+        app::PromptProposalStatus::Valid | app::PromptProposalStatus::Invalid
+    ) {
         let toggle_weak = weak.clone();
         let discard_weak = weak.clone();
         let refine_weak = weak.clone();
@@ -2940,13 +3054,13 @@ pub(crate) fn render_prompt_proposal_actions(
         if matches!(status, app::PromptProposalStatus::Valid) {
             let mut accept =
                 action_button_sized("prompt-help-accept", accept_enabled, Size::Small, cx)
-                .primary()
-                .label(t!("prompt_help.accept").into_owned())
-                .on_click(move |_, window, cx| {
-                    if let Some(bar) = accept_weak.upgrade() {
-                        bar.update(cx, |bar, cx| bar.accept(window, cx));
-                    }
-                });
+                    .primary()
+                    .label(t!("prompt_help.accept").into_owned())
+                    .on_click(move |_, window, cx| {
+                        if let Some(bar) = accept_weak.upgrade() {
+                            bar.update(cx, |bar, cx| bar.accept(window, cx));
+                        }
+                    });
             if let Some(reason) = accept_reason.clone() {
                 accept = accept.tooltip(reason);
             }
@@ -2997,17 +3111,29 @@ pub(crate) fn render_prompt_proposal_card(
     let can_decide = valid || matches!(status, app::PromptProposalStatus::Invalid);
     let apply_enabled = valid && !stale && !locked && !missing && !running && !busy;
     let apply_reason = if missing {
-        Some(SharedString::from(t!("prompt_help.disabled.missing").into_owned()))
+        Some(SharedString::from(
+            t!("prompt_help.disabled.missing").into_owned(),
+        ))
     } else if locked {
-        Some(SharedString::from(t!("prompt_help.disabled.locked").into_owned()))
+        Some(SharedString::from(
+            t!("prompt_help.disabled.locked").into_owned(),
+        ))
     } else if stale {
-        Some(SharedString::from(t!("prompt_help.disabled.stale").into_owned()))
+        Some(SharedString::from(
+            t!("prompt_help.disabled.stale").into_owned(),
+        ))
     } else if running {
-        Some(SharedString::from(t!("prompt_help.disabled.running").into_owned()))
+        Some(SharedString::from(
+            t!("prompt_help.disabled.running").into_owned(),
+        ))
     } else if matches!(status, app::PromptProposalStatus::Pending) {
-        Some(SharedString::from(t!("prompt_help.disabled.pending").into_owned()))
+        Some(SharedString::from(
+            t!("prompt_help.disabled.pending").into_owned(),
+        ))
     } else if matches!(status, app::PromptProposalStatus::Invalid) {
-        Some(SharedString::from(t!("prompt_help.disabled.invalid").into_owned()))
+        Some(SharedString::from(
+            t!("prompt_help.disabled.invalid").into_owned(),
+        ))
     } else {
         None
     };
@@ -3028,13 +3154,18 @@ pub(crate) fn render_prompt_proposal_card(
                         .text_color(theme.colors.text.secondary),
                 )
                 .child(
-                    typography(div().flex_1().min_w_0().truncate(), TypographyRole::Control, size, cx)
-                        .child(
-                            target_name
-                                .clone()
-                                .map(SharedString::from)
-                                .unwrap_or_else(|| SharedString::from(call_id.to_owned())),
-                        ),
+                    typography(
+                        div().flex_1().min_w_0().truncate(),
+                        TypographyRole::Control,
+                        size,
+                        cx,
+                    )
+                    .child(
+                        target_name
+                            .clone()
+                            .map(SharedString::from)
+                            .unwrap_or_else(|| SharedString::from(call_id.to_owned())),
+                    ),
                 )
                 .child(
                     Tag::new()
@@ -3157,23 +3288,58 @@ mod tests {
     #[test]
     fn word_diff_reports_inserts_deletes_and_replacements() {
         let segments = word_diff("a quick brown fox", "a slow brown fox");
-        assert!(segments.iter().any(|segment| segment.kind == DiffKind::Delete && segment.text == "quick"));
-        assert!(segments.iter().any(|segment| segment.kind == DiffKind::Insert && segment.text == "slow"));
-        assert!(segments.iter().any(|segment| segment.kind == DiffKind::Equal && segment.text.contains("brown")));
+        assert!(
+            segments
+                .iter()
+                .any(|segment| segment.kind == DiffKind::Delete && segment.text == "quick")
+        );
+        assert!(
+            segments
+                .iter()
+                .any(|segment| segment.kind == DiffKind::Insert && segment.text == "slow")
+        );
+        assert!(
+            segments
+                .iter()
+                .any(|segment| segment.kind == DiffKind::Equal && segment.text.contains("brown"))
+        );
         let inserted = word_diff("red", "red and blue");
-        assert!(inserted.iter().any(|segment| segment.kind == DiffKind::Insert && segment.text.contains("and")));
+        assert!(
+            inserted
+                .iter()
+                .any(|segment| segment.kind == DiffKind::Insert && segment.text.contains("and"))
+        );
         let deleted = word_diff("red and blue", "red");
-        assert!(deleted.iter().any(|segment| segment.kind == DiffKind::Delete && segment.text.contains("blue")));
+        assert!(
+            deleted
+                .iter()
+                .any(|segment| segment.kind == DiffKind::Delete && segment.text.contains("blue"))
+        );
     }
 
     #[test]
     fn word_diff_handles_unicode_whitespace_and_unchanged_text() {
-        assert_eq!(word_diff("same text", "same text"), vec![DiffSegment { kind: DiffKind::Equal, text: "same text".to_owned() }]);
+        assert_eq!(
+            word_diff("same text", "same text"),
+            vec![DiffSegment {
+                kind: DiffKind::Equal,
+                text: "same text".to_owned()
+            }]
+        );
         let segments = word_diff("雨夜 @{linxiao#desc}\n", "雨夜 @{linxiao#desc} 回头\n");
         let display = build_proposal_diff("雨夜 @{linxiao#desc}", "雨夜 @{linxiao#desc} 回头");
         assert_eq!(display.source, "雨夜 @{linxiao#desc} 回头");
-        assert!(display.highlights.iter().any(|highlight| highlight.tone == SourceHighlightTone::Added));
-        assert!(segments.iter().any(|segment| segment.kind == DiffKind::Equal));
+        assert!(
+            display
+                .highlights
+                .iter()
+                .any(|highlight| highlight.tone == SourceHighlightTone::Added)
+        );
+        assert!(
+            segments
+                .iter()
+                .any(|segment| segment.kind == DiffKind::Equal)
+        );
     }
 
     #[test]
@@ -3186,8 +3352,18 @@ mod tests {
         assert!(display.source.contains("@{linxiao#desc}"));
         assert!(display.source.contains("@{linxiao/default#desc}"));
         assert!(display.source.contains("gamma"));
-        assert!(display.highlights.iter().any(|highlight| highlight.tone == SourceHighlightTone::Removed));
-        assert!(display.highlights.iter().any(|highlight| highlight.tone == SourceHighlightTone::Added));
+        assert!(
+            display
+                .highlights
+                .iter()
+                .any(|highlight| highlight.tone == SourceHighlightTone::Removed)
+        );
+        assert!(
+            display
+                .highlights
+                .iter()
+                .any(|highlight| highlight.tone == SourceHighlightTone::Added)
+        );
         for highlight in &display.highlights {
             assert!(display.source.is_char_boundary(highlight.range.start));
             assert!(display.source.is_char_boundary(highlight.range.end));
@@ -3267,10 +3443,12 @@ mod tests {
         let handle = harness.handle();
         let directory = tempfile::tempdir().expect("project directory");
         runtime
-            .block_on(handle.create_semantic_project(
-                app::NewSemanticProject::new(directory.path().to_path_buf(), "Prompt help")
-                    .with_creative_defaults(app::CreativeDefaults::default()),
-            ))
+            .block_on(
+                handle.create_semantic_project(
+                    app::NewSemanticProject::new(directory.path().to_path_buf(), "Prompt help")
+                        .with_creative_defaults(app::CreativeDefaults::default()),
+                ),
+            )
             .expect("project created");
         let path = app::WorkspacePath::parse("entities/hero.xml").expect("entity path");
         runtime
@@ -3314,12 +3492,7 @@ mod tests {
                 cx,
             )
         });
-        let input = window.update(|_, cx| {
-            bar.read(cx)
-                .input
-                .clone()
-                .expect("prompt help editor")
-        });
+        let input = window.update(|_, cx| bar.read(cx).input.clone().expect("prompt help editor"));
         window.update(|window, cx| {
             input.update(cx, |editor, cx| {
                 editor.focus(window, cx);
@@ -3342,9 +3515,7 @@ mod tests {
                 .address()
                 .to_owned()
         });
-        let row = ElementId::Name(SharedString::from(format!(
-            "prompt-help-mention-{address}"
-        )));
+        let row = ElementId::Name(SharedString::from(format!("prompt-help-mention-{address}")));
         window.update(|window, cx| {
             window.render_frame(cx);
             window.click(row, cx);
@@ -3353,10 +3524,7 @@ mod tests {
         window.update(|window, cx| {
             window.render_frame(cx);
             assert!(!bar.read(cx).mention.is_active());
-            assert_eq!(
-                input.read(cx).source_text(),
-                format!("@{{{address}}}")
-            );
+            assert_eq!(input.read(cx).source_text(), format!("@{{{address}}}"));
             assert!(window.try_find("prompt-help-mention-overlay").is_none());
         });
         project

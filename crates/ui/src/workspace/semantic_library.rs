@@ -22,7 +22,7 @@ use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource};
 use crate::design::toast::Toast;
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, DropZone,
-    EmptyState, EmptyStateVariant, IconButton, InputField, SearchField, Surface, SelectTrigger,
+    EmptyState, EmptyStateVariant, IconButton, InputField, SearchField, SelectTrigger, Surface,
     SurfaceVariant, action_button, action_button_sized, check_menu_item, typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
@@ -1233,7 +1233,7 @@ impl SemanticLibrary {
                     library.deleting_symbol = None;
                 }
                 match result {
-                    Ok(_) => {
+                    Ok(receipt) => {
                         library.selection = Rc::new(
                             library
                                 .selection
@@ -1254,24 +1254,39 @@ impl SemanticLibrary {
                             .retain(|entry| entry.address.as_str() != symbol_address.as_str());
                         library.entries_revision = library.entries_revision.wrapping_add(1);
                         library.rebuild_visible_cache();
-                        let undo_handle = handle.clone();
-                        Toast::success(t!("workspace.library.delete.success", name = name.clone()))
-                            .action(t!("workspace.library.delete.undo"), move |_, cx| {
-                                let handle = undo_handle.clone();
-                                cx.spawn(async move |cx| {
-                                    if let Err(error) = handle.undo_project().await {
-                                        cx.update(|cx| {
-                                            ErrorCenter::report(
-                                                "workspace.library.delete.undo",
-                                                error,
-                                                cx,
-                                            );
-                                        });
-                                    }
+                        let toast = Toast::success(t!(
+                            "workspace.library.delete.success",
+                            name = name.clone()
+                        ));
+                        if receipt.recorded_in_history() {
+                            let undo_handle = handle.clone();
+                            let undo_epoch = origin_epoch.clone();
+                            let undo_transaction = receipt.transaction().clone();
+                            toast
+                                .action(t!("workspace.library.delete.undo"), move |_, cx| {
+                                    let handle = undo_handle.clone();
+                                    let epoch = undo_epoch.clone();
+                                    let transaction = undo_transaction.clone();
+                                    cx.spawn(async move |cx| {
+                                        if let Err(error) = handle
+                                            .undo_project_transaction(epoch, transaction)
+                                            .await
+                                        {
+                                            cx.update(|cx| {
+                                                ErrorCenter::report(
+                                                    "workspace.library.delete.undo",
+                                                    error,
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                    })
+                                    .detach();
                                 })
-                                .detach();
-                            })
-                            .push(window, cx);
+                                .push(window, cx);
+                        } else {
+                            toast.push(window, cx);
+                        }
                         cx.emit(SemanticLibraryEvent::Deleted {
                             address: symbol_address.clone(),
                         });
@@ -2307,18 +2322,17 @@ impl Render for SemanticLibrary {
                 .map(ToOwned::to_owned);
             let image_drop = {
                 let panel = cx.entity();
-                let mut zone = DropZone::new("semantic-library-create-drop")
-                    .accepts(vec![app::AssetType::Image])
-                    .label(
-                        image_label
-                            .clone()
-                            .unwrap_or_else(|| t!("workspace.library.create_drop_image").into_owned()),
-                    )
-                    .on_drop_paths(move |paths, _, cx| {
-                        if let Some(path) = paths.first().cloned() {
-                            panel.update(cx, |library, cx| library.set_create_image(path, cx));
-                        }
-                    });
+                let mut zone =
+                    DropZone::new("semantic-library-create-drop")
+                        .accepts(vec![app::AssetType::Image])
+                        .label(image_label.clone().unwrap_or_else(|| {
+                            t!("workspace.library.create_drop_image").into_owned()
+                        }))
+                        .on_drop_paths(move |paths, _, cx| {
+                            if let Some(path) = paths.first().cloned() {
+                                panel.update(cx, |library, cx| library.set_create_image(path, cx));
+                            }
+                        });
                 if image_label.is_some() {
                     zone = zone.child(
                         IconButton::new(
@@ -2366,10 +2380,19 @@ impl Render for SemanticLibrary {
                     let panel = cx.entity().downgrade();
                     move |menu, _, cx| {
                         let options = [
-                            (app::GenerationKind::Image, "canvas.semantic.generation.image"),
-                            (app::GenerationKind::Video, "canvas.semantic.generation.video"),
+                            (
+                                app::GenerationKind::Image,
+                                "canvas.semantic.generation.image",
+                            ),
+                            (
+                                app::GenerationKind::Video,
+                                "canvas.semantic.generation.video",
+                            ),
                             (app::GenerationKind::Text, "canvas.semantic.generation.text"),
-                            (app::GenerationKind::Audio, "canvas.semantic.generation.audio"),
+                            (
+                                app::GenerationKind::Audio,
+                                "canvas.semantic.generation.audio",
+                            ),
                         ];
                         options.into_iter().fold(menu, |menu, (kind, key)| {
                             let panel = panel.clone();
@@ -2406,7 +2429,10 @@ impl Render for SemanticLibrary {
                                 let modes = [
                                     (app::AudioMode::Tts, "canvas.semantic.audio_mode.tts"),
                                     (app::AudioMode::Music, "canvas.semantic.audio_mode.music"),
-                                    (app::AudioMode::SoundEffect, "canvas.semantic.audio_mode.sfx"),
+                                    (
+                                        app::AudioMode::SoundEffect,
+                                        "canvas.semantic.audio_mode.sfx",
+                                    ),
                                 ];
                                 modes.into_iter().fold(menu, |menu, (mode, key)| {
                                     let panel = panel.clone();
@@ -2417,13 +2443,15 @@ impl Render for SemanticLibrary {
                                             None,
                                             cx,
                                         )
-                                        .on_click(move |_, _, cx| {
-                                            if let Some(panel) = panel.upgrade() {
-                                                panel.update(cx, |library, cx| {
-                                                    library.set_create_audio_mode(mode, cx);
-                                                });
-                                            }
-                                        }),
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                if let Some(panel) = panel.upgrade() {
+                                                    panel.update(cx, |library, cx| {
+                                                        library.set_create_audio_mode(mode, cx);
+                                                    });
+                                                }
+                                            },
+                                        ),
                                     )
                                 })
                             }
@@ -2431,82 +2459,82 @@ impl Render for SemanticLibrary {
                         .into_any_element()
                 });
             v_flex()
-                    .id("semantic-library-create")
-                    .w_full()
-                    .min_w_0()
-                    .gap(theme.style.space.control_gap)
-                    .p(theme.style.space.control_gap)
-                    .rounded(theme.style.radius.md)
-                    .bg(theme.colors.surface.sunken)
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "escape" && this.creating && !this.saving {
-                            this.cancel_create(window, cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .gap(theme.style.space.control_gap)
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    InputField::new(&self.create_name)
-                                        .disabled(self.saving)
-                                        .aria_label(t!("workspace.library.create_name").into_owned())
-                                        .w_full(),
-                                ),
+                .id("semantic-library-create")
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.control_gap)
+                .p(theme.style.space.control_gap)
+                .rounded(theme.style.radius.md)
+                .bg(theme.colors.surface.sunken)
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" && this.creating && !this.saving {
+                        this.cancel_create(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap(theme.style.space.control_gap)
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                InputField::new(&self.create_name)
+                                    .disabled(self.saving)
+                                    .aria_label(t!("workspace.library.create_name").into_owned())
+                                    .w_full(),
+                            ),
+                        )
+                        .child(if self.create_mode == CreateTargetMode::GenerationNode {
+                            generation_kind_menu
+                        } else {
+                            category_menu
+                        })
+                        .children(audio_mode_menu)
+                        .child(
+                            action_button("semantic-library-create-submit", can_submit, cx)
+                                .label(t!("workspace.library.create_submit"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.submit_create(window, cx);
+                                })),
+                        )
+                        .child(
+                            IconButton::new(
+                                "semantic-library-create-cancel",
+                                Icon::new(concept(Concept::Close)),
+                                t!("workspace.library.create_cancel"),
                             )
-                            .child(if self.create_mode == CreateTargetMode::GenerationNode {
-                                generation_kind_menu
-                            } else {
-                                category_menu
-                            })
-                            .children(audio_mode_menu)
+                            .disabled(self.saving)
+                            .with_size(Size::Small)
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.cancel_create(window, cx);
+                                },
+                            )),
+                        ),
+                )
+                .when(self.create_mode == CreateTargetMode::Entity, |row| {
+                    row.child(image_drop)
+                })
+                .when_some(self.create_error.clone(), |row, error| {
+                    row.child(
+                        typography(div(), TypographyRole::Caption, Size::Small, cx)
+                            .text_color(theme.colors.status.danger)
+                            .child(error),
+                    )
+                })
+                .when(self.saving, |row| {
+                    row.child(
+                        div()
+                            .id("semantic-library-saving")
+                            .role(Role::Status)
                             .child(
-                                action_button("semantic-library-create-submit", can_submit, cx)
-                                    .label(t!("workspace.library.create_submit"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.submit_create(window, cx);
-                                    })),
-                            )
-                            .child(
-                                IconButton::new(
-                                    "semantic-library-create-cancel",
-                                    Icon::new(concept(Concept::Close)),
-                                    t!("workspace.library.create_cancel"),
-                                )
-                                .disabled(self.saving)
-                                .with_size(Size::Small)
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.cancel_create(window, cx);
-                                    },
-                                )),
+                                typography(div(), TypographyRole::Caption, Size::Small, cx)
+                                    .text_color(theme.colors.text.muted)
+                                    .child(t!("workspace.library.saving")),
                             ),
                     )
-                    .when(self.create_mode == CreateTargetMode::Entity, |row| {
-                        row.child(image_drop)
-                    })
-                    .when_some(self.create_error.clone(), |row, error| {
-                        row.child(
-                            typography(div(), TypographyRole::Caption, Size::Small, cx)
-                                .text_color(theme.colors.status.danger)
-                                .child(error),
-                        )
-                    })
-                    .when(self.saving, |row| {
-                        row.child(
-                            div()
-                                .id("semantic-library-saving")
-                                .role(Role::Status)
-                                .child(
-                                    typography(div(), TypographyRole::Caption, Size::Small, cx)
-                                        .text_color(theme.colors.text.muted)
-                                        .child(t!("workspace.library.saving")),
-                                ),
-                        )
-                    })
+                })
         });
         let batch_rows = self
             .batch
@@ -2610,10 +2638,12 @@ impl Render for SemanticLibrary {
                                         Size::Small,
                                         cx,
                                     )
-                                        .label(t!("workspace.library.batch_import"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
+                                    .label(t!("workspace.library.batch_import"))
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
                                             this.import_batch(window, cx);
-                                        })),
+                                        },
+                                    )),
                                 )
                                 .child(
                                     IconButton::new(

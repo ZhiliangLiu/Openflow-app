@@ -7,9 +7,10 @@ use agent::{
     AttachmentStore, CommandOutcome, EventStream, ForkPoint, ForkedSession, HostEnvironment,
     ImageInput, ImageReference, InternalRun, MentionMedia, QueueCommand, QueueOutcome,
     RemoteTeamPort, RemoteTeamReply, RemoteTeamRequest, RunAdmission, RunCompletion, RunHandle,
-    RunOutcome, RunSource, SendOutcome, SessionDelivery, SessionFile, SessionHandle, SessionListing,
-    SessionRevision, SessionSnapshot, SessionStore, StoredSession, TeamCatalog, TeamDefinition,
-    TeamSummary, Tool, ToolProvider, ToolRequest, ToolScope, ToolStatus, UserMessage, WorkspaceId,
+    RunOutcome, RunSource, SendOutcome, SessionDelivery, SessionFile, SessionHandle,
+    SessionListing, SessionRevision, SessionSnapshot, SessionStore, StoredSession, TeamCatalog,
+    TeamDefinition, TeamSummary, Tool, ToolProvider, ToolRequest, ToolScope, ToolStatus,
+    UserMessage, WorkspaceId,
 };
 use tokio::sync::oneshot;
 use types::{CancellationToken, RunId, TaskId};
@@ -30,10 +31,8 @@ use crate::adapters::skill_catalog::{AppSkillCatalog, agent_system_prompt};
 use crate::adapters::team_catalog::WorkspaceTeamCatalog;
 use crate::adapters::tool_provider::AppToolProvider;
 use crate::project_library::LegacyMigrationSource;
+use crate::prompt_help::{PromptHelpRunContext, build_frozen_context, prompt_help_run_context};
 use crate::tasks::TaskDescriptor;
-use crate::prompt_help::{
-    PromptHelpRunContext, build_frozen_context, prompt_help_run_context,
-};
 use crate::{
     AgentCommandResult, AgentMessage, AgentOutput, AppError, AppHandle, PortFuture, ProjectSummary,
     PromptHelpIntent, PromptHelpTurn, Shared, StateMutex, SymbolCategory, SymbolId, TaskHandle,
@@ -463,14 +462,7 @@ impl RunAdmission for AppRunAdmission {
                         if current != Some(parent.project_id) {
                             return Err(AgentError::RunNotFound);
                         }
-                        let child_scope = match parent.scope {
-                            ToolScope::Scheduled => ToolScope::Scheduled,
-                            ToolScope::Main
-                            | ToolScope::Child
-                            | ToolScope::Temporary
-                            | ToolScope::PromptHelp => ToolScope::Child,
-                            _ => ToolScope::Child,
-                        };
+                        let child_scope = resolve_child_scope(parent.scope);
                         (
                             parent.project_id,
                             parent.project_summary,
@@ -514,11 +506,7 @@ impl RunAdmission for AppRunAdmission {
                     }
                 }
             };
-            let scope = if run_session.prompt_help_node().is_some() {
-                ToolScope::PromptHelp
-            } else {
-                scope
-            };
+            let scope = resolve_bound_scope(scope, run_session.prompt_help_node().is_some());
             let prompt_help = prompt_help_run_context(&handle, &run.session, None);
             let cancel_callback = {
                 let token = cancel.clone();
@@ -1239,7 +1227,13 @@ impl AppHandle {
             manager.track_session(project_id, &session);
             let outcome = manager
                 .runtime
-                .apply(&session, AgentCommand::Rename { name, expected: None })
+                .apply(
+                    &session,
+                    AgentCommand::Rename {
+                        name,
+                        expected: None,
+                    },
+                )
                 .await
                 .map_err(AppError::from)?;
             match outcome {
@@ -1301,7 +1295,11 @@ impl AppHandle {
         self.on_runtime(async move {
             let manager = AgentManager::for_handle(&handle)?;
             manager.verify_session_project(&session)?;
-            manager.runtime.queue(&session).await.map_err(AppError::from)
+            manager
+                .runtime
+                .queue(&session)
+                .await
+                .map_err(AppError::from)
         })
         .await
     }
@@ -1474,13 +1472,7 @@ impl AppHandle {
                 }
                 CommandOutcome::Prepared(run_handle) => {
                     let task = manager
-                        .bind_and_start_run(
-                            project_id,
-                            project_summary,
-                            session,
-                            run_handle,
-                            None,
-                        )
+                        .bind_and_start_run(project_id, project_summary, session, run_handle, None)
                         .await?;
                     Ok(AgentCommandResult::Started(task))
                 }
@@ -1514,5 +1506,53 @@ impl AppHandle {
             }
         })
         .await
+    }
+}
+
+fn resolve_child_scope(parent: ToolScope) -> ToolScope {
+    match parent {
+        ToolScope::Scheduled => ToolScope::Scheduled,
+        ToolScope::PromptHelp => ToolScope::PromptHelp,
+        ToolScope::Main | ToolScope::Child | ToolScope::Temporary => ToolScope::Child,
+        _ => ToolScope::Child,
+    }
+}
+
+fn resolve_bound_scope(scope: ToolScope, has_prompt_help_node: bool) -> ToolScope {
+    match scope {
+        ToolScope::Scheduled => ToolScope::Scheduled,
+        _ if has_prompt_help_node => ToolScope::PromptHelp,
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scheduled_scope_is_not_overwritten_by_prompt_help_node() {
+        assert_eq!(
+            resolve_bound_scope(ToolScope::Scheduled, true),
+            ToolScope::Scheduled
+        );
+        assert_eq!(
+            resolve_bound_scope(ToolScope::Main, true),
+            ToolScope::PromptHelp
+        );
+        assert_eq!(resolve_bound_scope(ToolScope::Main, false), ToolScope::Main);
+    }
+
+    #[test]
+    fn prompt_help_subagent_does_not_escalate_to_child() {
+        assert_eq!(
+            resolve_child_scope(ToolScope::PromptHelp),
+            ToolScope::PromptHelp
+        );
+        assert_eq!(
+            resolve_child_scope(ToolScope::Scheduled),
+            ToolScope::Scheduled
+        );
+        assert_eq!(resolve_child_scope(ToolScope::Main), ToolScope::Child);
     }
 }

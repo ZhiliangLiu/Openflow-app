@@ -100,7 +100,7 @@ impl RenderOnce for FilterBar {
                     .items_center()
                     .gap(gap)
                     .when_some(self.search, |left, search| {
-                        left.child(div().flex_1().min_w(px(240.)).max_w(px(320.)).child(search))
+                        left.child(div().flex_1().min_w_0().max_w(px(320.)).child(search))
                     })
                     .when_some(self.filters, |left, filters| left.child(filters)),
             )

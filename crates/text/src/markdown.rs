@@ -311,8 +311,14 @@ impl MarkdownError {
 pub fn scan_markdown(source: &str) -> MarkdownScan {
     let mut scan = MarkdownScan::default();
     scan.front_matter = scan_front_matter(source, &mut scan.errors);
-    match markdown::to_mdast(source, &parse_options()) {
-        Ok(Node::Root(root)) => collect_document(&root.children, source, &mut scan),
+    let bom_offset = if source.starts_with('\u{feff}') {
+        BOM_BYTES
+    } else {
+        0
+    };
+    let ast_source = source.get(bom_offset..).unwrap_or(source);
+    match markdown::to_mdast(ast_source, &parse_options()) {
+        Ok(Node::Root(root)) => collect_document(&root.children, source, bom_offset, &mut scan),
         Ok(_) => scan.errors.push(MarkdownError::ParseFailed {
             range: 0..source.len(),
         }),
@@ -344,7 +350,7 @@ fn parse_options() -> ParseOptions {
     }
 }
 
-fn collect_document(children: &[Node], source: &str, scan: &mut MarkdownScan) {
+fn collect_document(children: &[Node], source: &str, bom_offset: usize, scan: &mut MarkdownScan) {
     let mut stack: Vec<&Node> = children.iter().rev().collect();
     while let Some(node) = stack.pop() {
         match node {
@@ -352,16 +358,23 @@ fn collect_document(children: &[Node], source: &str, scan: &mut MarkdownScan) {
                 if text.value.is_empty() {
                     continue;
                 }
-                if let Some(range) = node_range(node) {
+                if let Some(range) = node_range(node, bom_offset) {
                     scan.scannable_ranges.push(range);
                 }
             }
             Node::Heading(heading) => {
-                collect_heading(node, heading, source, &mut scan.headings, &mut scan.errors);
+                collect_heading(
+                    node,
+                    heading,
+                    source,
+                    bom_offset,
+                    &mut scan.headings,
+                    &mut scan.errors,
+                );
                 push_children(&mut stack, node);
             }
             Node::Link(_) => {
-                if link_shows_text(node, source) {
+                if link_shows_text(node, source, bom_offset) {
                     push_children(&mut stack, node);
                 }
             }
@@ -408,15 +421,17 @@ fn push_children<'tree>(stack: &mut Vec<&'tree Node>, node: &'tree Node) {
     }
 }
 
-fn link_shows_text(node: &Node, source: &str) -> bool {
-    match node_range(node) {
+fn link_shows_text(node: &Node, source: &str, bom_offset: usize) -> bool {
+    match node_range(node, bom_offset) {
         Some(range) => source.as_bytes().get(range.start) == Some(&b'['),
         None => true,
     }
 }
 
-fn node_range(node: &Node) -> Option<Range<usize>> {
-    node.position().and_then(position_range)
+fn node_range(node: &Node, offset: usize) -> Option<Range<usize>> {
+    node.position()
+        .and_then(position_range)
+        .map(|range| (range.start + offset)..(range.end + offset))
 }
 
 fn position_range(position: &Position) -> Option<Range<usize>> {
@@ -428,10 +443,11 @@ fn collect_heading(
     node: &Node,
     heading: &Heading,
     source: &str,
+    bom_offset: usize,
     headings: &mut Vec<MarkdownHeading>,
     errors: &mut Vec<MarkdownError>,
 ) {
-    let Some(range) = node_range(node) else {
+    let Some(range) = node_range(node, bom_offset) else {
         errors.push(MarkdownError::ParseFailed {
             range: 0..source.len(),
         });
@@ -440,12 +456,12 @@ fn collect_heading(
     let content_start = heading
         .children
         .first()
-        .and_then(|child| node_range(child).map(|child_range| child_range.start))
+        .and_then(|child| node_range(child, bom_offset).map(|child_range| child_range.start))
         .unwrap_or_else(|| heading_content_start(source, &range));
     let content_end = heading
         .children
         .last()
-        .and_then(|child| node_range(child).map(|child_range| child_range.end))
+        .and_then(|child| node_range(child, bom_offset).map(|child_range| child_range.end))
         .filter(|end| *end >= content_start && *end <= source.len())
         .unwrap_or(content_start);
     let mut visible_end = content_end;
@@ -1334,5 +1350,24 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert!(matches!(&entries[0].0.value, YamlValue::Scalar(key) if key == "sibling"));
         assert!(matches!(&entries[0].1.value, YamlValue::Scalar(value) if value == "ok"));
+    }
+
+    #[test]
+    fn bom_prefixed_front_matter_is_excluded_from_body_scan_and_preserves_offsets() {
+        let source = "\u{feff}---\nid: chapter-1\nkind: chapter\nname: \"Prologue @{hero}\"\n---\n\n# Opening\n\nBody @{hero} text\n";
+        let scan = scan_markdown(source);
+        assert!(scan.front_matter.is_some());
+        assert_eq!(scan.headings.len(), 1);
+        assert_eq!(&source[scan.headings[0].text_range.clone()], "Opening");
+        for range in &scan.scannable_ranges {
+            let slice = &source[range.clone()];
+            assert!(!slice.contains("chapter-1"), "front matter leaked: {slice}");
+            assert!(!slice.contains("Prologue"), "front matter leaked: {slice}");
+        }
+        assert!(
+            scan.scannable_ranges
+                .iter()
+                .any(|range| &source[range.clone()] == "Body @{hero} text")
+        );
     }
 }

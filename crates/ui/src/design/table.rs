@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable, Size, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Icon, Selectable, Sizable, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, InteractiveElement as _,
@@ -10,6 +10,7 @@ use gpui_kit::{
 use theme::{AppTheme, TypographyRole};
 
 use super::empty_state::{EmptyState, EmptyStateVariant};
+use super::icons::{Concept, concept};
 use super::row::{Row, styled_text, table_profile};
 
 pub(crate) const SIMPLE_TABLE_ROW_LIMIT: usize = 200;
@@ -282,9 +283,9 @@ fn chevron_gutter(metrics: theme::SizeMetrics, expanded: Option<bool>) -> Div {
         return div().w(metrics.icon).flex_shrink_0();
     };
     let icon = if expanded {
-        Icon::new(IconName::ChevronDown)
+        Icon::new(concept(Concept::Collapse))
     } else {
-        Icon::new(IconName::ChevronRight)
+        Icon::new(concept(Concept::Expand))
     };
     div()
         .flex()
@@ -453,7 +454,9 @@ impl RenderOnce for SimpleTable {
                     .overflow_hidden()
             })
             .on_key_down(move |event, window, cx| {
-                if !matches!(event.keystroke.key.as_str(), "up" | "down") {
+                if event.keystroke.modifiers.modified()
+                    || !matches!(event.keystroke.key.as_str(), "up" | "down")
+                {
                     return;
                 }
                 let current = keyboard

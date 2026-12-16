@@ -7,11 +7,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::contracts::{
     AgentError, ClientToolResult, ContextBudget, ExecutionMode, ModelResolveRequest,
-    ModelSelection, RunOutcome,
-    SessionFile, SessionHandle, TemporaryControl, TemporaryEvent, TemporaryEvents, TemporaryHandle,
-    TemporaryOptions, TemporaryRun as TemporaryRunRequest, TemporaryStatus, TemporaryToolResult,
-    ToolContent, ToolContext, ToolDefinition, ToolError, ToolInvocation, ToolOutput, ToolRequest,
-    ToolScope, ToolUpdate, WorkspaceId,
+    ModelSelection, RunOutcome, SessionFile, SessionHandle, TemporaryControl, TemporaryEvent,
+    TemporaryEvents, TemporaryHandle, TemporaryOptions, TemporaryRun as TemporaryRunRequest,
+    TemporaryStatus, TemporaryToolResult, ToolContent, ToolContext, ToolDefinition, ToolError,
+    ToolInvocation, ToolOutput, ToolRequest, ToolScope, ToolUpdate, WorkspaceId,
 };
 use crate::runtime::{RunControl, RunHandle, RunObserver, RuntimeInner, validate_arguments};
 
@@ -22,6 +21,8 @@ const MAX_TEMPORARY_IMAGES: usize = 16;
 const MAX_TEMPORARY_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_TEMPORARY_TOTAL_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 const COMPACTION_COOLDOWN_ROUNDS: u32 = 3;
+const MAX_TURNS_PER_RUN: u32 = 64;
+const MAX_REPEATED_TOOL_FAILURES: u8 = 3;
 
 const DEFAULT_SYSTEM_PROMPT: &str = "请根据用户要求完成当前任务，按需使用提供的工具。";
 const COMPACTION_INSTRUCTIONS: &str =
@@ -556,7 +557,9 @@ impl TemporaryOutcome {
     fn failed(error: AgentError) -> Self {
         let outcome = match &error {
             AgentError::Cancelled => RunOutcome::Cancelled,
-            AgentError::ContextOverflow => RunOutcome::Limited(error.clone()),
+            AgentError::ContextOverflow
+            | AgentError::TurnLimitReached
+            | AgentError::ToolLoopDetected => RunOutcome::Limited(error.clone()),
             AgentError::ToolResultUnknown(_) => RunOutcome::ResultUnknown(error.clone()),
             _ => RunOutcome::Failed(error.clone()),
         };
@@ -572,6 +575,8 @@ async fn run_loop(inner: &Arc<RuntimeInner>, input: &TemporaryRunInput) -> Tempo
     append_user(&input.session, &input.prompt, &input.images);
     let mut tool_results = Vec::new();
     let mut rounds = 0u32;
+    let mut repeated_failures = 0u8;
+    let mut last_failed_signature: Option<String> = None;
     let mut compaction_cooldown: Option<(u64, u32)> = None;
     loop {
         if let Err(error) = input.run.pause_boundary().await {
@@ -579,6 +584,9 @@ async fn run_loop(inner: &Arc<RuntimeInner>, input: &TemporaryRunInput) -> Tempo
         }
         if input.run.cancel.is_cancelled() {
             return TemporaryOutcome::failed(AgentError::Cancelled);
+        }
+        if rounds >= MAX_TURNS_PER_RUN {
+            return TemporaryOutcome::failed(AgentError::TurnLimitReached);
         }
         let mut request = build_request(&input.session, &input.selection, &input.tools);
         let budget = ContextBudget::new(
@@ -617,9 +625,25 @@ async fn run_loop(inner: &Arc<RuntimeInner>, input: &TemporaryRunInput) -> Tempo
             Some(providers::FinishReason::ToolCalls)
                 if turn.all_calls_complete() && !turn.calls.is_empty() =>
             {
-                match execute_tools(inner, input, &turn.calls, &mut tool_results).await {
-                    Ok(()) => {}
-                    Err(error) => return TemporaryOutcome::failed(error),
+                let all_failed =
+                    match execute_tools(inner, input, &turn.calls, &mut tool_results).await {
+                        Ok(all_failed) => all_failed,
+                        Err(error) => return TemporaryOutcome::failed(error),
+                    };
+                if all_failed {
+                    let signature = temporary_tool_signature(&turn.calls);
+                    if last_failed_signature.as_deref() == Some(signature.as_str()) {
+                        repeated_failures = repeated_failures.saturating_add(1);
+                    } else {
+                        last_failed_signature = Some(signature);
+                        repeated_failures = 1;
+                    }
+                    if repeated_failures >= MAX_REPEATED_TOOL_FAILURES {
+                        return TemporaryOutcome::failed(AgentError::ToolLoopDetected);
+                    }
+                } else {
+                    last_failed_signature = None;
+                    repeated_failures = 0;
                 }
             }
             Some(providers::FinishReason::Length) => {
@@ -995,13 +1019,22 @@ fn ensure_call(turn: &mut TemporaryTurn, id: &str, name: &str, arguments: Value)
     });
 }
 
+fn temporary_tool_signature(calls: &[TemporaryCall]) -> String {
+    calls
+        .iter()
+        .map(|call| format!("{}:{}", call.name, call.arguments))
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
 async fn execute_tools(
     inner: &Arc<RuntimeInner>,
     input: &TemporaryRunInput,
     calls: &[TemporaryCall],
     tool_results: &mut Vec<TemporaryToolResult>,
-) -> Result<(), AgentError> {
+) -> Result<bool, AgentError> {
     let mut index = 0usize;
+    let mut all_failed = true;
     while index < calls.len() {
         if let Err(error) = input.run.pause_boundary().await {
             cancel_remaining_calls(input, &calls[index..], tool_results);
@@ -1026,6 +1059,9 @@ async fn execute_tools(
             let executions = futures::future::join_all(futures).await;
             let mut stop_error = None;
             for (call, execution) in calls[index..end].iter().zip(executions) {
+                if matches!(&execution, ToolExecution::Output(output) if !output.failed) {
+                    all_failed = false;
+                }
                 if let Err(error) = finish_tool(input, call, execution, tool_results)
                     && stop_error.is_none()
                 {
@@ -1039,6 +1075,9 @@ async fn execute_tools(
             }
         } else {
             let execution = execute_tool(inner, input, &calls[index]).await;
+            if matches!(&execution, ToolExecution::Output(output) if !output.failed) {
+                all_failed = false;
+            }
             let result = finish_tool(input, &calls[index], execution, tool_results);
             index += 1;
             if let Err(error) = result {
@@ -1047,7 +1086,7 @@ async fn execute_tools(
             }
         }
     }
-    Ok(())
+    Ok(all_failed)
 }
 
 fn cancel_remaining_calls(
@@ -1337,10 +1376,8 @@ async fn maybe_compact(
     // Compaction only replaces messages before the retained suffix. If that
     // part is already a short summary, compacting again would only spend a
     // request.
-    let older = providers::TextRequest::new(
-        input.selection.model_id.clone(),
-        messages[..split].to_vec(),
-    );
+    let older =
+        providers::TextRequest::new(input.selection.model_id.clone(), messages[..split].to_vec());
     if crate::context::estimate_request_tokens(&older) < budget.min_reclaim_tokens() {
         return false;
     }
@@ -1453,4 +1490,59 @@ fn message_transcript(message: &providers::Message) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     format!("{role}: {text}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TemporaryCall, TemporaryOutcome, temporary_tool_signature};
+    use crate::contracts::{AgentError, RunOutcome};
+    use serde_json::json;
+
+    #[test]
+    fn temporary_outcome_maps_turn_and_tool_loop_limits_to_limited() {
+        match TemporaryOutcome::failed(AgentError::TurnLimitReached) {
+            TemporaryOutcome::Failed { outcome, error } => {
+                assert_eq!(outcome, RunOutcome::Limited(AgentError::TurnLimitReached));
+                assert_eq!(error, AgentError::TurnLimitReached);
+            }
+            TemporaryOutcome::Completed { .. } => panic!("expected failed outcome"),
+        }
+        match TemporaryOutcome::failed(AgentError::ToolLoopDetected) {
+            TemporaryOutcome::Failed { outcome, error } => {
+                assert_eq!(outcome, RunOutcome::Limited(AgentError::ToolLoopDetected));
+                assert_eq!(error, AgentError::ToolLoopDetected);
+            }
+            TemporaryOutcome::Completed { .. } => panic!("expected failed outcome"),
+        }
+    }
+
+    #[test]
+    fn temporary_tool_signature_distinguishes_arguments() {
+        let first = vec![TemporaryCall {
+            id: "1".to_owned(),
+            name: "read".to_owned(),
+            arguments: json!({"path": "a.txt"}),
+            completed: true,
+        }];
+        let same = vec![TemporaryCall {
+            id: "2".to_owned(),
+            name: "read".to_owned(),
+            arguments: json!({"path": "a.txt"}),
+            completed: true,
+        }];
+        let different = vec![TemporaryCall {
+            id: "3".to_owned(),
+            name: "read".to_owned(),
+            arguments: json!({"path": "b.txt"}),
+            completed: true,
+        }];
+        assert_eq!(
+            temporary_tool_signature(&first),
+            temporary_tool_signature(&same)
+        );
+        assert_ne!(
+            temporary_tool_signature(&first),
+            temporary_tool_signature(&different)
+        );
+    }
 }

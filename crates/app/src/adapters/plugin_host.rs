@@ -383,9 +383,19 @@ impl plugins::PluginStorage for DataPluginStorage {
             let mut config = None;
             let config_directory = Self::config_directory(plugin)?;
             match self.workspace.list(&config_directory).await {
-                Ok(entries) => {
+                Ok(mut entries) => {
+                    entries.sort_by(|left, right| left.path().as_str().cmp(right.path().as_str()));
                     for entry in entries {
                         if entry.entry_type() != workspace::EntryType::File {
+                            continue;
+                        }
+                        let Some(file_name) = entry.path().as_str().rsplit('/').next() else {
+                            continue;
+                        };
+                        let Some(stem) = file_name.strip_suffix(".json") else {
+                            continue;
+                        };
+                        if plugins::PackageDigest::parse_hex(stem).is_err() {
                             continue;
                         }
                         let Some((bytes, revision)) = self
@@ -397,6 +407,9 @@ impl plugins::PluginStorage for DataPluginStorage {
                         let Ok(json) = String::from_utf8(bytes) else {
                             continue;
                         };
+                        if serde_json::from_str::<serde_json::Value>(&json).is_err() {
+                            continue;
+                        }
                         config = Some(plugins::ConfigDocument::new(revision, json));
                         break;
                     }
@@ -1075,5 +1088,44 @@ mod tests {
             .await
             .expect_err("empty staging file rejected");
         assert_eq!(error.code(), plugins::PluginErrorCode::ResourceLimit);
+    }
+
+    #[tokio::test]
+    async fn retained_data_ignores_stray_config_files_and_selects_valid_digest_json() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(directory.path().join("plugins")).expect("lock directory");
+        let storage = DataPluginStorage::open(directory.path(), directory.path())
+            .await
+            .expect("storage");
+        let workspace = storage.workspace.clone();
+        let plugin = plugins::PluginId::parse("example.media").expect("plugin id");
+        let digest = plugins::PackageDigest::from_bytes(b"pkg");
+        let stray_path = WorkspacePath::parse(&format!(
+            "plugins/config/{}/0000-stray.txt",
+            plugin_segment(&plugin)
+        ))
+        .expect("stray path");
+        let config_dir = DataPluginStorage::config_directory(&plugin).expect("config dir");
+        workspace
+            .create_directory(&config_dir)
+            .await
+            .expect("create config dir");
+        workspace
+            .write(&stray_path, b"not a config", WriteMode::CreateNew)
+            .await
+            .expect("write stray");
+        let config_path = DataPluginStorage::config_path(&plugin, &digest).expect("config path");
+        workspace
+            .write(&config_path, br#"{"enabled":true}"#, WriteMode::CreateNew)
+            .await
+            .expect("write config");
+        let retained =
+            plugins::PluginStorage::retained_data(&storage, &plugin, &CancellationToken::new())
+                .await
+                .expect("retained");
+        assert_eq!(
+            retained.config().map(plugins::ConfigDocument::json),
+            Some(r#"{"enabled":true}"#)
+        );
     }
 }

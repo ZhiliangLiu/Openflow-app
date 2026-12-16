@@ -29,8 +29,8 @@ use super::playback::{
 };
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    FloatingToolbar, InlineAlert, StatusTone, action_button, action_button_sized,
-    selected_control, typography,
+    FloatingToolbar, InlineAlert, StatusTone, action_button, action_button_sized, selected_control,
+    typography,
 };
 use crate::format;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
@@ -322,7 +322,9 @@ impl VideoPlayer {
         drop_display_frame(frame, cx);
         self.frame_serial = 0;
         self.autoplay_done = false;
-        self.loop_override = None;
+        if self.source.path() != source.path() {
+            self.loop_override = None;
+        }
         self.return_applied = false;
         self.command_error = None;
         self.scrub = None;
@@ -1063,7 +1065,7 @@ impl VideoPlayer {
         let loop_button = selected_control(
             action_button_sized(loop_id, true, TRANSPORT_CONTROL_SIZE, cx)
                 .ghost()
-                .icon(gpui::assets::IconName::Repeat)
+                .icon(concept(Concept::Repeat))
                 .tooltip(loop_label.clone())
                 .accessibility_label(loop_label)
                 .flex_shrink_0()
@@ -1081,9 +1083,9 @@ impl VideoPlayer {
         let mute_button = action_button_sized(mute_id, true, TRANSPORT_CONTROL_SIZE, cx)
             .ghost()
             .icon(if muted {
-                gpui::assets::IconName::VolumeX
+                concept(Concept::VolumeMuted)
             } else {
-                gpui::assets::IconName::Volume2
+                concept(Concept::VolumeOn)
             })
             .tooltip(mute_label.clone())
             .accessibility_label(mute_label)
@@ -1247,7 +1249,7 @@ impl Render for VideoPlayer {
                                 .flex()
                                 .justify_center()
                                 .px(theme.style.space.panel_padding)
-                                .child(div().w(px(ALERT_WIDTH)).child(alert)),
+                                .child(div().w_full().max_w(px(ALERT_WIDTH)).child(alert)),
                         )
                     })
                     .when(rate_unavailable, |element| {

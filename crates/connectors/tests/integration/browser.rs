@@ -94,6 +94,7 @@ async fn start_server() -> (String, Arc<Mutex<Vec<String>>>) {
 
 fn test_options(profile: &std::path::Path) -> BrowserOptions {
     BrowserOptions::default()
+        .with_allow_loopback(true)
         .with_profile_root(profile.to_path_buf())
         .expect("profile root")
 }

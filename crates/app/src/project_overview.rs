@@ -158,7 +158,7 @@ impl AppHandle {
             {
                 return Err(error);
             }
-            return self.rename_registry_only(directory, name).await;
+            return self.rename_registry_only(&root, directory, name).await;
         }
         let active = {
             let state = self.state();
@@ -168,7 +168,8 @@ impl AppHandle {
                 .is_some_and(|project| project.root.same_directory(&root))
         };
         let manifest = if active {
-            self.rename_active_project_manifest(name).await?
+            self.rename_active_project_manifest(&workspace, name)
+                .await?
         } else {
             self.rename_registered_project_manifest(&root, &workspace, name)
                 .await?
@@ -194,15 +195,19 @@ impl AppHandle {
             manifest.name().to_owned(),
             Some(manifest.id().as_str().to_owned()),
         );
-        if active {
+        {
             let mut state = self.state();
-            if let Some(project) = &mut state.project {
-                project.summary = summary.clone();
+            let still_active = state
+                .project
+                .as_ref()
+                .is_some_and(|project| project.root.same_directory(&root));
+            if still_active {
+                if let Some(project) = &mut state.project {
+                    project.summary = summary.clone();
+                }
+                state.emit(AppEvent::ProjectChanged(Some(summary.clone())));
             }
-            state.emit(AppEvent::ProjectChanged(Some(summary.clone())));
             state.emit(AppEvent::ProjectsChanged);
-        } else {
-            self.state().emit(AppEvent::ProjectsChanged);
         }
         logging::info!("app.project_renamed");
         Ok(summary)
@@ -210,6 +215,7 @@ impl AppHandle {
 
     async fn rename_active_project_manifest(
         &self,
+        workspace: &Workspace,
         name: &str,
     ) -> Result<ProjectManifest, AppError> {
         let epoch = self.project_epoch()?;
@@ -226,7 +232,7 @@ impl AppHandle {
             ProjectTransaction::new(epoch).with_patch(ProjectPatch::manifest(expected, edits));
         self.commit_project_edit(transaction, CancellationToken::new())
             .await?;
-        let (manifest, _) = crate::semantic::read_manifest(&self.semantic_workspace()?.0).await?;
+        let (manifest, _) = crate::semantic::read_manifest(workspace).await?;
         Ok(manifest)
     }
 
@@ -269,6 +275,7 @@ impl AppHandle {
 
     async fn rename_registry_only(
         &self,
+        root: &WorkspaceRoot,
         directory: &Path,
         name: &str,
     ) -> Result<ProjectSummary, AppError> {
@@ -293,14 +300,11 @@ impl AppHandle {
             entry.name().to_owned(),
             entry.project_id().map(str::to_owned),
         );
-        let active = {
-            let state = self.state();
-            state
-                .project
-                .as_ref()
-                .is_some_and(|project| project.root.path() == directory)
-        };
         let mut state = self.state();
+        let active = state
+            .project
+            .as_ref()
+            .is_some_and(|project| project.root.same_directory(root));
         if active {
             if let Some(project) = &mut state.project {
                 project.summary = summary.clone();

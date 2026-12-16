@@ -1,4 +1,6 @@
+#[cfg(test)]
 use std::cell::RefCell;
+#[cfg(test)]
 use std::collections::HashMap;
 
 use gpui_kit::base::{Scrollbar, ScrollbarMode, v_flex};
@@ -11,22 +13,6 @@ use gpui_kit::{
 };
 use theme::AppTheme;
 
-thread_local! {
-    static SCROLL_HANDLES: RefCell<HashMap<(u64, SharedString), ScrollHandle>> =
-        RefCell::new(HashMap::new());
-}
-
-fn scroll_handle(key: &SharedString, window: &Window) -> ScrollHandle {
-    let window_id = window.window_handle().window_id().as_u64();
-    SCROLL_HANDLES.with(|handles| {
-        handles
-            .borrow_mut()
-            .entry((window_id, key.clone()))
-            .or_insert_with(ScrollHandle::new)
-            .clone()
-    })
-}
-
 pub fn persistent_scroll_handle(
     id: impl Into<ElementId>,
     window: &mut Window,
@@ -36,6 +22,44 @@ pub fn persistent_scroll_handle(
         .use_keyed_state(id, cx, |_, _| ScrollHandle::new())
         .read(cx)
         .clone()
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SCROLL_HANDLES: RefCell<HashMap<(u64, SharedString), ScrollHandle>> =
+        RefCell::new(HashMap::new());
+}
+
+#[cfg(test)]
+fn scroll_handle(key: &SharedString, window: &Window) -> ScrollHandle {
+    let window_id = window.window_handle().window_id().as_u64();
+    TEST_SCROLL_HANDLES.with(|handles| {
+        handles
+            .borrow_mut()
+            .entry((window_id, key.clone()))
+            .or_insert_with(ScrollHandle::new)
+            .clone()
+    })
+}
+
+fn restore_scroll_handle(
+    key: &SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) -> ScrollHandle {
+    #[cfg(test)]
+    {
+        let _ = cx;
+        scroll_handle(key, window)
+    }
+    #[cfg(not(test))]
+    {
+        persistent_scroll_handle(
+            ElementId::from(format!("scroll-region-restore-{key}")),
+            window,
+            cx,
+        )
+    }
 }
 
 pub fn contain_vertical_scroll(
@@ -113,7 +137,7 @@ impl ParentElement for ScrollRegion {
 impl RenderOnce for ScrollRegion {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let handle = match self.restore_key.as_ref() {
-            Some(key) => scroll_handle(key, window),
+            Some(key) => restore_scroll_handle(key, window, cx),
             None => persistent_scroll_handle(
                 ElementId::from(format!("{}-scroll-handle", self.id)),
                 window,
@@ -248,13 +272,17 @@ impl Element for ScrollEdge {
 mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        App, Context, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _, Pixels,
-        Render, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, Styled as _, TestAppContext,
-        TestSupportExt as _, VisualTestContext, Window, div, point, px,
+        App, Context, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _,
+        Pixels, Render, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, Styled as _,
+        TestAppContext, TestSupportExt as _, VisualTestContext, Window, div, point, px,
     };
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{ScrollRegion, is_scrolled, scroll_handle};
+
+    fn restore_handle(key: &str, window: &Window, _cx: &mut App) -> ScrollHandle {
+        scroll_handle(&SharedString::from(key), window)
+    }
 
     #[gpui_kit::test]
     fn scroll_handle_is_shared_per_restore_key_within_window_and_isolated_across_windows(
@@ -265,16 +293,16 @@ mod tests {
         let second_window = cx.add_window(|_, _| NestedRegionsHost { short_inner: false });
         let key = SharedString::from("scroll-region-shared-key");
         first_window
-            .update(cx, |_, window, _| {
-                let first = scroll_handle(&key, window);
+            .update(cx, |_, window, cx| {
+                let first = restore_handle(&key, window, cx);
                 first.set_offset(point(px(0.), px(-120.)));
-                let second = scroll_handle(&key, window);
+                let second = restore_handle(&key, window, cx);
                 assert_eq!(second.offset(), point(px(0.), px(-120.)));
             })
             .expect("first window update");
         second_window
-            .update(cx, |_, window, _| {
-                let other_window_handle = scroll_handle(&key, window);
+            .update(cx, |_, window, cx| {
+                let other_window_handle = restore_handle(&key, window, cx);
                 assert_eq!(other_window_handle.offset(), point(px(0.), px(0.)));
             })
             .expect("second window update");
@@ -284,11 +312,14 @@ mod tests {
     fn distinct_restore_keys_keep_distinct_offsets(cx: &mut TestAppContext) {
         cx.update(install_theme);
         let (_, window) = cx.add_window_view(|_, _| NestedRegionsHost { short_inner: false });
-        window.update(|window, _| {
+        window.update(|window, cx| {
             let scrolled = SharedString::from("scroll-region-scrolled-key");
-            scroll_handle(&scrolled, window).set_offset(point(px(0.), px(-80.)));
+            restore_handle(&scrolled, window, cx).set_offset(point(px(0.), px(-80.)));
             let fresh = SharedString::from("scroll-region-fresh-key");
-            assert_eq!(scroll_handle(&fresh, window).offset(), point(px(0.), px(0.)));
+            assert_eq!(
+                restore_handle(&fresh, window, cx).offset(),
+                point(px(0.), px(0.))
+            );
         });
     }
 
@@ -360,8 +391,8 @@ mod tests {
         cx.update(install_theme);
         let (_, window) = cx.add_window_view(|_, _| NestedRegionsHost { short_inner: false });
         settle(window);
-        let outer = window.update(|window, _| {
-            scroll_handle(&SharedString::from("nested-outer-region"), window)
+        let outer = window.update(|window, cx| {
+            restore_handle("nested-outer-region", window, cx)
         });
         let before = window.update(|window, _| window.find("inner-content").bounds().top());
 
@@ -394,8 +425,8 @@ mod tests {
         cx.update(install_theme);
         let (_, window) = cx.add_window_view(|_, _| NestedRegionsHost { short_inner: true });
         settle(window);
-        let outer = window.update(|window, _| {
-            scroll_handle(&SharedString::from("nested-outer-region"), window)
+        let outer = window.update(|window, cx| {
+            restore_handle("nested-outer-region", window, cx)
         });
 
         scroll_region(window, "inner-region", px(-120.));

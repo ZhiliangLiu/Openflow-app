@@ -745,6 +745,11 @@ impl DownloadAttributionTracker {
         self.begun.remove(guid);
         discard_staged_file(staging_dir, guid);
     }
+
+    fn take_cancelled_download_path(&mut self, guid: &str, staging_dir: &Path) -> Option<PathBuf> {
+        self.begun.remove(guid);
+        is_safe_guid(guid).then(|| staging_dir.join(guid))
+    }
 }
 
 enum DownloadCompletionClaim {
@@ -772,7 +777,11 @@ fn discard_staged_file(staging_dir: &Path, guid: &str) {
     if !is_safe_guid(guid) {
         return;
     }
-    if std::fs::remove_file(staging_dir.join(guid)).is_err() {
+    remove_staging_path(&staging_dir.join(guid));
+}
+
+fn remove_staging_path(path: &Path) {
+    if std::fs::remove_file(path).is_err() {
         logging::debug!("connectors.failed_to_discard_an_unattributed_browser_download");
     }
 }
@@ -1214,6 +1223,18 @@ pub struct ManagedBrowserSession {
     document_generation: Arc<AtomicU64>,
 }
 
+impl Drop for ManagedBrowserSession {
+    fn drop(&mut self) {
+        let mut guard = match self.tasks.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for handle in guard.drain(..) {
+            handle.abort();
+        }
+    }
+}
+
 impl ManagedBrowserSession {
     pub async fn launch(
         config: ManagedBrowserConfig,
@@ -1474,8 +1495,18 @@ impl ManagedBrowserSession {
                         }
                     }
                     DownloadProgressState::Canceled => {
-                        lock_tracker(&progress_tracker)
-                            .on_download_cancelled(&event.guid, &staging_dir);
+                        let stale_path = lock_tracker(&progress_tracker)
+                            .take_cancelled_download_path(&event.guid, &staging_dir);
+                        if let Some(path) = stale_path {
+                            if tokio::task::spawn_blocking(move || remove_staging_path(&path))
+                                .await
+                                .is_err()
+                            {
+                                logging::debug!(
+                                    "connectors.failed_to_discard_an_unattributed_browser_download"
+                                );
+                            }
+                        }
                     }
                     DownloadProgressState::InProgress => {}
                 }
@@ -1534,19 +1565,17 @@ impl ManagedBrowserSession {
             };
             if let Some((tab_id, page)) = existing {
                 let reusable = match run_bounded(context, page.url()).await? {
-                    Ok(Some(current_url)) => match self
-                        .config
-                        .origin_policy
-                        .classify_url(&current_url)
-                    {
-                        ManagedOriginClass::SignIn => true,
-                        ManagedOriginClass::Control => canonical_origin(
-                            &current_url,
-                            self.config.origin_policy.allow_loopback_for_testing(),
-                        )
-                        .is_ok_and(|current_origin| current_origin == origin),
-                        ManagedOriginClass::External | ManagedOriginClass::Denied => false,
-                    },
+                    Ok(Some(current_url)) => {
+                        match self.config.origin_policy.classify_url(&current_url) {
+                            ManagedOriginClass::SignIn => true,
+                            ManagedOriginClass::Control => canonical_origin(
+                                &current_url,
+                                self.config.origin_policy.allow_loopback_for_testing(),
+                            )
+                            .is_ok_and(|current_origin| current_origin == origin),
+                            ManagedOriginClass::External | ManagedOriginClass::Denied => false,
+                        }
+                    }
                     Ok(None) | Err(_) => false,
                 };
                 if reusable {

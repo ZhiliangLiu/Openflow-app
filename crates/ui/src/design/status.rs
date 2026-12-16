@@ -122,12 +122,6 @@ impl RenderOnce for StatusBadge {
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
         let color = self.tone.color(theme);
-        let id = self.id.unwrap_or_else(|| {
-            ElementId::NamedChild(
-                Arc::new(ElementId::from("status-badge")),
-                self.label.clone(),
-            )
-        });
         let label = typography(
             div(),
             match self.variant {
@@ -142,10 +136,7 @@ impl RenderOnce for StatusBadge {
             StatusBadgeVariant::Soft => theme.colors.text.primary,
         })
         .child(self.label.clone());
-        h_flex()
-            .id(id)
-            .role(Role::Status)
-            .aria_label(self.label)
+        let badge = h_flex()
             .items_center()
             .flex_shrink_0()
             .gap(theme.style.space.control_gap)
@@ -156,8 +147,16 @@ impl RenderOnce for StatusBadge {
                     .bg(color.alpha(0.12))
             })
             .child(StatusDot::new(self.tone))
-            .child(label)
+            .child(label);
+        let id = self.id.unwrap_or_else(|| {
+            ElementId::NamedChild(Arc::new(ElementId::from("status-badge")), self.label.clone())
+        });
+        badge
+            .id(id)
+            .role(Role::Status)
+            .aria_label(self.label)
             .test_support()
+            .into_any_element()
     }
 }
 

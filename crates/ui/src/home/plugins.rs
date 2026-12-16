@@ -16,8 +16,7 @@ use crate::design::icons::{Concept, concept};
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, InlineAlert, PageScaffold, PageWidth,
-    SectionHeader, StatusBadge, StatusTone, Surface, SwitchField, action_button,
-    typography,
+    SectionHeader, StatusBadge, StatusTone, Surface, SwitchField, action_button, typography,
 };
 use crate::home::projects::RevealBatch;
 use crate::i18n::{LocalizedError, localize_error};
@@ -44,6 +43,7 @@ pub struct PluginsView {
     app_state: Entity<AppState>,
     region: FocusHandle,
     install_focus: FocusHandle,
+    empty_install_focus: FocusHandle,
     card_focus: HashMap<app::PluginId, PluginCardFocus>,
     reveal: RevealBatch,
     installing: bool,
@@ -58,12 +58,14 @@ impl PluginsView {
     pub fn new(app_state: Entity<AppState>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let region = cx.focus_handle();
         let install_focus = cx.focus_handle().tab_stop(true);
+        let empty_install_focus = cx.focus_handle().tab_stop(true);
         let mut reveal = RevealBatch::default();
         reveal.start([ElementId::from("plugins-installed")], cx);
         let mut view = Self {
             app_state: app_state.clone(),
             region,
             install_focus,
+            empty_install_focus,
             card_focus: HashMap::new(),
             reveal,
             installing: false,
@@ -78,7 +80,7 @@ impl PluginsView {
             cx.subscribe(
                 &app_state,
                 |this, _, event: &AppStateEvent, cx| match event {
-                    AppStateEvent::PluginsChanged => {
+                    AppStateEvent::PluginsChanged | AppStateEvent::SnapshotReplaced => {
                         this.sync_card_focus(cx);
                         let plugin_ids = this
                             .app_state
@@ -93,7 +95,6 @@ impl PluginsView {
                     }
                     AppStateEvent::PluginSettingsChanged { .. }
                     | AppStateEvent::PluginNodeStatusChanged { .. }
-                    | AppStateEvent::SnapshotReplaced
                     | AppStateEvent::ProjectChanged
                     | AppStateEvent::ProjectsListChanged
                     | AppStateEvent::DocumentChanged
@@ -800,7 +801,7 @@ impl Render for PluginsView {
                     let install = action_button("plugins-empty-install", true, cx)
                         .icon(Icon::new(concept(Concept::Add)))
                         .label(t!("plugins.install"))
-                        .track_focus(&self.install_focus)
+                        .track_focus(&self.empty_install_focus)
                         .on_click(cx.listener(|this, _, window, cx| this.install(window, cx)));
                     body = body.child(
                         EmptyState::new(

@@ -16,6 +16,7 @@ use workspace::Workspace;
 use workspace::WorkspaceError;
 use workspace::WorkspacePath;
 
+use crate::project_trash::remove_trash_entry_directory;
 use crate::project_trash::stored_trash_entries;
 use crate::project_trash::trash_file_path;
 use crate::project_trash::verified_trash_revision;
@@ -1301,6 +1302,10 @@ impl AppHandle {
         }
         let (workspace, semantic) = self.semantic_workspace()?;
         let _lane = semantic.lane.lock().await;
+        self.validate_epoch(&semantic, None)?;
+        if semantic.identity_changed() {
+            return Err(app_error("project_model.manifest.identity_changed"));
+        }
         let head = workspace
             .repository_head(&cancel)
             .await
@@ -1332,7 +1337,16 @@ impl AppHandle {
                 }
             }
         }
-        let mut media_restored = false;
+        let has_trash_media = plan
+            .media
+            .iter()
+            .any(|media| matches!(media.status, RestoreMediaStatus::FromTrash));
+        let stored_entries = if has_trash_media {
+            stored_trash_entries(&workspace, &cancel).await?
+        } else {
+            Vec::new()
+        };
+        let mut restored_trash_ids = Vec::new();
         for media in &plan.media {
             let RestoreMediaStatus::FromTrash = media.status else {
                 continue;
@@ -1341,12 +1355,11 @@ impl AppHandle {
                 .entry
                 .clone()
                 .ok_or_else(|| app_error("project_model.media_purged"))?;
-            let stored = stored_trash_entries(&workspace, &cancel)
-                .await?
-                .into_iter()
+            let stored = stored_entries
+                .iter()
                 .find(|stored| stored.entry.id() == &entry_id)
                 .ok_or_else(|| app_error("project_model.media_purged"))?;
-            let revision = verified_trash_revision(&workspace, &stored, &cancel).await?;
+            let revision = verified_trash_revision(&workspace, stored, &cancel).await?;
             let file = trash_file_path(&stored.entry)?;
             transaction = transaction
                 .with_patch(ProjectPatch::move_file(file, media.path.clone(), revision))
@@ -1354,10 +1367,13 @@ impl AppHandle {
                     stored.entry_path.clone(),
                     stored.entry_revision.clone(),
                 ));
-            media_restored = true;
+            restored_trash_ids.push(entry_id);
         }
         let receipt = self.commit_locked(transaction, cancel).await?;
-        if media_restored {
+        if !restored_trash_ids.is_empty() {
+            for id in &restored_trash_ids {
+                remove_trash_entry_directory(&workspace, id).await;
+            }
             self.emit_trash_changed(&semantic);
         }
         Ok(receipt)

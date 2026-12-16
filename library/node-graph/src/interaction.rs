@@ -913,6 +913,14 @@ fn handle_mouse_up(
     }
 }
 
+fn select_primary_dragged_node(pressed: &NodeId, dragged: &[(NodeId, Point)]) -> Option<NodeId> {
+    dragged
+        .iter()
+        .find(|(dragged_id, _)| dragged_id == pressed)
+        .or_else(|| dragged.first())
+        .map(|(dragged_id, _)| dragged_id.clone())
+}
+
 fn begin_gesture(
     interaction: &Rc<RefCell<Interaction>>,
     inputs: &FrameInputs,
@@ -946,14 +954,14 @@ fn begin_gesture(
                     })
                     .collect()
             };
-            if dragged.is_empty() {
+            let Some(primary) = select_primary_dragged_node(&id, &dragged) else {
                 return;
-            }
+            };
             clear_hovered(interaction, inputs, window, cx);
             {
                 let mut state = interaction.borrow_mut();
                 state.state = GestureState::DraggingNodes(DraggingNodes {
-                    primary: id.clone(),
+                    primary: primary.clone(),
                     start_world: pressed.start_world,
                     nodes: dragged.clone(),
                 });
@@ -968,7 +976,7 @@ fn begin_gesture(
                 interaction,
                 inputs,
                 &DraggingNodes {
-                    primary: id,
+                    primary,
                     start_world: pressed.start_world,
                     nodes: dragged,
                 },
@@ -1373,8 +1381,8 @@ fn hover_edge(inputs: &FrameInputs, world: Point, cx: &mut App) -> Option<EdgeId
     }
     let tolerance = EDGE_HIT_TOLERANCE_PX / zoom;
     let presentation = &inputs.edge_presentation;
-    let software_fast_batch = inputs.software_mode
-        && graph.edge_count() > crate::render::FAST_EDGE_COUNT_THRESHOLD;
+    let software_fast_batch =
+        inputs.software_mode && graph.edge_count() > crate::render::FAST_EDGE_COUNT_THRESHOLD;
     let is_active = |edge: &crate::contracts::GraphEdge| {
         inputs.selection.contains_edge(&edge.id)
             || inputs.selection.contains_node(&edge.from.node)
@@ -1538,8 +1546,8 @@ fn hit_target(
     }
     let tolerance = EDGE_HIT_TOLERANCE_PX / zoom;
     let presentation = &inputs.edge_presentation;
-    let software_fast_batch = inputs.software_mode
-        && graph.edge_count() > crate::render::FAST_EDGE_COUNT_THRESHOLD;
+    let software_fast_batch =
+        inputs.software_mode && graph.edge_count() > crate::render::FAST_EDGE_COUNT_THRESHOLD;
     let is_active = |edge: &crate::contracts::GraphEdge| {
         selection.contains_edge(&edge.id)
             || selection.contains_node(&edge.from.node)
@@ -1809,5 +1817,22 @@ mod tests {
             None,
             "a node cannot connect to itself"
         );
+    }
+
+    #[test]
+    fn select_primary_dragged_node_falls_back_when_pressed_node_is_locked() {
+        let locked = NodeId::new("locked");
+        let movable = NodeId::new("movable");
+        let second = NodeId::new("second");
+        let dragged = vec![
+            (movable.clone(), Point::new(10.0, 20.0)),
+            (second.clone(), Point::new(30.0, 40.0)),
+        ];
+        assert_eq!(
+            select_primary_dragged_node(&locked, &dragged),
+            Some(movable.clone())
+        );
+        assert_eq!(select_primary_dragged_node(&second, &dragged), Some(second));
+        assert_eq!(select_primary_dragged_node(&locked, &[]), None);
     }
 }

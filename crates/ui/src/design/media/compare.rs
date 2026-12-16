@@ -1,7 +1,5 @@
 extern crate gpui_kit as gpui;
 
-use std::rc::Rc;
-
 use gpui::base::motion::{Spring, spring};
 use gpui::component::{Icon, Sizable as _, Size as ControlSize, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
@@ -31,8 +29,6 @@ const BADGE_GAP_FRACTION: f32 = 0.06;
 const RATIO_STEP: f32 = 0.05;
 const MIN_MANUAL_ZOOM: f32 = 0.25;
 const MAX_MANUAL_ZOOM: f32 = 8.;
-
-type ChangeHandler = dyn Fn(&CompareMode, &mut Window, &mut App);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CompareMode {
@@ -708,7 +704,6 @@ pub struct CompareView {
     before_presentation: Option<ThumbnailPresentation>,
     after_presentation: Option<ThumbnailPresentation>,
     backdrop: Option<MediaBackdrop>,
-    _on_change: Option<Rc<ChangeHandler>>,
 }
 
 impl CompareView {
@@ -727,7 +722,6 @@ impl CompareView {
             before_presentation: None,
             after_presentation: None,
             backdrop: None,
-            _on_change: None,
         }
     }
 
@@ -748,14 +742,6 @@ impl CompareView {
     ) -> Self {
         self.before_presentation = Some(before);
         self.after_presentation = Some(after);
-        self
-    }
-
-    pub fn on_change(
-        mut self,
-        handler: impl Fn(&CompareMode, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self._on_change = Some(Rc::new(handler));
         self
     }
 }
@@ -939,7 +925,10 @@ impl RenderOnce for CompareView {
                         drag_up_out.update(cx, |state, cx| state.end_drag(cx));
                     })
                     .on_key_down(move |event, window, cx| {
-                        if !ready || !focus.contains_focused(window, cx) {
+                        if !ready
+                            || event.keystroke.modifiers.modified()
+                            || !focus.contains_focused(window, cx)
+                        {
                             return;
                         }
                         if key_state

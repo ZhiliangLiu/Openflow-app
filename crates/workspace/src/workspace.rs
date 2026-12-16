@@ -21,6 +21,7 @@ pub use contracts::*;
 
 pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "workspace.checkpoint_marker_cleanup_failed",
+    "workspace.checkpoint_marker_temp_cleanup_failed",
     "workspace.checkpoint_marker_update_failed",
     "workspace.directory_sync_failed",
     "workspace.executable_archive_staged",

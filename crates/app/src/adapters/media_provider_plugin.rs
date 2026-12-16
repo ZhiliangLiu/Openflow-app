@@ -3040,17 +3040,16 @@ async fn download_reference(
     max: u64,
     cancel: &CancellationToken,
 ) -> Result<Vec<u8>, ProviderError> {
-    let host = url
-        .host_str()
-        .ok_or_else(|| ProviderError::invalid_config("media reference url has no host"))?;
+    let origin = connectors::AllowedOrigin::parse(&url.origin().ascii_serialization())
+        .map_err(|_| ProviderError::invalid_config("media reference url has no host"))?;
     let client =
         WebClient::new(SearchOptions::default(), FetchOptions::default()).map_err(|_| {
             ProviderError::Network {
                 message: "media reference client unavailable".to_owned(),
             }
         })?;
-    let policy = HttpPolicy::new(vec![host.to_owned()])
-        .and_then(|policy| policy.with_response_limit(max as usize))
+    let policy = HttpPolicy::new_origins(vec![origin])
+        .with_response_limit(max as usize)
         .map_err(|_| ProviderError::invalid_config("media reference url is invalid"))?
         .with_follow_redirects(false);
     let request = HttpRequest::new(

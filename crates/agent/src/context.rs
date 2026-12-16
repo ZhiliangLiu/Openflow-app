@@ -75,10 +75,7 @@ pub(crate) fn estimate_request_tokens(request: &providers::TextRequest) -> u64 {
                     units += text_units(id) + text_units(name) + text_units(&arguments.to_string());
                 }
                 providers::MessageBlock::ToolResult {
-                    id,
-                    text,
-                    images,
-                    ..
+                    id, text, images, ..
                 } => {
                     units += text_units(id) + text_units(text);
                     tokens += images.len() as u64 * IMAGE_TOKEN_ESTIMATE;
@@ -146,12 +143,7 @@ pub(crate) fn pruned_entry_ids<'a>(
         else {
             continue;
         };
-        ids.extend(
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned),
-        );
+        ids.extend(items.iter().filter_map(Value::as_str).map(str::to_owned));
     }
     ids
 }
@@ -429,71 +421,18 @@ impl RuntimeInner {
         &self,
         state: &Arc<SessionState>,
     ) -> Result<bool, AgentError> {
-        let (oldest_id, thinking_hashes) = {
+        let next_offload = {
             let loaded = state
                 .document
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let document = &loaded.document;
-            let full_branch: Vec<SessionEntry> = document.branch().into_iter().cloned().collect();
-            let active_start = full_branch
-                .iter()
-                .rposition(|entry| entry.entry_type == "compaction")
-                .map(|position| {
-                    full_branch[position]
-                        .raw
-                        .get("firstKeptEntryId")
-                        .and_then(Value::as_str)
-                        .and_then(|id| full_branch.iter().position(|entry| entry.id == id))
-                        .unwrap_or(position)
-                })
-                .unwrap_or(0);
-            let branch = full_branch.get(active_start..).unwrap_or(&[]);
-            let (offloaded_images, offloaded_thinking) = document.offloaded_images();
-            let mut oldest: Option<(usize, String)> = None;
-            let mut assistant_thinking = Vec::new();
-            for (entry_index, entry) in branch.iter().enumerate() {
-                if entry.custom_type() == Some("openflowDeletedUser")
-                    || entry.custom_type() == Some("openflowDeletedEntry")
-                {
-                    continue;
-                }
-                if matches!(entry.role(), Some("user") | Some("toolResult"))
-                    && oldest.is_none()
-                    && let Some(content) = entry.content().and_then(Value::as_array)
-                {
-                    for part in content {
-                        let Some(reference_value) = part.get("openflowImage") else {
-                            continue;
-                        };
-                        if let Ok(reference) =
-                            serde_json::from_value::<ImageReference>(reference_value.clone())
-                            && !offloaded_images.contains(&reference.id)
-                        {
-                            oldest = Some((entry_index, reference.id));
-                            break;
-                        }
-                    }
-                }
-                if entry.role() == Some("assistant") && has_thinking_part(entry) {
-                    let message_hash = content_hash(entry);
-                    if !offloaded_thinking.contains(&message_hash) {
-                        assistant_thinking.push(AssistantThinking {
-                            entry_index,
-                            content_hash: message_hash,
-                        });
-                    }
-                }
-            }
-            match oldest {
-                Some((entry_index, id)) => {
-                    let thinking = affected_thinking_hashes(&assistant_thinking, entry_index);
-                    (Some(id), thinking)
-                }
-                None => (None, Vec::new()),
-            }
+            find_oldest_active_image_for_offload(
+                &loaded.document,
+                state.handle.session_id().as_str(),
+                state.project_epoch().as_deref(),
+            )
         };
-        let Some(oldest_id) = oldest_id else {
+        let Some((oldest_id, thinking_hashes)) = next_offload else {
             return Ok(false);
         };
         self.append_image_offload(state, vec![oldest_id], thinking_hashes)
@@ -538,6 +477,79 @@ struct ActiveImage {
 struct AssistantThinking {
     entry_index: usize,
     content_hash: String,
+}
+
+fn find_oldest_active_image_for_offload(
+    document: &SessionDocument,
+    session_id: &str,
+    project_epoch: Option<&str>,
+) -> Option<(String, Vec<String>)> {
+    let full_branch: Vec<SessionEntry> = document.branch().into_iter().cloned().collect();
+    let active_start = full_branch
+        .iter()
+        .rposition(|entry| entry.entry_type == "compaction")
+        .map(|position| {
+            full_branch[position]
+                .raw
+                .get("firstKeptEntryId")
+                .and_then(Value::as_str)
+                .and_then(|id| full_branch.iter().position(|entry| entry.id == id))
+                .unwrap_or(position)
+        })
+        .unwrap_or(0);
+    let branch = full_branch.get(active_start..).unwrap_or(&[]);
+    let (offloaded_images, offloaded_thinking) = document.offloaded_images();
+    let project_contexts = stored_project_contexts_for_epoch(document, session_id, project_epoch);
+    let mut oldest: Option<(usize, String)> = None;
+    let mut assistant_thinking = Vec::new();
+    for (entry_index, entry) in branch.iter().enumerate() {
+        if entry.custom_type() == Some("openflowDeletedUser")
+            || entry.custom_type() == Some("openflowDeletedEntry")
+        {
+            continue;
+        }
+        if entry.role() == Some("user")
+            && oldest.is_none()
+            && let Some(frozen) = project_contexts.get(&entry.id)
+        {
+            for reference in frozen.images() {
+                if !offloaded_images.contains(&reference.id) {
+                    oldest = Some((entry_index, reference.id.clone()));
+                    break;
+                }
+            }
+        }
+        if matches!(entry.role(), Some("user") | Some("toolResult"))
+            && oldest.is_none()
+            && let Some(content) = entry.content().and_then(Value::as_array)
+        {
+            for part in content {
+                let Some(reference_value) = part.get("openflowImage") else {
+                    continue;
+                };
+                if let Ok(reference) =
+                    serde_json::from_value::<ImageReference>(reference_value.clone())
+                    && !offloaded_images.contains(&reference.id)
+                {
+                    oldest = Some((entry_index, reference.id));
+                    break;
+                }
+            }
+        }
+        if entry.role() == Some("assistant") && has_thinking_part(entry) {
+            let message_hash = content_hash(entry);
+            if !offloaded_thinking.contains(&message_hash) {
+                assistant_thinking.push(AssistantThinking {
+                    entry_index,
+                    content_hash: message_hash,
+                });
+            }
+        }
+    }
+    oldest.map(|(entry_index, id)| {
+        let thinking = affected_thinking_hashes(&assistant_thinking, entry_index);
+        (id, thinking)
+    })
 }
 
 fn affected_thinking_hashes(
@@ -2074,5 +2086,54 @@ mod tests {
         assert!(prompt.contains("[内容已按提示长度截断]"));
         assert!(!prompt.contains("g".repeat(MAX_GLOBAL_INSTRUCTIONS_BYTES + 1).as_str()));
         assert!(!prompt.contains("m".repeat(MAX_MEMORY_DOCUMENT_BYTES + 1).as_str()));
+    }
+
+    #[test]
+    fn oldest_active_image_for_offload_finds_frozen_project_context_images() {
+        let mut document = SessionDocument::new(
+            "session-1".to_owned(),
+            "2026-01-01T00:00:00.000Z".to_owned(),
+            "workspace".to_owned(),
+        );
+        let user_id = document
+            .append_message(
+                "user",
+                Value::String("inspect image".to_owned()),
+                "2026-01-01T00:00:01.000Z",
+            )
+            .expect("user message");
+        let image = ImageReference {
+            id: "frozen-img-1".to_owned(),
+            path: "attachments/frozen-img-1.png".to_owned(),
+            source_path: "shot.png".to_owned(),
+            mime_type: "image/png".to_owned(),
+            bytes: 1024,
+            note: None,
+        };
+        let frozen = FrozenProjectContext::default().with_images(vec![image]);
+        append_project_context(
+            &mut document,
+            &user_id,
+            "session-1",
+            &frozen,
+            "2026-01-01T00:00:02.000Z",
+        )
+        .expect("project context");
+
+        let found = find_oldest_active_image_for_offload(&document, "session-1", None);
+        assert_eq!(found, Some(("frozen-img-1".to_owned(), Vec::new())));
+
+        document
+            .append_custom(
+                "openflowImageOffload",
+                json!({
+                    "images": ["frozen-img-1"],
+                    "thinking": [],
+                }),
+                "2026-01-01T00:00:03.000Z",
+            )
+            .expect("image offload");
+        let after = find_oldest_active_image_for_offload(&document, "session-1", None);
+        assert_eq!(after, None);
     }
 }

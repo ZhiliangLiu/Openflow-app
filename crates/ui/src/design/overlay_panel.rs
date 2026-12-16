@@ -358,7 +358,7 @@ impl RenderOnce for OverlayPanel {
             .when(present, |panel| {
                 panel.on_key_down(
                     move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-                        if event.keystroke.key != "escape" {
+                        if event.keystroke.modifiers.modified() || event.keystroke.key != "escape" {
                             return;
                         }
                         cx.stop_propagation();

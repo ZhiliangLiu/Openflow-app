@@ -1446,30 +1446,39 @@ impl WorkingSet {
         self.load(&to).await?;
         let source = self.file(&from)?.current.clone();
         let destination = self.file(&to)?.current.clone();
+        let expected_revision = if redo {
+            file.before_revision.as_ref()
+        } else {
+            file.after_revision.as_ref()
+        };
         let bytes = match file.after.as_ref() {
             Some(bytes) => {
+                if source.is_none()
+                    && destination
+                        .as_ref()
+                        .is_some_and(|current| current.as_ref() == bytes.as_ref())
+                {
+                    return Ok(());
+                }
                 if source.as_ref() != Some(bytes) {
                     return Err(self.conflict(&from));
                 }
                 Arc::clone(bytes)
             }
-            None => match &source {
-                Some(bytes) => Arc::clone(bytes),
-                None => return Err(self.conflict(&from)),
-            },
+            None => {
+                if let Some(expected) = expected_revision
+                    && self.file(&from)?.revision().as_ref() != Some(expected)
+                {
+                    return Err(self.conflict(&from));
+                }
+                match &source {
+                    Some(bytes) => Arc::clone(bytes),
+                    None => return Err(self.conflict(&from)),
+                }
+            }
         };
-        if source.is_none()
-            && destination
-                .as_ref()
-                .is_some_and(|current| current.as_ref() == bytes.as_ref())
-        {
-            return Ok(());
-        }
         if destination.is_some() {
             return Err(self.conflict(&to));
-        }
-        if source.is_none() {
-            return Err(self.conflict(&from));
         }
         self.file_mut(&from)?.current = None;
         self.file_mut(&to)?.current = Some(bytes);
@@ -1519,13 +1528,34 @@ impl WorkingSet {
             }
             (None, Some(_), _) => Err(self.conflict(&file.path)),
             (None, None, None) => Ok(()),
-            (Some(_), None, None) => {
-                self.file_mut(&file.path)?.current = None;
-                Ok(())
-            }
+            (Some(_), None, None) => Err(self.conflict(&file.path)),
             (Some(_), None, Some(_)) => Err(self.conflict(&file.path)),
         }
     }
+}
+
+async fn ensure_mutation_parent_directories(
+    workspace: &Workspace,
+    mutations: &[Mutation],
+) -> Result<(), WorkspaceError> {
+    for mutation in mutations {
+        let needs_parent_directory = match &mutation.change {
+            MutationChange::Write { .. } => mutation.expected.is_none(),
+            MutationChange::Move { .. } => true,
+            MutationChange::Delete => false,
+        };
+        if !needs_parent_directory {
+            continue;
+        }
+        let Some(parent) = mutation.path.parent() else {
+            continue;
+        };
+        if parent.as_str().is_empty() {
+            continue;
+        }
+        workspace.create_directory(&parent).await?;
+    }
+    Ok(())
 }
 
 fn bounded_fragment(bytes: &[u8]) -> String {
@@ -2308,23 +2338,6 @@ impl AppHandle {
                 semantic.snapshot(),
             ));
         }
-        for mutation in &mutations {
-            let needs_parent_directory = match &mutation.change {
-                MutationChange::Write { .. } => mutation.expected.is_none(),
-                MutationChange::Move { .. } => true,
-                MutationChange::Delete => false,
-            };
-            if !needs_parent_directory {
-                continue;
-            }
-            let Some(parent) = mutation.path.parent() else {
-                continue;
-            };
-            if parent.as_str().is_empty() {
-                continue;
-            }
-            workspace.create_directory(&parent).await?;
-        }
         let published = self
             .publish_mutations(&working, &mutations, &cancel)
             .await
@@ -2674,6 +2687,7 @@ impl AppHandle {
             return Err(ApplyFailure::Error(app_error("app.cancelled")));
         }
         let workspace = &working.workspace;
+        ensure_mutation_parent_directories(workspace, mutations).await?;
         let mut outcomes = Vec::with_capacity(mutations.len());
         if mutations.len() == 1 {
             let mutation = &mutations[0];

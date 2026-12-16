@@ -99,10 +99,8 @@ pub fn rename_entity_variant_media(
         return None;
     }
     let elements = media_elements(source_xml, variant_id);
-    let (_, range) = elements
-        .into_iter()
-        .find(|(id, _)| id == media_id)?;
-    let open_end = range.start + source_xml.get(range.clone())?.find('>')? + 1;
+    let (_, range) = elements.into_iter().find(|(id, _)| id == media_id)?;
+    let open_end = find_tag_end(source_xml, range.start, range.end)?;
     let escaped = escape_xml_attribute(trimmed);
     let (replace_range, replacement) =
         match attribute_value_range(source_xml, range.start, open_end, "name") {
@@ -325,11 +323,7 @@ fn media_elements(source: &str, variant: &str) -> Vec<(String, Range<usize>)> {
             cursor = name_end;
             continue;
         }
-        let Some(tag_end) = source
-            .get(start..close_start)
-            .and_then(|rest| rest.find('>'))
-            .map(|offset| start + offset + 1)
-        else {
+        let Some(tag_end) = find_tag_end(source, start, close_start) else {
             break;
         };
         let end = if source
@@ -365,7 +359,7 @@ fn variant_element(source: &str, variant: &str) -> Option<VariantElement> {
             cursor = name_end;
             continue;
         }
-        let tag_end = source.get(start..)?.find('>')? + start + 1;
+        let tag_end = find_tag_end(source, start, source.len())?;
         let self_closing = source
             .get(start..tag_end)
             .is_some_and(|tag| tag.trim_end().ends_with("/>"));
@@ -390,28 +384,82 @@ fn variant_element(source: &str, variant: &str) -> Option<VariantElement> {
     None
 }
 
+fn find_tag_end(source: &str, start: usize, limit: usize) -> Option<usize> {
+    let bytes = source.as_bytes().get(start..limit)?;
+    let mut quote: Option<u8> = None;
+    for (offset, byte) in bytes.iter().copied().enumerate() {
+        match quote {
+            Some(active) if byte == active => quote = None,
+            Some(_) => {}
+            None if byte == b'"' || byte == b'\'' => quote = Some(byte),
+            None if byte == b'>' => return Some(start + offset + 1),
+            None => {}
+        }
+    }
+    None
+}
+
 fn attribute_value_range(
     source: &str,
     tag_start: usize,
     tag_end: usize,
     name: &str,
 ) -> Option<Range<usize>> {
-    let tag = source.get(tag_start..tag_end)?;
-    let pattern = format!("{name}=\"");
-    let mut search_from = 0usize;
-    while let Some(relative) = tag.get(search_from..)?.find(&pattern) {
-        let offset = search_from + relative;
-        if offset > 0
-            && tag
-                .as_bytes()
-                .get(offset - 1)
-                .is_some_and(u8::is_ascii_whitespace)
+    let bytes = source.as_bytes().get(tag_start..tag_end)?;
+    let mut cursor = 0usize;
+    while cursor < bytes.len()
+        && bytes[cursor] != b' '
+        && bytes[cursor] != b'\t'
+        && bytes[cursor] != b'\r'
+        && bytes[cursor] != b'\n'
+    {
+        cursor += 1;
+    }
+    while cursor < bytes.len() {
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() || bytes[cursor] == b'>' || bytes[cursor] == b'/' {
+            break;
+        }
+        let name_start = cursor;
+        while cursor < bytes.len()
+            && !bytes[cursor].is_ascii_whitespace()
+            && bytes[cursor] != b'='
+            && bytes[cursor] != b'>'
+            && bytes[cursor] != b'/'
         {
-            let value_start = tag_start + offset + pattern.len();
-            let value_end = source.get(value_start..tag_end)?.find('"')? + value_start;
+            cursor += 1;
+        }
+        let attr_name = source.get(tag_start + name_start..tag_start + cursor)?;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if bytes.get(cursor) != Some(&b'=') {
+            continue;
+        }
+        cursor += 1;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        let quote = match bytes.get(cursor).copied() {
+            Some(b'"') => b'"',
+            Some(b'\'') => b'\'',
+            _ => return None,
+        };
+        cursor += 1;
+        let value_start = tag_start + cursor;
+        while cursor < bytes.len() && bytes[cursor] != quote {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() {
+            return None;
+        }
+        let value_end = tag_start + cursor;
+        cursor += 1;
+        if attr_name == name {
             return Some(value_start..value_end);
         }
-        search_from = offset + pattern.len();
     }
     None
 }
@@ -556,13 +604,14 @@ mod tests {
         assert!(renamed.contains(
             "<media id=\"image-1\" src=\"media/imports/linxiao-default-image-1.png\" name=\"Hero Shot\" />"
         ));
-        assert!(renamed.contains("  <variant id=\"default\" name=\"Default\">\n    <desc>Short hair</desc>\n"));
+        assert!(renamed.contains(
+            "  <variant id=\"default\" name=\"Default\">\n    <desc>Short hair</desc>\n"
+        ));
+        assert_eq!(renamed.matches("id=\"image-1\"").count(), 1);
         assert_eq!(
-            renamed.matches("id=\"image-1\"").count(),
-            1
-        );
-        assert_eq!(
-            renamed.matches("media/imports/linxiao-default-image-1.png").count(),
+            renamed
+                .matches("media/imports/linxiao-default-image-1.png")
+                .count(),
             1
         );
     }
@@ -623,9 +672,7 @@ mod tests {
             "A & B \"quoted\" <tag>",
         )
         .expect("escaped name succeeds");
-        assert!(renamed.contains(
-            "name=\"A &amp; B &quot;quoted&quot; &lt;tag&gt;\""
-        ));
+        assert!(renamed.contains("name=\"A &amp; B &quot;quoted&quot; &lt;tag&gt;\""));
         assert!(renamed.contains("id=\"image-1\""));
         assert!(renamed.contains("src=\"media/imports/linxiao-default-image-1.png\""));
     }
@@ -644,14 +691,8 @@ mod tests {
             .is_none()
         );
         assert!(
-            rename_entity_variant_media(
-                source,
-                "entities/linxiao.xml",
-                "default",
-                "image-1",
-                "",
-            )
-            .is_none()
+            rename_entity_variant_media(source, "entities/linxiao.xml", "default", "image-1", "",)
+                .is_none()
         );
         assert!(
             rename_entity_variant_media(
@@ -694,5 +735,20 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn rename_handles_angle_brackets_in_attributes_and_single_quotes() {
+        let source = "<entity id='linxiao' kind='character' name='Lin Xiao'><variant id='default' name='A > B'><desc /><media id='image-1' name='Scene 1 -> 2' src='media/imports/a.png' /></variant></entity>";
+        let updated = rename_entity_variant_media(
+            source,
+            "entities/linxiao.xml",
+            "default",
+            "image-1",
+            "Scene 2",
+        )
+        .expect("rename with single quotes and > inside attributes should succeed");
+        assert!(updated.contains("name='Scene 2'"));
+        assert!(updated.contains("src='media/imports/a.png'"));
     }
 }

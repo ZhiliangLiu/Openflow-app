@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use app::{AppHandle, AssetType};
-use gpui::assets::IconName;
 use gpui::base::{
     FocusTrapElement as _, Root, RootPlugin, VirtualListScrollHandle, h_virtual_list,
 };
@@ -489,7 +488,7 @@ fn raster_fade(
     let Some(image) = image else {
         return (None, 1.);
     };
-    let (reset, unchanged, generation) = {
+    let (reset, unchanged, previous_stored, last_stored, generation, primed) = {
         let state = fade.read(cx);
         (
             state.session_generation != session_generation
@@ -498,46 +497,67 @@ fn raster_fade(
                 .last
                 .as_ref()
                 .is_some_and(|last| Arc::ptr_eq(last, image)),
+            state.previous.clone(),
+            state.last.clone(),
             state.fade_generation,
+            state.primed,
         )
     };
     if reset {
-        fade.update(cx, |state, cx| {
-            if let Some(image) = state.last.take() {
-                drop_if_unique(image, Some(&mut *window), cx);
-            }
-            if let Some(image) = state.previous.take() {
-                drop_if_unique(image, Some(&mut *window), cx);
-            }
-            state.session_generation = session_generation;
-            state.item = Some(item.id().clone());
-            state.last = Some(image.clone());
-            state.fade_generation = generation.wrapping_add(1);
-            state.primed = false;
+        let fade_entity = fade.clone();
+        let item_id = item.id().clone();
+        let next_image = image.clone();
+        window.defer(cx, move |window, cx| {
+            fade_entity.update(cx, |state, cx| {
+                if let Some(old) = state.last.take() {
+                    drop_if_unique(old, Some(window), cx);
+                }
+                if let Some(old) = state.previous.take() {
+                    drop_if_unique(old, Some(window), cx);
+                }
+                state.session_generation = session_generation;
+                state.item = Some(item_id);
+                state.last = Some(next_image);
+                state.fade_generation = state.fade_generation.wrapping_add(1);
+                state.primed = false;
+            });
         });
         return (None, 1.);
     }
-    if !unchanged {
-        fade.update(cx, |state, cx| {
-            if let Some(image) = state.previous.take() {
-                drop_if_unique(image, Some(&mut *window), cx);
-            }
-            state.previous = state.last.take();
-            state.last = Some(image.clone());
-            state.fade_generation = state.fade_generation.wrapping_add(1);
-            state.primed = false;
+    let (previous, active_generation, is_primed) = if !unchanged {
+        let next_generation = generation.wrapping_add(1);
+        let fade_entity = fade.clone();
+        let next_image = image.clone();
+        window.defer(cx, move |window, cx| {
+            fade_entity.update(cx, |state, cx| {
+                if state
+                    .last
+                    .as_ref()
+                    .is_some_and(|last| Arc::ptr_eq(last, &next_image))
+                {
+                    return;
+                }
+                if let Some(old) = state.previous.take() {
+                    drop_if_unique(old, Some(window), cx);
+                }
+                state.previous = state.last.take();
+                state.last = Some(next_image);
+                state.fade_generation = state.fade_generation.wrapping_add(1);
+                state.primed = false;
+            });
         });
-    }
-    let (previous, generation, primed) = {
-        let state = fade.read(cx);
-        (state.previous.clone(), state.fade_generation, state.primed)
+        (last_stored, next_generation, false)
+    } else {
+        (previous_stored, generation, primed)
     };
     let Some(previous) = previous else {
         return (None, 1.);
     };
-    let transition =
-        ElementId::NamedInteger("media-viewer-raster-fade-transition".into(), generation);
-    if !primed {
+    let transition = ElementId::NamedInteger(
+        "media-viewer-raster-fade-transition".into(),
+        active_generation,
+    );
+    if !is_primed {
         motion::transition(
             transition.clone(),
             0.,
@@ -547,7 +567,14 @@ fn raster_fade(
             window,
             cx,
         );
-        fade.update(cx, |state, _| state.primed = true);
+        let fade_entity = fade.clone();
+        window.defer(cx, move |_, cx| {
+            fade_entity.update(cx, |state, _| {
+                if state.fade_generation == active_generation {
+                    state.primed = true;
+                }
+            });
+        });
     }
     let progress = motion::transition(
         transition,
@@ -559,11 +586,19 @@ fn raster_fade(
         cx,
     );
     if progress >= 1. {
-        let finished = fade.update(cx, |state, _| state.previous.take());
-        drop(previous);
-        if let Some(image) = finished {
-            drop_if_unique(image, Some(window), cx);
-        }
+        let fade_entity = fade.clone();
+        window.defer(cx, move |window, cx| {
+            let finished = fade_entity.update(cx, |state, _| {
+                if state.fade_generation == active_generation {
+                    state.previous.take()
+                } else {
+                    None
+                }
+            });
+            if let Some(old) = finished {
+                drop_if_unique(old, Some(window), cx);
+            }
+        });
         return (None, 1.);
     }
     (Some(previous), progress)
@@ -2751,12 +2786,19 @@ impl MediaViewer {
         aspect: f32,
         opacity: f32,
     ) -> AnyElement {
-        let height = bounds.size.height.as_f32();
-        let width = if aspect.is_finite() && aspect > 0. {
-            height * aspect
-        } else {
-            bounds.size.width.as_f32()
-        };
+        let bounds_w = bounds.size.width.as_f32();
+        let bounds_h = bounds.size.height.as_f32();
+        let (draw_w, draw_h) =
+            if aspect.is_finite() && aspect > 0. && bounds_w > 0. && bounds_h > 0. {
+                let fit_w = bounds_h * aspect;
+                if fit_w <= bounds_w {
+                    (fit_w, bounds_h)
+                } else {
+                    (bounds_w, bounds_w / aspect)
+                }
+            } else {
+                (bounds_w, bounds_h)
+            };
         div()
             .absolute()
             .left(bounds.origin.x)
@@ -2768,10 +2810,10 @@ impl MediaViewer {
             .child(
                 div()
                     .absolute()
-                    .left(px(((bounds.size.width.as_f32() - width) / 2.).max(0.)))
-                    .top(px(0.))
-                    .w(px(width.min(bounds.size.width.as_f32())))
-                    .h(px(height))
+                    .left(px(((bounds_w - draw_w) / 2.).max(0.)))
+                    .top(px(((bounds_h - draw_h) / 2.).max(0.)))
+                    .w(px(draw_w))
+                    .h(px(draw_h))
                     .child(img(sprite.clone()).size_full().object_fit(ObjectFit::Fill)),
             )
             .into_any_element()
@@ -3093,7 +3135,7 @@ impl Render for MediaViewer {
         };
         let queue_prev = IconButton::new(
             "media-viewer-queue-prev",
-            Icon::new(IconName::ChevronLeft),
+            Icon::new(concept(Concept::Back)),
             queue_prev_label,
         )
         .with_size(TOP_BAR_CONTROL_SIZE)
@@ -3103,7 +3145,7 @@ impl Render for MediaViewer {
         }));
         let queue_next = IconButton::new(
             "media-viewer-queue-next",
-            Icon::new(IconName::ChevronRight),
+            Icon::new(concept(Concept::Forward)),
             queue_next_label,
         )
         .with_size(TOP_BAR_CONTROL_SIZE)
@@ -3360,7 +3402,7 @@ impl Render for MediaViewer {
                                 .rounded(theme.style.radius.full)
                                 .disabled(!prev_enabled)
                                 .accessibility_label(prev_aria)
-                                .icon(Icon::new(IconName::ChevronLeft))
+                                .icon(Icon::new(concept(Concept::Back)))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.navigate(-1, window, cx);
                                 })),
@@ -3394,7 +3436,7 @@ impl Render for MediaViewer {
                                 .rounded(theme.style.radius.full)
                                 .disabled(!next_enabled)
                                 .accessibility_label(next_aria)
-                                .icon(Icon::new(IconName::ChevronRight))
+                                .icon(Icon::new(concept(Concept::Forward)))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.navigate(1, window, cx);
                                 })),
@@ -3750,12 +3792,17 @@ impl Render for MediaViewer {
             .children(strip)
             .children(info)
             .when_some(alert, |root, alert| {
+                let right_inset = if info_open {
+                    px(INFO_WIDTH) + theme.style.space.panel_padding
+                } else {
+                    theme.style.space.panel_padding
+                };
                 root.child(
                     div()
                         .absolute()
                         .left(theme.style.space.panel_padding)
                         .top(px(TOP_BAND_HEIGHT) + theme.style.space.control_gap)
-                        .right(px(INFO_WIDTH) + theme.style.space.panel_padding)
+                        .right(right_inset)
                         .child(alert),
                 )
             })

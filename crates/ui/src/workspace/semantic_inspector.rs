@@ -12184,12 +12184,24 @@ fn element_line_indent(source: &str, marker: &str) -> Option<String> {
     line_indent(source, source.find(marker)?)
 }
 
+fn find_tag_end(source: &str, start: usize, limit: usize) -> Option<usize> {
+    let bytes = source.as_bytes().get(start..limit)?;
+    let mut quote: Option<u8> = None;
+    for (offset, byte) in bytes.iter().copied().enumerate() {
+        match quote {
+            Some(active) if byte == active => quote = None,
+            Some(_) => {}
+            None if byte == b'"' || byte == b'\'' => quote = Some(byte),
+            None if byte == b'>' => return Some(start + offset + 1),
+            None => {}
+        }
+    }
+    None
+}
+
 fn opening_tag_end(source: &str) -> Option<usize> {
     let start = source.find("<entity")?;
-    source
-        .get(start..)?
-        .find('>')
-        .map(|offset| start + offset + 1)
+    find_tag_end(source, start, source.len())
 }
 
 fn attribute_value_range(
@@ -12263,10 +12275,7 @@ fn variant_element(source: &str, variant: &str) -> Option<(usize, usize, usize)>
     let mut search_from = 0;
     while let Some(offset) = source.get(search_from..)?.find("<variant") {
         let start = search_from + offset;
-        let open_end = source
-            .get(start..)?
-            .find('>')
-            .map(|offset| start + offset + 1)?;
+        let open_end = find_tag_end(source, start, source.len())?;
         let id_range = attribute_value_range(source, start, open_end, "id")?;
         if source.get(id_range)? == variant {
             let close_start = source
@@ -12298,10 +12307,7 @@ fn description_replacement(
     let body = source.get(open_end..close_start)?;
     if let Some(offset) = body.find("<desc") {
         let start = open_end + offset;
-        let tag_end = source
-            .get(start..)?
-            .find('>')
-            .map(|offset| start + offset + 1)?;
+        let tag_end = find_tag_end(source, start, source.len())?;
         let self_closing = source.get(start..tag_end)?.trim_end().ends_with("/>");
         if self_closing {
             let replacement = if description.is_empty() {
@@ -12428,11 +12434,7 @@ fn media_elements(source: &str, variant: &str) -> Vec<(String, Range<usize>)> {
             break;
         };
         let start = cursor + offset;
-        let Some(tag_end) = source
-            .get(start..close_start)
-            .and_then(|rest| rest.find('>'))
-            .map(|offset| start + offset + 1)
-        else {
+        let Some(tag_end) = find_tag_end(source, start, close_start) else {
             break;
         };
         let end = if source
@@ -12564,10 +12566,7 @@ fn media_source_attribute(
             break;
         };
         let start = search_from + offset;
-        let open_end = source
-            .get(start..close_start)?
-            .find('>')
-            .map(|offset| start + offset + 1)?;
+        let open_end = find_tag_end(source, start, close_start)?;
         if let Some(id_range) = attribute_value_range(source, start, open_end, "id")
             && source.get(id_range)? == media_id
         {

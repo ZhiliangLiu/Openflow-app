@@ -100,7 +100,7 @@ impl FileCredentialStore {
                 "credentials file path has no parent directory",
             ))
         })?;
-        fs::create_dir_all(parent).map_err(credentials_error)?;
+        ensure_private_parent(parent)?;
         let temporary = parent.join(format!(".credentials.{}.tmp", Uuid::new_v4()));
         let result = (|| -> Result<(), AppError> {
             let mut file = open_private_new(&temporary)?;
@@ -139,11 +139,40 @@ impl FileCredentialStore {
         }
         Ok(())
     }
+
+    fn acquire_process_lock(&self) -> Result<fs::File, AppError> {
+        let parent = self.path.parent().ok_or_else(|| {
+            credentials_error(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "credentials file path has no parent directory",
+            ))
+        })?;
+        ensure_private_parent(parent)?;
+        let lock_path = parent.join(".credentials.lock");
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let lock_file = options.open(&lock_path).map_err(credentials_error)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            lock_file
+                .set_permissions(fs::Permissions::from_mode(0o600))
+                .map_err(credentials_error)?;
+        }
+        lock_file.lock().map_err(credentials_error)?;
+        Ok(lock_file)
+    }
 }
 
 impl CredentialStore for FileCredentialStore {
     fn get(&self, key: &CredentialKey) -> Result<Option<Secret<String>>, AppError> {
         let _guard = self.lock.lock().unwrap_or_else(|error| error.into_inner());
+        let _process_lock = self.acquire_process_lock()?;
         let mut entries = self.read()?;
         if let Some(secret) = entries.get(key.as_str()) {
             return Ok(Some(Secret::new(secret.clone())));
@@ -186,6 +215,7 @@ impl CredentialStore for FileCredentialStore {
 
     fn set(&self, key: &CredentialKey, secret: &Secret<String>) -> Result<(), AppError> {
         let _guard = self.lock.lock().unwrap_or_else(|error| error.into_inner());
+        let _process_lock = self.acquire_process_lock()?;
         self.insert_locked(key, secret)?;
         if let Some(legacy) = &self.legacy
             && let Err(error) = legacy.delete(key)
@@ -200,6 +230,7 @@ impl CredentialStore for FileCredentialStore {
 
     fn delete(&self, key: &CredentialKey) -> Result<(), AppError> {
         let _guard = self.lock.lock().unwrap_or_else(|error| error.into_inner());
+        let _process_lock = self.acquire_process_lock()?;
         self.remove_locked(key)?;
         if let Some(legacy) = &self.legacy
             && let Err(error) = legacy.delete(key)
@@ -211,6 +242,17 @@ impl CredentialStore for FileCredentialStore {
         }
         Ok(())
     }
+}
+
+fn ensure_private_parent(parent: &Path) -> Result<(), AppError> {
+    fs::create_dir_all(parent).map_err(credentials_error)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
+            .map_err(credentials_error)?;
+    }
+    Ok(())
 }
 
 fn open_private_new(path: &Path) -> Result<fs::File, AppError> {
@@ -436,7 +478,11 @@ mod tests {
         let leftover = fs::read_dir(temp.path())
             .expect("read temp")
             .filter_map(Result::ok)
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".credentials."))
+            .filter(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with(".credentials.") && name.as_ref() != ".credentials.lock"
+            })
             .count();
         assert_eq!(leftover, 0);
     }
@@ -535,5 +581,25 @@ mod tests {
         assert!(store.get(&key).expect("get").is_none());
         assert_eq!(legacy.value(&key), None);
         assert!(entries(&path).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_directory_and_lock_file_use_private_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().expect("temp");
+        let dir = temp.path().join("private-creds");
+        let path = dir.join("credentials.json");
+        let store = FileCredentialStore::new(path.as_path(), None);
+        store.set(&key(), &secret("value")).expect("set");
+        let dir_mode = fs::metadata(&dir).expect("dir meta").permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        let lock_mode = fs::metadata(dir.join(".credentials.lock"))
+            .expect("lock meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(lock_mode, 0o600);
     }
 }

@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
 
-use app::{ApprovalRequest, Freshness, SemanticSnapshot, TaskProgress, TaskSnapshot, TaskState, TaskType};
+use app::{
+    ApprovalRequest, Freshness, SemanticSnapshot, TaskProgress, TaskSnapshot, TaskState, TaskType,
+};
 use chrono::Timelike;
 use gpui_kit::Size as GeometrySize;
 use gpui_kit::assets::IconName;
@@ -31,9 +33,9 @@ use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, CoverArt, DropZone, EmptyState, EmptyStateVariant, FeatureRow, Field,
     FieldRow, HorizontalScroller, IconButton, InlineAlert, InputField, PageScaffold, PageWidth,
-    ReferenceChip, Row, ScrollRegion, SectionHeader, SegmentedControl, SegmentedItem, SelectTrigger,
-    StatusBadge, StatusDot, StatusTone, Surface, TextareaField, action_button, action_button_sized,
-    scaled, typography,
+    ReferenceChip, Row, ScrollRegion, SectionHeader, SegmentedControl, SegmentedItem,
+    SelectTrigger, StatusBadge, StatusDot, StatusTone, Surface, TextareaField, action_button,
+    action_button_sized, scaled, typography,
 };
 use crate::format;
 use crate::home::new_project::{
@@ -177,7 +179,9 @@ pub struct HomeView {
     attachments: Vec<app::Attachment>,
     pending_attachment_paths: Vec<PathBuf>,
     attachment_importing: bool,
+    attachment_import_generation: u64,
     project_generation: u64,
+    window_handle: AnyWindowHandle,
     thumbnail_cache: Entity<ThumbnailCache>,
     thumbnail_key: Vec<(ElementId, u64)>,
     thumbnail_scale: f32,
@@ -274,7 +278,9 @@ impl HomeView {
             attachments: Vec::new(),
             pending_attachment_paths: Vec::new(),
             attachment_importing: false,
+            attachment_import_generation: 0,
             project_generation: 0,
+            window_handle: window.window_handle(),
             thumbnail_cache,
             thumbnail_key: Vec::new(),
             thumbnail_scale: 0.,
@@ -488,14 +494,22 @@ impl HomeView {
         if self.starting || self.project_switching {
             return;
         }
+        if !self.create_new_project
+            && self.current_directory(cx).as_deref() == Some(directory.as_path())
+        {
+            return;
+        }
         self.project_generation = self.project_generation.wrapping_add(1);
         self.create_new_project = false;
+        self.pending_attachment_paths.clear();
+        self.attachment_importing = false;
         if self.current_directory(cx).as_deref() == Some(directory.as_path()) {
             cx.notify();
             return;
         }
         let handle = self.app_state.read(cx).handle().clone();
         let app_state = self.app_state.clone();
+        let window_handle = self.window_handle;
         let generation = self.project_generation;
         self.project_switching = true;
         cx.notify();
@@ -529,39 +543,34 @@ impl HomeView {
                             }
                         })
                     };
-                    cx.update(|cx| {
-                        let Some(window) = cx.active_window() else {
-                            return;
-                        };
-                        match failure {
-                            ProjectOpenFailure::IdentityConflict(conflicts) => {
-                                let on_started = on_started.clone();
-                                if let Err(error) = window.update(cx, move |_, window, cx| {
-                                    show_identity_conflict_dialog(
-                                        app_state, directory, conflicts, on_started, window, cx,
-                                    );
-                                }) {
-                                    logging::warn!(
-                                        reason = ?error,
-                                        "identity conflict dialog failed"
-                                    );
-                                }
+                    cx.update(|cx| match failure {
+                        ProjectOpenFailure::IdentityConflict(conflicts) => {
+                            let on_started = on_started.clone();
+                            if let Err(error) = window_handle.update(cx, move |_, window, cx| {
+                                show_identity_conflict_dialog(
+                                    app_state, directory, conflicts, on_started, window, cx,
+                                );
+                            }) {
+                                logging::warn!(
+                                    reason = ?error,
+                                    "identity conflict dialog failed"
+                                );
                             }
-                            ProjectOpenFailure::Legacy(inspection) => {
-                                if let Err(error) = window.update(cx, move |_, window, cx| {
-                                    show_legacy_migration_dialog(
-                                        app_state, inspection, on_started, window, cx,
-                                    );
-                                }) {
-                                    logging::warn!(
-                                        reason = ?error,
-                                        "legacy migration dialog failed"
-                                    );
-                                }
+                        }
+                        ProjectOpenFailure::Legacy(inspection) => {
+                            if let Err(error) = window_handle.update(cx, move |_, window, cx| {
+                                show_legacy_migration_dialog(
+                                    app_state, inspection, on_started, window, cx,
+                                );
+                            }) {
+                                logging::warn!(
+                                    reason = ?error,
+                                    "legacy migration dialog failed"
+                                );
                             }
-                            ProjectOpenFailure::Error(error) => {
-                                ErrorCenter::report("home.open_project", error, cx);
-                            }
+                        }
+                        ProjectOpenFailure::Error(error) => {
+                            ErrorCenter::report("home.open_project", error, cx);
                         }
                     });
                 }
@@ -575,8 +584,11 @@ impl HomeView {
             return;
         }
         self.project_generation = self.project_generation.wrapping_add(1);
+        self.pending_attachment_paths.clear();
+        self.attachment_importing = false;
         let handle = self.app_state.read(cx).handle().clone();
         let app_state = self.app_state.clone();
+        let window_handle = self.window_handle;
         self.project_switching = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -606,10 +618,7 @@ impl HomeView {
                         })
                     };
                     cx.update(|cx| {
-                        let Some(window) = cx.active_window() else {
-                            return;
-                        };
-                        if let Err(error) = window.update(cx, |_, window, cx| {
+                        if let Err(error) = window_handle.update(cx, |_, window, cx| {
                             show_identity_conflict_dialog(
                                 app_state, directory, conflicts, on_opened, window, cx,
                             );
@@ -634,10 +643,7 @@ impl HomeView {
                         })
                     };
                     cx.update(|cx| {
-                        let Some(window) = cx.active_window() else {
-                            return;
-                        };
-                        if let Err(error) = window.update(cx, move |_, window, cx| {
+                        if let Err(error) = window_handle.update(cx, move |_, window, cx| {
                             show_legacy_migration_dialog(
                                 app_state, inspection, on_started, window, cx,
                             );
@@ -729,6 +735,8 @@ impl HomeView {
         }
         let paths = std::mem::take(&mut self.pending_attachment_paths);
         self.attachment_importing = true;
+        self.attachment_import_generation = self.attachment_import_generation.wrapping_add(1);
+        let import_generation = self.attachment_import_generation;
         let handle = self.app_state.read(cx).handle().clone();
         let generation = self.project_generation;
         let project = self.current_directory(cx);
@@ -770,11 +778,10 @@ impl HomeView {
                 }
             }
             if let Err(error) = this.update(cx, |view, cx| {
-                if stale {
-                    return;
+                if view.attachment_import_generation == import_generation {
+                    view.attachment_importing = false;
                 }
-                view.attachment_importing = false;
-                if view.project_generation == generation {
+                if !stale && view.project_generation == generation {
                     view.start_attachment_import(cx);
                 }
                 cx.notify();
@@ -1651,8 +1658,8 @@ impl HomeView {
             WindowClass::Compact => layout.grid_gutter_compact,
             WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => layout.grid_gutter,
         };
-        let min_height = style.size_metrics(Size::Medium).button_height * 2.
-            + style.space.control_gap;
+        let min_height =
+            style.size_metrics(Size::Medium).button_height * 2. + style.space.control_gap;
         let templates: [QuickStartTemplate; 4] = [
             (
                 "home-quick-blank",
@@ -1815,13 +1822,11 @@ impl HomeView {
                     RecentWidth(None)
                 });
             let available = measured.read(cx).0;
-            let item_width =
-                compact_recent_item_width(available, gutter, layout.activity_width);
+            let item_width = compact_recent_item_width(available, gutter, layout.activity_width);
             let probe = {
                 let measured_width = available;
                 container_query(move |size, window, cx| {
-                    if measured_width != Some(size.width)
-                        && measured.read(cx).0 != Some(size.width)
+                    if measured_width != Some(size.width) && measured.read(cx).0 != Some(size.width)
                     {
                         let width = size.width;
                         window.defer(cx, move |_, cx| {
@@ -2047,14 +2052,9 @@ impl HomeView {
                                     Tooltip::new(tooltip.clone()).build(window, cx)
                                 })
                                 .child(
-                                    typography(
-                                        div().truncate(),
-                                        TypographyRole::Caption,
-                                        size,
-                                        cx,
-                                    )
-                                    .text_color(theme.colors.text.secondary)
-                                    .child(description),
+                                    typography(div().truncate(), TypographyRole::Caption, size, cx)
+                                        .text_color(theme.colors.text.secondary)
+                                        .child(description),
                                 ),
                         )
                     })
@@ -2361,10 +2361,7 @@ impl HomeView {
                 }
             });
             let tasks = state.tasks().iter().rev().filter_map(|task| {
-                task_activity(
-                    task,
-                    task_project_directory(task, current, projects),
-                )
+                task_activity(task, task_project_directory(task, current, projects))
             });
             approvals.chain(questions).chain(tasks).collect::<Vec<_>>()
         };
@@ -2542,9 +2539,11 @@ impl HomeView {
                                 )
                                 .ghost()
                                 .label(t!("shell.action.retry"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.retry_task(task_id.clone(), cx);
-                                })),
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.retry_task(task_id.clone(), cx);
+                                    },
+                                )),
                             );
                         }
                         Some(ActivityAction::Open(target)) => {
@@ -2557,9 +2556,11 @@ impl HomeView {
                                 )
                                 .ghost()
                                 .label(t!("home.activity.open_task"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open_activity_target(target.clone(), cx);
-                                })),
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.open_activity_target(target.clone(), cx);
+                                    },
+                                )),
                             );
                         }
                         None => {}
@@ -2593,11 +2594,25 @@ const PREVIZ_RATIO_LABEL: &str = "16:9";
 
 pub struct PrevizHomeView {
     app_state: Entity<AppState>,
+    _subscription: Subscription,
 }
 
 impl PrevizHomeView {
-    pub fn new(app_state: Entity<AppState>, _window: &mut Window, _cx: &mut Context<Self>) -> Self {
-        Self { app_state }
+    pub fn new(app_state: Entity<AppState>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.subscribe(&app_state, |_, _, event: &AppStateEvent, cx| {
+            if matches!(
+                event,
+                AppStateEvent::ProjectChanged
+                    | AppStateEvent::ProjectsListChanged
+                    | AppStateEvent::SnapshotReplaced
+            ) {
+                cx.notify();
+            }
+        });
+        Self {
+            app_state,
+            _subscription: subscription,
+        }
     }
 }
 
@@ -2616,15 +2631,15 @@ impl Render for PrevizHomeView {
         let available = f32::from((viewport.width - padding_x * 2.).min(layout.reading_width));
         let (preview_width, preview_height) =
             preview_size(available, f32::from(viewport.height), PREVIZ_RATIO_VALUE);
-        let can_open_pose_studio = self
-            .app_state
-            .read(cx)
-            .semantic_snapshot()
-            .is_some_and(|snapshot| {
-                snapshot.core().generation_nodes().any(|row| {
-                    row.generation_kind() == Some(project_model::GenerationKind::Image)
-                })
-            });
+        let can_open_pose_studio =
+            self.app_state
+                .read(cx)
+                .semantic_snapshot()
+                .is_some_and(|snapshot| {
+                    snapshot.core().generation_nodes().any(|row| {
+                        row.generation_kind() == Some(project_model::GenerationKind::Image)
+                    })
+                });
         let open_pose_studio = action_button("previz-open-pose-studio", can_open_pose_studio, cx)
             .label(t!("scene.generate.open_pose_studio"))
             .when(!can_open_pose_studio, |button| {
@@ -2692,15 +2707,14 @@ impl Render for PrevizHomeView {
                     .child(
                         FieldRow::new()
                             .child(
-                                Field::new(t!("home.previz.ratio")).child(
-                                    InputField::read_only_value(PREVIZ_RATIO_LABEL),
-                                ),
+                                Field::new(t!("home.previz.ratio"))
+                                    .child(InputField::read_only_value(PREVIZ_RATIO_LABEL)),
                             )
-                            .child(
-                                Field::new(t!("home.previz.duration")).child(
-                                    InputField::read_only_value(t!("home.previz.duration_auto").into_owned()),
+                            .child(Field::new(t!("home.previz.duration")).child(
+                                InputField::read_only_value(
+                                    t!("home.previz.duration_auto").into_owned(),
                                 ),
-                            ),
+                            )),
                     ),
             )
     }
@@ -2710,8 +2724,8 @@ const MIN_PREVIZ_PREVIEW_HEIGHT: f32 = 120.0;
 const PREVIZ_PREVIEW_VIEWPORT_HEIGHT_RATIO: f32 = 0.56;
 
 fn preview_size(available_width: f32, viewport_height: f32, ratio: f32) -> (f32, f32) {
-    let max_height = (viewport_height * PREVIZ_PREVIEW_VIEWPORT_HEIGHT_RATIO)
-        .max(MIN_PREVIZ_PREVIEW_HEIGHT);
+    let max_height =
+        (viewport_height * PREVIZ_PREVIEW_VIEWPORT_HEIGHT_RATIO).max(MIN_PREVIZ_PREVIEW_HEIGHT);
     let width = (max_height * ratio).min(available_width).max(1.);
     (width, (width / ratio).min(max_height))
 }
@@ -3029,10 +3043,7 @@ fn task_stage(task: &TaskSnapshot) -> String {
         .unwrap_or_else(|| home_task_type_label(task))
 }
 
-fn task_activity(
-    task: &TaskSnapshot,
-    project_directory: Option<PathBuf>,
-) -> Option<ActivityEntry> {
+fn task_activity(task: &TaskSnapshot, project_directory: Option<PathBuf>) -> Option<ActivityEntry> {
     let (tone, detail) = match task.state() {
         TaskState::Queued | TaskState::Running => return None,
         TaskState::Succeeded => (
@@ -3099,9 +3110,8 @@ mod tests {
         HomeView, MAX_ATTACHMENTS, PrevizHomeView, RevealStart, StartBlock, StartInput,
         activity_title, approval_activity_detail, attachment_rejection, checklist_visible,
         compact_recent_item_width, filter_activity, generation_freshness_has_output,
-        generation_milestone, greeting_key, preview_size,
-        quick_start_columns, reveal_cancelled, reveal_start, start_block_reason,
-        task_marks_generation_milestone, task_needs_attention,
+        generation_milestone, greeting_key, preview_size, quick_start_columns, reveal_cancelled,
+        reveal_start, start_block_reason, task_marks_generation_milestone, task_needs_attention,
     };
     use crate::design::StatusTone;
     use crate::layout::WindowClass;
@@ -3230,10 +3240,7 @@ mod tests {
             compact_recent_item_width(Some(px(844.)), px(16.), px(300.)),
             px(414.)
         );
-        assert_eq!(
-            compact_recent_item_width(None, px(16.), px(300.)),
-            px(300.)
-        );
+        assert_eq!(compact_recent_item_width(None, px(16.), px(300.)), px(300.));
         assert_eq!(
             compact_recent_item_width(Some(px(10.)), px(16.), px(300.)),
             px(1.)
@@ -3246,7 +3253,10 @@ mod tests {
             activity_title("Waiting for approval".to_owned(), Some("Inn")),
             "Waiting for approval · Inn"
         );
-        assert_eq!(activity_title("Waiting for approval".to_owned(), None), "Waiting for approval");
+        assert_eq!(
+            activity_title("Waiting for approval".to_owned(), None),
+            "Waiting for approval"
+        );
         let approval = app::PendingApproval::for_snapshot(
             app::ApprovalId::from_host("approval-1"),
             app::ApprovalRequest::AgentCommand {
@@ -3423,8 +3433,7 @@ mod tests {
     fn previz_preview_dominates_the_page_at_every_ratio() {
         for (available, viewport_height) in [(720.0_f32, 800.0_f32), (720.0, 700.0)] {
             for ratio_value in [16.0 / 9.0, 9.0 / 16.0, 2.39, 1.85, 4.0 / 3.0] {
-                let (width, preview_height) =
-                    preview_size(available, viewport_height, ratio_value);
+                let (width, preview_height) = preview_size(available, viewport_height, ratio_value);
                 assert!((width / preview_height - ratio_value).abs() < 1e-4);
                 assert!(width <= available + 1e-4);
                 assert!(preview_height <= viewport_height * 0.56 + 1e-4);
@@ -3777,9 +3786,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn previz_unavailable_page_shows_preview_alert_and_pose_studio_action(
-        cx: &mut TestAppContext,
-    ) {
+    fn previz_unavailable_page_shows_preview_alert_and_pose_studio_action(cx: &mut TestAppContext) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -3802,7 +3809,10 @@ mod tests {
             assert!(frame.size.height >= px(300.));
             assert!(window.try_find("previz-generate-unavailable").is_some());
             assert!(window.try_find("previz-open-pose-studio").is_some());
-            assert_eq!(window.find("previz-open-pose-studio").disabled(), Some(true));
+            assert_eq!(
+                window.find("previz-open-pose-studio").disabled(),
+                Some(true)
+            );
             assert!(window.try_find("previz-ratio-classic").is_none());
             assert!(window.try_find("previz-generate").is_none());
             window.click("previz-open-pose-studio", cx);

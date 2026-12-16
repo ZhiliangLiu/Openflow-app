@@ -160,6 +160,7 @@ pub struct UiPreferences {
     agent_thinking_levels: BTreeMap<String, Option<ThinkingLevel>>,
     agent_approval_policy: AgentApprovalPolicy,
     pending: BTreeMap<Vec<String>, Value>,
+    in_flight: BTreeMap<Vec<String>, Value>,
     reduce_motion_modified: bool,
     scheduled: bool,
     flushing: bool,
@@ -214,6 +215,7 @@ impl UiPreferences {
             agent_thinking_levels: BTreeMap::new(),
             agent_approval_policy: AgentApprovalPolicy::AskForApproval,
             pending: BTreeMap::new(),
+            in_flight: BTreeMap::new(),
             reduce_motion_modified: false,
             scheduled: false,
             flushing: false,
@@ -258,22 +260,30 @@ impl UiPreferences {
                         return;
                     }
                     let previous_locale = preferences.locale;
-                    if preferences.pending.is_empty() {
+                    if preferences.pending.is_empty() && preferences.in_flight.is_empty() {
                         preferences.apply_settings(settings);
                     } else {
                         let revision = settings.revision().clone();
                         let mut root = settings.value("settings").cloned().unwrap_or(Value::Null);
+                        for (path, value) in &preferences.in_flight {
+                            if path.first().is_some_and(|key| key == "settings") {
+                                merge_setting_path(&mut root, &path[1..], value.clone());
+                            }
+                        }
                         for (path, value) in &preferences.pending {
                             if path.first().is_some_and(|key| key == "settings") {
                                 merge_setting_path(&mut root, &path[1..], value.clone());
                             }
                         }
                         preferences.apply_settings_value(revision, root);
-                        preferences.flush(cx);
+                        if !preferences.pending.is_empty() {
+                            preferences.flush(cx);
+                        }
                     }
                     preferences.apply_theme(cx);
                     if preferences.locale != previous_locale {
                         preferences.apply_locale();
+                        crate::shell::menu_and_window::sync_keymap_and_menus(cx);
                         cx.refresh_windows();
                     }
                     cx.notify();
@@ -1070,6 +1080,7 @@ impl UiPreferences {
         };
         self.flushing = true;
         let pending = std::mem::take(&mut self.pending);
+        self.in_flight = pending.clone();
         let handle = self.handle.clone();
         cx.spawn(async move |this, cx| {
             let pending = pending;
@@ -1086,6 +1097,7 @@ impl UiPreferences {
                                 preferences.revision = Some(settings.revision().clone());
                                 preferences.flush_retries = 0;
                                 preferences.flushing = false;
+                                preferences.in_flight.clear();
                                 if !preferences.pending.is_empty() {
                                     preferences.flush(cx);
                                 }
@@ -1120,6 +1132,7 @@ impl UiPreferences {
                         if let Some(this) = this.upgrade() {
                             this.update(cx, |preferences, cx| {
                                 preferences.flushing = false;
+                                preferences.in_flight.clear();
                                 if retryable {
                                     for (path, value) in pending {
                                         preferences.pending.entry(path).or_insert(value);
@@ -1135,6 +1148,8 @@ impl UiPreferences {
                                     );
                                     if !preferences.pending.is_empty() {
                                         preferences.flush(cx);
+                                    } else {
+                                        preferences.refresh(cx);
                                     }
                                 }
                                 cx.notify();

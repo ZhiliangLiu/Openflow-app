@@ -775,6 +775,7 @@ impl BoundedA2aTransport {
             source: Option<BoxStream<'static, Result<Bytes, reqwest::Error>>>,
             buffer: Vec<u8>,
             search: usize,
+            total_bytes: usize,
             pending: VecDeque<Result<StreamResponse, A2AError>>,
             event: usize,
             binding: Binding,
@@ -786,6 +787,7 @@ impl BoundedA2aTransport {
             source: Some(stream.boxed()),
             buffer: Vec::new(),
             search: 0,
+            total_bytes: 0,
             pending: VecDeque::new(),
             event: 0,
             binding: self.binding,
@@ -804,18 +806,22 @@ impl BoundedA2aTransport {
                 let source = state.source.as_mut()?;
                 match source.next().await {
                     Some(Ok(chunk)) => {
+                        let next_total = state.total_bytes.checked_add(chunk.len());
                         let next_len = state.buffer.len().checked_add(chunk.len());
-                        if next_len.is_none_or(|len| len > RUN_LIMIT_BYTES) {
+                        if next_total.is_none_or(|len| len > RUN_LIMIT_BYTES)
+                            || next_len.is_none_or(|len| len > RUN_LIMIT_BYTES)
+                        {
                             mark_event_oversized(
                                 &state.oversized,
                                 state.event,
-                                next_len.unwrap_or(usize::MAX),
+                                next_total.or(next_len).unwrap_or(usize::MAX),
                             );
                             state.source = None;
                             state.done = true;
                             state.pending.push_back(Err(limit_error()));
                             continue;
                         }
+                        state.total_bytes = next_total.unwrap_or(RUN_LIMIT_BYTES);
                         state.buffer.extend_from_slice(&chunk);
                         while let Some((start, end)) =
                             event_boundary(&state.buffer, &mut state.search)
@@ -1501,10 +1507,25 @@ struct StoredArtifact {
     parts: Vec<StoredPart>,
 }
 
+const MAX_PROJECTION_PARTS: usize = ARTIFACT_LIMIT * 16;
+
+fn stored_part_bytes(part: &StoredPart) -> usize {
+    let name_len = part.filename.as_ref().map_or(0, String::len);
+    let content_len = match &part.content {
+        StoredContent::Text(text) => text.len(),
+        StoredContent::Data(value) => value.to_string().len(),
+        StoredContent::Url(url) => url.len(),
+        StoredContent::Raw(_) => 8,
+    };
+    name_len.saturating_add(content_len)
+}
+
 struct Projection {
     task_id: Option<String>,
     context_id: Option<String>,
     artifacts: Vec<StoredArtifact>,
+    total_parts: usize,
+    total_bytes: usize,
     text: Vec<StoredPart>,
     status_parts: Vec<StoredPart>,
     state: Option<TaskState>,
@@ -1520,6 +1541,8 @@ impl Projection {
             task_id: continuation.and_then(|value| value.task_id().map(str::to_owned)),
             context_id: continuation.and_then(|value| value.context_id().map(str::to_owned)),
             artifacts: Vec::new(),
+            total_parts: 0,
+            total_bytes: 0,
             text: Vec::new(),
             status_parts: Vec::new(),
             state: None,
@@ -1580,6 +1603,8 @@ impl Projection {
     fn apply_task(&mut self, task: &Task) -> Result<Option<A2aStatus>, ConnectorError> {
         self.identify(Some(task.id.as_str()), Some(task.context_id.as_str()))?;
         self.artifacts.clear();
+        self.total_parts = 0;
+        self.total_bytes = 0;
         if let Some(artifacts) = &task.artifacts {
             for artifact in artifacts {
                 self.upsert_artifact(artifact, false);
@@ -1647,36 +1672,92 @@ impl Projection {
 
     fn upsert_artifact(&mut self, artifact: &Artifact, append: bool) {
         let parts = artifact.parts.iter().map(stored_part).collect::<Vec<_>>();
-        if let Some(existing) = self
+        if let Some(index) = self
             .artifacts
-            .iter_mut()
-            .find(|item| item.id == artifact.artifact_id)
+            .iter()
+            .position(|item| item.id == artifact.artifact_id)
         {
             if append {
                 for part in parts {
-                    let merged = match existing.parts.last_mut() {
-                        Some(last) => match (&mut last.content, &part.content) {
-                            (StoredContent::Text(last_text), StoredContent::Text(new_text))
-                                if last.filename.is_none() && part.filename.is_none() =>
-                            {
-                                last_text.push_str(new_text);
-                                true
-                            }
-                            _ => false,
-                        },
+                    let can_merge = match self.artifacts[index].parts.last() {
+                        Some(last) => matches!(
+                            (&last.content, &part.content),
+                            (StoredContent::Text(_), StoredContent::Text(_))
+                                if last.filename.is_none() && part.filename.is_none()
+                        ),
                         None => false,
                     };
-                    if !merged {
-                        existing.parts.push(part);
+                    if can_merge {
+                        if let (
+                            Some(StoredPart {
+                                content: StoredContent::Text(last_text),
+                                ..
+                            }),
+                            StoredContent::Text(new_text),
+                        ) = (self.artifacts[index].parts.last_mut(), part.content)
+                        {
+                            let added = new_text.len();
+                            if self.total_bytes.saturating_add(added) > RUN_LIMIT_BYTES {
+                                self.truncated = true;
+                                break;
+                            }
+                            last_text.push_str(&new_text);
+                            self.total_bytes = self.total_bytes.saturating_add(added);
+                        }
+                    } else {
+                        let added = stored_part_bytes(&part);
+                        if self.total_parts >= MAX_PROJECTION_PARTS
+                            || self.total_bytes.saturating_add(added) > RUN_LIMIT_BYTES
+                        {
+                            self.truncated = true;
+                            break;
+                        }
+                        self.artifacts[index].parts.push(part);
+                        self.total_parts += 1;
+                        self.total_bytes = self.total_bytes.saturating_add(added);
                     }
                 }
             } else {
-                existing.parts = parts;
+                let old_parts = self.artifacts[index].parts.len();
+                let old_bytes: usize = self.artifacts[index]
+                    .parts
+                    .iter()
+                    .map(stored_part_bytes)
+                    .fold(0, usize::saturating_add);
+                self.total_parts = self.total_parts.saturating_sub(old_parts);
+                self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+                let mut kept = Vec::new();
+                for part in parts {
+                    let added = stored_part_bytes(&part);
+                    if self.total_parts >= MAX_PROJECTION_PARTS
+                        || self.total_bytes.saturating_add(added) > RUN_LIMIT_BYTES
+                    {
+                        self.truncated = true;
+                        break;
+                    }
+                    kept.push(part);
+                    self.total_parts += 1;
+                    self.total_bytes = self.total_bytes.saturating_add(added);
+                }
+                self.artifacts[index].parts = kept;
             }
         } else if self.artifacts.len() < ARTIFACT_LIMIT {
+            let mut kept = Vec::new();
+            for part in parts {
+                let added = stored_part_bytes(&part);
+                if self.total_parts >= MAX_PROJECTION_PARTS
+                    || self.total_bytes.saturating_add(added) > RUN_LIMIT_BYTES
+                {
+                    self.truncated = true;
+                    break;
+                }
+                kept.push(part);
+                self.total_parts += 1;
+                self.total_bytes = self.total_bytes.saturating_add(added);
+            }
             self.artifacts.push(StoredArtifact {
                 id: artifact.artifact_id.clone(),
-                parts,
+                parts: kept,
             });
         } else {
             self.truncated = true;
@@ -2384,4 +2465,37 @@ fn status_label(status: A2aStatus) -> &'static str {
 
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projection_caps_appended_artifact_bytes_and_parts() {
+        let mut projection = Projection::new(None);
+        let chunk = "x".repeat(1024 * 1024);
+        for _ in 0..10 {
+            let artifact: Artifact = serde_json::from_value(serde_json::json!({
+                "artifactId": "art-1",
+                "parts": [{ "text": chunk }]
+            }))
+            .expect("artifact");
+            projection.upsert_artifact(&artifact, true);
+        }
+        assert!(projection.truncated);
+        assert!(projection.total_bytes <= RUN_LIMIT_BYTES);
+
+        let mut parts_projection = Projection::new(None);
+        for index in 0..(MAX_PROJECTION_PARTS + 10) {
+            let artifact: Artifact = serde_json::from_value(serde_json::json!({
+                "artifactId": "art-2",
+                "parts": [{ "text": "a", "filename": format!("file-{index}.txt") }]
+            }))
+            .expect("artifact");
+            parts_projection.upsert_artifact(&artifact, true);
+        }
+        assert!(parts_projection.truncated);
+        assert_eq!(parts_projection.total_parts, MAX_PROJECTION_PARTS);
+    }
 }

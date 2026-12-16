@@ -2,15 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use agent::{
-    AgentCommand, AgentError, AgentMention, AttachmentStore, CommandOutcome, FrozenProjectContext, ImageReference,
-    MentionMedia, MentionSource, MessagePart, PromptDecision, PromptDecisionView, SessionFile,
-    SessionHandle,
-    SessionMessageRole, SessionSnapshot, ToolStatus, UserMessage,
+    AgentCommand, AgentError, AgentMention, AttachmentStore, CommandOutcome, FrozenProjectContext,
+    ImageReference, MentionMedia, MentionSource, MessagePart, PromptDecision, PromptDecisionView,
+    SessionFile, SessionHandle, SessionMessageRole, SessionSnapshot, ToolStatus, UserMessage,
 };
 use project_model::{
-    CompileResult, Diagnostic, EntityKind, GenerationKind, MAX_PROMPT_CHARACTERS,
-    ModelTask, SlotSource, SymbolCategory, SymbolId, Target, escape_xml_attribute,
-    escape_xml_text, parse_generation_node, parse_target, resolve, scan_references,
+    CompileResult, Diagnostic, EntityKind, GenerationKind, MAX_PROMPT_CHARACTERS, ModelTask,
+    SlotSource, SymbolCategory, SymbolId, Target, escape_xml_attribute, escape_xml_text,
+    parse_generation_node, parse_target, resolve, scan_references,
 };
 use serde_json::Value;
 use types::CancellationToken;
@@ -28,8 +27,8 @@ use crate::semantic_recipe::{
 };
 use crate::{
     AppError, AppHandle, PromptHelpIntent, PromptHelpTurn, PromptProposal,
-    PromptProposalDiagnostic, PromptProposalStatus, SemanticModelParameterType, SemanticModelSchema,
-    SemanticSnapshot, app_error,
+    PromptProposalDiagnostic, PromptProposalStatus, SemanticModelParameterType,
+    SemanticModelSchema, SemanticSnapshot, app_error,
 };
 
 pub(crate) const PROMPT_HELP_CONTEXT_BYTE_LIMIT: usize = 65_536;
@@ -159,7 +158,10 @@ impl OptionalOutputs {
             + self.schema_details.len()
             + self.mentions.len()
             + self.decision_excerpts.len()
-            + templates.iter().map(|template| template.body.len()).sum::<usize>()
+            + templates
+                .iter()
+                .map(|template| template.body.len())
+                .sum::<usize>()
     }
 }
 
@@ -524,7 +526,10 @@ fn render_reference_default_item(reference: &ReferenceSection) -> Option<String>
         ));
     }
     if let Some(media) = &reference.default_media {
-        item.push_str(&format!("<default_primary_media path=\"{}\"", escape_attr(media)));
+        item.push_str(&format!(
+            "<default_primary_media path=\"{}\"",
+            escape_attr(media)
+        ));
         if let Some(image_id) = &reference.default_image_id {
             item.push_str(&format!(" image_id=\"{}\"", escape_attr(image_id)));
         }
@@ -608,7 +613,9 @@ fn allocate_wrapped_items(
     }
     let overhead = open.len() + 1 + close.len() + 1;
     if *budget <= overhead + 8 {
-        notes.push(format!("<omitted section=\"{section}\" reason=\"budget\"/>"));
+        notes.push(format!(
+            "<omitted section=\"{section}\" reason=\"budget\"/>"
+        ));
         for (_, note) in items {
             notes.push(note);
         }
@@ -654,7 +661,9 @@ fn allocate_wrapped_items(
         omitted = true;
     }
     if !used_any {
-        notes.push(format!("<omitted section=\"{section}\" reason=\"budget\"/>"));
+        notes.push(format!(
+            "<omitted section=\"{section}\" reason=\"budget\"/>"
+        ));
         return String::new();
     }
     output.push_str(close);
@@ -752,8 +761,7 @@ fn allocate_templates(
         if remaining > 256 {
             let max_body = remaining.saturating_sub(256);
             let truncated_body = truncate_utf8(&template.body, max_body).to_owned();
-            let line =
-                render_template_line(template, truncated_body.len(), true, false);
+            let line = render_template_line(template, truncated_body.len(), true, false);
             if line.len() + 1 <= remaining && !truncated_body.is_empty() {
                 remaining = 0;
                 lines.push(line);
@@ -786,7 +794,10 @@ fn allocate_templates(
     }
     let output = render_wrapped_items(&open_full, "</templates>", &lines);
     *budget = if truncated_any { 0 } else { remaining };
-    if decisions.iter().any(|decision| decision.truncated || decision.omitted) {
+    if decisions
+        .iter()
+        .any(|decision| decision.truncated || decision.omitted)
+    {
         notes.push("<truncated section=\"templates\"/>".to_owned());
     }
     (output, decisions)
@@ -836,9 +847,7 @@ fn build_prompt_help_pack(input: &PromptHelpPackInput) -> BuiltPack {
             &input
                 .templates
                 .iter()
-                .map(|template| {
-                    render_template_line(template, template.body.len(), false, false)
-                })
+                .map(|template| render_template_line(template, template.body.len(), false, false))
                 .collect::<Vec<_>>(),
         ),
         style_descriptions: render_wrapped_items(
@@ -876,11 +885,8 @@ fn build_prompt_help_pack(input: &PromptHelpPackInput) -> BuiltPack {
     let mut notes = Vec::new();
     let mut outputs = OptionalOutputs::default();
 
-    outputs.compile_preview = allocate_compile_preview(
-        &input.compile_preview,
-        &mut budget,
-        &mut notes,
-    );
+    outputs.compile_preview =
+        allocate_compile_preview(&input.compile_preview, &mut budget, &mut notes);
     outputs.references = allocate_wrapped_items(
         "references",
         "<references>",
@@ -914,7 +920,12 @@ fn build_prompt_help_pack(input: &PromptHelpPackInput) -> BuiltPack {
                         item,
                         format!(
                             "<omitted default_variant=\"{}\" reason=\"budget\"/>",
-                            escape_attr(reference.default_address.as_deref().unwrap_or(&reference.address))
+                            escape_attr(
+                                reference
+                                    .default_address
+                                    .as_deref()
+                                    .unwrap_or(&reference.address)
+                            )
                         ),
                     )
                 })
@@ -1086,139 +1097,137 @@ fn prompt_proposals_from_messages(
     prompt_decisions: &[PromptDecisionView],
     node: &SymbolId,
 ) -> Vec<PromptProposal> {
-        let decisions = prompt_decisions
+    let decisions = prompt_decisions
+        .iter()
+        .map(|decision| (decision.call_id.as_str(), decision.decision))
+        .collect::<BTreeMap<_, _>>();
+    let last_user_message = messages
+        .iter()
+        .rposition(|message| message.role == SessionMessageRole::User);
+    let mut proposals = Vec::new();
+    for (message_index, message) in messages.iter().enumerate() {
+        if message.role != SessionMessageRole::Assistant {
+            continue;
+        }
+        let calls = message
+            .parts
             .iter()
-            .map(|decision| (decision.call_id.as_str(), decision.decision))
-            .collect::<BTreeMap<_, _>>();
-        let last_user_message = messages
-            .iter()
-            .rposition(|message| message.role == SessionMessageRole::User);
-        let mut proposals = Vec::new();
-        for (message_index, message) in messages.iter().enumerate() {
-            if message.role != SessionMessageRole::Assistant {
+            .filter_map(|part| match part {
+                MessagePart::Tool { call, .. } if call.name == "propose_prompt" => Some(call),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let call_count = calls.len();
+        for (call_position, call) in calls.into_iter().enumerate() {
+            let parsed_result = call
+                .result
+                .as_deref()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok());
+            let result_node = parsed_result
+                .as_ref()
+                .and_then(|value| value.get("node"))
+                .and_then(Value::as_str);
+            if let Some(result_node) = result_node
+                && result_node != node.as_str()
+            {
                 continue;
             }
-            let calls = message
-                .parts
-                .iter()
-                .filter_map(|part| match part {
-                    MessagePart::Tool { call, .. } if call.name == "propose_prompt" => Some(call),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            let call_count = calls.len();
-            for (call_position, call) in calls.into_iter().enumerate() {
-                let parsed_result = call
-                    .result
-                    .as_deref()
-                    .and_then(|text| serde_json::from_str::<Value>(text).ok());
-                let result_node = parsed_result
-                    .as_ref()
-                    .and_then(|value| value.get("node"))
-                    .and_then(Value::as_str);
-                if let Some(result_node) = result_node
-                    && result_node != node.as_str()
-                {
-                    continue;
+            let arguments_prompt = call
+                .arguments
+                .get("prompt")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let arguments_summary = call
+                .arguments
+                .get("summary")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|summary| !summary.is_empty())
+                .map(str::to_owned);
+            let result_base = parsed_result
+                .as_ref()
+                .and_then(|value| value.get("basePrompt"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_default();
+            let result_summary = parsed_result
+                .as_ref()
+                .and_then(|value| value.get("summary"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|summary| !summary.is_empty())
+                .map(str::to_owned);
+            let mut diagnostics = parsed_result
+                .as_ref()
+                .map(|value| parse_proposal_diagnostics(value.get("diagnostics")))
+                .unwrap_or_default();
+            let mut status = if call.status == ToolStatus::Running && call.result.is_none() {
+                PromptProposalStatus::Pending
+            } else if call.status == ToolStatus::Interrupted {
+                PromptProposalStatus::Superseded
+            } else if let Some(result) = &parsed_result {
+                match result.get("status").and_then(Value::as_str) {
+                    Some("invalid") => PromptProposalStatus::Invalid,
+                    Some("valid") => PromptProposalStatus::Valid,
+                    _ if call.status == ToolStatus::Error => PromptProposalStatus::Invalid,
+                    _ => PromptProposalStatus::Valid,
                 }
-                let arguments_prompt = call
-                    .arguments
-                    .get("prompt")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let arguments_summary = call
-                    .arguments
-                    .get("summary")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|summary| !summary.is_empty())
-                    .map(str::to_owned);
-                let result_base = parsed_result
-                    .as_ref()
-                    .and_then(|value| value.get("basePrompt"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .unwrap_or_default();
-                let result_summary = parsed_result
-                    .as_ref()
-                    .and_then(|value| value.get("summary"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|summary| !summary.is_empty())
-                    .map(str::to_owned);
-                let mut diagnostics = parsed_result
-                    .as_ref()
-                    .map(|value| parse_proposal_diagnostics(value.get("diagnostics")))
-                    .unwrap_or_default();
-                let mut status = if call.status == ToolStatus::Running && call.result.is_none() {
-                    PromptProposalStatus::Pending
-                } else if call.status == ToolStatus::Interrupted {
-                    PromptProposalStatus::Superseded
-                } else if let Some(result) = &parsed_result {
-                    match result.get("status").and_then(Value::as_str) {
-                        Some("invalid") => PromptProposalStatus::Invalid,
-                        Some("valid") => PromptProposalStatus::Valid,
-                        _ if call.status == ToolStatus::Error => PromptProposalStatus::Invalid,
-                        _ => PromptProposalStatus::Valid,
-                    }
-                } else {
-                    PromptProposalStatus::Invalid
-                };
-                let has_prompt = arguments_prompt.is_some();
-                let proposed_prompt = arguments_prompt.unwrap_or_default();
-                if !has_prompt
-                    && status != PromptProposalStatus::Pending
-                    && status != PromptProposalStatus::Superseded
-                {
-                    status = PromptProposalStatus::Invalid;
-                    diagnostics.push(PromptProposalDiagnostic::new(
-                        "app.prompt_help_proposal_invalid",
-                        "error",
-                        "The proposal has no prompt.",
-                        None,
-                        None,
-                        None,
-                    ));
-                } else if parsed_result.is_none()
-                    && status == PromptProposalStatus::Invalid
-                {
-                    diagnostics.push(PromptProposalDiagnostic::new(
-                        "app.prompt_help_proposal_invalid",
-                        "error",
-                        "The proposal result could not be parsed.",
-                        None,
-                        None,
-                        None,
-                    ));
-                }
-                if let Some(decision) = decisions.get(call.id.as_str()) {
-                    status = match decision {
-                        PromptDecision::Accepted => PromptProposalStatus::Accepted,
-                        PromptDecision::Discarded => PromptProposalStatus::Discarded,
-                    };
-                } else {
-                    let superseded = call_position + 1 < call_count
-                        || last_user_message.is_some_and(|last| last > message_index);
-                    if superseded {
-                        status = PromptProposalStatus::Superseded;
-                    }
-                }
-                let proposal_node = result_node
-                    .and_then(|text| SymbolId::parse(text).ok())
-                    .unwrap_or_else(|| node.clone());
-                proposals.push(PromptProposal::new(
-                    call.id.clone(),
-                    proposal_node,
-                    result_base,
-                    proposed_prompt,
-                    arguments_summary.or(result_summary),
-                    diagnostics,
-                    status,
+            } else {
+                PromptProposalStatus::Invalid
+            };
+            let has_prompt = arguments_prompt.is_some();
+            let proposed_prompt = arguments_prompt.unwrap_or_default();
+            if !has_prompt
+                && status != PromptProposalStatus::Pending
+                && status != PromptProposalStatus::Superseded
+            {
+                status = PromptProposalStatus::Invalid;
+                diagnostics.push(PromptProposalDiagnostic::new(
+                    "app.prompt_help_proposal_invalid",
+                    "error",
+                    "The proposal has no prompt.",
+                    None,
+                    None,
+                    None,
+                ));
+            } else if parsed_result.is_none() && status == PromptProposalStatus::Invalid {
+                diagnostics.push(PromptProposalDiagnostic::new(
+                    "app.prompt_help_proposal_invalid",
+                    "error",
+                    "The proposal result could not be parsed.",
+                    None,
+                    None,
+                    None,
                 ));
             }
+            if let Some(decision) = decisions.get(call.id.as_str()) {
+                status = match decision {
+                    PromptDecision::Accepted => PromptProposalStatus::Accepted,
+                    PromptDecision::Discarded => PromptProposalStatus::Discarded,
+                };
+            } else {
+                let superseded = call_position + 1 < call_count
+                    || last_user_message.is_some_and(|last| last > message_index);
+                if superseded {
+                    status = PromptProposalStatus::Superseded;
+                }
+            }
+            let proposal_node = result_node
+                .and_then(|text| SymbolId::parse(text).ok())
+                .unwrap_or_else(|| node.clone());
+            proposals.push(PromptProposal::new(
+                call.id.clone(),
+                proposal_node,
+                result_base,
+                proposed_prompt,
+                arguments_summary.or(result_summary),
+                diagnostics,
+                status,
+            ));
         }
-        proposals
     }
+    proposals
+}
 
 fn model_task(kind: GenerationKind) -> ModelTask {
     match kind {
@@ -1374,7 +1383,9 @@ fn render_schema_details(schema: Option<&SemanticModelSchema>) -> Vec<String> {
     lines
 }
 
-fn compile_preview_section(result: Result<CompileResult, AppError>) -> Result<CompilePreviewSection, AppError> {
+fn compile_preview_section(
+    result: Result<CompileResult, AppError>,
+) -> Result<CompilePreviewSection, AppError> {
     match result {
         Ok(CompileResult::Ready(plan)) => {
             let compiled_text = crate::compiled_prompt(&plan).text().to_owned();
@@ -1556,15 +1567,17 @@ fn select_image_candidates(
     }
     let mut selected = best.into_values().collect::<Vec<_>>();
     selected.sort_by(|left, right| {
-        (left.priority, left.order).cmp(&(right.priority, right.order))
+        (left.priority, std::cmp::Reverse(left.order))
+            .cmp(&(right.priority, std::cmp::Reverse(right.order)))
     });
-    if selected.len() > PROMPT_HELP_IMAGE_LIMIT {
+    let dropped = if selected.len() > PROMPT_HELP_IMAGE_LIMIT {
         let drop_count = selected.len() - PROMPT_HELP_IMAGE_LIMIT;
-        let dropped = selected.drain(..drop_count).collect::<Vec<_>>();
-        (selected, dropped)
+        selected.drain(..drop_count).collect::<Vec<_>>()
     } else {
-        (selected, Vec::new())
-    }
+        Vec::new()
+    };
+    selected.sort_by(|left, right| (left.priority, left.order).cmp(&(right.priority, right.order)));
+    (selected, dropped)
 }
 
 fn add_reference_target(
@@ -1892,9 +1905,7 @@ pub(crate) async fn build_turn_context(
         .unwrap_or_default();
     let prompt_slot_syntax = schema
         .as_ref()
-        .map(|schema| {
-            serde_json::to_string(schema.prompt_slot_syntax()).unwrap_or_default()
-        })
+        .map(|schema| serde_json::to_string(schema.prompt_slot_syntax()).unwrap_or_default())
         .unwrap_or_default();
     let schema_available = schema.is_some();
 
@@ -2046,9 +2057,12 @@ pub(crate) async fn build_turn_context(
                         &mut order_counter,
                     );
                 }
-                let resolved_mime = mime_type
-                    .clone()
-                    .or_else(|| media_path.as_deref().and_then(image_mime_type).map(str::to_owned));
+                let resolved_mime = mime_type.clone().or_else(|| {
+                    media_path
+                        .as_deref()
+                        .and_then(image_mime_type)
+                        .map(str::to_owned)
+                });
                 if let Some(path) = &media_path
                     && let Some(mime) = &resolved_mime
                     && mime.starts_with("image/")
@@ -2127,8 +2141,7 @@ pub(crate) async fn build_turn_context(
     let mut style_rows = core
         .root_symbols()
         .filter(|row| {
-            row.category() == SymbolCategory::Entity
-                && row.entity_kind() == Some(EntityKind::Style)
+            row.category() == SymbolCategory::Entity && row.entity_kind() == Some(EntityKind::Style)
         })
         .collect::<Vec<_>>();
     style_rows.sort_by(|left, right| left.address().cmp(right.address()));
@@ -2186,7 +2199,9 @@ pub(crate) async fn build_turn_context(
         .collect::<Vec<_>>();
     let decision_excerpts = collect_decision_excerpts(session_snapshot);
     let skill = crate::builtin_assets::find_builtin_skill(PROMPT_HELP_IMAGE_SKILL);
-    let skill_body = skill.map(|skill| skill.content.to_owned()).unwrap_or_default();
+    let skill_body = skill
+        .map(|skill| skill.content.to_owned())
+        .unwrap_or_default();
     let skill_note = if kind == GenerationKind::Video {
         Some("The video-prompting skill remains available via read_skill.".to_owned())
     } else {
@@ -2209,8 +2224,8 @@ pub(crate) async fn build_turn_context(
         let project = state.project()?;
         (project.root.clone(), project.id)
     };
-    let workspace_id = agent::WorkspaceId::parse(&format!("project-{project_id}"))
-        .map_err(AppError::from)?;
+    let workspace_id =
+        agent::WorkspaceId::parse(&format!("project-{project_id}")).map_err(AppError::from)?;
     let store = WorkspaceAttachmentStore::new(root, workspace_id.clone());
     let cancel = CancellationToken::new();
     let mut images: Vec<ImageReference> = Vec::new();
@@ -2475,9 +2490,7 @@ pub(crate) async fn validate_proposed_prompt(
         ));
     }
     let snapshot = handle.semantic_snapshot()?;
-    if let Err(diagnostics) =
-        validate_generation_prompt_edit(snapshot.core(), node, prompt)
-    {
+    if let Err(diagnostics) = validate_generation_prompt_edit(snapshot.core(), node, prompt) {
         for diagnostic in diagnostics {
             push_unique_diagnostic(&mut blocking, proposal_diagnostic_from(&diagnostic));
         }
@@ -2639,7 +2652,10 @@ fn validate_target(
     Ok(())
 }
 
-async fn remove_workspace_file(workspace: &Workspace, path: &WorkspacePath) -> Result<(), AppError> {
+async fn remove_workspace_file(
+    workspace: &Workspace,
+    path: &WorkspacePath,
+) -> Result<(), AppError> {
     let target = workspace.prepare_deletion(path, false).await?;
     workspace.remove(target.confirmed_by_user()).await?;
     Ok(())
@@ -2654,7 +2670,10 @@ impl AppHandle {
         crate::semantic_run::spawn_preview_compilation_for_prompt(self, node, prompt)
     }
 
-    pub async fn open_prompt_help_session(&self, node: SymbolId) -> Result<SessionHandle, AppError> {
+    pub async fn open_prompt_help_session(
+        &self,
+        node: SymbolId,
+    ) -> Result<SessionHandle, AppError> {
         let handle = self.clone();
         self.on_runtime(async move {
             let manager = AgentManager::for_handle(&handle)?;
@@ -2772,9 +2791,10 @@ impl AppHandle {
             let mut blocking = Vec::new();
             validate_target(&handle, Some(&session), &node, &mut blocking)?;
             if !blocking.is_empty() {
-                if blocking.iter().any(|diagnostic| {
-                    diagnostic.code() == "app.prompt_help_target_locked"
-                }) {
+                if blocking
+                    .iter()
+                    .any(|diagnostic| diagnostic.code() == "app.prompt_help_target_locked")
+                {
                     return Err(app_error("app.prompt_help_target_locked"));
                 }
                 return Err(app_error("app.prompt_help_target_missing"));
@@ -2912,7 +2932,9 @@ impl AppHandle {
             WorkspacePath::parse(&format!(".openflow/sessions/{}", from_file.as_str()))?;
         let to_path = WorkspacePath::parse(&format!(".openflow/sessions/{}", to_file.as_str()))?;
         if workspace.stat(&from_path).await?.is_none() {
-            manager.close_session_by_file(project_id, &from_file).await?;
+            manager
+                .close_session_by_file(project_id, &from_file)
+                .await?;
             return Ok(());
         }
         let sessions = manager
@@ -2927,7 +2949,9 @@ impl AppHandle {
             logging::warn!("app.prompt_help_session_rename_skipped_running");
             return Ok(());
         }
-        manager.close_session_by_file(project_id, &from_file).await?;
+        manager
+            .close_session_by_file(project_id, &from_file)
+            .await?;
         let cancel = CancellationToken::new();
         let content = workspace.read(&from_path, &cancel).await?;
         let (bytes, _) = content.into_parts();
@@ -2968,10 +2992,8 @@ impl AppHandle {
 
     pub async fn detach_prompt_help_session(&self, node: SymbolId) -> Result<(), AppError> {
         let handle = self.clone();
-        self.on_runtime(async move {
-            handle.detach_prompt_help_session_in_runtime(&node).await
-        })
-        .await
+        self.on_runtime(async move { handle.detach_prompt_help_session_in_runtime(&node).await })
+            .await
     }
 
     pub(crate) async fn detach_prompt_help_session_in_runtime(
@@ -3081,11 +3103,7 @@ pub(crate) async fn freeze_prompt_help_context(
         .and_then(|row| row.generation_prompt())
         .unwrap_or_default()
         .to_owned();
-    let turn = PromptHelpTurn::new(
-        node.clone(),
-        saved_prompt.clone(),
-        PromptHelpIntent::Refine,
-    );
+    let turn = PromptHelpTurn::new(node.clone(), saved_prompt.clone(), PromptHelpIntent::Refine);
     let frozen = build_frozen_context(
         handle,
         &node,
@@ -3191,14 +3209,20 @@ mod tests {
         assert!(text.contains("<skill name=\"image-prompting\" scope=\"builtin\">"));
         assert!(text.contains("IMAGE_SKILL_BODY"));
         assert!(text.contains("video-prompting remains available via read_skill"));
-        assert!(text.contains("<decision call_id=\"call-1\" decision=\"accepted\" node=\"shot02\"/>"));
+        assert!(
+            text.contains("<decision call_id=\"call-1\" decision=\"accepted\" node=\"shot02\"/>")
+        );
         assert!(text.contains("<reference address=\"linxiao/elder\""));
         assert!(text.contains("<description>须发花白。</description>"));
-        assert!(text.contains("<default_variant_description>黑发微乱，穿青色布衣。</default_variant_description>"));
+        assert!(text.contains(
+            "<default_variant_description>黑发微乱，穿青色布衣。</default_variant_description>"
+        ));
         assert!(text.contains("<aliases>Lin Xiao</aliases>"));
         assert!(text.contains("image_id=\"elderhash\""));
         assert!(text.contains("image_id=\"younghash\""));
-        assert!(text.contains("<template id=\"character/profile\" kind=\"drafting\" scope=\"builtin\" bytes=\"13\"/>"));
+        assert!(text.contains(
+            "<template id=\"character/profile\" kind=\"drafting\" scope=\"builtin\" bytes=\"13\"/>"
+        ));
         assert!(!text.contains("TEMPLATE_BODY"));
         assert!(text.contains("<creative_defaults aspect_ratio=\"16:9\" resolution=\"1080p\" fps=\"24\" language=\"zh-CN\"/>"));
         assert!(text.contains("<style_entity address=\"ink\" name=\"水墨\"/>"));
@@ -3206,7 +3230,11 @@ mod tests {
         assert!(text.contains("<description>淡墨渲染，留白</description>"));
         assert!(text.contains("<parameter key=\"aspect-ratio\" type=\"text\"/>"));
         assert!(text.contains("<mention type=\"canvas\" label=\"frame\" data_type=\"IMAGE\"/>"));
-        assert!(text.contains("<decision_excerpt call_id=\"call-1\">tightened framing</decision_excerpt>"));
+        assert!(
+            text.contains(
+                "<decision_excerpt call_id=\"call-1\">tightened framing</decision_excerpt>"
+            )
+        );
         assert!(text.contains("<image_omitted path=\"media/extra.png\" reason=\"cap\"/>"));
         assert!(built.templates.len() == 1);
         assert_eq!(built.templates[0].body, "TEMPLATE_BODY");
@@ -3373,14 +3401,28 @@ mod tests {
         let (selected, dropped) = select_image_candidates(candidates);
         assert_eq!(selected.len(), PROMPT_HELP_IMAGE_LIMIT);
         assert_eq!(dropped.len(), 4);
-        assert!(dropped[..2]
-            .iter()
-            .all(|candidate| candidate.priority == ImagePriority::Style));
-        assert!(dropped[2..]
-            .iter()
-            .all(|candidate| candidate.priority == ImagePriority::MentionCanvas));
-        assert_eq!(dropped[2].source_path, "canvas-0.png");
-        assert_eq!(dropped[3].source_path, "canvas-1.png");
+        assert!(
+            dropped[..2]
+                .iter()
+                .all(|candidate| candidate.priority == ImagePriority::Style)
+        );
+        assert!(
+            dropped[2..]
+                .iter()
+                .all(|candidate| candidate.priority == ImagePriority::MentionCanvas)
+        );
+        assert_eq!(dropped[2].source_path, "canvas-13.png");
+        assert_eq!(dropped[3].source_path, "canvas-12.png");
+        assert!(
+            selected
+                .iter()
+                .any(|candidate| candidate.source_path == "canvas-0.png")
+        );
+        assert!(
+            selected
+                .iter()
+                .any(|candidate| candidate.source_path == "canvas-1.png")
+        );
         assert!(selected.windows(2).all(|pair| {
             (pair[0].priority, pair[0].order) <= (pair[1].priority, pair[1].order)
         }));
@@ -3421,7 +3463,12 @@ mod tests {
         assert_eq!(selected[0].priority, ImagePriority::InputSlot);
     }
 
-    fn tool_call(id: &str, arguments: Value, status: ToolStatus, result: Option<String>) -> MessagePart {
+    fn tool_call(
+        id: &str,
+        arguments: Value,
+        status: ToolStatus,
+        result: Option<String>,
+    ) -> MessagePart {
         MessagePart::Tool {
             id: id.to_owned(),
             call: ToolCallView {
@@ -3624,7 +3671,11 @@ mod tests {
         assert!(built.text.contains("[truncated]"));
         assert!(built.text.contains("role=\"reference-image\""));
         assert!(built.text.contains("role=\"style-reference\""));
-        assert!(built.text.contains("<truncated section=\"compile_preview_text\"/>"));
+        assert!(
+            built
+                .text
+                .contains("<truncated section=\"compile_preview_text\"/>")
+        );
     }
 
     #[test]

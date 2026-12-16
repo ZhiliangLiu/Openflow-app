@@ -30,6 +30,10 @@ const DEEPSEEK_VIDEO_NOTE: &str =
 const OPENFLOW_USER_AGENT: &str = concat!("Openflow/", env!("CARGO_PKG_VERSION"));
 const SESSION_ID_TEMPLATE: &str = "{{session_id}}";
 const OPENCODE_SESSION_HEADER: &str = "x-opencode-session";
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_SSE_EVENT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ACCUMULATED_BLOCK_BYTES: usize = 2 * 1024 * 1024;
+const MAX_ACTIVE_STREAM_BLOCKS: usize = 256;
 
 pub(crate) async fn stream(
     client: &TextClient,
@@ -256,9 +260,7 @@ fn build_headers(
         Protocol::AnthropicMessages => {
             headers.insert(
                 reqwest::header::HeaderName::from_static("x-api-key"),
-                reqwest::header::HeaderValue::from_str(secret).map_err(|_| {
-                    ProviderError::invalid_config("provider key contains invalid header characters")
-                })?,
+                sensitive_header_value(secret)?,
             );
             let version = if adaptive { "2026-10-21" } else { "2023-06-01" };
             headers.insert(
@@ -270,13 +272,7 @@ fn build_headers(
             if !secret.is_empty() {
                 headers.insert(
                     reqwest::header::AUTHORIZATION,
-                    reqwest::header::HeaderValue::from_str(&format!("Bearer {secret}")).map_err(
-                        |_| {
-                            ProviderError::invalid_config(
-                                "provider key contains invalid header characters",
-                            )
-                        },
-                    )?,
+                    sensitive_header_value(&format!("Bearer {secret}"))?,
                 );
             }
         }
@@ -1803,9 +1799,7 @@ fn upload_headers(
     if !secret.is_empty() {
         headers.insert(
             reqwest::header::AUTHORIZATION,
-            reqwest::header::HeaderValue::from_str(&format!("Bearer {secret}")).map_err(|_| {
-                ProviderError::invalid_config("provider key contains invalid header characters")
-            })?,
+            sensitive_header_value(&format!("Bearer {secret}"))?,
         );
     }
     headers.insert(
@@ -2144,7 +2138,7 @@ fn chat_stream(
 ) -> BoxStream<'static, Result<TextEvent, ProviderError>> {
     Box::pin(async_stream::try_stream! {
         let mut ttft_ms: Option<u64> = None;
-        let mut events = response.bytes_stream().eventsource();
+        let mut events = bounded_sse_stream(response.bytes_stream(), MAX_SSE_EVENT_BYTES).eventsource();
         let mut state = ChatState::default();
         while let Some(next) = next_event(&mut events, &cancel, &secret).await? {
             if next.data.trim().is_empty() {
@@ -2211,7 +2205,7 @@ fn chat_stream(
                             };
                         }
                         if let Some(arguments) = call.get("function").and_then(|function| function.get("arguments")).and_then(Value::as_str) {
-                            entry.arguments.push_str(arguments);
+                            bounded_append(&mut entry.arguments, arguments, MAX_ACCUMULATED_BLOCK_BYTES)?;
                         }
                         if entry.started && entry.arguments.len() > entry.emitted_arguments {
                             let delta = entry.arguments[entry.emitted_arguments..].to_owned();
@@ -2289,6 +2283,7 @@ impl ChatState {
                 self.by_index.insert(index, existing);
                 existing
             } else {
+                ensure_block_capacity(self.tools.len())?;
                 let slot = self.tools.len();
                 self.tools.push(ChatTool::default());
                 self.by_index.insert(index, slot);
@@ -2298,6 +2293,7 @@ impl ChatState {
             if let Some(&existing) = self.by_id.get(id) {
                 existing
             } else {
+                ensure_block_capacity(self.tools.len())?;
                 let slot = self.tools.len();
                 self.tools.push(ChatTool::default());
                 slot
@@ -2336,7 +2332,7 @@ fn responses_stream(
 ) -> BoxStream<'static, Result<TextEvent, ProviderError>> {
     Box::pin(async_stream::try_stream! {
         let mut ttft_ms: Option<u64> = None;
-        let mut events = response.bytes_stream().eventsource();
+        let mut events = bounded_sse_stream(response.bytes_stream(), MAX_SSE_EVENT_BYTES).eventsource();
         let mut state = ResponsesState::default();
         let mut completed = false;
         while let Some(next) = next_event(&mut events, &cancel, &secret).await? {
@@ -2362,6 +2358,9 @@ fn responses_stream(
                             let name = item.get("name").and_then(Value::as_str).unwrap_or("").to_owned();
                             if block_id.is_empty() || call_id.is_empty() || name.is_empty() {
                                 Err(ProviderError::bad_response("function call item is missing identifiers"))?;
+                            }
+                            if !state.tools.contains_key(&block_id) {
+                                ensure_block_capacity(state.tools.len())?;
                             }
                             state.saw_tool_calls = true;
                             state.tools.insert(block_id.clone(), ResponsesTool {
@@ -2393,7 +2392,7 @@ fn responses_stream(
                         && let Some(delta) = data.get("delta").and_then(Value::as_str)
                         && let Some(tool) = state.tools.get_mut(block_id)
                     {
-                        tool.arguments.push_str(delta);
+                        bounded_append(&mut tool.arguments, delta, MAX_ACCUMULATED_BLOCK_BYTES)?;
                         if !delta.is_empty() {
                             yield TextEvent::ToolCallArguments {
                                 block_id: block_id.to_owned(),
@@ -2411,6 +2410,11 @@ fn responses_stream(
                                 && !json_arguments_equivalent(&tool.arguments, arguments)
                             {
                                 Err(ProviderError::bad_response("function call arguments changed while streaming"))?;
+                            }
+                            if arguments.len() > MAX_ACCUMULATED_BLOCK_BYTES {
+                                Err(ProviderError::bad_response(
+                                    "provider stream exceeded maximum buffered block size",
+                                ))?;
                             }
                             tool.arguments = arguments.to_owned();
                         }
@@ -2520,7 +2524,7 @@ fn anthropic_stream(
 ) -> BoxStream<'static, Result<TextEvent, ProviderError>> {
     Box::pin(async_stream::try_stream! {
         let mut ttft_ms: Option<u64> = None;
-        let mut events = response.bytes_stream().eventsource();
+        let mut events = bounded_sse_stream(response.bytes_stream(), MAX_SSE_EVENT_BYTES).eventsource();
         let mut state = AnthropicState::default();
         let mut stopped = false;
         while let Some(next) = next_event(&mut events, &cancel, &secret).await? {
@@ -2547,6 +2551,11 @@ fn anthropic_stream(
                     let index = data.get("index").and_then(Value::as_u64).unwrap_or(0);
                     let block = data.get("content_block").cloned().unwrap_or(Value::Null);
                     let block_type = block.get("type").and_then(Value::as_str).unwrap_or("");
+                    if matches!(block_type, "text" | "thinking" | "redacted_thinking" | "tool_use")
+                        && !state.blocks.contains_key(&index)
+                    {
+                        ensure_block_capacity(state.blocks.len())?;
+                    }
                     match block_type {
                         "text" => {
                             state.blocks.insert(index, AnthropicBlock::Text { id: format!("text-{index}") });
@@ -2564,6 +2573,11 @@ fn anthropic_stream(
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .to_owned();
+                            if redacted.len() > MAX_ACCUMULATED_BLOCK_BYTES {
+                                Err(ProviderError::bad_response(
+                                    "provider stream exceeded maximum buffered block size",
+                                ))?;
+                            }
                             state.blocks.insert(index, AnthropicBlock::RedactedThinking {
                                 id: format!("thinking-{index}"),
                                 data: redacted,
@@ -2599,7 +2613,7 @@ fn anthropic_stream(
                         }
                         "thinking_delta" => {
                             if let (Some(AnthropicBlock::Thinking { id, text, .. }), Some(delta_text)) = (state.blocks.get_mut(&index), delta.get("thinking").and_then(Value::as_str)) {
-                                text.push_str(delta_text);
+                                bounded_append(text, delta_text, MAX_ACCUMULATED_BLOCK_BYTES)?;
                                 if !delta_text.is_empty() {
                                     record_ttft(&mut ttft_ms, started);
                                     yield TextEvent::ThinkingDelta { block_id: id.clone(), text: delta_text.to_owned() };
@@ -2608,12 +2622,12 @@ fn anthropic_stream(
                         }
                         "signature_delta" => {
                             if let (Some(AnthropicBlock::Thinking { signature, .. }), Some(value)) = (state.blocks.get_mut(&index), delta.get("signature").and_then(Value::as_str)) {
-                                signature.push_str(value);
+                                bounded_append(signature, value, MAX_ACCUMULATED_BLOCK_BYTES)?;
                             }
                         }
                         "input_json_delta" => {
                             if let (Some(AnthropicBlock::Tool { id, arguments, .. }), Some(partial)) = (state.blocks.get_mut(&index), delta.get("partial_json").and_then(Value::as_str)) {
-                                arguments.push_str(partial);
+                                bounded_append(arguments, partial, MAX_ACCUMULATED_BLOCK_BYTES)?;
                                 if !partial.is_empty() {
                                     yield TextEvent::ToolCallArguments { block_id: id.clone(), delta: partial.to_owned() };
                                 }
@@ -2722,27 +2736,219 @@ enum AnthropicBlock {
     },
 }
 
-async fn next_event(
+fn sensitive_header_value(raw: &str) -> Result<reqwest::header::HeaderValue, ProviderError> {
+    let mut value = reqwest::header::HeaderValue::from_str(raw).map_err(|_| {
+        ProviderError::invalid_config("provider key contains invalid header characters")
+    })?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+
+fn bounded_append(buffer: &mut String, delta: &str, max_bytes: usize) -> Result<(), ProviderError> {
+    let next_len = buffer
+        .len()
+        .checked_add(delta.len())
+        .ok_or_else(|| ProviderError::bad_response("provider stream buffer overflow"))?;
+    if next_len > max_bytes {
+        return Err(ProviderError::bad_response(
+            "provider stream exceeded maximum buffered block size",
+        ));
+    }
+    buffer.push_str(delta);
+    Ok(())
+}
+
+fn ensure_block_capacity(current_len: usize) -> Result<(), ProviderError> {
+    if current_len >= MAX_ACTIVE_STREAM_BLOCKS {
+        return Err(ProviderError::bad_response(
+            "provider stream exceeded maximum active block count",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+enum BoundedSseError<E> {
+    Transport(E),
+    EventTooLarge,
+}
+
+impl<E: std::fmt::Display> std::fmt::Display for BoundedSseError<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Transport(error) => error.fmt(f),
+            Self::EventTooLarge => f.write_str("provider stream event exceeded maximum size"),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SseLineState {
+    Normal,
+    AfterCr,
+    AfterEol,
+    AfterBoundaryCr,
+}
+
+struct SseFrameTracker {
+    state: SseLineState,
+    frame_bytes: usize,
+    max_event_bytes: usize,
+}
+
+impl SseFrameTracker {
+    fn new(max_event_bytes: usize) -> Self {
+        Self {
+            state: SseLineState::Normal,
+            frame_bytes: 0,
+            max_event_bytes,
+        }
+    }
+
+    fn observe(&mut self, bytes: &[u8]) -> bool {
+        for &byte in bytes {
+            let boundary = match (self.state, byte) {
+                (SseLineState::Normal, b'\n') => {
+                    self.state = SseLineState::AfterEol;
+                    false
+                }
+                (SseLineState::Normal, b'\r') => {
+                    self.state = SseLineState::AfterCr;
+                    false
+                }
+                (SseLineState::Normal, _) => false,
+                (SseLineState::AfterCr, b'\n') => {
+                    self.state = SseLineState::AfterEol;
+                    false
+                }
+                (SseLineState::AfterCr, b'\r') => {
+                    self.state = SseLineState::Normal;
+                    true
+                }
+                (SseLineState::AfterCr, _) => {
+                    self.state = SseLineState::Normal;
+                    false
+                }
+                (SseLineState::AfterEol, b'\n') => {
+                    self.state = SseLineState::Normal;
+                    true
+                }
+                (SseLineState::AfterEol, b'\r') => {
+                    self.state = SseLineState::AfterBoundaryCr;
+                    true
+                }
+                (SseLineState::AfterEol, _) => {
+                    self.state = SseLineState::Normal;
+                    false
+                }
+                (SseLineState::AfterBoundaryCr, b'\n') => {
+                    self.state = SseLineState::Normal;
+                    true
+                }
+                (SseLineState::AfterBoundaryCr, b'\r') => {
+                    self.state = SseLineState::AfterCr;
+                    false
+                }
+                (SseLineState::AfterBoundaryCr, _) => {
+                    self.state = SseLineState::Normal;
+                    false
+                }
+            };
+            if boundary {
+                self.frame_bytes = 0;
+            } else {
+                self.frame_bytes = self.frame_bytes.saturating_add(1);
+                if self.frame_bytes > self.max_event_bytes {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+fn bounded_sse_stream<S, B, E>(
+    source: S,
+    max_event_bytes: usize,
+) -> BoxStream<'static, Result<B, BoundedSseError<E>>>
+where
+    S: futures::Stream<Item = Result<B, E>> + Send + 'static,
+    B: AsRef<[u8]> + Send + 'static,
+    E: Send + 'static,
+{
+    Box::pin(futures::stream::unfold(
+        (
+            Box::pin(source),
+            SseFrameTracker::new(max_event_bytes),
+            false,
+        ),
+        |(mut source, mut tracker, done)| async move {
+            if done {
+                return None;
+            }
+            match source.next().await {
+                Some(Ok(chunk)) => {
+                    if !tracker.observe(chunk.as_ref()) {
+                        Some((Err(BoundedSseError::EventTooLarge), (source, tracker, true)))
+                    } else {
+                        Some((Ok(chunk), (source, tracker, false)))
+                    }
+                }
+                Some(Err(error)) => Some((
+                    Err(BoundedSseError::Transport(error)),
+                    (source, tracker, true),
+                )),
+                None => None,
+            }
+        },
+    ))
+}
+
+async fn next_event<E: std::fmt::Display>(
     events: &mut (
              impl futures::Stream<
         Item = Result<
             eventsource_stream::Event,
-            eventsource_stream::EventStreamError<reqwest::Error>,
+            eventsource_stream::EventStreamError<BoundedSseError<E>>,
         >,
     > + Unpin
          ),
     cancel: &CancellationToken,
     secret: &str,
 ) -> Result<Option<eventsource_stream::Event>, ProviderError> {
+    next_event_with_timeout(events, cancel, secret, STREAM_IDLE_TIMEOUT).await
+}
+
+async fn next_event_with_timeout<E: std::fmt::Display>(
+    events: &mut (
+             impl futures::Stream<
+        Item = Result<
+            eventsource_stream::Event,
+            eventsource_stream::EventStreamError<BoundedSseError<E>>,
+        >,
+    > + Unpin
+         ),
+    cancel: &CancellationToken,
+    secret: &str,
+    idle_timeout: Duration,
+) -> Result<Option<eventsource_stream::Event>, ProviderError> {
     tokio::select! {
         _ = cancel.cancelled() => Err(ProviderError::Cancelled),
-        next = events.next() => {
+        next = tokio::time::timeout(idle_timeout, events.next()) => {
             match next {
-                Some(Ok(event)) => Ok(Some(event)),
-                Some(Err(error)) => Err(ProviderError::Network {
+                Ok(Some(Ok(event))) => Ok(Some(event)),
+                Ok(Some(Err(eventsource_stream::EventStreamError::Transport(
+                    BoundedSseError::EventTooLarge,
+                )))) => Err(ProviderError::bad_response(
+                    "provider stream event exceeded maximum size",
+                )),
+                Ok(Some(Err(error))) => Err(ProviderError::Network {
                     message: crate::redact::sanitize(&error.to_string(), secret),
                 }),
-                None => Ok(None),
+                Ok(None) => Ok(None),
+                Err(_) => Err(ProviderError::Network {
+                    message: "provider stream timed out while waiting for events".to_owned(),
+                }),
             }
         }
     }
@@ -3938,5 +4144,60 @@ mod tests {
         assert_eq!(input.len(), 2);
         assert_eq!(input[0]["role"], "user");
         assert_eq!(input[1]["role"], "user");
+    }
+
+    #[test]
+    fn sensitive_header_marks_value_sensitive() {
+        let value = sensitive_header_value("Bearer sk-secret-123").expect("header");
+        assert!(value.is_sensitive());
+    }
+
+    #[test]
+    fn bounded_append_and_block_capacity_enforce_limits() {
+        let mut buffer = String::new();
+        assert!(bounded_append(&mut buffer, "abcd", 4).is_ok());
+        assert!(bounded_append(&mut buffer, "e", 4).is_err());
+        assert!(ensure_block_capacity(MAX_ACTIVE_STREAM_BLOCKS - 1).is_ok());
+        assert!(ensure_block_capacity(MAX_ACTIVE_STREAM_BLOCKS).is_err());
+    }
+
+    #[tokio::test]
+    async fn bounded_sse_stream_rejects_oversized_events_and_idle_streams() {
+        let oversized = futures::stream::iter(vec![Ok::<Vec<u8>, std::io::Error>(
+            b"data: 1234567890".to_vec(),
+        )]);
+        let mut events = bounded_sse_stream(oversized, 8).eventsource();
+        let error = next_event(&mut events, &CancellationToken::new(), "")
+            .await
+            .unwrap_err();
+        assert!(matches!(error, ProviderError::BadResponse { .. }));
+
+        let valid = futures::stream::iter(vec![
+            Ok::<Vec<u8>, std::io::Error>(b"data: a\n\n".to_vec()),
+            Ok::<Vec<u8>, std::io::Error>(b"data: b\n\n".to_vec()),
+        ]);
+        let mut events = bounded_sse_stream(valid, 16).eventsource();
+        let first = next_event(&mut events, &CancellationToken::new(), "")
+            .await
+            .expect("first")
+            .expect("event");
+        assert_eq!(first.data, "a");
+        let second = next_event(&mut events, &CancellationToken::new(), "")
+            .await
+            .expect("second")
+            .expect("event");
+        assert_eq!(second.data, "b");
+
+        let stalled = futures::stream::pending::<Result<Vec<u8>, std::io::Error>>();
+        let mut events = bounded_sse_stream(stalled, 16).eventsource();
+        let error = next_event_with_timeout(
+            &mut events,
+            &CancellationToken::new(),
+            "",
+            Duration::from_millis(10),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, ProviderError::Network { .. }));
     }
 }

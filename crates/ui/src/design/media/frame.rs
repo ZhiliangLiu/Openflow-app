@@ -691,8 +691,8 @@ impl RenderOnce for MediaFrame {
                     ),
             );
         }
-        for (index, badge) in badges.into_iter().enumerate() {
-            frame = frame.child(badge_element(&theme, &self.id, badge, index, cx));
+        for badge in badges {
+            frame = frame.child(badge_element(&theme, &self.id, badge, cx));
         }
         frame
     }
@@ -717,13 +717,17 @@ fn reveal_fade(
     ready_at.saturating_duration_since(visible_since) >= EXPOSURE
 }
 
-fn badge_element(
-    theme: &AppTheme,
-    frame: &ElementId,
-    badge: MediaBadge,
-    index: usize,
-    cx: &App,
-) -> AnyElement {
+fn badge_key(badge: &MediaBadge) -> &'static str {
+    match badge {
+        MediaBadge::Duration(_) => "duration",
+        MediaBadge::CroppedWide => "cropped-wide",
+        MediaBadge::CroppedTall => "cropped-tall",
+        MediaBadge::Type(_) => "type",
+    }
+}
+
+fn badge_element(theme: &AppTheme, frame: &ElementId, badge: MediaBadge, cx: &App) -> AnyElement {
+    let key = badge_key(&badge);
     let is_type = matches!(&badge, MediaBadge::Type(_));
     let (content, label, raised) = match badge {
         MediaBadge::Duration(duration) => {
@@ -794,7 +798,7 @@ fn badge_element(
     div()
         .id(ElementId::NamedChild(
             Arc::new(frame.clone()),
-            format!("badge-{index}").into(),
+            format!("badge-{key}").into(),
         ))
         .absolute()
         .bottom(px(2.))

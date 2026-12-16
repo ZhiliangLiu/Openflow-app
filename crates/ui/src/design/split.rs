@@ -243,9 +243,18 @@ fn slot_extent(extent: Pixels, progress: f32) -> Pixels {
     px(f32::from(extent) * progress.clamp(0., 1.))
 }
 
-fn remember_width(state: &Entity<PanelWidth>, width: Pixels, cx: &mut App) {
-    if state.read(cx).remembered != width {
-        state.update(cx, |memory, _| memory.remembered = width);
+fn remember_width(
+    state: &Entity<PanelWidth>,
+    current: Pixels,
+    width: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if current != width {
+        let state = state.clone();
+        window.defer(cx, move |_, cx| {
+            state.update(cx, |memory, _| memory.remembered = width);
+        });
     }
 }
 
@@ -357,6 +366,7 @@ impl RenderOnce for AppSplit {
             kit_indices[panel_index] = Some(leading.len() + 1 + position);
         }
         let mut width_states = Vec::with_capacity(panels.len());
+        let mut remembered_widths = Vec::with_capacity(panels.len());
         let mut fits = Vec::with_capacity(panels.len());
         for panel in &panels {
             let default_width = panel.width();
@@ -371,9 +381,12 @@ impl RenderOnce for AppSplit {
             let remembered = {
                 let memory = *state.read(cx);
                 if memory.default != default_width {
-                    state.update(cx, |memory, _| {
-                        memory.default = default_width;
-                        memory.remembered = default_width;
+                    let deferred = state.clone();
+                    window.defer(cx, move |_, cx| {
+                        deferred.update(cx, |memory, _| {
+                            memory.default = default_width;
+                            memory.remembered = default_width;
+                        });
                     });
                     default_width
                 } else {
@@ -381,6 +394,7 @@ impl RenderOnce for AppSplit {
                 }
             };
             fits.push(panel.fit(remembered));
+            remembered_widths.push(remembered);
             width_states.push(state);
         }
         let widths = fit_panels(f32::from(available), f32::from(center_min), &fits);
@@ -405,7 +419,7 @@ impl RenderOnce for AppSplit {
             );
             let current = panel_transition(target_visible, progress);
             let width_state = &width_states[index];
-            let remembered = width_state.read(cx).remembered;
+            let remembered = remembered_widths[index];
             let live = kit_indices[index]
                 .and_then(|kit_index| live_sizes.get(kit_index))
                 .copied()
@@ -413,17 +427,17 @@ impl RenderOnce for AppSplit {
             let full_width = match current {
                 PanelTransition::SettledVisible => {
                     let next = live.or(target).unwrap_or(remembered);
-                    remember_width(width_state, next, cx);
+                    remember_width(width_state, remembered, next, window, cx);
                     next
                 }
                 PanelTransition::Entering => {
                     let next = target.unwrap_or(remembered);
-                    remember_width(width_state, next, cx);
+                    remember_width(width_state, remembered, next, window, cx);
                     next
                 }
                 PanelTransition::Exiting => {
                     let next = live.unwrap_or(remembered);
-                    remember_width(width_state, next, cx);
+                    remember_width(width_state, remembered, next, window, cx);
                     next
                 }
                 PanelTransition::SettledHidden => remembered,
@@ -564,7 +578,7 @@ fn divider_index(
     bounds: Bounds<Pixels>,
     sizes: &[Pixels],
     position: Point<Pixels>,
-) -> Option<usize> {
+) -> Option<(usize, usize)> {
     if !bounds.contains(&position) {
         return None;
     }
@@ -582,24 +596,26 @@ fn divider_index(
         Axis::Horizontal => position.x,
         Axis::Vertical => position.y,
     };
-    for &index in visible.iter().take(visible.len().saturating_sub(1)) {
-        offset += sizes[index];
+    for pair in visible.windows(2) {
+        let left = pair[0];
+        let right = pair[1];
+        offset += sizes[left];
         if f32::from(pointer - offset).abs() <= 4. {
-            return Some(index);
+            return Some((left, right));
         }
     }
     None
 }
 
-fn reset_target(defaults: &[Option<f32>], divider: usize) -> Option<(usize, f32)> {
-    if let Some(width) = defaults.get(divider).copied().flatten() {
-        return Some((divider, width));
+fn reset_target(defaults: &[Option<f32>], left: usize, right: usize) -> Option<(usize, f32)> {
+    if let Some(width) = defaults.get(left).copied().flatten() {
+        return Some((left, width));
     }
     defaults
-        .get(divider + 1)
+        .get(right)
         .copied()
         .flatten()
-        .map(|width| (divider + 1, width))
+        .map(|width| (right, width))
 }
 
 fn fit_panels(available: f32, center_min: f32, panels: &[PanelFit]) -> Vec<Option<f32>> {
@@ -701,10 +717,10 @@ impl Element for SplitObserver {
                 return;
             }
             let sizes = state.read(cx).sizes().clone();
-            let Some(divider) = divider_index(axis, bounds, &sizes, event.position) else {
+            let Some((left, right)) = divider_index(axis, bounds, &sizes, event.position) else {
                 return;
             };
-            let Some((index, default)) = reset_target(&defaults, divider) else {
+            let Some((index, default)) = reset_target(&defaults, left, right) else {
                 return;
             };
             state.update(cx, |state, cx| {
@@ -813,11 +829,11 @@ mod tests {
         let sizes = [px(232.), px(400.), px(368.)];
         assert_eq!(
             divider_index(Axis::Horizontal, bounds, &sizes, point(px(232.), px(300.))),
-            Some(0)
+            Some((0, 1))
         );
         assert_eq!(
             divider_index(Axis::Horizontal, bounds, &sizes, point(px(630.), px(300.))),
-            Some(1)
+            Some((1, 2))
         );
         assert_eq!(
             divider_index(Axis::Horizontal, bounds, &sizes, point(px(500.), px(300.))),
@@ -830,7 +846,7 @@ mod tests {
                 &[px(232.), px(0.), px(768.)],
                 point(px(232.), px(300.))
             ),
-            Some(0)
+            Some((0, 2))
         );
         assert_eq!(
             divider_index(Axis::Horizontal, bounds, &sizes, point(px(232.), px(-40.))),
@@ -845,33 +861,29 @@ mod tests {
     #[test]
     fn a_double_click_restores_the_panel_that_owns_the_divider() {
         let defaults = [Some(232.), None, Some(400.)];
-        assert_eq!(reset_target(&defaults, 0), Some((0, 232.)));
-        assert_eq!(reset_target(&defaults, 1), Some((2, 400.)));
-        assert_eq!(reset_target(&defaults, 2), Some((2, 400.)));
+        assert_eq!(reset_target(&defaults, 0, 1), Some((0, 232.)));
+        assert_eq!(reset_target(&defaults, 1, 2), Some((2, 400.)));
+        assert_eq!(reset_target(&defaults, 2, 3), Some((2, 400.)));
+        let collapsed_middle = [None, Some(240.), Some(300.)];
+        assert_eq!(reset_target(&collapsed_middle, 0, 2), Some((2, 300.)));
     }
 
     #[test]
     fn a_divider_without_a_default_has_nothing_to_restore() {
-        assert_eq!(reset_target(&[None, None], 0), None);
-        assert_eq!(reset_target(&[], 0), None);
+        assert_eq!(reset_target(&[None, None], 0, 1), None);
+        assert_eq!(reset_target(&[], 0, 1), None);
     }
 
     #[test]
     fn panel_state_separates_settled_panels_from_ones_that_are_still_moving() {
-        assert_eq!(
-            panel_transition(true, 1.),
-            PanelTransition::SettledVisible
-        );
+        assert_eq!(panel_transition(true, 1.), PanelTransition::SettledVisible);
         assert_eq!(
             panel_transition(true, 0.999),
             PanelTransition::SettledVisible
         );
         assert_eq!(panel_transition(true, 0.5), PanelTransition::Entering);
         assert_eq!(panel_transition(true, 0.), PanelTransition::Entering);
-        assert_eq!(
-            panel_transition(false, 0.),
-            PanelTransition::SettledHidden
-        );
+        assert_eq!(panel_transition(false, 0.), PanelTransition::SettledHidden);
         assert_eq!(
             panel_transition(false, 0.001),
             PanelTransition::SettledHidden
@@ -1071,7 +1083,9 @@ mod tests {
             .debug_bounds("split-test-left-content")
             .expect("entering panel mounts on frame zero");
         assert_eq!(left_frame_zero.size.width, px(200.));
-        window.background_executor.advance_clock(motion.emphasis / 2);
+        window
+            .background_executor
+            .advance_clock(motion.emphasis / 2);
         render_frame(window);
         assert_eq!(main_width(window), px(800.));
         let left_root = root_left(window);
@@ -1093,12 +1107,10 @@ mod tests {
         set_panel_open(window, &view, None, Some(true));
         render_frame(window);
         assert_eq!(main_width(window), px(600.));
-        assert!(
-            window
-                .debug_bounds("split-test-right-content")
-                .is_some()
-        );
-        window.background_executor.advance_clock(motion.emphasis / 2);
+        assert!(window.debug_bounds("split-test-right-content").is_some());
+        window
+            .background_executor
+            .advance_clock(motion.emphasis / 2);
         render_frame(window);
         assert_eq!(main_width(window), px(600.));
         let left_root = root_left(window);

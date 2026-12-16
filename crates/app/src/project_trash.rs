@@ -1046,7 +1046,12 @@ async fn remove_trash_entry(
         Ok(digest)
             if digest.blake3() == stored.entry.blake3() && digest.size() == stored.entry.size() => {
         }
-        Ok(_) => return Err(app_error("project_model.media_purged")),
+        Ok(_) => {
+            logging::warn!(
+                target = %stored.entry.id().as_str(),
+                "app.project_trash_entry_digest_mismatch_purged"
+            );
+        }
         Err(WorkspaceError::NotFound) => {}
         Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
         Err(error) => return Err(error.into()),

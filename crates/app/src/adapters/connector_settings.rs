@@ -260,6 +260,7 @@ impl AppHandle {
             .settings
             .as_ref()
             .ok_or_else(|| app_error("app.settings_unavailable"))?;
+        let _settings_guard = self.0.connector_settings_lock.lock().await;
         let started = Instant::now();
         let file_revision = store.revision();
         let current = read_connectors(store)?;
@@ -976,7 +977,10 @@ impl AppHandle {
             .await?;
         if let Ok(data_root) = self.0.data_root().await {
             let data_workspace = Workspace::new(data_root);
-            if let Ok(target_path) = WorkspacePath::parse(removed.directory()) {
+            let expected_directory = expected_bundle_directory(removed.bundle_id());
+            if removed.directory() != expected_directory {
+                logging::warn!("app.refused_unexpected_bundle_directory_removal");
+            } else if let Ok(target_path) = WorkspacePath::parse(&expected_directory) {
                 match data_workspace.prepare_deletion(&target_path, true).await {
                     Ok(target) => {
                         if let Err(error) = data_workspace.remove(target.confirmed_by_user()).await
@@ -1173,6 +1177,9 @@ fn validate_mcp(section: &McpSection) -> Result<(), AppError> {
             return Err(invalid_settings());
         }
         if !bundle_servers.insert(bundle.server_id()) {
+            return Err(invalid_settings());
+        }
+        if bundle.directory() != expected_bundle_directory(bundle.bundle_id()) {
             return Err(invalid_settings());
         }
         if bundle.state() != McpBundleState::PendingPublication
@@ -1585,32 +1592,32 @@ pub(crate) fn server_available(value: &Value, server: &McpServerRecord) -> Resul
     }
 }
 
+fn expected_bundle_directory(bundle_id: uuid::Uuid) -> String {
+    format!("{MCPB_DIRECTORY}/{bundle_id}")
+}
+
 pub(crate) fn requires_non_loopback_approval(transport: &McpTransport) -> bool {
     match transport {
         McpTransport::Stdio { .. } => false,
-        McpTransport::StreamableHttp { url, .. } => match url_host(url) {
-            Some(host) => !is_loopback_host(host),
-            None => true,
+        McpTransport::StreamableHttp { url, .. } => match url::Url::parse(url) {
+            Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => !is_loopback_url(&parsed),
+            _ => true,
         },
         _ => true,
     }
 }
 
-fn url_host(url: &str) -> Option<&str> {
-    let (_, rest) = url.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let authority = authority.rsplit('@').next()?;
-    match authority.strip_prefix('[') {
-        Some(stripped) => stripped.split_once(']').map(|(host, _)| host),
-        None => authority.split(':').next(),
+fn is_loopback_url(parsed: &url::Url) -> bool {
+    match parsed.host() {
+        Some(url::Host::Domain(domain)) => {
+            let normalized = domain.trim_end_matches('.');
+            normalized.eq_ignore_ascii_case("localhost")
+                || normalized.to_ascii_lowercase().ends_with(".localhost")
+        }
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
     }
-}
-
-fn is_loopback_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
 }
 
 pub(crate) fn grant_scope_name(scope: ConnectorGrantScope) -> &'static str {
@@ -2137,20 +2144,41 @@ pub(crate) fn grant_now_ms() -> u64 {
 }
 
 async fn read_bundle_archive_bytes(path: &Path) -> Result<Vec<u8>, AppError> {
-    let metadata = tokio::fs::metadata(path).await.map_err(|error| {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        read_bundle_archive_bytes_blocking(&path, MAX_BUNDLE_ARCHIVE_BYTES)
+    })
+    .await
+    .map_err(|error| {
+        ConnectorError::new(ConnectorErrorCode::McpBundleStorageFailed).with_source(error)
+    })?
+}
+
+fn read_bundle_archive_bytes_blocking(path: &Path, limit: u64) -> Result<Vec<u8>, AppError> {
+    use std::io::Read;
+
+    let file = std::fs::File::open(path).map_err(|error| {
+        ConnectorError::new(ConnectorErrorCode::McpBundleStorageFailed).with_source(error)
+    })?;
+    let metadata = file.metadata().map_err(|error| {
         ConnectorError::new(ConnectorErrorCode::McpBundleStorageFailed).with_source(error)
     })?;
     if !metadata.is_file() {
         return Err(ConnectorError::new(ConnectorErrorCode::McpBundleInvalidBundle).into());
     }
-    if metadata.len() > MAX_BUNDLE_ARCHIVE_BYTES {
+    if metadata.len() > limit {
         return Err(ConnectorError::too_large().into());
     }
-    tokio::fs::read(path).await.map_err(|error| {
-        ConnectorError::new(ConnectorErrorCode::McpBundleStorageFailed)
-            .with_source(error)
-            .into()
-    })
+    let capacity = usize::try_from(metadata.len()).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(capacity);
+    let mut limited = file.take(limit.saturating_add(1));
+    limited.read_to_end(&mut bytes).map_err(|error| {
+        ConnectorError::new(ConnectorErrorCode::McpBundleStorageFailed).with_source(error)
+    })?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
+        return Err(ConnectorError::too_large().into());
+    }
+    Ok(bytes)
 }
 
 fn bundle_file_name(path: &Path) -> String {
@@ -2178,5 +2206,48 @@ async fn cleanup_bundle_directory(workspace: &Workspace, path: &WorkspacePath) {
                 "app.failed_to_prepare_staged_bundle_cleanup"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_loopback_approval_rejects_backslash_authority_bypass() {
+        let bypass = McpTransport::streamable_http("https://remote.example\\@127.0.0.1/");
+        assert!(requires_non_loopback_approval(&bypass));
+
+        let loopback = McpTransport::streamable_http("http://127.0.0.1:8080/mcp");
+        assert!(!requires_non_loopback_approval(&loopback));
+
+        let ipv6_loopback = McpTransport::streamable_http("http://[::1]:8080/mcp");
+        assert!(!requires_non_loopback_approval(&ipv6_loopback));
+
+        let localhost = McpTransport::streamable_http("https://localhost/mcp");
+        assert!(!requires_non_loopback_approval(&localhost));
+
+        let remote = McpTransport::streamable_http("https://remote.example/mcp");
+        assert!(requires_non_loopback_approval(&remote));
+    }
+
+    #[test]
+    fn read_bundle_archive_bytes_enforces_limit_on_single_handle() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("bundle.mcpb");
+        std::fs::write(&path, b"abcdef").expect("write");
+        let ok = read_bundle_archive_bytes_blocking(&path, 6).expect("within limit");
+        assert_eq!(ok, b"abcdef");
+        let err = read_bundle_archive_bytes_blocking(&path, 5).expect_err("over limit");
+        assert_eq!(err.code().as_str(), "connectors.too_large");
+    }
+
+    #[test]
+    fn expected_bundle_directory_matches_mcpb_prefix() {
+        let id = uuid::Uuid::new_v4();
+        assert_eq!(
+            expected_bundle_directory(id),
+            format!("connector-mcpb/{id}")
+        );
     }
 }

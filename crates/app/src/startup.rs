@@ -137,6 +137,7 @@ impl App {
             settings_error: settings_error.clone(),
             lifecycle: Mutex::new(()),
             personalization_lock: Mutex::new(()),
+            connector_settings_lock: Mutex::new(()),
             balance_cache: StateMutex::new(Default::default()),
             quote_cache: StateMutex::new(Default::default()),
             media_loopback_downloads: config.media_loopback_downloads,
