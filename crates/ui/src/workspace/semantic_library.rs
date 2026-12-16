@@ -446,7 +446,7 @@ fn primary_media_source(snapshot: &app::SemanticSnapshot, row: &app::SymbolRow) 
     if row.category() != app::SymbolCategory::Entity {
         return None;
     }
-    snapshot
+    let default_media = snapshot
         .core()
         .symbols()
         .filter(|candidate| {
@@ -457,7 +457,18 @@ fn primary_media_source(snapshot: &app::SemanticSnapshot, row: &app::SymbolRow) 
                     .first()
                     .is_some_and(|variant| variant.is_base_variant())
         })
-        .min_by_key(|candidate| candidate.definition().start)
+        .min_by_key(|candidate| candidate.definition().start);
+    default_media
+        .or_else(|| {
+            snapshot
+                .core()
+                .symbols()
+                .filter(|candidate| {
+                    candidate.category() == app::SymbolCategory::Media
+                        && candidate.root() == row.root()
+                })
+                .min_by_key(|candidate| candidate.definition().start)
+        })
         .and_then(|candidate| candidate.media_source().map(str::to_owned))
 }
 
@@ -3226,7 +3237,7 @@ mod tests {
 
     use super::{
         DeleteConfirmationCopy, LibraryEntryGroup, SemanticLibrary, SemanticLibraryEvent,
-        library_entry_concept, visible_row_range,
+        library_entry_concept, primary_media_source, visible_row_range,
     };
     use crate::design::icons::Concept;
     use crate::i18n::{LocalePreference, scope_locale};
@@ -3330,6 +3341,49 @@ mod tests {
         runtime.block_on(async {
             tokio::time::sleep(Duration::from_millis(5)).await;
         });
+    }
+
+    #[gpui_kit::test]
+    fn primary_media_source_prefers_default_variant_and_falls_back_to_any_variant(
+        cx: &mut TestAppContext,
+    ) {
+        let project = start_library_project(cx);
+        let handle = project.harness.handle();
+        write_file(
+            &handle,
+            &project.runtime,
+            "entities/cover-default.xml",
+            "<entity id=\"cover-default\" kind=\"character\" name=\"Cover Default\"><variant id=\"default\" name=\"Base\"><desc /><media id=\"hero\" src=\"media/imports/hero.png\" /></variant><variant id=\"alt\" name=\"Alt\"><desc /><media id=\"alt\" src=\"media/imports/alt.png\" /></variant></entity>",
+        );
+        write_file(
+            &handle,
+            &project.runtime,
+            "entities/cover-fallback.xml",
+            "<entity id=\"cover-fallback\" kind=\"character\" name=\"Cover Fallback\"><variant id=\"default\" name=\"Base\"><desc /></variant><variant id=\"alt\" name=\"Alt\"><desc /><media id=\"first\" src=\"media/imports/first-alt.png\" /><media id=\"second\" src=\"media/imports/second-alt.png\" /></variant></entity>",
+        );
+        project
+            .runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| project.state.update(cx, |state, cx| state.resync(cx)));
+        cx.update(|cx| {
+            let state = project.state.read(cx);
+            let snapshot = state.semantic_snapshot().expect("snapshot");
+            let default_row = snapshot.row("cover-default").expect("default entity");
+            assert_eq!(
+                primary_media_source(snapshot, default_row),
+                Some("media/imports/hero.png".to_owned())
+            );
+            let fallback_row = snapshot.row("cover-fallback").expect("fallback entity");
+            assert_eq!(
+                primary_media_source(snapshot, fallback_row),
+                Some("media/imports/first-alt.png".to_owned())
+            );
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
     }
 
     #[gpui_kit::test]

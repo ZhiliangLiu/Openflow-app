@@ -16,6 +16,7 @@ use workspace::WorkspaceError;
 use workspace::WorkspacePath;
 
 use crate::media_generation::active_semantic_media_inputs;
+use crate::project_history::managed_files;
 use crate::project_history::managed_texts;
 use crate::project_history::mentions_media_path;
 use crate::*;
@@ -23,6 +24,7 @@ use crate::*;
 const TRASH_ENTRY_VERSION: u32 = 1;
 const TRASH_RETENTION_DAYS: i64 = 7;
 const TRASH_ENTRY_LIMIT: u64 = 1024 * 1024;
+const REFERENCE_TEXT_LIMIT: u64 = 2 * 1024 * 1024;
 pub(crate) const TRASH_DIRECTORY: &str = ".openflow/trash";
 const TRASH_FILES_DIRECTORY: &str = ".openflow/trash/files";
 const TRASH_ENTRIES_DIRECTORY: &str = ".openflow/trash/entries";
@@ -585,12 +587,56 @@ struct ReferenceTexts {
     head_paths: Arc<BTreeSet<String>>,
 }
 
+async fn reference_texts_with_override(
+    workspace: &Workspace,
+    override_path: &WorkspacePath,
+    override_text: &str,
+    cancel: &CancellationToken,
+) -> Result<Vec<String>, AppError> {
+    let mut texts = Vec::new();
+    let mut replaced = false;
+    for path in managed_files(workspace, cancel).await? {
+        if path.as_str() == override_path.as_str() {
+            texts.push(override_text.to_owned());
+            replaced = true;
+            continue;
+        }
+        match workspace
+            .read_limited(&path, REFERENCE_TEXT_LIMIT, cancel)
+            .await
+        {
+            Ok(content) => {
+                let (bytes, _) = content.into_parts();
+                let text = String::from_utf8(bytes)
+                    .map_err(|_| app_error("app.media_reference_pending"))?;
+                texts.push(text);
+            }
+            Err(WorkspaceError::NotFound) => {}
+            Err(WorkspaceError::FileTooLarge) => {
+                return Err(app_error("app.media_reference_pending"));
+            }
+            Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    if !replaced {
+        texts.push(override_text.to_owned());
+    }
+    Ok(texts)
+}
+
 async fn current_reference_texts(
     workspace: &Workspace,
     semantic: &Arc<crate::semantic::SemanticProject>,
+    override_text: Option<(&WorkspacePath, &str)>,
     cancel: &CancellationToken,
 ) -> Result<ReferenceTexts, AppError> {
-    let texts = managed_texts(workspace, cancel).await?;
+    let texts = match override_text {
+        Some((path, updated)) => {
+            reference_texts_with_override(workspace, path, updated, cancel).await?
+        }
+        None => managed_texts(workspace, cancel).await?,
+    };
     let head = workspace
         .repository_head(cancel)
         .await
@@ -602,12 +648,13 @@ async fn current_reference_texts(
     Ok(ReferenceTexts { texts, head_paths })
 }
 
-async fn reference_guard(
+async fn reference_guard_with_override(
     workspace: &Workspace,
     semantic: &Arc<crate::semantic::SemanticProject>,
+    override_text: Option<(&WorkspacePath, &str)>,
     cancel: &CancellationToken,
 ) -> Result<(ReferenceTexts, BTreeSet<String>), AppError> {
-    let references = current_reference_texts(workspace, semantic, cancel).await?;
+    let references = current_reference_texts(workspace, semantic, override_text, cancel).await?;
     let project_id = semantic.manifest().id().as_str().to_owned();
     let active_inputs = active_semantic_media_inputs(workspace, &project_id, cancel)
         .await?
@@ -615,6 +662,14 @@ async fn reference_guard(
         .map(|path| path.as_str().to_owned())
         .collect();
     Ok((references, active_inputs))
+}
+
+async fn reference_guard(
+    workspace: &Workspace,
+    semantic: &Arc<crate::semantic::SemanticProject>,
+    cancel: &CancellationToken,
+) -> Result<(ReferenceTexts, BTreeSet<String>), AppError> {
+    reference_guard_with_override(workspace, semantic, None, cancel).await
 }
 
 fn active_input_strings(
@@ -644,7 +699,12 @@ fn is_referenced(
             .any(|text| mentions_media_path(text, path.as_str()))
 }
 
-async fn journal_pending(workspace: &Workspace) -> Result<bool, AppError> {
+fn is_trashable_media_path(path: &WorkspacePath) -> bool {
+    let text = path.as_str();
+    text.starts_with("media/imports/") || text.starts_with("media/outputs/")
+}
+
+pub(crate) async fn journal_pending(workspace: &Workspace) -> Result<bool, AppError> {
     let directory = WorkspacePath::parse(".openflow/journal")?;
     match workspace.list(&directory).await {
         Ok(entries) => Ok(!entries.is_empty()),
@@ -698,9 +758,7 @@ impl AppHandle {
             if !seen_candidates.insert(path.as_str()) {
                 continue;
             }
-            if !path.as_str().starts_with("media/imports/")
-                && !path.as_str().starts_with("media/outputs/")
-            {
+            if !is_trashable_media_path(path) {
                 return Err(app_error("app.invalid_trash_entry"));
             }
             if is_referenced(path, &references, &active_inputs) {
@@ -1084,4 +1142,112 @@ pub(crate) async fn remove_trash_entry_directory(workspace: &Workspace, id: &Tra
             "app.project_trash_directory_cleanup_skipped"
         );
     }
+}
+
+pub(crate) struct EntityMediaTrashStaging {
+    pub(crate) patches: Vec<ProjectPatch>,
+    pub(crate) trashed_files: Vec<WorkspacePath>,
+    pub(crate) retained_files: Vec<WorkspacePath>,
+    pub(crate) created_trash_entries: Vec<TrashId>,
+}
+
+struct PreparedTrashEntry {
+    entry: TrashEntry,
+    file_path: WorkspacePath,
+    entry_path: WorkspacePath,
+    record: Vec<u8>,
+    revision: FileRevision,
+}
+
+pub(crate) async fn stage_entity_media_trash(
+    workspace: &Workspace,
+    semantic: &Arc<crate::semantic::SemanticProject>,
+    entity_path: &WorkspacePath,
+    updated_xml: &str,
+    media_paths: &[WorkspacePath],
+    cancel: &CancellationToken,
+) -> Result<EntityMediaTrashStaging, AppError> {
+    let (references, active_inputs) = reference_guard_with_override(
+        workspace,
+        semantic,
+        Some((entity_path, updated_xml)),
+        cancel,
+    )
+    .await?;
+    let mut staging = EntityMediaTrashStaging {
+        patches: Vec::new(),
+        trashed_files: Vec::new(),
+        retained_files: Vec::new(),
+        created_trash_entries: Vec::new(),
+    };
+    let mut prepared = Vec::new();
+    for path in media_paths {
+        if is_referenced(path, &references, &active_inputs) {
+            staging.retained_files.push(path.clone());
+            continue;
+        }
+        if !is_trashable_media_path(path) {
+            continue;
+        }
+        let digest = match workspace.digest_file_checked(path, None, cancel).await {
+            Ok(digest) => digest,
+            Err(WorkspaceError::NotFound) => continue,
+            Err(WorkspaceError::Conflict | WorkspaceError::FileChanged) => {
+                return Err(app_error("project_model.revision_conflict"));
+            }
+            Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
+            Err(error) => return Err(error.into()),
+        };
+        let revision = digest
+            .revision()
+            .cloned()
+            .ok_or_else(|| app_error("app.semantic_transaction_invalid"))?;
+        let entry = TrashEntry {
+            id: TrashId::new(),
+            original_path: path.clone(),
+            blake3: digest.blake3().to_owned(),
+            size: digest.size(),
+            reason: TrashReason::Manual,
+            removed_at: Utc::now(),
+            symbol: None,
+            candidate: None,
+        };
+        let file_path = trash_file_path(&entry)?;
+        let entry_path = trash_entry_path(entry.id())?;
+        let record = serde_json::to_vec_pretty(&entry.to_record())
+            .map_err(|_| app_error("app.invalid_trash_entry"))?;
+        prepared.push(PreparedTrashEntry {
+            entry,
+            file_path,
+            entry_path,
+            record,
+            revision,
+        });
+    }
+    for prepared in prepared {
+        if let Err(error) = create_trash_directories(workspace, prepared.entry.id()).await {
+            remove_trash_entry_directory(workspace, prepared.entry.id()).await;
+            for created in &staging.created_trash_entries {
+                remove_trash_entry_directory(workspace, created).await;
+            }
+            return Err(error);
+        }
+        staging
+            .created_trash_entries
+            .push(prepared.entry.id().clone());
+        staging.patches.push(ProjectPatch::move_file(
+            prepared.entry.original_path().clone(),
+            prepared.file_path,
+            prepared.revision,
+        ));
+        staging.patches.push(ProjectPatch::write(
+            prepared.entry_path,
+            prepared.record,
+            None,
+        ));
+        staging
+            .trashed_files
+            .push(prepared.entry.original_path().clone());
+    }
+    Ok(staging)
 }

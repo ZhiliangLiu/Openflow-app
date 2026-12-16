@@ -69,7 +69,10 @@ pub use project_trash::{
     TrashPurgeApproval, TrashQuery, TrashReason, TrashReport,
 };
 pub use runtime::AppHandle;
-pub use semantic::{ManifestOverview, ProjectLocalState, SemanticRenameRequest, SemanticSnapshot};
+pub use semantic::{
+    EntityMediaDeleteReceipt, ManifestOverview, ProjectLocalState, SemanticRenameRequest,
+    SemanticSnapshot,
+};
 pub use semantic_run::{
     PreparedSemanticGeneration, PreparedSemanticRequest, SemanticProviderIdentity,
     SemanticProviderRequest, SemanticRunScope,

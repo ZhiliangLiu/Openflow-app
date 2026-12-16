@@ -127,6 +127,95 @@ pub fn rename_entity_variant_media(
     Some(updated_xml)
 }
 
+pub fn remove_entity_variant_media(
+    source_xml: &str,
+    file_path: &str,
+    variant_id: &str,
+    media_ids: &[String],
+) -> Option<String> {
+    if media_ids.is_empty() {
+        return None;
+    }
+    let mut unique = BTreeSet::new();
+    for media_id in media_ids {
+        if !unique.insert(media_id.as_str()) {
+            return None;
+        }
+    }
+    let variant = variant_element(source_xml, variant_id)?;
+    if variant.self_closing {
+        return None;
+    }
+    let elements = media_elements(source_xml, variant_id);
+    let mut ranges = Vec::with_capacity(media_ids.len());
+    for media_id in media_ids {
+        let (_, range) = elements
+            .iter()
+            .find(|(existing_id, _)| existing_id == media_id)?;
+        ranges.push(range.clone());
+    }
+    ranges.sort_by(|left, right| right.start.cmp(&left.start));
+    let mut updated_xml = source_xml.to_owned();
+    for range in ranges {
+        remove_media_span(&mut updated_xml, range)?;
+    }
+    if !parses_cleanly(file_path, &updated_xml) {
+        return None;
+    }
+    Some(updated_xml)
+}
+
+fn remove_media_span(xml: &mut String, range: Range<usize>) -> Option<()> {
+    if range.start > range.end
+        || range.end > xml.len()
+        || !xml.is_char_boundary(range.start)
+        || !xml.is_char_boundary(range.end)
+    {
+        return None;
+    }
+    let line_start = xml
+        .get(..range.start)?
+        .rfind('\n')
+        .map(|offset| offset + 1)
+        .unwrap_or(0);
+    let own_line_removal = {
+        let prefix = xml.get(line_start..range.start)?;
+        let after = xml.get(range.end..)?;
+        if prefix.chars().all(|character| character == ' ' || character == '\t')
+            && let Some(newline_offset) = after.find('\n')
+        {
+            let tail = after.get(..newline_offset)?;
+            let tail = tail.strip_suffix('\r').unwrap_or(tail);
+            if tail.chars().all(|character| character == ' ' || character == '\t') {
+                Some(line_start..range.end + newline_offset + 1)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if let Some(remove_range) = own_line_removal {
+        xml.replace_range(remove_range, "");
+        return Some(());
+    }
+    let bytes = xml.as_bytes();
+    let has_leading = range.start > 0
+        && matches!(bytes.get(range.start - 1), Some(b' ' | b'\t'));
+    let next = bytes.get(range.end).copied();
+    let next_is_newline = next == Some(b'\n')
+        || (next == Some(b'\r') && bytes.get(range.end + 1) == Some(&b'\n'));
+    let mut remove_start = range.start;
+    let mut remove_end = range.end;
+    if has_leading && matches!(next, Some(b' ' | b'\t')) {
+        remove_end += 1;
+    } else if has_leading && next_is_newline {
+        remove_start -= 1;
+    }
+    xml.replace_range(remove_start..remove_end, "");
+    Some(())
+}
+
 pub fn reorder_entity_variant_media_span(
     source_xml: &str,
     variant_id: &str,
@@ -486,8 +575,8 @@ fn element_line_indent(source: &str, needle: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        EntityMediaPlacement, insert_entity_variant_media, rename_entity_variant_media,
-        reorder_entity_variant_media,
+        EntityMediaPlacement, insert_entity_variant_media, remove_entity_variant_media,
+        rename_entity_variant_media, reorder_entity_variant_media,
     };
 
     #[test]
@@ -750,5 +839,124 @@ mod tests {
         .expect("rename with single quotes and > inside attributes should succeed");
         assert!(updated.contains("name='Scene 2'"));
         assert!(updated.contains("src='media/imports/a.png'"));
+    }
+
+    #[test]
+    fn remove_deletes_a_single_self_closing_media_line_without_blank_lines() {
+        let source = "<entity id=\"linxiao\" kind=\"character\" name=\"Lin Xiao\">\n  <variant id=\"default\" name=\"Default\">\n    <desc>Short hair</desc>\n    <media id=\"image-1\" src=\"media/imports/linxiao-default-image-1.png\" name=\"First\" />\n    <media id=\"image-2\" src=\"media/imports/linxiao-default-image-2.png\" name=\"Second\" />\n  </variant>\n</entity>\n";
+        let removed = remove_entity_variant_media(
+            source,
+            "entities/linxiao.xml",
+            "default",
+            &["image-1".to_owned()],
+        )
+        .expect("single removal succeeds");
+        assert!(!removed.contains("image-1"));
+        assert!(removed.contains("<desc>Short hair</desc>\n    <media id=\"image-2\""));
+        assert!(!removed.contains("\n\n"));
+
+        let last_removed = remove_entity_variant_media(
+            &removed,
+            "entities/linxiao.xml",
+            "default",
+            &["image-2".to_owned()],
+        )
+        .expect("last media removal succeeds");
+        assert!(!last_removed.contains("<media"));
+        assert!(last_removed.contains(
+            "  <variant id=\"default\" name=\"Default\">\n    <desc>Short hair</desc>\n  </variant>\n"
+        ));
+    }
+
+    #[test]
+    fn remove_deletes_batch_with_paired_media_elements_and_last_media() {
+        let source = "<entity id=\"linxiao\" kind=\"character\" name=\"Lin Xiao\">\n  <variant id=\"default\" name=\"Default\">\n    <desc>Short hair</desc>\n    <media id=\"image-1\" src=\"media/imports/a.png\" name=\"First\" />\n    <media id=\"image-2\" src=\"media/imports/b.png\" name=\"Second\">\n      <alias>Front</alias>\n    </media>\n    <media id=\"image-3\" src=\"media/imports/c.png\" name=\"Third\" />\n  </variant>\n</entity>\n";
+        let removed = remove_entity_variant_media(
+            source,
+            "entities/linxiao.xml",
+            "default",
+            &[
+                "image-1".to_owned(),
+                "image-2".to_owned(),
+                "image-3".to_owned(),
+            ],
+        )
+        .expect("batch removal succeeds");
+        assert!(!removed.contains("<media"));
+        assert!(!removed.contains("<alias>Front</alias>"));
+        assert!(removed.contains(
+            "  <variant id=\"default\" name=\"Default\">\n    <desc>Short hair</desc>\n  </variant>\n"
+        ));
+    }
+
+    #[test]
+    fn remove_handles_inline_media_and_collapses_redundant_space() {
+        let source = "<entity id=\"linxiao\" kind=\"character\" name=\"Lin Xiao\">\n  <variant id=\"default\" name=\"Default\"><desc /><media id=\"image-1\" src=\"media/imports/a.png\" /><media id=\"image-2\" src=\"media/imports/b.png\" /></variant>\n</entity>\n";
+        let removed = remove_entity_variant_media(
+            source,
+            "entities/linxiao.xml",
+            "default",
+            &["image-1".to_owned()],
+        )
+        .expect("inline removal succeeds");
+        assert!(removed.contains(
+            "<variant id=\"default\" name=\"Default\"><desc /><media id=\"image-2\" src=\"media/imports/b.png\" /></variant>"
+        ));
+
+        let spaced = "<entity id=\"linxiao\" kind=\"character\" name=\"Lin Xiao\"><variant id=\"default\" name=\"Default\"><desc /> <media id=\"image-1\" src=\"media/imports/a.png\" /> <media id=\"image-2\" src=\"media/imports/b.png\" /></variant></entity>";
+        let removed_spaced = remove_entity_variant_media(
+            spaced,
+            "entities/linxiao.xml",
+            "default",
+            &["image-1".to_owned()],
+        )
+        .expect("spaced inline removal succeeds");
+        assert!(removed_spaced.contains(
+            "<desc /> <media id=\"image-2\" src=\"media/imports/b.png\" /></variant>"
+        ));
+    }
+
+    #[test]
+    fn remove_rejects_invalid_requests() {
+        let source = "<entity id=\"linxiao\" kind=\"character\" name=\"Lin Xiao\">\n  <variant id=\"default\" name=\"Default\">\n    <desc />\n    <media id=\"image-1\" src=\"media/imports/a.png\" />\n  </variant>\n  <variant id=\"empty\" name=\"Empty\" />\n</entity>\n";
+        assert!(
+            remove_entity_variant_media(source, "entities/linxiao.xml", "default", &[]).is_none()
+        );
+        assert!(
+            remove_entity_variant_media(
+                source,
+                "entities/linxiao.xml",
+                "default",
+                &["image-1".to_owned(), "image-1".to_owned()],
+            )
+            .is_none()
+        );
+        assert!(
+            remove_entity_variant_media(
+                source,
+                "entities/linxiao.xml",
+                "default",
+                &["missing".to_owned()],
+            )
+            .is_none()
+        );
+        assert!(
+            remove_entity_variant_media(
+                source,
+                "entities/linxiao.xml",
+                "empty",
+                &["image-1".to_owned()],
+            )
+            .is_none()
+        );
+        assert!(
+            remove_entity_variant_media(
+                source,
+                "entities/linxiao.xml",
+                "missing",
+                &["image-1".to_owned()],
+            )
+            .is_none()
+        );
     }
 }

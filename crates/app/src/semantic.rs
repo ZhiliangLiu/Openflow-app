@@ -56,6 +56,9 @@ use workspace::WriteMode;
 
 use crate::project_transaction::AgentEditError;
 use crate::project_transaction::AgentTurnKey;
+use crate::project_trash::journal_pending;
+use crate::project_trash::remove_trash_entry_directory;
+use crate::project_trash::stage_entity_media_trash;
 use crate::*;
 
 pub(crate) const MANIFEST_PATH_TEXT: &str = "openflow.toml";
@@ -168,6 +171,28 @@ impl SemanticEntityReceipt {
 
     pub fn revision(&self) -> &FileRevision {
         &self.revision
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct EntityMediaDeleteReceipt {
+    receipt: TransactionReceipt,
+    trashed_files: Vec<WorkspacePath>,
+    retained_files: Vec<WorkspacePath>,
+}
+
+impl EntityMediaDeleteReceipt {
+    pub fn receipt(&self) -> &TransactionReceipt {
+        &self.receipt
+    }
+
+    pub fn trashed_files(&self) -> &[WorkspacePath] {
+        &self.trashed_files
+    }
+
+    pub fn retained_files(&self) -> &[WorkspacePath] {
+        &self.retained_files
     }
 }
 
@@ -1911,6 +1936,122 @@ impl AppHandle {
                 .await?;
             drop(lane);
             Ok(receipt)
+        })
+        .await
+    }
+
+    pub async fn delete_entity_media(
+        &self,
+        epoch: ProjectEpoch,
+        entity: SymbolId,
+        variant: SymbolId,
+        media_ids: Vec<SymbolId>,
+        expected_revision: FileRevision,
+    ) -> Result<EntityMediaDeleteReceipt, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
+            let lane = semantic.lane.lock().await;
+            handle.validate_epoch(&semantic, Some(&epoch))?;
+            if media_ids.is_empty() {
+                return Err(app_error("project_model.invalid_schema"));
+            }
+            let mut unique_ids = BTreeSet::new();
+            for media_id in &media_ids {
+                if !unique_ids.insert(media_id.as_str()) {
+                    return Err(app_error("project_model.invalid_schema"));
+                }
+            }
+            let snapshot = semantic.snapshot();
+            let entity_row = snapshot
+                .row(entity.as_str())
+                .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
+            if entity_row.category() != SymbolCategory::Entity {
+                return Err(app_error("project_model.ref.root_missing"));
+            }
+            let variant_address = format!("{}/{}", entity.as_str(), variant.as_str());
+            if snapshot
+                .row(&variant_address)
+                .is_none_or(|row| row.category() != SymbolCategory::Variant)
+            {
+                return Err(app_error("project_model.ref.member_missing"));
+            }
+            let mut id_strings = Vec::with_capacity(media_ids.len());
+            let mut media_paths = Vec::new();
+            let mut seen_paths = BTreeSet::new();
+            for media_id in &media_ids {
+                let media_address = format!("{variant_address}/{}", media_id.as_str());
+                let Some(media_row) = snapshot.row(&media_address) else {
+                    return Err(app_error("project_model.ref.member_missing"));
+                };
+                if media_row.category() != SymbolCategory::Media {
+                    return Err(app_error("project_model.ref.member_missing"));
+                }
+                if let Some(source) = media_row.media_source()
+                    && seen_paths.insert(source.to_owned())
+                {
+                    media_paths.push(WorkspacePath::parse(source)?);
+                }
+                id_strings.push(media_id.as_str().to_owned());
+            }
+            let path = WorkspacePath::parse(entity_row.file())?;
+            let content = workspace.read(&path, &CancellationToken::new()).await?;
+            let (bytes, revision) = content.into_parts();
+            if revision != expected_revision {
+                return Err(app_error("project_model.revision_conflict"));
+            }
+            if journal_pending(&workspace).await? {
+                return Err(app_error("app.media_reference_pending"));
+            }
+            let source = String::from_utf8(bytes)
+                .map_err(|_| app_error("project_model.invalid_schema"))?;
+            let updated_xml = project_model::remove_entity_variant_media(
+                &source,
+                path.as_str(),
+                variant.as_str(),
+                &id_strings,
+            )
+            .ok_or_else(|| app_error("project_model.invalid_schema"))?;
+            let cancel = CancellationToken::new();
+            let staging = stage_entity_media_trash(
+                &workspace,
+                &semantic,
+                &path,
+                &updated_xml,
+                &media_paths,
+                &cancel,
+            )
+            .await?;
+            let mut patches = staging.patches;
+            patches.push(ProjectPatch::write(
+                path,
+                updated_xml.into_bytes(),
+                Some(expected_revision),
+            ));
+            let transaction = ProjectTransaction::new(epoch).with_patches(patches);
+            let receipt = match handle.commit_locked(transaction, cancel).await {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    for id in &staging.created_trash_entries {
+                        remove_trash_entry_directory(&workspace, id).await;
+                    }
+                    return Err(error);
+                }
+            };
+            drop(lane);
+            if !staging.trashed_files.is_empty() {
+                logging::info!(
+                    count = staging.trashed_files.len() as u64,
+                    "app.media_moved_to_project_trash"
+                );
+                handle.emit_trash_changed(&semantic);
+            }
+            Ok(EntityMediaDeleteReceipt {
+                receipt,
+                trashed_files: staging.trashed_files,
+                retained_files: staging.retained_files,
+            })
         })
         .await
     }

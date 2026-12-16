@@ -2696,6 +2696,169 @@ impl SemanticInspector {
         self.reorder_media(next, window, cx);
     }
 
+    pub fn set_primary_media_for(
+        &mut self,
+        media_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let order = self.media_ids(cx);
+        let Some(index) = order.iter().position(|id| id == media_id) else {
+            return;
+        };
+        if index == 0 {
+            return;
+        }
+        let mut next = Vec::with_capacity(order.len());
+        next.push(media_id.to_owned());
+        next.extend(order.into_iter().filter(|id| id.as_str() != media_id));
+        self.reorder_media(next, window, cx);
+    }
+
+    pub fn delete_selected_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let media_ids = self.selected_media.iter().cloned().collect::<Vec<_>>();
+        self.delete_media(media_ids, window, cx);
+    }
+
+    pub fn delete_media(
+        &mut self,
+        media_ids: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving || self.conflict.is_some() || media_ids.is_empty() {
+            return;
+        }
+        let Some(address) = self.selected.clone() else {
+            return;
+        };
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            return;
+        };
+        let Some(variant) = self.selected_media_variant(&snapshot, &address) else {
+            return;
+        };
+        let Some(row) = snapshot.row(&address) else {
+            return;
+        };
+        let Some(source) = snapshot.text(row.file()).map(str::to_owned) else {
+            self.error = Some(t!("workspace.inspector.media_source_unavailable").into());
+            cx.notify();
+            return;
+        };
+        let Ok(variant_id) = SymbolId::parse(&variant) else {
+            return;
+        };
+        let mut media_symbols = Vec::with_capacity(media_ids.len());
+        for media_id in &media_ids {
+            let Ok(symbol) = SymbolId::parse(media_id) else {
+                self.error = Some(t!("workspace.inspector.invalid_id").into());
+                cx.notify();
+                return;
+            };
+            media_symbols.push(symbol);
+        }
+        let revision = app::FileRevision::from_bytes(source.as_bytes());
+        let handle = self.app_state.read(cx).handle().clone();
+        let epoch = match handle.project_epoch() {
+            Ok(epoch) => epoch,
+            Err(error) => {
+                ErrorCenter::report("workspace.inspector.delete_media", error, cx);
+                cx.notify();
+                return;
+            }
+        };
+        let entity = row.root().clone();
+        let origin = self.saved_origin(cx);
+        let deleted_ids = media_ids.iter().cloned().collect::<BTreeSet<_>>();
+        let deleted_count = media_ids.len();
+        let undo_handle = handle.clone();
+        self.saving = true;
+        self.error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle
+                .delete_entity_media(epoch, entity, variant_id, media_symbols, revision)
+                .await;
+            if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                if !inspector.origin_matches(&origin, cx) {
+                    return;
+                }
+                inspector.saving = false;
+                match result {
+                    Ok(receipt) => {
+                        for media_id in &deleted_ids {
+                            inspector.selected_media.remove(media_id);
+                        }
+                        if inspector
+                            .media_rename
+                            .as_ref()
+                            .is_some_and(|rename| deleted_ids.contains(&rename.media_id))
+                        {
+                            inspector.media_rename = None;
+                        }
+                        inspector.error = None;
+                        let trashed = receipt.trashed_files().len();
+                        let retained = receipt.retained_files().len();
+                        let message = if trashed > 0 && retained > 0 {
+                            t!(
+                                "workspace.inspector.media_deleted_mixed",
+                                count = deleted_count,
+                                trashed = trashed,
+                                retained = retained
+                            )
+                            .into_owned()
+                        } else if trashed > 0 {
+                            t!(
+                                "workspace.inspector.media_deleted_trashed",
+                                count = deleted_count
+                            )
+                            .into_owned()
+                        } else if retained > 0 {
+                            t!(
+                                "workspace.inspector.media_deleted_retained",
+                                count = deleted_count
+                            )
+                            .into_owned()
+                        } else {
+                            t!(
+                                "workspace.inspector.media_deleted_no_files",
+                                count = deleted_count
+                            )
+                            .into_owned()
+                        };
+                        Toast::success(message)
+                            .action(t!("workspace.inspector.undo"), move |_, cx| {
+                                let handle = undo_handle.clone();
+                                cx.spawn(async move |cx| {
+                                    if let Err(error) = handle.undo_project().await {
+                                        cx.update(|cx| {
+                                            ErrorCenter::report(
+                                                "workspace.inspector.undo",
+                                                error,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                })
+                                .detach();
+                            })
+                            .push(window, cx);
+                    }
+                    Err(error) => {
+                        inspector.error =
+                            Some(crate::i18n::localize_error(&error).message.into());
+                    }
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "inspector delete media update failed");
+            }
+        })
+        .detach();
+    }
+
     fn media_ids(&self, cx: &App) -> Vec<String> {
         let (Some(snapshot), Some(address), Some(variant)) = (
             self.app_state.read(cx).semantic_snapshot(),
@@ -4990,6 +5153,22 @@ fn media_reference(root: &str, variant: &str, media_id: &str) -> String {
     format!("@{{{root}/{variant}/{media_id}}}")
 }
 
+fn media_primary_badge_label(is_default_variant: bool) -> SharedString {
+    if is_default_variant {
+        t!("workspace.inspector.cover_media").into()
+    } else {
+        t!("workspace.inspector.primary_media").into()
+    }
+}
+
+fn media_set_primary_label(is_default_variant: bool) -> SharedString {
+    if is_default_variant {
+        t!("workspace.inspector.set_cover_media").into()
+    } else {
+        t!("workspace.inspector.set_primary_media").into()
+    }
+}
+
 fn generation_input_bindings(
     snapshot: &app::SemanticSnapshot,
     row: &app::SymbolRow,
@@ -6094,11 +6273,20 @@ impl Render for SemanticInspector {
         });
         let selected_media = self.selected_media.clone();
         let media_count = media.len();
+        let is_default_variant = selected_variant.as_deref() == Some("default");
         let media_cards = media
             .iter()
             .enumerate()
             .map(|(index, media)| {
-                self.media_card(media, index, media_count, &selected_media, window, cx)
+                self.media_card(
+                    media,
+                    index,
+                    media_count,
+                    &selected_media,
+                    is_default_variant,
+                    window,
+                    cx,
+                )
             })
             .collect::<Vec<_>>();
         let media_selection = if self.selected_media.is_empty() {
@@ -6176,17 +6364,33 @@ impl Render for SemanticInspector {
                             row.child(
                                 action_button_sized(
                                     "semantic-media-selection-primary",
-                                    true,
+                                    !self.saving,
                                     Size::Small,
                                     cx,
                                 )
                                     .ghost()
-                                    .label(t!("workspace.inspector.set_primary_media"))
+                                    .label(media_set_primary_label(is_default_variant))
                                     .on_click(cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
                                         this.set_primary_media(window, cx);
                                     })),
                             )
-                        }),
+                        })
+                        .child(
+                            action_button_sized(
+                                "semantic-media-selection-delete",
+                                !self.saving,
+                                Size::Small,
+                                cx,
+                            )
+                                .ghost()
+                                .icon(Icon::new(concept(Concept::Delete)))
+                                .label(t!("workspace.inspector.media_delete"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.delete_selected_media(window, cx);
+                                })),
+                        ),
                 );
             Some(bar)
         };
@@ -11426,6 +11630,7 @@ impl SemanticInspector {
         index: usize,
         total: usize,
         selected_media: &BTreeSet<String>,
+        is_default_variant: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -11462,6 +11667,7 @@ impl SemanticInspector {
         let menu_panel = panel.downgrade();
         let menu_id = media.id.clone();
         let copy_reference = self.media_reference_for_media(media, cx);
+        let saving = self.saving;
         let menu = IconButton::new(
             SharedString::from(format!("semantic-media-menu-{identity}")),
             Icon::new(concept(Concept::More)),
@@ -11545,20 +11751,39 @@ impl SemanticInspector {
             if index > 0 {
                 let panel = menu_panel.clone();
                 let id = menu_id.clone();
+                let label = media_set_primary_label(is_default_variant);
                 menu = menu.item(
-                    check_menu_item(t!("workspace.inspector.set_primary_media"), false, None, cx)
-                        .on_click(move |_, window, cx| {
-                            if let Some(panel) = panel.upgrade() {
-                                let id = id.clone();
+                    check_menu_item(label, false, None, cx).on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        if let Some(panel) = panel.upgrade() {
+                            let id = id.clone();
+                            panel.update(cx, |inspector, cx| {
+                                inspector.set_primary_media_for(&id, window, cx);
+                            });
+                        }
+                    }),
+                );
+            }
+            let delete_panel = menu_panel.clone();
+            let delete_id = menu_id.clone();
+            menu = menu.separator();
+            menu = AppMenu::new()
+                .item(
+                    AppMenuItem::new(t!("workspace.inspector.media_delete"))
+                        .concept(Concept::Delete)
+                        .danger()
+                        .disabled(saving)
+                        .on_select(move |_, window, cx| {
+                            cx.stop_propagation();
+                            if let Some(panel) = delete_panel.upgrade() {
+                                let id = delete_id.clone();
                                 panel.update(cx, |inspector, cx| {
-                                    inspector.selected_media.clear();
-                                    inspector.selected_media.insert(id);
-                                    inspector.set_primary_media(window, cx);
+                                    inspector.delete_media(vec![id], window, cx);
                                 });
                             }
                         }),
-                );
-            }
+                )
+                .build(menu);
             menu
         });
         let thumbnail = match source {
@@ -11673,6 +11898,46 @@ impl SemanticInspector {
                 )
                 .into_any_element()
         };
+        let set_primary_button = (index > 0).then(|| {
+            let panel = panel.clone();
+            let media_id = media_id.clone();
+            action_button_sized(
+                SharedString::from(format!("semantic-media-set-primary-{identity}")),
+                !self.saving,
+                Size::Small,
+                cx,
+            )
+            .ghost()
+            .label(media_set_primary_label(is_default_variant))
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                let media_id = media_id.clone();
+                panel.update(cx, |inspector, cx| {
+                    inspector.set_primary_media_for(&media_id, window, cx);
+                });
+            })
+            .into_any_element()
+        });
+        let delete_button = {
+            let panel = panel.clone();
+            let media_id = media_id.clone();
+            IconButton::new(
+                SharedString::from(format!("semantic-media-delete-{identity}")),
+                Icon::new(concept(Concept::Delete)),
+                t!("workspace.inspector.media_delete"),
+            )
+            .tooltip(t!("workspace.inspector.media_delete"))
+            .disabled(self.saving)
+            .with_size(Size::Small)
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                let media_id = media_id.clone();
+                panel.update(cx, |inspector, cx| {
+                    inspector.delete_media(vec![media_id], window, cx);
+                });
+            })
+            .into_any_element()
+        };
         let card_panel = panel.clone();
         let card_id = media.id.clone();
         let card = Surface::new()
@@ -11695,8 +11960,9 @@ impl SemanticInspector {
                     .when(primary, |row| {
                         row.child(
                             typography(div(), TypographyRole::Caption, Size::Small, cx)
+                                .flex_shrink_0()
                                 .text_color(theme.colors.accent.text)
-                                .child(t!("workspace.inspector.primary_media")),
+                                .child(media_primary_badge_label(is_default_variant)),
                         )
                     }),
             )
@@ -11741,6 +12007,17 @@ impl SemanticInspector {
                             )
                     })
                     .child(menu),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_end()
+                    .gap_1()
+                    .when_some(set_primary_button, |row, button| row.child(button))
+                    .child(delete_button),
             )
             .when(missing, |card| {
                 card.child(
@@ -13801,7 +14078,8 @@ mod tests {
         generation_warning_kind, image_extension, input_primary_image_path,
         input_target_display_name, line_diff,
         media_display_name, media_element, media_filename, media_info_rows, media_insertion,
-        media_path, media_reference, media_reorder_replacement, media_rows, media_warning,
+        media_path, media_primary_badge_label, media_reference, media_reorder_replacement,
+        media_rows, media_set_primary_label, media_warning,
         normalized_media_key, parameter_control, parse_parameter_lines, pending_replacement,
         resolve_media_label, select_options_changed, slugify, unique_id,
         variant_description_for_copy, variant_element_range, variant_insertion,
@@ -15743,6 +16021,77 @@ summary: First episode
             media_reference("linxiao", "raincoat", "front"),
             "@{linxiao/raincoat/front}"
         );
+    }
+
+    #[test]
+    fn cover_and_primary_labels_switch_with_the_selected_variant() {
+        {
+            let _locale =
+                crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+            assert_eq!(media_primary_badge_label(true).as_ref(), "Cover");
+            assert_eq!(media_primary_badge_label(false).as_ref(), "Primary");
+            assert_eq!(media_set_primary_label(true).as_ref(), "Set as cover");
+            assert_eq!(media_set_primary_label(false).as_ref(), "Set as primary");
+        }
+        {
+            let _locale =
+                crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+            assert_eq!(media_primary_badge_label(true).as_ref(), "封面");
+            assert_eq!(media_primary_badge_label(false).as_ref(), "主图");
+            assert_eq!(media_set_primary_label(true).as_ref(), "设为封面");
+            assert_eq!(media_set_primary_label(false).as_ref(), "设为主图");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn setting_cover_media_for_preserves_selection_and_moves_media_first(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        write_inspector_source(
+            &project,
+            "entities/cover-test.xml",
+            "<entity id=\"cover-test\" kind=\"character\" name=\"Cover Test\">\n  <variant id=\"default\" name=\"Base\">\n    <desc />\n    <media id=\"first\" src=\"media/imports/a.png\" name=\"A\" />\n    <media id=\"second\" src=\"media/imports/b.png\" name=\"B\" />\n  </variant>\n</entity>\n",
+            cx,
+        );
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.select("cover-test", window, cx);
+                inspector.select_media("first", false, cx);
+                inspector.set_primary_media_for("second", window, cx);
+            });
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            !inspector.saving
+        });
+        let bytes = project
+            .runtime
+            .block_on(
+                project
+                    .harness
+                    .handle()
+                    .read_project_file(&WorkspacePath::parse("entities/cover-test.xml").expect("path")),
+            )
+            .expect("entity read");
+        let text = String::from_utf8(bytes).expect("utf8");
+        let second = text.find("id=\"second\"").expect("second media");
+        let first = text.find("id=\"first\"").expect("first media");
+        assert!(second < first);
+        window.update(|_, cx| {
+            assert!(
+                inspector
+                    .read(cx)
+                    .selected_media
+                    .contains("first")
+            );
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
     }
 
     #[gpui_kit::test]
