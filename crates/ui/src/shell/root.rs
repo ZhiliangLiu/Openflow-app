@@ -216,6 +216,9 @@ pub(crate) fn request_motion_frame(window: &Window) {
 #[derive(Clone, Debug)]
 pub struct Navigate(pub Route);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OpenPoseStudio;
+
 #[derive(Clone, Copy, Debug)]
 pub struct NavigateBack;
 
@@ -654,6 +657,21 @@ impl AppShell {
             }
         })
         .detach();
+    }
+
+    pub fn open_pose_studio_from_previz(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate(Route::Workspace, cx);
+        self.ensure_route_view(window, cx);
+        if let Some(workspace) = &self.workspace {
+            workspace.update(cx, |workspace, cx| {
+                workspace.open_pose_studio_for_first_image_node(window, cx);
+            });
+        }
+        cx.notify();
     }
 
     pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
@@ -1381,10 +1399,20 @@ impl AppShell {
                 plugins.into()
             }
             Route::Previz => {
-                ensure_view(&mut self.previz, subscriptions, window, cx, |window, cx| {
+                let created = self.previz.is_none();
+                let previz = ensure_view(&mut self.previz, subscriptions, window, cx, |window, cx| {
                     cx.new(|cx| PrevizHomeView::new(app_state, window, cx))
-                })
-                .into()
+                });
+                if created {
+                    subscriptions.push(cx.subscribe_in(
+                        &previz,
+                        window,
+                        |this, _, _: &OpenPoseStudio, window, cx| {
+                            this.open_pose_studio_from_previz(window, cx);
+                        },
+                    ));
+                }
+                previz.into()
             }
             Route::Welcome => ensure_view(
                 &mut self.welcome,

@@ -1351,7 +1351,8 @@ impl PoseStudioPanel {
     }
 
     fn controls(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.global::<AppTheme>();
+        let theme = cx.global::<AppTheme>().clone();
+        let space = theme.style.space.clone();
         let can_add = self.state.scene().subjects.len() < MAX_POSE_SUBJECTS;
         let can_remove = self.state.scene().subjects.len() > 1;
         let presets_panel = cx.entity().downgrade();
@@ -1377,7 +1378,7 @@ impl PoseStudioPanel {
             .on_change(cx.listener(|panel, channel: &PoseRenderChannel, _, cx| {
                 panel.select_channel(*channel, cx)
             }));
-        let toggles = ToggleGroup::new()
+        let display_toggles = ToggleGroup::new()
             .child(
                 ToggleChip::new(
                     "pose-studio-limits",
@@ -1406,107 +1407,187 @@ impl PoseStudioPanel {
             );
         let pin_reason =
             (!self.state.selected_joint_pinned()).then(|| t!("pose.studio.no_pin").into_owned());
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(space.field_gap)
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(space.control_gap)
+                    .child(pose_section_label("pose.studio.section.pose_and_render", cx))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(space.control_gap)
+                            .child(
+                                SelectTrigger::new("pose-studio-preset")
+                                    .label(t!("pose.studio.preset"))
+                                    .dropdown_menu(move |menu, _, cx| {
+                                        PosePreset::ALL.into_iter().fold(
+                                            menu,
+                                            |menu, preset| {
+                                                let panel = presets_panel.clone();
+                                                menu.item(
+                                                    check_menu_item(
+                                                        crate::i18n::localize_key(&format!(
+                                                            "pose.studio.preset.{}",
+                                                            preset.as_str()
+                                                        )),
+                                                        false,
+                                                        None,
+                                                        cx,
+                                                    )
+                                                    .on_click(move |_, _, cx| {
+                                                        if let Some(panel) = panel.upgrade() {
+                                                            panel.update(cx, |panel, cx| {
+                                                                panel.apply_preset(preset, cx);
+                                                            });
+                                                        }
+                                                    }),
+                                                )
+                                            },
+                                        )
+                                    }),
+                            )
+                            .child(channels),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(space.control_gap)
+                    .child(pose_section_label("pose.studio.section.mannequins", cx))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(space.control_gap)
+                            .child(
+                                action_button("pose-studio-add", can_add, cx)
+                                    .label(t!("pose.studio.add_subject"))
+                                    .when(!can_add, |button| {
+                                        button.tooltip(t!("pose.studio.subject_limit"))
+                                    })
+                                    .on_click(cx.listener(|panel, _, _, cx| {
+                                        panel.add_subject(cx)
+                                    })),
+                            )
+                            .child(
+                                action_button("pose-studio-remove", can_remove, cx)
+                                    .ghost()
+                                    .label(t!("pose.studio.remove_subject"))
+                                    .when(!can_remove, |button| {
+                                        button.tooltip(t!("pose.studio.one_subject"))
+                                    })
+                                    .on_click(cx.listener(|panel, _, _, cx| {
+                                        panel.remove_subject(cx)
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(space.control_gap)
+                    .child(pose_section_label("pose.studio.section.display", cx))
+                    .child(display_toggles),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(space.control_gap)
+                    .child(pose_section_label("pose.studio.section.pins", cx))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(space.control_gap)
+                            .child(
+                                action_button("pose-studio-pin-ground", true, cx)
+                                    .label(t!("pose.studio.pin_ground"))
+                                    .on_click(cx.listener(|panel, _, _, cx| {
+                                        panel.pin_to_ground(cx);
+                                    })),
+                            )
+                            .child(
+                                action_button("pose-studio-pin-partner", can_remove, cx)
+                                    .label(t!("pose.studio.pin_partner"))
+                                    .when(!can_remove, |button| {
+                                        button.tooltip(t!("pose.studio.needs_partner"))
+                                    })
+                                    .on_click(cx.listener(|panel, _, _, cx| {
+                                        panel.pin_to_partner(cx);
+                                    })),
+                            )
+                            .child(
+                                action_button("pose-studio-clear-pin", pin_reason.is_none(), cx)
+                                    .ghost()
+                                    .label(t!("pose.studio.clear_pin"))
+                                    .when_some(pin_reason.clone(), |button, reason| {
+                                        button.tooltip(reason)
+                                    })
+                                    .on_click(cx.listener(|panel, _, _, cx| {
+                                        panel.clear_joint_pin(cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>();
+        let space = theme.style.space.clone();
+        let size = theme.style.default_size;
+        let subject_count = self.state.scene().subjects.len();
+        let selected_joint = pose_joint_label(self.state.selected_joint());
+        let pinned = self.state.selected_joint_pinned();
+        let pin_status = if pinned {
+            t!("pose.studio.selected_joint_pinned")
+        } else {
+            t!("pose.studio.selected_joint_unpinned")
+        };
+        let pin_count = self.state.active_pin_count();
         h_flex()
             .w_full()
+            .min_w_0()
             .flex_wrap()
-            .gap_1()
+            .items_center()
+            .gap(space.control_gap)
+            .child(StatusBadge::new(
+                StatusTone::Neutral,
+                t!(
+                    "pose.studio.subject_count",
+                    count = crate::format::integer(subject_count as i64),
+                    limit = crate::format::integer(MAX_POSE_SUBJECTS as i64)
+                ),
+            ))
             .child(
-                SelectTrigger::new("pose-studio-preset")
-                    .label(t!("pose.studio.preset"))
-                    .dropdown_menu(move |menu, _, cx| {
-                        PosePreset::ALL.into_iter().fold(menu, |menu, preset| {
-                            let panel = presets_panel.clone();
-                            menu.item(
-                                check_menu_item(
-                                    crate::i18n::localize_key(&format!(
-                                        "pose.studio.preset.{}",
-                                        preset.as_str()
-                                    )),
-                                    false,
-                                    None,
-                                    cx,
-                                )
-                                .on_click(move |_, _, cx| {
-                                    if let Some(panel) = panel.upgrade() {
-                                        panel.update(cx, |panel, cx| {
-                                            panel.apply_preset(preset, cx);
-                                        });
-                                    }
-                                }),
-                            )
-                        })
-                    }),
-            )
-            .child(channels)
-            .child(
-                action_button("pose-studio-add", can_add, cx)
-                    .label(t!("pose.studio.add_subject"))
-                    .when(!can_add, |button| {
-                        button.tooltip(t!("pose.studio.subject_limit"))
-                    })
-                    .on_click(cx.listener(|panel, _, _, cx| panel.add_subject(cx))),
-            )
-            .child(
-                action_button("pose-studio-remove", can_remove, cx)
-                    .ghost()
-                    .label(t!("pose.studio.remove_subject"))
-                    .when(!can_remove, |button| {
-                        button.tooltip(t!("pose.studio.one_subject"))
-                    })
-                    .on_click(cx.listener(|panel, _, _, cx| panel.remove_subject(cx))),
-            )
-            .child(toggles)
-            .child(
-                action_button("pose-studio-pin-ground", true, cx)
-                    .label(t!("pose.studio.pin_ground"))
-                    .on_click(cx.listener(|panel, _, _, cx| {
-                        panel.pin_to_ground(cx);
-                    })),
-            )
-            .child(
-                action_button("pose-studio-pin-partner", can_remove, cx)
-                    .label(t!("pose.studio.pin_partner"))
-                    .when(!can_remove, |button| {
-                        button.tooltip(t!("pose.studio.needs_partner"))
-                    })
-                    .on_click(cx.listener(|panel, _, _, cx| {
-                        panel.pin_to_partner(cx);
-                    })),
-            )
-            .child(
-                action_button("pose-studio-clear-pin", pin_reason.is_none(), cx)
-                    .ghost()
-                    .label(t!("pose.studio.clear_pin"))
-                    .when_some(pin_reason.clone(), |button, reason| button.tooltip(reason))
-                    .on_click(cx.listener(|panel, _, _, cx| {
-                        panel.clear_joint_pin(cx);
-                    })),
-            )
-            .child(
-                typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
-                    .text_color(theme.colors.text.muted)
-                    .child(t!(
-                        "pose.studio.subject_count",
-                        count = crate::format::integer(self.state.scene().subjects.len() as i64),
-                        limit = crate::format::integer(MAX_POSE_SUBJECTS as i64)
+                typography(div(), TypographyRole::Caption, size, cx)
+                    .text_color(theme.colors.text.secondary)
+                    .child(format!(
+                        "{} · {}",
+                        t!("pose.studio.selected_joint", joint = selected_joint),
+                        pin_status
                     )),
             )
-            .when_some(pin_reason, |row, reason| {
-                row.child(
-                    typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
-                        .text_color(theme.colors.text.muted)
-                        .child(reason),
-                )
-            })
-            .when(self.state.active_pin_count() > 0, |row| {
-                row.child(
-                    typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
-                        .text_color(theme.colors.status.warning)
-                        .child(t!(
-                            "pose.studio.pin_count",
-                            count = crate::format::integer(self.state.active_pin_count() as i64)
-                        )),
-                )
+            .when(pin_count > 0, |row| {
+                row.child(StatusBadge::new(
+                    StatusTone::Warning,
+                    t!(
+                        "pose.studio.pin_count",
+                        count = crate::format::integer(pin_count as i64)
+                    ),
+                ))
             })
             .into_any_element()
     }
@@ -1595,7 +1676,16 @@ impl PoseStudioPanel {
         v_flex()
             .w_full()
             .min_w_0()
-            .gap_1()
+            .gap(theme.style.space.control_gap)
+            .child(
+                typography(
+                    div().child(t!("pose.studio.mapping_header")),
+                    TypographyRole::Eyebrow,
+                    theme.style.default_size,
+                    cx,
+                )
+                .text_color(theme.colors.text.secondary),
+            )
             .children(rows)
             .into_any_element()
     }
@@ -1703,6 +1793,7 @@ impl Render for PoseStudioPanel {
             None
         };
         let adopt_button = action_button("pose-studio-adopt", adopt_reason.is_none(), cx)
+            .primary()
             .label(t!("pose.studio.adopt_to_node"))
             .when_some(adopt_reason.clone(), |button, reason| {
                 button.tooltip(reason)
@@ -1714,7 +1805,13 @@ impl Render for PoseStudioPanel {
             .min_w_0()
             .gap(theme.style.space.control_gap)
             .child(self.controls(cx))
+            .child(self.status_bar(cx))
             .child(self.viewport(cx))
+            .child(
+                typography(div(), TypographyRole::Caption, size, cx)
+                    .text_color(theme.colors.text.muted)
+                    .child(t!("pose.studio.legend")),
+            )
             .child(self.bindings(cx))
             .child(self.summary(cx))
             .when_some(self.error.clone(), |panel, error| {
@@ -1737,6 +1834,45 @@ impl Render for PoseStudioPanel {
             })
             .into_any_element()
     }
+}
+
+fn pose_section_label(label_key: &str, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    typography(
+        div().child(t!(label_key)),
+        TypographyRole::Eyebrow,
+        theme.style.default_size,
+        cx,
+    )
+    .text_color(theme.colors.text.secondary)
+    .into_any_element()
+}
+
+fn pose_joint_label(joint: SkeletonJoint) -> String {
+    match joint {
+        SkeletonJoint::Pelvis => t!("pose.studio.joint.pelvis"),
+        SkeletonJoint::Spine => t!("pose.studio.joint.spine"),
+        SkeletonJoint::Chest => t!("pose.studio.joint.chest"),
+        SkeletonJoint::Neck => t!("pose.studio.joint.neck"),
+        SkeletonJoint::Head => t!("pose.studio.joint.head"),
+        SkeletonJoint::ShoulderLeft => t!("pose.studio.joint.shoulder_left"),
+        SkeletonJoint::UpperArmLeft => t!("pose.studio.joint.upper_arm_left"),
+        SkeletonJoint::ForearmLeft => t!("pose.studio.joint.forearm_left"),
+        SkeletonJoint::HandLeft => t!("pose.studio.joint.hand_left"),
+        SkeletonJoint::ShoulderRight => t!("pose.studio.joint.shoulder_right"),
+        SkeletonJoint::UpperArmRight => t!("pose.studio.joint.upper_arm_right"),
+        SkeletonJoint::ForearmRight => t!("pose.studio.joint.forearm_right"),
+        SkeletonJoint::HandRight => t!("pose.studio.joint.hand_right"),
+        SkeletonJoint::ThighLeft => t!("pose.studio.joint.thigh_left"),
+        SkeletonJoint::ShinLeft => t!("pose.studio.joint.shin_left"),
+        SkeletonJoint::FootLeft => t!("pose.studio.joint.foot_left"),
+        SkeletonJoint::ToeLeft => t!("pose.studio.joint.toe_left"),
+        SkeletonJoint::ThighRight => t!("pose.studio.joint.thigh_right"),
+        SkeletonJoint::ShinRight => t!("pose.studio.joint.shin_right"),
+        SkeletonJoint::FootRight => t!("pose.studio.joint.foot_right"),
+        SkeletonJoint::ToeRight => t!("pose.studio.joint.toe_right"),
+    }
+    .into_owned()
 }
 
 fn character_name(choices: &[(String, String)], reference: &str) -> String {

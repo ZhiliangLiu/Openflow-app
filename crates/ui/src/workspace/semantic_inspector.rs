@@ -539,6 +539,7 @@ pub struct SemanticInspector {
     generation_recipe: Option<GenerationRecipe>,
     generation_preview: Option<GenerationPreview>,
     generation_preview_expanded: bool,
+    prompt_editor_expanded: bool,
     generation_preview_load: u64,
     generation_schema: Option<app::SemanticModelSchema>,
     generation_param_inputs: BTreeMap<String, Entity<InputState>>,
@@ -875,6 +876,7 @@ impl SemanticInspector {
             generation_recipe: None,
             generation_preview: None,
             generation_preview_expanded: false,
+            prompt_editor_expanded: false,
             generation_preview_load: 0,
             generation_schema: None,
             generation_param_inputs: BTreeMap::new(),
@@ -1722,6 +1724,7 @@ impl SemanticInspector {
         self.generation_recipe = None;
         self.generation_preview = None;
         self.generation_preview_expanded = false;
+        self.prompt_editor_expanded = false;
         self.generation_schema = None;
         self.generation_param_inputs.clear();
         self.generation_schema_loading = false;
@@ -3084,14 +3087,22 @@ impl SemanticInspector {
         cx.notify();
     }
 
+    pub(crate) fn open_pose_studio_for_selected(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.pose_studio_open {
+            self.toggle_pose_studio(window, cx);
+        }
+    }
+
     pub(crate) fn snapshot_open_pose_studio(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if !self.pose_studio_open {
-            self.toggle_pose_studio(window, cx);
-        }
+        self.open_pose_studio_for_selected(window, cx);
         if self.pose_studio_open {
             Ok(())
         } else {
@@ -7020,10 +7031,10 @@ impl Render for SemanticInspector {
             );
         }
         if is_generation {
-            body = body.child(self.generation_form(&row, &snapshot, window, cx));
             if let Some(studio) = pose_studio {
                 body = body.child(studio);
             }
+            body = body.child(self.generation_form(&row, &snapshot, window, cx));
         } else if is_entity {
             if let Some(header) = variant_header {
                 body = body.child(header);
@@ -9896,6 +9907,8 @@ impl SemanticInspector {
             let display = bar.read(cx).proposal_diff_display()?;
             Some(diff_change_summary(&display))
         });
+        let prompt_height = theme.style.size_metrics(ComponentSize::Medium).input_height
+            * if self.prompt_editor_expanded { 8. } else { 4. };
         let editor = if showing_diff {
             self.proposal_diff_editor.clone().map(|editor| {
                 let header = h_flex()
@@ -9934,7 +9947,7 @@ impl SemanticInspector {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .h(theme.style.size_metrics(ComponentSize::Medium).input_height * 8.)
+                    .h(prompt_height)
                     .rounded(theme.style.radius.md)
                     .bg(theme.colors.surface.sunken)
                     .p_2()
@@ -9961,7 +9974,7 @@ impl SemanticInspector {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .h(theme.style.size_metrics(ComponentSize::Medium).input_height * 8.)
+                    .h(prompt_height)
                     .rounded(theme.style.radius.md)
                     .bg(theme.colors.surface.sunken)
                     .p_2()
@@ -9981,9 +9994,30 @@ impl SemanticInspector {
                     .into_any_element()
             })
         };
+        let recipe_warning = self
+            .generation_recipe
+            .as_ref()
+            .map(|recipe| {
+                generation_warning_kind(
+                    &recipe.provider,
+                    &recipe.model,
+                    self.generation_schema_error.is_some(),
+                )
+            })
+            .flatten();
+        let model_unavailable_warning =
+            recipe_warning == Some(GenerationWarningKind::UnavailableModel);
         let incompatible = self.incompatible_params.iter().cloned().collect::<Vec<_>>();
         let preview = self.generation_preview.as_ref().map(|preview| {
-            let diagnostics = preview.diagnostics().to_vec();
+            let diagnostics = preview
+                .diagnostics()
+                .iter()
+                .filter(|diagnostic| {
+                    !(model_unavailable_warning
+                        && diagnostic.code().as_str() == "project_model.model_unavailable")
+                })
+                .cloned()
+                .collect::<Vec<_>>();
             let preview_slots = match preview {
                 GenerationPreview::Ready { slots, .. } => Some(slots.as_slice()),
                 GenerationPreview::Pending(_) | GenerationPreview::Invalid(_) => None,
@@ -10386,19 +10420,9 @@ impl SemanticInspector {
                 })
                 .collect::<Vec<_>>()
         });
-        let warning = self
-            .generation_recipe
-            .as_ref()
-            .map(|recipe| {
-                generation_warning_kind(
-                    &recipe.provider,
-                    &recipe.model,
-                    self.generation_schema_error.is_some(),
-                )
-            })
-            .flatten();
+        let warning = recipe_warning;
         let missing_warning = warning == Some(GenerationWarningKind::MissingModel);
-        let unavailable_warning = if warning == Some(GenerationWarningKind::UnavailableModel) {
+        let unavailable_warning = if model_unavailable_warning {
             self.generation_schema_error.clone()
         } else {
             None
@@ -10557,6 +10581,29 @@ impl SemanticInspector {
                                         .flex_wrap()
                                         .items_center()
                                         .gap(theme.style.space.control_gap)
+                                        .child(
+                                            action_button(
+                                                "generation-toggle-prompt-height",
+                                                !self.saving,
+                                                cx,
+                                            )
+                                            .ghost()
+                                            .label(if self.prompt_editor_expanded {
+                                                t!("workspace.inspector.generation.collapse_prompt")
+                                                    .into_owned()
+                                            } else {
+                                                t!("workspace.inspector.generation.expand_prompt")
+                                                    .into_owned()
+                                            })
+                                            .on_click(cx.listener(
+                                                |inspector, _, window, cx| {
+                                                    inspector.prompt_editor_expanded =
+                                                        !inspector.prompt_editor_expanded;
+                                                    window.refresh();
+                                                    cx.notify();
+                                                },
+                                            )),
+                                        )
                                         .child({
                                             let ai_help_open = self.prompt_help_bar.is_some();
                                             let ai_help_enabled = !row.generation_locked()
@@ -10645,10 +10692,23 @@ impl SemanticInspector {
                     .w_full()
                     .min_w_0()
                     .gap(theme.style.space.control_gap)
-                    .child(
-                        FieldRow::new()
-                            .child(
-                                Field::new(t!("workspace.inspector.generation.provider")).child(
+                    .child({
+                        let provider_tip = SharedString::from(
+                            self.generation_recipe
+                                .as_ref()
+                                .map(|recipe| recipe.provider.clone())
+                                .unwrap_or_default(),
+                        );
+                        Field::new(t!("workspace.inspector.generation.provider")).child(
+                            div()
+                                .id("generation-provider-field")
+                                .w_full()
+                                .when(!provider_tip.is_empty(), move |field| {
+                                    field.tooltip(move |window, cx| {
+                                        Tooltip::new(provider_tip.clone()).build(window, cx)
+                                    })
+                                })
+                                .child(
                                     SelectField::new(&self.provider_select)
                                         .placeholder(provider_placeholder)
                                         .accessibility_label(
@@ -10658,9 +10718,25 @@ impl SemanticInspector {
                                         .disabled(!select_enabled)
                                         .w_full(),
                                 ),
-                            )
-                            .child(
-                                Field::new(t!("workspace.inspector.generation.model")).child(
+                        )
+                    })
+                    .child({
+                        let model_tip = SharedString::from(
+                            self.generation_recipe
+                                .as_ref()
+                                .map(|recipe| recipe.model.clone())
+                                .unwrap_or_default(),
+                        );
+                        Field::new(t!("workspace.inspector.generation.model")).child(
+                            div()
+                                .id("generation-model-field")
+                                .w_full()
+                                .when(!model_tip.is_empty(), move |field| {
+                                    field.tooltip(move |window, cx| {
+                                        Tooltip::new(model_tip.clone()).build(window, cx)
+                                    })
+                                })
+                                .child(
                                     SelectField::new(&self.model_select)
                                         .placeholder(model_placeholder)
                                         .accessibility_label(
@@ -10678,8 +10754,8 @@ impl SemanticInspector {
                                         )
                                         .w_full(),
                                 ),
-                            ),
-                    )
+                        )
+                    })
                     .when(missing_warning, |panel| {
                         panel.child(
                             InlineAlert::new(

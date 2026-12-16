@@ -25,14 +25,14 @@ use theme::{AppTheme, Category, TypographyRole};
 use crate::design::icons::{Concept, concept};
 use crate::design::media::attachment::AttachmentChip;
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
-use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
+use crate::design::media::frame::{MediaFit, MediaItem, MediaSource};
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, CoverArt, DropZone, EmptyState, EmptyStateVariant, FeatureRow, Field,
-    HorizontalScroller, IconButton, InlineAlert, PageScaffold, PageWidth, ReferenceChip, Row,
-    ScrollRegion, SectionHeader, SegmentedControl, SegmentedItem, StatusBadge, StatusDot,
-    SelectTrigger, StatusTone, Surface, TextareaField, action_button, action_button_sized,
-    typography,
+    FieldRow, HorizontalScroller, IconButton, InlineAlert, InputField, PageScaffold, PageWidth,
+    ReferenceChip, Row, ScrollRegion, SectionHeader, SegmentedControl, SegmentedItem, StatusBadge,
+    StatusDot, SelectTrigger, StatusTone, Surface, TextareaField, action_button,
+    action_button_sized, typography,
 };
 use crate::format;
 use crate::home::new_project::{
@@ -44,7 +44,7 @@ use crate::i18n::{localize_error, localize_stage};
 use crate::layout::{HeightClass, WindowClass};
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 use crate::shell::menu_and_window::OpenCommandPalette;
-use crate::shell::root::{Navigate, Route, SettingsSection};
+use crate::shell::root::{Navigate, OpenPoseStudio, Route, SettingsSection};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
 const MAX_ATTACHMENTS: usize = 20;
@@ -2312,6 +2312,7 @@ impl HomeView {
 }
 
 impl gpui_kit::EventEmitter<Navigate> for PrevizHomeView {}
+impl gpui_kit::EventEmitter<OpenPoseStudio> for PrevizHomeView {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum PreviewRatio {
@@ -2334,16 +2335,6 @@ impl PreviewRatio {
         }
     }
 
-    fn id(self) -> &'static str {
-        match self {
-            PreviewRatio::Wide => "wide",
-            PreviewRatio::Portrait => "portrait",
-            PreviewRatio::Cinema => "cinema",
-            PreviewRatio::Academy => "academy",
-            PreviewRatio::Classic => "classic",
-        }
-    }
-
     fn label(self) -> &'static str {
         match self {
             PreviewRatio::Wide => "16:9",
@@ -2354,66 +2345,32 @@ impl PreviewRatio {
         }
     }
 
-    const ALL: [PreviewRatio; 5] = [
-        PreviewRatio::Wide,
-        PreviewRatio::Portrait,
-        PreviewRatio::Cinema,
-        PreviewRatio::Academy,
-        PreviewRatio::Classic,
-    ];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum PreviewDuration {
     #[default]
     Auto,
-    Five,
-    Ten,
-    Fifteen,
 }
 
 impl PreviewDuration {
     fn seconds(self) -> Option<u32> {
         match self {
             PreviewDuration::Auto => None,
-            PreviewDuration::Five => Some(5),
-            PreviewDuration::Ten => Some(10),
-            PreviewDuration::Fifteen => Some(15),
         }
     }
-
-    fn id(self) -> &'static str {
-        match self {
-            PreviewDuration::Auto => "auto",
-            PreviewDuration::Five => "five",
-            PreviewDuration::Ten => "ten",
-            PreviewDuration::Fifteen => "fifteen",
-        }
-    }
-
-    const ALL: [PreviewDuration; 4] = [
-        PreviewDuration::Auto,
-        PreviewDuration::Five,
-        PreviewDuration::Ten,
-        PreviewDuration::Fifteen,
-    ];
 }
 
 pub struct PrevizHomeView {
-    description: Entity<TextareaState>,
+    app_state: Entity<AppState>,
     ratio: PreviewRatio,
     duration: PreviewDuration,
 }
 
 impl PrevizHomeView {
-    pub fn new(_app_state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let description = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(3, 8)
-                .placeholder(t!("scene.description.placeholder").into_owned())
-        });
+    pub fn new(app_state: Entity<AppState>, _window: &mut Window, _cx: &mut Context<Self>) -> Self {
         Self {
-            description,
+            app_state,
             ratio: PreviewRatio::default(),
             duration: PreviewDuration::default(),
         }
@@ -2426,63 +2383,32 @@ impl Render for PrevizHomeView {
         let style = &theme.style;
         let layout = style.layout;
         let size = style.default_size;
+        let space = style.space.clone();
         let viewport = window.viewport_size();
         let padding_x = match WindowClass::from_width(viewport.width) {
             WindowClass::Compact => layout.page_padding_x_compact,
             WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => layout.page_padding_x,
         };
         let available = f32::from((viewport.width - padding_x * 2.).min(layout.reading_width));
-        let padding_top = match HeightClass::from_height(viewport.height) {
-            HeightClass::Short => layout.page_padding_top_compact,
-            HeightClass::Regular => layout.page_padding_top,
-        };
-        let title = style
-            .typography(TypographyRole::PageTitle, size)
-            .line_height;
-        let body_height = f32::from(viewport.height)
-            - f32::from(padding_top)
-            - f32::from(layout.page_padding_bottom)
-            - f32::from(layout.section_gap)
-            - f32::from(title);
-        let (preview_width, preview_height) = preview_size(
-            available,
-            body_height,
-            previz_preview_overhead(&theme),
-            self.ratio.value(),
-        );
-        let generate = action_button("previz-generate", false, cx)
-            .primary()
-            .icon(Icon::new(concept(Concept::Generate)))
-            .label(t!("home.previz.generate"))
-            .tooltip(t!("scene.generate.unavailable"));
-        let ratio_control = PreviewRatio::ALL
-            .into_iter()
-            .fold(
-                SegmentedControl::new("previz-ratio", self.ratio),
-                |control, ratio| {
-                    control.item(
-                        SegmentedItem::text(ratio, ratio.label()).id(ElementId::Name(
-                            format!("previz-ratio-{}", ratio.id()).into(),
-                        )),
-                    )
-                },
-            )
-            .with_size(size)
-            .full_width(true)
-            .disabled(true);
-        let duration_control = PreviewDuration::ALL
-            .into_iter()
-            .fold(
-                SegmentedControl::new("previz-duration", self.duration),
-                |control, duration| {
-                    control.item(SegmentedItem::text(duration, duration_label(duration)).id(
-                        ElementId::Name(format!("previz-duration-{}", duration.id()).into()),
-                    ))
-                },
-            )
-            .with_size(size)
-            .full_width(true)
-            .disabled(true);
+        let (preview_width, preview_height) =
+            preview_size(available, f32::from(viewport.height), self.ratio.value());
+        let can_open_pose_studio = self
+            .app_state
+            .read(cx)
+            .semantic_snapshot()
+            .is_some_and(|snapshot| {
+                snapshot.core().generation_nodes().any(|row| {
+                    row.generation_kind() == Some(project_model::GenerationKind::Image)
+                })
+            });
+        let open_pose_studio = action_button("previz-open-pose-studio", can_open_pose_studio, cx)
+            .label(t!("scene.generate.open_pose_studio"))
+            .when(!can_open_pose_studio, |button| {
+                button.tooltip(t!("scene.generate.open_pose_studio_unavailable"))
+            })
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(OpenPoseStudio);
+            }));
         PageScaffold::new("previz-page")
             .width(PageWidth::Reading)
             .title(t!("home.previz.title"))
@@ -2491,90 +2417,77 @@ impl Render for PrevizHomeView {
                     .id("previz-frame")
                     .test_support()
                     .relative()
+                    .flex_shrink_0()
                     .mx_auto()
                     .w(px(preview_width))
                     .max_w_full()
                     .h(px(preview_height))
-                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .rounded(style.radius.md)
+                    .border(style.border.width)
+                    .border_color(theme.colors.border.default)
+                    .bg(theme.colors.surface.sunken)
                     .child(
-                        MediaFrame::new(
-                            "previz-preview",
-                            MediaSource::Placeholder(MediaState::PosterUnavailable),
-                        )
-                        .asset_type(app::AssetType::Image)
-                        .fit(MediaFit::Contain)
-                        .show_state_icon(false)
-                        .show_state_copy(false)
-                        .fill_container(),
-                    )
-                    .child(
-                        typography(div(), TypographyRole::Caption, size, cx)
+                        v_flex()
                             .id("previz-empty")
                             .test_support()
-                            .absolute()
-                            .inset_0()
-                            .flex()
+                            .size_full()
                             .items_center()
                             .justify_center()
-                            .text_color(theme.colors.text.secondary)
-                            .child(t!("scene.preview.empty")),
+                            .gap(space.control_gap)
+                            .child(
+                                Icon::new(concept(Concept::Scene))
+                                    .with_size(style.size_metrics(size).icon)
+                                    .text_color(theme.colors.text.muted),
+                            )
+                            .child(
+                                typography(div(), TypographyRole::SectionTitle, size, cx)
+                                    .text_color(theme.colors.text.primary)
+                                    .child(t!("scene.preview.empty")),
+                            )
+                            .child(
+                                typography(div(), TypographyRole::Caption, size, cx)
+                                    .text_color(theme.colors.text.secondary)
+                                    .child(t!("scene.preview.empty_detail")),
+                            ),
                     ),
             )
             .child(
-                div().id("previz-form").test_support().w_full().child(
-                    Surface::new()
-                        .w_full()
-                        .min_w_0()
-                        .gap(style.space.section_gap)
-                        .child(
-                            InlineAlert::new(
-                                "previz-generate-unavailable",
-                                t!("scene.generate.unavailable"),
-                            )
-                            .tone(StatusTone::Info),
+                Surface::new()
+                    .w_full()
+                    .min_w_0()
+                    .gap(space.section_gap)
+                    .child(
+                        InlineAlert::new(
+                            "previz-generate-unavailable",
+                            t!("scene.generate.unavailable"),
                         )
-                        .child(Field::new(t!("scene.description.label")).child(
-                            TextareaField::new(&self.description).disabled(true),
-                        ))
-                        .child(Field::new(t!("home.previz.ratio")).child(ratio_control))
-                        .child(Field::new(t!("home.previz.duration")).child(duration_control))
-                        .child(h_flex().justify_end().child(generate)),
-                ),
+                        .tone(StatusTone::Info)
+                        .action(open_pose_studio),
+                    )
+                    .child(
+                        FieldRow::new()
+                            .child(
+                                Field::new(t!("home.previz.ratio")).child(
+                                    InputField::read_only_value(self.ratio.label()),
+                                ),
+                            )
+                            .child(
+                                Field::new(t!("home.previz.duration")).child(
+                                    InputField::read_only_value(duration_label(self.duration)),
+                                ),
+                            ),
+                    ),
             )
     }
 }
 
 const MIN_PREVIZ_PREVIEW_HEIGHT: f32 = 120.0;
+const PREVIZ_PREVIEW_VIEWPORT_HEIGHT_RATIO: f32 = 0.56;
 
-fn previz_preview_overhead(theme: &AppTheme) -> f32 {
-    let style = &theme.style;
-    let size = style.default_size;
-    let metrics = style.size_metrics(size);
-    let label = f32::from(
-        style
-            .typography(TypographyRole::FieldLabel, size)
-            .line_height,
-    );
-    let body_line = f32::from(style.typography(TypographyRole::Body, size).line_height);
-    let gap = f32::from(style.space.control_gap);
-    let textarea = body_line * 3.0 + f32::from(metrics.input_padding_x) * 2.0;
-    let field = |control: f32| label + gap + control;
-    let alert = f32::from(style.space.control_height) + gap * 2.0;
-    let form = f32::from(style.space.panel_padding) * 2.0
-        + field(textarea)
-        + field(f32::from(metrics.tab_height))
-        + field(f32::from(metrics.tab_height))
-        + alert
-        + f32::from(metrics.button_height)
-        + f32::from(style.space.section_gap) * 4.0;
-    let margin =
-        f32::from(style.space.control_height) + f32::from(style.space.section_gap) + gap * 3.0;
-    form + margin
-}
-
-fn preview_size(available_width: f32, body_height: f32, overhead: f32, ratio: f32) -> (f32, f32) {
-    let remaining = (body_height - overhead).max(MIN_PREVIZ_PREVIEW_HEIGHT);
-    let max_height = (body_height * 0.5).min(remaining);
+fn preview_size(available_width: f32, viewport_height: f32, ratio: f32) -> (f32, f32) {
+    let max_height = (viewport_height * PREVIZ_PREVIEW_VIEWPORT_HEIGHT_RATIO)
+        .max(MIN_PREVIZ_PREVIEW_HEIGHT);
     let width = (max_height * ratio).min(available_width).max(1.);
     (width, (width / ratio).min(max_height))
 }
@@ -2826,11 +2739,10 @@ mod tests {
 
     use super::{
         ACTIVITY_LIMIT, ATTACHMENT_LIMIT_CODE, ActivityEmpty, ActivityEntry, ActivityFilter,
-        HomeView, MAX_ATTACHMENTS, MIN_PREVIZ_PREVIEW_HEIGHT, PreviewRatio, PrevizHomeView,
-        RevealStart, StartBlock, StartInput, attachment_rejection, checklist_visible,
-        filter_activity, generation_milestone_available, greeting_key, preview_size,
-        previz_preview_overhead, quick_start_columns, reveal_cancelled, reveal_start,
-        start_block_reason, task_needs_attention,
+        HomeView, MAX_ATTACHMENTS, PreviewRatio, PrevizHomeView, RevealStart, StartBlock,
+        StartInput, attachment_rejection, checklist_visible, filter_activity,
+        generation_milestone_available, greeting_key, preview_size, quick_start_columns,
+        reveal_cancelled, reveal_start, start_block_reason, task_needs_attention,
     };
     use crate::design::StatusTone;
     use crate::layout::WindowClass;
@@ -3079,10 +2991,8 @@ mod tests {
     }
 
     #[test]
-    fn previz_preview_contains_every_ratio_and_leaves_room_for_the_form() {
-        let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
-        let overhead = previz_preview_overhead(&theme);
-        for body in [648.0_f32, 572.0] {
+    fn previz_preview_dominates_the_page_at_every_ratio() {
+        for (available, viewport_height) in [(720.0_f32, 800.0_f32), (720.0, 700.0)] {
             for ratio in [
                 PreviewRatio::Wide,
                 PreviewRatio::Portrait,
@@ -3091,20 +3001,19 @@ mod tests {
                 PreviewRatio::Classic,
             ] {
                 let ratio_value = ratio.value();
-                let (width, preview_height) = preview_size(1280.0, body, overhead, ratio_value);
+                let (width, preview_height) =
+                    preview_size(available, viewport_height, ratio_value);
                 assert!((width / preview_height - ratio_value).abs() < 1e-4);
-                assert!(width <= 1280.0);
-                assert!(preview_height <= body * 0.5);
-                if overhead + MIN_PREVIZ_PREVIEW_HEIGHT <= body {
-                    assert!(
-                        preview_height + overhead <= body,
-                        "the form action must fit below the preview"
-                    );
-                }
+                assert!(width <= available + 1e-4);
+                assert!(preview_height <= viewport_height * 0.56 + 1e-4);
             }
+            let (width, preview_height) =
+                preview_size(available, viewport_height, PreviewRatio::Wide.value());
+            assert!(width >= available * 0.9);
+            assert!(preview_height >= viewport_height * 0.5);
         }
         let (portrait_width, portrait_height) =
-            preview_size(1280.0, 648.0, overhead, PreviewRatio::Portrait.value());
+            preview_size(720.0, 800.0, PreviewRatio::Portrait.value());
         assert!(portrait_height > portrait_width);
         assert_eq!(PreviewRatio::default(), PreviewRatio::Wide);
     }
@@ -3449,7 +3358,9 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn previz_unavailable_form_is_inert_and_empty_state_is_framed(cx: &mut TestAppContext) {
+    fn previz_unavailable_page_shows_preview_alert_and_pose_studio_action(
+        cx: &mut TestAppContext,
+    ) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -3461,37 +3372,25 @@ mod tests {
             let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
             PrevizHomeView::new(app_state, window, cx)
         });
+        window.simulate_resize(size(px(1280.), px(800.)));
         window.update(|window, cx| {
             window.render_frame(cx);
-            assert_eq!(
-                window.find("previz-ratio-classic").role(),
-                Some(Role::RadioButton)
-            );
             let frame = window.find("previz-frame").bounds();
             let empty = window.find("previz-empty").bounds();
-            let form = window.find("previz-form").bounds();
-            assert_close(frame.center().x, form.center().x, "preview center");
+            assert_close(frame.center().x, empty.center().x, "empty state center");
             assert_close(frame.center().y, empty.center().y, "empty state center");
-            assert!(frame.bottom() <= form.top());
-            let notice = window.find("previz-generate-unavailable").bounds();
-            for id in ["previz-ratio", "previz-duration"] {
-                let track = window.find(id).bounds();
-                assert_close(track.left(), notice.left(), "field left edge");
-                assert_close(track.right(), notice.right(), "field right edge");
-            }
-            assert_eq!(window.find("previz-generate").disabled(), Some(true));
-            for id in [
-                "previz-ratio-classic",
-                "previz-duration-five",
-                "previz-generate",
-            ] {
-                window.click(id, cx);
-                window.render_frame(cx);
-            }
-            assert_eq!(view.read(cx).ratio, PreviewRatio::Wide);
-            assert_eq!(view.read(cx).duration, super::PreviewDuration::Auto);
-            assert!(view.read(cx).description.read(cx).value().is_empty());
+            assert!(frame.size.width >= px(560.));
+            assert!(frame.size.height >= px(300.));
+            assert!(window.try_find("previz-generate-unavailable").is_some());
+            assert!(window.try_find("previz-open-pose-studio").is_some());
+            assert_eq!(window.find("previz-open-pose-studio").disabled(), Some(true));
+            assert!(window.try_find("previz-ratio-classic").is_none());
+            assert!(window.try_find("previz-generate").is_none());
+            window.click("previz-open-pose-studio", cx);
+            window.render_frame(cx);
         });
+        assert_eq!(view.read(cx).ratio, PreviewRatio::Wide);
+        assert_eq!(view.read(cx).duration, super::PreviewDuration::Auto);
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 }
