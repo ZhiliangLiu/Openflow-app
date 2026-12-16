@@ -62,7 +62,7 @@ Type `@` to open `Insert reference` at the caret.
 
 The keyboard hint bar changes with the highlighted row and shows keycaps for each available shortcut; at the root it shows `↑↓` preview, `/` or `→` expand, `#` selector, `Enter` insert, and `Esc` close. Each hint is its own item, so narrow popovers wrap between shortcuts without leaving stray separators.
 
-- Type a name, ID, alias, or Pinyin query to filter across `Entity`, `Variant`, `Document`, `Section`, `Generation`, `Media`, `Selector`, and `Time marker` entries. A bare `@` or `@{` lists root symbols; starting a query also searches nested variants, media, and sections, ranking root matches first and showing the parent path on nested results.
+- Type a name, ID, alias, or Pinyin query to filter across `Entity`, `Variant`, `Document`, `Section`, `Media`, and `Selector` entries. A bare `@` or `@{` lists root symbols; starting a query also searches nested variants, media, and sections, ranking root matches first and showing the parent path on nested results. Documents are global scope, so the document editor never offers generation nodes.
 - Press `/` or `→`, or click the trailing chevron button on a row with children, to browse its variants, media entries, or document sections.
 - Press `#` to open the selector list (`Name`, `Summary`, `Description`, `Image`, `Output`, `First frame`, `Last frame`, and the selector syntax accepted by the target). Selector rows show a localized description of what they extract.
 - Press `Enter` or `Tab` to insert the formatted `@{...}` reference as an interactive inline pill.

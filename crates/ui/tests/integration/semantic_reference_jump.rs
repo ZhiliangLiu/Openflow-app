@@ -12,7 +12,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, point, px, size};
 use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
-use ui::design::{ReferenceDetails, ReferenceDetailsEvent};
+use ui::design::{ReferenceDetails, ReferenceDetailsEvent, ReferenceEditField};
 use ui::state::{AppState, UiPreferences};
 use ui::workspace::semantic_library::LibraryFilter;
 use ui::workspace::workspace::WorkspaceShell;
@@ -475,6 +475,96 @@ fn a_broken_reference_does_not_navigate(cx: &mut TestAppContext) {
         assert!(outcome.is_err(), "{outcome:?}");
         assert_eq!(shell.read(cx).tabs().active_target().cloned(), before);
         assert_eq!(shell.read(cx).right_tab(), WorkspaceRightTab::Assistant);
+    });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn document_editor_mention_completion_excludes_canvas_nodes(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let (state, _directory) = prepare_project(cx, &runtime, &harness);
+    write_file(
+        &handle,
+        &runtime,
+        "docs/picker.md",
+        "---\nid: picker\nkind: script\nname: Picker\n---\n\n\n\n\n\n\n",
+    );
+    refresh(&handle, &runtime);
+    let (shell, window) = workspace_window(state, &handle, cx);
+    let document_path = WorkspacePath::parse("docs/picker.md").expect("document path");
+    window.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.open_target(
+                WorkspaceTabTarget::Document(document_path),
+                window,
+                cx,
+            );
+        });
+    });
+    wait_until(&runtime, window, |window| {
+        window.update(|_, cx| {
+            shell
+                .read(cx)
+                .document_panel()
+                .is_some_and(|panel| panel.read(cx).is_loaded())
+        })
+    });
+    window.update(|window, cx| {
+        window.activate_window();
+        window.draw(cx).clear(cx);
+    });
+    let bounds = window.update(|window, _| {
+        window.within("doc-body").find("rich-text-editor").bounds()
+    });
+    window.simulate_click(
+        point(bounds.left() + px(40.), bounds.top() + px(32.)),
+        gpui_kit::Modifiers::default(),
+    );
+    window.run_until_parked();
+    window.simulate_input("@");
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    window.update(|window, _| {
+        assert!(
+            window.try_find("doc-mention-picker-linxiao").is_some(),
+            "global entity missing from document completion"
+        );
+        assert!(
+            window.try_find("doc-mention-picker-shot01").is_none(),
+            "canvas node must not appear in document completion"
+        );
+    });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn reference_details_edit_options_resolve_canvas_nodes_in_their_scope(
+    cx: &mut TestAppContext,
+) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let (state, _directory) = prepare_project(cx, &runtime, &harness);
+    let scope = app::SymbolScope::Canvas(app::SymbolId::parse("main").expect("canvas"));
+    let (details, window) = cx.add_window_view(|_, cx| ReferenceDetails::new(state, cx));
+    window.update(|window, cx| {
+        details.update(cx, |details, cx| {
+            details.set_scope(scope, cx);
+            details.open("@{shot01#output}", point(px(24.), px(24.)), window, cx);
+        });
+    });
+    window.update(|_, cx| {
+        let options = details.read(cx).edit_options(cx).expect("edit options");
+        assert!(
+            options
+                .choices(ReferenceEditField::Selector)
+                .iter()
+                .any(|choice| choice.value() == "shot01#output"),
+            "{options:?}"
+        );
     });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

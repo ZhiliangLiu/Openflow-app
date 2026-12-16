@@ -421,6 +421,16 @@ impl AppState {
         self.sync_plugin_canvas_state();
     }
 
+    pub(crate) fn active_canvas_scope(&self) -> app::SymbolScope {
+        self.active_canvas()
+            .and_then(|path| canvas_scope_for_path(&path))
+            .unwrap_or(app::SymbolScope::Global)
+    }
+
+    pub(crate) fn node_scope(&self, symbol: &app::SymbolId) -> app::SymbolScope {
+        self.node_key(symbol).scope().clone()
+    }
+
     pub fn open_agent_session(&mut self, file: app::SessionFile, cx: &mut gpui_kit::Context<Self>) {
         self.pending_agent_session = Some(file);
         cx.emit(AppStateEvent::SessionOpenRequested);

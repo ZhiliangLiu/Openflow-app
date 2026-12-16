@@ -63,11 +63,11 @@ use crate::design::{
     SegmentedControl, SegmentedItem, SelectField, SelectTrigger, StatusBadge, StatusDot,
     StatusTone, Surface, SurfaceVariant, SwitchField, TextareaField, action_button,
     action_button_sized, apply_mention, apply_reference_edit, check_menu_item,
-    completion_with_recency, contain_vertical_scroll, format_diagnostic,
+    completion_with_recency_in_scope, contain_vertical_scroll, format_diagnostic,
     format_diagnostic_error, link_button, mention_page_size, mention_refinement_marker,
     persistent_scroll_handle, recent_mentions, record_recent_mention, canvas_image_candidates,
-    reference_addresses, reference_at_offset, reference_catalog_for_canvas,
-    reopen_closed_chip_for_refinement, typography, with_description_only,
+    reference_addresses, reference_at_offset, reference_catalog_in_scope,
+    reopen_closed_chip_for_refinement_in_scope, typography, with_description_only,
 };
 use crate::settings::{SettingsChoice, choice_select, is_select_confirm};
 use crate::state::{AppState, ErrorCenter, UiPreferences};
@@ -100,6 +100,7 @@ pub enum SemanticInspectorEvent {
     },
     JumpToReference {
         source: String,
+        scope: app::SymbolScope,
     },
     PreviewMedia {
         node: String,
@@ -657,6 +658,7 @@ pub struct SemanticInspector {
     media_generation: u64,
     generation_sources: BTreeMap<String, (String, Option<String>)>,
     scratch_generation: Option<ScratchGenerationState>,
+    canvas_names: BTreeMap<app::SymbolId, String>,
     history_back: Vec<SemanticInspectorTarget>,
     history_forward: Vec<SemanticInspectorTarget>,
     pending_history: Option<HistoryDirection>,
@@ -999,6 +1001,7 @@ impl SemanticInspector {
             media_generation: 0,
             generation_sources: BTreeMap::new(),
             scratch_generation: None,
+            canvas_names: BTreeMap::new(),
             history_back: Vec::new(),
             history_forward: Vec::new(),
             pending_history: None,
@@ -1068,7 +1071,7 @@ impl SemanticInspector {
         let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
             return;
         };
-        let Some(row) = snapshot.resolve_row(node.as_str()) else {
+        let Some(row) = self.row_for_scope(&snapshot, node.as_str(), cx).cloned() else {
             return;
         };
         if row.generation_locked() {
@@ -1184,15 +1187,17 @@ impl SemanticInspector {
             }
         };
         let sources = reference_addresses(&display.source);
+        let scope = self.generation_node_scope(cx);
+        let canvas = match &scope {
+            app::SymbolScope::Canvas(canvas) => self
+                .current_canvas
+                .as_deref()
+                .filter(|document| document.id() == canvas.as_str()),
+            _ => None,
+        };
         let catalog = snapshot
             .as_ref()
-            .map(|snapshot| {
-                reference_catalog_for_canvas(
-                    snapshot.core(),
-                    &sources,
-                    self.current_canvas.as_deref(),
-                )
-            })
+            .map(|snapshot| reference_catalog_in_scope(snapshot.core(), &scope, &sources, canvas))
             .unwrap_or_default();
         let project_id = snapshot
             .as_ref()
@@ -1499,6 +1504,7 @@ impl SemanticInspector {
         self.history_forward.clear();
         self.pending_history = None;
         self.generation_sources.clear();
+        self.canvas_names.clear();
     }
 
     pub fn remember_generation_source(
@@ -1698,19 +1704,19 @@ impl SemanticInspector {
         let variant = snapshot
             .as_ref()
             .and_then(|snapshot| variant_selection(snapshot, &address));
+        let selected_row = snapshot
+            .as_ref()
+            .and_then(|snapshot| self.row_for_scope(snapshot, &address, cx));
         let keep_scratch = self.scratch_generation.as_ref().is_some_and(|state| {
-            snapshot
-                .as_ref()
-                .and_then(|snapshot| snapshot.resolve_row(&address))
-                .is_some_and(|row| {
-                    row.category() == app::SymbolCategory::Entity
-                        && row.root() == &state.entity
-                        && variant
-                            .as_deref()
-                            .and_then(|variant| SymbolId::parse(variant).ok())
-                            .as_ref()
-                            == Some(&state.variant)
-                })
+            selected_row.is_some_and(|row| {
+                row.category() == app::SymbolCategory::Entity
+                    && row.root() == &state.entity
+                    && variant
+                        .as_deref()
+                        .and_then(|variant| SymbolId::parse(variant).ok())
+                        .as_ref()
+                        == Some(&state.variant)
+            })
         });
         if !keep_scratch {
             self.cleanup_scratch_generation(cx);
@@ -1867,6 +1873,12 @@ impl SemanticInspector {
         };
         if unchanged {
             return;
+        }
+        if let Some(document) = canvas.as_deref() {
+            if let Ok(id) = app::SymbolId::parse(document.id()) {
+                self.canvas_names
+                    .insert(id, document.name().to_owned());
+            }
         }
         self.current_canvas = canvas;
         if let Some(bar) = self.prompt_help_bar.clone() {
@@ -2089,10 +2101,10 @@ impl SemanticInspector {
         let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
             return;
         };
-        let Some(row) = snapshot.resolve_row(&address) else {
+        let Some(row) = self.row_for_scope(&snapshot, &address, cx).cloned() else {
             return;
         };
-        let bindings = generation_input_bindings(&snapshot, row);
+        let bindings = generation_input_bindings(&snapshot, &row);
         let Some(binding) = bindings.iter().find(|binding| {
             matches!(binding.role(), "first-frame" | "last-frame")
                 && binding_target_is_video(&snapshot, binding.target())
@@ -2135,14 +2147,15 @@ impl SemanticInspector {
         entity: &SymbolId,
         variant: &SymbolId,
     ) -> Option<ScratchEntityTarget> {
-        let entity_row = snapshot.resolve_row(entity.as_str())?;
+        let global = app::SymbolScope::Global;
+        let entity_row = snapshot.resolve_row_in_scope(&global, entity.as_str())?;
         let entity_name = entity_row.display_name();
         let display_label = if variant.as_str() == "default" {
             entity_name.to_owned()
         } else {
             let variant_address = format!("{}/{}", entity.as_str(), variant.as_str());
             let variant_name = snapshot
-                .resolve_row(&variant_address)
+                .resolve_row_in_scope(&global, &variant_address)
                 .map(|row| row.display_name())
                 .unwrap_or(variant.as_str());
             format!("{entity_name} · {variant_name}")
@@ -2285,7 +2298,7 @@ impl SemanticInspector {
         let Some(selected) = self.selected.clone() else {
             return;
         };
-        let Some(row) = snapshot.resolve_row(&selected) else {
+        let Some(row) = self.row_for_scope(&snapshot, &selected, cx) else {
             return;
         };
         if row.category() != app::SymbolCategory::Entity
@@ -2689,7 +2702,7 @@ impl SemanticInspector {
         let Some(selected) = self.selected.clone() else {
             return;
         };
-        let Some(row) = snapshot.resolve_row(&selected) else {
+        let Some(row) = self.row_for_scope(&snapshot, &selected, cx) else {
             return;
         };
         if row.category() != app::SymbolCategory::Entity {
@@ -3028,13 +3041,13 @@ impl SemanticInspector {
         let row = snapshot.resolve_row(address)?;
         let group = match row.category() {
             app::SymbolCategory::Entity => LibraryEntryGroup::Entity,
-            app::SymbolCategory::GenerationNode => LibraryEntryGroup::GenerationNode,
             app::SymbolCategory::Document => LibraryEntryGroup::Document,
             app::SymbolCategory::Project
             | app::SymbolCategory::Variant
             | app::SymbolCategory::Media
             | app::SymbolCategory::Section
-            | app::SymbolCategory::TimeMarker => return None,
+            | app::SymbolCategory::TimeMarker
+            | app::SymbolCategory::GenerationNode => return None,
             _ => return None,
         };
         Some(SemanticLibraryDrag::single(
@@ -3059,13 +3072,13 @@ impl SemanticInspector {
         };
         self.relink_group = match reference.owner_category() {
             app::SymbolCategory::Entity => Some(LibraryEntryGroup::Entity),
-            app::SymbolCategory::GenerationNode => Some(LibraryEntryGroup::GenerationNode),
             app::SymbolCategory::Document => Some(LibraryEntryGroup::Document),
             app::SymbolCategory::Project
             | app::SymbolCategory::Variant
             | app::SymbolCategory::Media
             | app::SymbolCategory::Section
-            | app::SymbolCategory::TimeMarker => None,
+            | app::SymbolCategory::TimeMarker
+            | app::SymbolCategory::GenerationNode => None,
             _ => None,
         };
         self.relink_search
@@ -3324,7 +3337,7 @@ impl SemanticInspector {
         let Some(variant) = self.selected_media_variant(&snapshot, &address) else {
             return;
         };
-        let Some(row) = snapshot.resolve_row(&address) else {
+        let Some(row) = self.row_for_scope(&snapshot, &address, cx).cloned() else {
             return;
         };
         let Some(source) = snapshot.text(row.file()).map(str::to_owned) else {
@@ -3861,7 +3874,7 @@ impl SemanticInspector {
         let Some(snapshot) = snapshot else {
             return;
         };
-        let Some(row) = snapshot.resolve_row(&address) else {
+        let Some(row) = self.row_for_scope(&snapshot, &address, cx).cloned() else {
             return;
         };
         let name = row.display_name().to_owned();
@@ -3968,12 +3981,69 @@ impl SemanticInspector {
         self.updating_inputs = false;
     }
 
+    fn row_for_scope<'a>(
+        &self,
+        snapshot: &'a app::SemanticSnapshot,
+        address: &str,
+        cx: &App,
+    ) -> Option<&'a app::SymbolRow> {
+        if snapshot.row(address).is_none()
+            && let Some(state) = self.scratch_generation.as_ref()
+            && let Some(row) = snapshot
+                .core()
+                .row_in_scope(state.node_key.scope(), address)
+        {
+            return Some(row);
+        }
+        let active = self.app_state.read(cx).active_canvas_scope();
+        if !active.is_global()
+            && let Some(row) = snapshot.core().row_in_scope(&active, address)
+        {
+            return Some(row);
+        }
+        snapshot.resolve_row(address)
+    }
+
+    fn selected_scope(&self, cx: &App) -> app::SymbolScope {
+        let Some(address) = self.selected.as_deref() else {
+            return app::SymbolScope::Global;
+        };
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot() else {
+            return app::SymbolScope::Global;
+        };
+        self.row_for_scope(snapshot, address, cx)
+            .map(|row| row.scope().clone())
+            .unwrap_or(app::SymbolScope::Global)
+    }
+
+    fn scope_label(&self, scope: &app::SymbolScope) -> Option<SharedString> {
+        match scope {
+            app::SymbolScope::Global => None,
+            app::SymbolScope::Canvas(canvas) => {
+                let name = self
+                    .canvas_names
+                    .get(canvas)
+                    .map(String::as_str)
+                    .unwrap_or(canvas.as_str());
+                Some(SharedString::from(
+                    t!("workspace.inspector.scope_canvas", name = name).into_owned(),
+                ))
+            }
+            app::SymbolScope::Scratch(session) => Some(SharedString::from(
+                t!(
+                    "workspace.inspector.scope_scratch",
+                    name = session.as_str()
+                )
+                .into_owned(),
+            )),
+            _ => None,
+        }
+    }
+
     fn selected_row(&self, cx: &App) -> Option<app::SymbolRow> {
         let address = self.selected.as_deref()?;
-        self.app_state
-            .read(cx)
-            .semantic_snapshot()
-            .and_then(|snapshot| snapshot.resolve_row(address).cloned())
+        let snapshot = self.app_state.read(cx).semantic_snapshot()?;
+        self.row_for_scope(snapshot, address, cx).cloned()
     }
 
     fn selected_media_variant(
@@ -5517,13 +5587,13 @@ fn entity_kind_label(row: &app::SymbolRow) -> SharedString {
         app::SymbolCategory::Entity => {
             EntityCategory::from_kind(row.entity_kind().map(|kind| kind.as_str())).label()
         }
-        app::SymbolCategory::GenerationNode => t!("workspace.library.kind.generation_node").into(),
         app::SymbolCategory::Document => t!("workspace.library.kind.document").into(),
         app::SymbolCategory::Project
         | app::SymbolCategory::Variant
         | app::SymbolCategory::Media
         | app::SymbolCategory::Section
-        | app::SymbolCategory::TimeMarker => t!("workspace.inspector.kind.other").into(),
+        | app::SymbolCategory::TimeMarker
+        | app::SymbolCategory::GenerationNode => t!("workspace.inspector.kind.other").into(),
         _ => t!("workspace.inspector.kind.other").into(),
     }
 }
@@ -7696,7 +7766,7 @@ impl Render for SemanticInspector {
         let Some(address) = self.selected.clone() else {
             return no_selection(cx);
         };
-        let Some(row) = snapshot.resolve_row(&address).cloned() else {
+        let Some(row) = self.row_for_scope(&snapshot, &address, cx).cloned() else {
             return v_flex()
                 .id("semantic-inspector")
                 .test_support()
@@ -7815,6 +7885,7 @@ impl Render for SemanticInspector {
         } else {
             entity_kind_label(&row)
         };
+        let scope_tag = self.scope_label(row.scope());
         let category_editor = is_entity.then(|| {
             let category_value =
                 EntityCategory::from_kind(row.entity_kind().map(|kind| kind.as_str()));
@@ -8133,13 +8204,6 @@ impl Render for SemanticInspector {
                                     "semantic-relink-group-entities",
                                     Some(LibraryEntryGroup::Entity),
                                     t!("workspace.inspector.relink_group_entities")
-                                        .into_owned()
-                                        .into(),
-                                ))
-                                .child(group_chip(
-                                    "semantic-relink-group-nodes",
-                                    Some(LibraryEntryGroup::GenerationNode),
-                                    t!("workspace.inspector.relink_group_nodes")
                                         .into_owned()
                                         .into(),
                                 ))
@@ -8584,6 +8648,15 @@ impl Render for SemanticInspector {
                         .child(header_navigation)
                         .child(drag_icon(&title_drag))
                         .child(drag_tag(&title_drag))
+                        .when_some(scope_tag.clone(), |row, scope| {
+                            row.child(
+                                Tag::new()
+                                    .outline()
+                                    .with_size(Size::Small)
+                                    .flex_shrink_0()
+                                    .child(scope),
+                            )
+                        })
                         .child(div().flex_1())
                         .when_some(generation_state.clone(), |row, (tone, label)| {
                             row.child(StatusBadge::new(tone, label))
@@ -8624,6 +8697,15 @@ impl Render for SemanticInspector {
                         ),
                     )
                     .child(drag_tag(&title_drag))
+                    .when_some(scope_tag.clone(), |row, scope| {
+                        row.child(
+                            Tag::new()
+                                .outline()
+                                .with_size(Size::Small)
+                                .flex_shrink_0()
+                                .child(scope),
+                        )
+                    })
                     .into_any_element()
             } else {
                 let title = row.display_name().to_owned();
@@ -9442,8 +9524,8 @@ impl SemanticInspector {
             cx.notify();
             return;
         };
-        let bindings = snapshot
-            .resolve_row(node.as_str())
+        let bindings = self
+            .row_for_scope(&snapshot, node.as_str(), cx)
             .map(|row| generation_input_bindings(&snapshot, row))
             .unwrap_or_default();
         let Some(binding) = bindings.iter().find(|binding| {
@@ -9652,7 +9734,7 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(row) = snapshot.resolve_row(address) else {
+        let Some(row) = self.row_for_scope(snapshot, address, cx).cloned() else {
             return;
         };
         if row.category() != app::SymbolCategory::GenerationNode {
@@ -9664,7 +9746,7 @@ impl SemanticInspector {
             return;
         }
         self.generation_kind = row.generation_kind();
-        let Some(recipe) = GenerationRecipe::from_row(row) else {
+        let Some(recipe) = GenerationRecipe::from_row(&row) else {
             if let Some(node) = self.generation_node_id() {
                 self.clear_node_prompt_draft(&node, cx);
             }
@@ -10540,11 +10622,15 @@ impl SemanticInspector {
             .project()
             .and_then(|project| project.project_id().map(str::to_owned));
         let sources = reference_addresses(editor.read(cx).source_text());
-        let catalog = reference_catalog_for_canvas(
-            snapshot.core(),
-            &sources,
-            self.current_canvas.as_deref(),
-        );
+        let scope = self.generation_node_scope(cx);
+        let canvas = match &scope {
+            app::SymbolScope::Canvas(canvas) => self
+                .current_canvas
+                .as_deref()
+                .filter(|document| document.id() == canvas.as_str()),
+            _ => None,
+        };
+        let catalog = reference_catalog_in_scope(snapshot.core(), &scope, &sources, canvas);
         editor.update(cx, |editor, cx| {
             editor.set_reference_project(project_id);
             editor.set_references(catalog, cx);
@@ -10889,6 +10975,16 @@ impl SemanticInspector {
         }
     }
 
+    fn generation_node_scope(&self, cx: &App) -> app::SymbolScope {
+        let selected = self.selected_scope(cx);
+        if !selected.is_global() {
+            return selected;
+        }
+        self.generation_node_id()
+            .map(|node| self.app_state.read(cx).node_scope(&node))
+            .unwrap_or(app::SymbolScope::Global)
+    }
+
     fn refresh_prompt_mention(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = self.prompt_editor.clone() else {
             self.prompt_mention.clear();
@@ -10907,8 +11003,10 @@ impl SemanticInspector {
             return;
         }
         let recency = recent_mentions(snapshot.project_id());
-        let result = completion_with_recency(
+        let scope = self.generation_node_scope(cx);
+        let result = completion_with_recency_in_scope(
             snapshot.core(),
+            &scope,
             caret.text(),
             caret.offset(),
             &recency,
@@ -10920,8 +11018,14 @@ impl SemanticInspector {
             && !context.body().contains('/')
             && !context.body().contains('#')
         {
-            let canvas_images =
-                canvas_image_candidates(self.current_canvas.as_deref(), context.body());
+            let canvas = match &scope {
+                app::SymbolScope::Canvas(canvas) => self
+                    .current_canvas
+                    .as_deref()
+                    .filter(|document| document.id() == canvas.as_str()),
+                _ => None,
+            };
+            let canvas_images = canvas_image_candidates(canvas, context.body());
             if !canvas_images.is_empty() {
                 let mut combined = canvas_images;
                 combined.extend(candidates);
@@ -10986,7 +11090,9 @@ impl SemanticInspector {
         else {
             return;
         };
+        let scope = self.selected_scope(cx);
         self.reference_details.update(cx, |details, cx| {
+            details.set_scope(scope, cx);
             details.open(source, ReferenceAnchor::tracking(anchor), window, cx);
         });
     }
@@ -11001,11 +11107,12 @@ impl SemanticInspector {
         if editor.read(cx).is_composing() {
             return;
         }
+        let scope = self.selected_scope(cx);
         let resolution = self
             .app_state
             .read(cx)
             .semantic_snapshot()
-            .map(|snapshot| snapshot.resolve_reference(&source));
+            .map(|snapshot| snapshot.resolve_reference_in_scope(&scope, &source));
         if resolution.as_ref().is_some_and(|result| result.is_ok()) {
             self.jump_from_details(source, window, cx);
             return;
@@ -11056,7 +11163,8 @@ impl SemanticInspector {
         self.apply_generation_edits(window, cx);
         self.close_reference_details(cx);
         self.restore_reference_focus(source.clone(), window, cx);
-        cx.emit(SemanticInspectorEvent::JumpToReference { source });
+        let scope = self.selected_scope(cx);
+        cx.emit(SemanticInspectorEvent::JumpToReference { source, scope });
     }
 
     fn restore_reference_focus(
@@ -11213,8 +11321,9 @@ impl SemanticInspector {
             let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
             if let (Some(caret), Some(snapshot)) = (caret, snapshot)
                 && !caret.in_code()
-                && let Some(reopened) = reopen_closed_chip_for_refinement(
+                && let Some(reopened) = reopen_closed_chip_for_refinement_in_scope(
                     snapshot.core(),
+                    &self.generation_node_scope(cx),
                     caret.text(),
                     caret.offset(),
                     marker,
@@ -11316,7 +11425,7 @@ fn diagnostic_reference(
     let prompt = text.get(prompt_range.clone())?;
     let source = reference_at_offset(prompt, offset)?;
     snapshot
-        .resolve_reference(&source)
+        .resolve_reference_in_scope(row.scope(), &source)
         .is_ok()
         .then_some(source)
 }
@@ -11453,7 +11562,9 @@ impl SemanticInspector {
         let base = target_base_address(&target);
         let key = format!("{role}:{base}");
         let display_name = input_target_display_name(&self.canvas_media, snapshot, &target);
-        let resolved = snapshot.resolve_reference(&canonical).ok();
+        let resolved = snapshot
+            .resolve_reference_in_scope(row.scope(), &canonical)
+            .ok();
         let image_path = input_primary_image_path(snapshot, &target);
         let video_target = binding_target_is_video(snapshot, &target);
         let pending = resolved.as_ref().is_none_or(|resolved| {
@@ -11494,6 +11605,7 @@ impl SemanticInspector {
             ),
         };
         let jump_source = format!("@{{{canonical}}}");
+        let jump_scope = row.scope().clone();
         let jump = IconButton::new(
             SharedString::from(format!("generation-input-jump-{role}-{canonical}")),
             Icon::new(concept(Concept::Focus)),
@@ -11504,6 +11616,7 @@ impl SemanticInspector {
         .on_click(cx.listener(move |_inspector, _, _window, cx| {
             cx.emit(SemanticInspectorEvent::JumpToReference {
                 source: jump_source.clone(),
+                scope: jump_scope.clone(),
             });
         }));
         let remove = IconButton::new(
@@ -11886,7 +11999,9 @@ impl SemanticInspector {
         let target = binding.target().to_owned();
         let canonical = canonical_target(&target);
         let display_name = input_target_display_name(&self.canvas_media, snapshot, &target);
-        let resolved = snapshot.resolve_reference(&canonical).ok();
+        let resolved = snapshot
+            .resolve_reference_in_scope(row.scope(), &canonical)
+            .ok();
         let image_path = input_primary_image_path(snapshot, &target);
         let pending = resolved.as_ref().is_none_or(|resolved| {
             resolved.media().is_none() && resolved.generation_kind().is_some()
@@ -11917,6 +12032,7 @@ impl SemanticInspector {
             ),
         };
         let jump_source = format!("@{{{canonical}}}");
+        let jump_scope = row.scope().clone();
         let jump = IconButton::new(
             SharedString::from(format!("generation-sequence-jump-{role}-{canonical}")),
             Icon::new(concept(Concept::Focus)),
@@ -11927,6 +12043,7 @@ impl SemanticInspector {
         .on_click(cx.listener(move |_inspector, _, _window, cx| {
             cx.emit(SemanticInspectorEvent::JumpToReference {
                 source: jump_source.clone(),
+                scope: jump_scope.clone(),
             });
         }));
         let remove = IconButton::new(
@@ -12002,7 +12119,7 @@ impl SemanticInspector {
         let Some(address) = self.selected.clone() else {
             return;
         };
-        let Some(row) = snapshot.resolve_row(&address).cloned() else {
+        let Some(row) = self.row_for_scope(&snapshot, &address, cx).cloned() else {
             return;
         };
         let handle = self.app_state.read(cx).handle().clone();
@@ -12170,16 +12287,13 @@ impl SemanticInspector {
 
     fn scratch_generation_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
-        let selected_root = self
-            .app_state
-            .read(cx)
-            .semantic_snapshot()
-            .and_then(|snapshot| {
-                self.selected
-                    .as_deref()
-                    .and_then(|address| snapshot.resolve_row(address))
+        let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
+        let selected_root = self.selected.as_deref().and_then(|address| {
+            snapshot.as_ref().and_then(|snapshot| {
+                self.row_for_scope(snapshot, address, cx)
                     .map(|row| row.root().clone())
-            });
+            })
+        });
         let selected_variant = self
             .selected_variant
             .as_deref()
@@ -13010,13 +13124,15 @@ impl SemanticInspector {
                                         )
                                         .ghost()
                                         .label(t!("doc.reference.jump"))
-                                        .on_click(cx.listener(
-                                            move |_inspector, _, _window, cx| {
+                                        .on_click({
+                                            let jump_scope = row.scope().clone();
+                                            cx.listener(move |_inspector, _, _window, cx| {
                                                 cx.emit(SemanticInspectorEvent::JumpToReference {
                                                     source: source.clone(),
+                                                    scope: jump_scope.clone(),
                                                 });
-                                            },
-                                        ))
+                                            })
+                                        })
                                         .into_any_element()
                                     });
                                     Surface::new()

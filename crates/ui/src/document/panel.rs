@@ -26,10 +26,10 @@ use crate::design::{
     AppDialog, DialogActions, DialogSize, DialogVariant, EmptyState, EmptyStateVariant, IconButton,
     InlineAlert, InputField, MentionAcceptance, MentionPicker, MentionState, ReferenceAnchor,
     ReferenceDetails, ReferenceDetailsEvent, Row, SegmentedControl, SegmentedItem, StatusTone,
-    action_button, apply_reference_edit, check_menu_item, completion_with_recency,
+    action_button, apply_reference_edit, check_menu_item, completion_with_recency_in_scope,
     insert_reference, mention_page_size, mention_refinement_marker, recent_mentions,
-    record_recent_mention, reference_addresses, reference_catalog_for,
-    reopen_closed_chip_for_refinement, typography, with_description_only,
+    record_recent_mention, reference_addresses, reference_catalog_in_scope,
+    reopen_closed_chip_for_refinement_in_scope, typography, with_description_only,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 use crate::workspace::semantic_library::SemanticLibraryDrag;
@@ -979,7 +979,8 @@ impl DocumentPanel {
             .cloned()
             .map(|snapshot| {
                 let sources = reference_addresses(source);
-                reference_catalog_for(snapshot.core(), &sources)
+                let scope = project_model::classify_project_path(self.path.as_str()).0;
+                reference_catalog_in_scope(snapshot.core(), &scope, &sources, None)
             })
             .unwrap_or_default();
         let project_id = self
@@ -1023,6 +1024,7 @@ impl DocumentPanel {
             return;
         };
         let recency = recent_mentions(snapshot.project_id());
+        let scope = project_model::classify_project_path(self.path.as_str()).0;
         if self.mode == DocumentViewMode::Source {
             let (composing, text, cursor) = {
                 let state = self.source_editor.read(cx);
@@ -1036,7 +1038,13 @@ impl DocumentPanel {
                 self.clear_mention(cx);
                 return;
             }
-            let result = completion_with_recency(snapshot.core(), &text, cursor, &recency);
+            let result = completion_with_recency_in_scope(
+                snapshot.core(),
+                &scope,
+                &text,
+                cursor,
+                &recency,
+            );
             if result.candidates().is_empty() {
                 self.clear_mention(cx);
                 return;
@@ -1074,8 +1082,13 @@ impl DocumentPanel {
             self.clear_mention(cx);
             return;
         }
-        let result =
-            completion_with_recency(snapshot.core(), caret.text(), caret.offset(), &recency);
+        let result = completion_with_recency_in_scope(
+            snapshot.core(),
+            &scope,
+            caret.text(),
+            caret.offset(),
+            &recency,
+        );
         if result.candidates().is_empty() {
             self.clear_mention(cx);
             return;
@@ -1312,9 +1325,14 @@ impl DocumentPanel {
         let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
             return false;
         };
-        let Some(reopened) =
-            reopen_closed_chip_for_refinement(snapshot.core(), &caret_text, caret_offset, marker)
-        else {
+        let scope = project_model::classify_project_path(self.path.as_str()).0;
+        let Some(reopened) = reopen_closed_chip_for_refinement_in_scope(
+            snapshot.core(),
+            &scope,
+            &caret_text,
+            caret_offset,
+            marker,
+        ) else {
             return false;
         };
         self.mention

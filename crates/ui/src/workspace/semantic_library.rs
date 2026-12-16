@@ -101,7 +101,6 @@ pub enum LibraryFilter {
     Styles,
     Voices,
     OtherEntities,
-    GenerationNodes,
     Documents,
 }
 
@@ -115,7 +114,6 @@ impl LibraryFilter {
             LibraryFilter::Styles => t!("workspace.library.filter.styles"),
             LibraryFilter::Voices => t!("workspace.library.filter.voices"),
             LibraryFilter::OtherEntities => t!("workspace.library.filter.other_entities"),
-            LibraryFilter::GenerationNodes => t!("workspace.library.filter.generation_nodes"),
             LibraryFilter::Documents => t!("workspace.library.filter.documents"),
         }
         .into_owned()
@@ -137,12 +135,11 @@ impl LibraryFilter {
                         Some("character" | "location" | "prop" | "style" | "voice")
                     )
             }
-            LibraryFilter::GenerationNodes => entry.group == LibraryEntryGroup::GenerationNode,
             LibraryFilter::Documents => entry.group == LibraryEntryGroup::Document,
         }
     }
 
-    fn all() -> [LibraryFilter; 9] {
+    fn all() -> [LibraryFilter; 8] {
         [
             LibraryFilter::All,
             LibraryFilter::Characters,
@@ -151,7 +148,6 @@ impl LibraryFilter {
             LibraryFilter::Styles,
             LibraryFilter::Voices,
             LibraryFilter::OtherEntities,
-            LibraryFilter::GenerationNodes,
             LibraryFilter::Documents,
         ]
     }
@@ -160,7 +156,6 @@ impl LibraryFilter {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LibraryEntryGroup {
     Entity,
-    GenerationNode,
     Document,
 }
 
@@ -174,7 +169,6 @@ fn library_entry_concept(group: LibraryEntryGroup, entity_kind: Option<&str>) ->
             Some("voice") => Concept::Voice,
             _ => Concept::AssetLibrary,
         },
-        LibraryEntryGroup::GenerationNode => Concept::Generate,
         LibraryEntryGroup::Document => Concept::Document,
     }
 }
@@ -303,7 +297,6 @@ impl LibraryEntry {
     fn from_symbol(row: &app::SymbolRow, thumbnail: Option<String>) -> Option<Self> {
         let group = match row.category() {
             app::SymbolCategory::Entity => LibraryEntryGroup::Entity,
-            app::SymbolCategory::GenerationNode => LibraryEntryGroup::GenerationNode,
             app::SymbolCategory::Document => LibraryEntryGroup::Document,
             app::SymbolCategory::Project
             | app::SymbolCategory::Variant
@@ -405,7 +398,6 @@ fn entry_element_ids(address: &str) -> (ElementId, ElementId, ElementId, Element
 fn category_label_for(group: LibraryEntryGroup, entity_kind: Option<&str>) -> SharedString {
     match group {
         LibraryEntryGroup::Entity => EntityCategory::from_kind(entity_kind).label(),
-        LibraryEntryGroup::GenerationNode => t!("workspace.library.kind.generation_node").into(),
         LibraryEntryGroup::Document => t!("workspace.library.kind.document").into(),
     }
 }
@@ -433,6 +425,7 @@ pub fn entries_from_snapshot(snapshot: &app::SemanticSnapshot) -> Vec<LibraryEnt
     let mut entries = snapshot
         .core()
         .root_symbols()
+        .filter(|row| row.scope().is_global())
         .filter_map(|row| {
             let thumbnail = primary_media_source(snapshot, row);
             LibraryEntry::from_symbol(row, thumbnail)
@@ -451,6 +444,7 @@ fn primary_media_source(snapshot: &app::SemanticSnapshot, row: &app::SymbolRow) 
         .symbols()
         .filter(|candidate| {
             candidate.category() == app::SymbolCategory::Media
+                && candidate.scope() == row.scope()
                 && candidate.root() == row.root()
                 && candidate
                     .members()
@@ -465,6 +459,7 @@ fn primary_media_source(snapshot: &app::SemanticSnapshot, row: &app::SymbolRow) 
                 .symbols()
                 .filter(|candidate| {
                     candidate.category() == app::SymbolCategory::Media
+                        && candidate.scope() == row.scope()
                         && candidate.root() == row.root()
                 })
                 .min_by_key(|candidate| candidate.definition().start)
@@ -484,8 +479,7 @@ fn sort_entries(entries: &mut [LibraryEntry]) {
 fn group_rank(group: LibraryEntryGroup) -> u8 {
     match group {
         LibraryEntryGroup::Entity => 0,
-        LibraryEntryGroup::GenerationNode => 1,
-        LibraryEntryGroup::Document => 2,
+        LibraryEntryGroup::Document => 1,
     }
 }
 
@@ -1983,10 +1977,7 @@ fn library_card(
             )
             .into_any_element(),
     };
-    let deletable = matches!(
-        entry.group,
-        LibraryEntryGroup::Entity | LibraryEntryGroup::GenerationNode
-    );
+    let deletable = entry.group == LibraryEntryGroup::Entity;
     let more_group = SharedString::from(format!("semantic-library-card-group-{}", entry.address));
     let more_panel = panel.downgrade();
     let more_address = entry.address.clone();
@@ -2965,7 +2956,6 @@ fn filter_key(filter: LibraryFilter) -> &'static str {
         LibraryFilter::Styles => "styles",
         LibraryFilter::Voices => "voices",
         LibraryFilter::OtherEntities => "other-entities",
-        LibraryFilter::GenerationNodes => "generation-nodes",
         LibraryFilter::Documents => "documents",
     }
 }
@@ -3135,63 +3125,55 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn library_entries_offer_context_menu_and_more_actions_for_entities_and_generation_nodes(
-        cx: &mut TestAppContext,
-    ) {
+    fn library_entries_offer_context_menu_and_more_actions_for_entities(cx: &mut TestAppContext) {
         let _locale = scope_locale(LocalePreference::En, None);
         let project = start_library_project(cx);
         let (library, window) = add_library_window(cx, project.state.clone());
         render_library(window);
-        window.update(|window, _| {
-            for address in ["hero", "shot"] {
-                assert!(
-                    window
-                        .try_find(format!("semantic-library-more-{address}"))
-                        .is_some(),
-                    "more action missing for {address}"
-                );
-                assert!(
-                    window
-                        .try_find(format!("semantic-library-card-{address}"))
-                        .is_some(),
-                    "card missing for {address}"
-                );
-            }
+        window.update(|window, cx| {
+            assert!(window.try_find("semantic-library-more-hero").is_some());
+            assert!(window.try_find("semantic-library-card-hero").is_some());
+            assert!(window.try_find("semantic-library-card-shot").is_none());
+            assert!(
+                library
+                    .read(cx)
+                    .visible_entries(cx)
+                    .iter()
+                    .all(|entry| entry.address() != "shot")
+            );
         });
-        for address in ["hero", "shot"] {
-            window.update(|window, cx| {
-                window.right_click(format!("semantic-library-card-{address}"), cx);
-            });
-            window.run_until_parked();
-            window.update(|window, cx| {
-                window.render_frame(cx);
-                let mut menu = window.within("popup-menu");
-                assert!(
-                    menu.try_find_by_label("Add to canvas").is_some(),
-                    "context menu missing add-to-canvas for {address}"
-                );
-                assert!(
-                    menu.try_find_by_label("Delete from library…").is_some(),
-                    "context menu missing delete for {address}"
-                );
-                menu.press("escape", cx);
-            });
-            window.run_until_parked();
-            window.update(|window, cx| {
-                window.click(format!("semantic-library-more-{address}"), cx);
-            });
-            window.run_until_parked();
-            window.update(|window, cx| {
-                window.render_frame(cx);
-                let mut menu = window.within("popup-menu");
-                assert!(
-                    menu.try_find_by_label("Delete from library…").is_some(),
-                    "more menu missing delete for {address}"
-                );
-                menu.press("escape", cx);
-            });
-            window.run_until_parked();
-        }
+        window.update(|window, cx| {
+            window.right_click("semantic-library-card-hero", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let mut menu = window.within("popup-menu");
+            assert!(
+                menu.try_find_by_label("Add to canvas").is_some(),
+                "context menu missing add-to-canvas for hero"
+            );
+            assert!(
+                menu.try_find_by_label("Delete from library…").is_some(),
+                "context menu missing delete for hero"
+            );
+            menu.press("escape", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.click("semantic-library-more-hero", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let mut menu = window.within("popup-menu");
+            assert!(
+                menu.try_find_by_label("Delete from library…").is_some(),
+                "more menu missing delete for hero"
+            );
+            menu.press("escape", cx);
+        });
+        window.run_until_parked();
         window.update(|_, cx| assert_eq!(library.read(cx).selected_address(), None));
         project
             .runtime
@@ -3363,10 +3345,6 @@ mod tests {
         assert_eq!(
             library_entry_concept(LibraryEntryGroup::Entity, None),
             Concept::AssetLibrary
-        );
-        assert_eq!(
-            library_entry_concept(LibraryEntryGroup::GenerationNode, None),
-            Concept::Generate
         );
         assert_eq!(
             library_entry_concept(LibraryEntryGroup::Document, None),

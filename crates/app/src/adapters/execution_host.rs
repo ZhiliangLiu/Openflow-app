@@ -25,7 +25,7 @@ use workspace::{PrivateTemporaryRoot, WriteMode, WriteOptions};
 
 use crate::PortFuture;
 use crate::adapters::run_admission::RunRegistry;
-use crate::adapters::semantic_tools::{AGENT_PATH_HINT, normalize_agent_path};
+use crate::adapters::semantic_tools::{AGENT_PATH_HINT, normalize_agent_path, scope_violation_hint};
 use crate::project_transaction::{
     AgentEditConflict, AgentEditError, AgentTurnKey, ProjectEpoch, ProjectPatch, ProjectTransaction,
 };
@@ -526,6 +526,9 @@ fn agent_diagnostic_value(path: &str, diagnostic: &Diagnostic, bytes: Option<&[u
             "truncated": truncated,
         });
     }
+    if let Some(hint) = scope_violation_hint(diagnostic.code().as_str()) {
+        value["hint"] = json!(hint);
+    }
     if !diagnostic.related().is_empty() {
         let related: Vec<Value> = diagnostic
             .related()
@@ -550,11 +553,17 @@ fn agent_diagnostic_line(path: &str, diagnostic: &Diagnostic, bytes: Option<&[u8
     let (line, column) = bytes
         .map(|bytes| agent_text_position(bytes, diagnostic.range().start))
         .unwrap_or((1, 1));
-    format!(
-        "{path}:{line}:{column} [{}] {}",
-        diagnostic.code().as_str(),
-        agent_diagnostic_message(diagnostic)
-    )
+    let message = agent_diagnostic_message(diagnostic);
+    match scope_violation_hint(diagnostic.code().as_str()) {
+        Some(hint) => format!(
+            "{path}:{line}:{column} [{}] {message} (fix: {hint})",
+            diagnostic.code().as_str()
+        ),
+        None => format!(
+            "{path}:{line}:{column} [{}] {message}",
+            diagnostic.code().as_str()
+        ),
+    }
 }
 
 fn agent_diagnostic_message(diagnostic: &Diagnostic) -> String {

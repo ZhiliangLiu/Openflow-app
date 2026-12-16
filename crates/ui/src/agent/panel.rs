@@ -601,6 +601,7 @@ impl AgentPanel {
         let composer = cx.new(|cx| Composer::new(window, cx));
         let approval_policy = prefs.read(cx).agent_approval_policy();
         composer.update(cx, |composer, cx| {
+            composer.set_app_state(app_state.clone());
             composer.set_approval_policy(approval_policy, cx);
         });
         let reference_details = cx.new(|cx| ReferenceDetails::new(app_state.clone(), cx));

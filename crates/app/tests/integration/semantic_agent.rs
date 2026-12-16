@@ -1820,3 +1820,188 @@ async fn hand_root_id_change_repairs_through_semantic_rename() {
     assert!(recorded[3].contains("transaction"));
     app.shutdown().await.expect("shutdown");
 }
+
+#[tokio::test]
+async fn semantic_query_scopes_canvas_nodes_with_and_without_canvas() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response("call-all", "semantic_query", json!({"search": "shot01"})),
+        sse_text_response("done"),
+        sse_tool_call_response(
+            "call-canvas-a",
+            "semantic_query",
+            json!({"search": "shot01", "canvas": "a"}),
+        ),
+        sse_text_response("done"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    create_semantic_project(&handle, &temp, "query-scopes").await;
+    seed_file(&handle, "entities/hero.xml", &entity("hero", "Hero")).await;
+    seed_file(
+        &handle,
+        "canvases/a/nodes/shot01.xml",
+        "<image-gen id=\"shot01\" name=\"Shot A\"><params provider=\"studio\" model=\"image-preview\" /><prompt>a</prompt></image-gen>",
+    )
+    .await;
+    seed_file(
+        &handle,
+        "canvases/b/nodes/shot01.xml",
+        "<image-gen id=\"shot01\" name=\"Shot B\"><params provider=\"studio\" model=\"image-preview\" /><prompt>b</prompt></image-gen>",
+    )
+    .await;
+    run_agent(&handle, selection.clone()).await;
+    run_agent(&handle, selection).await;
+    let recorded = server.recorded_requests();
+    assert_eq!(server.count(), 4);
+    assert!(
+        recorded[1].contains("qualifiedAddress"),
+        "{}",
+        recorded[1]
+    );
+    assert!(recorded[1].contains("canvas:a::shot01"));
+    assert!(recorded[1].contains("canvas:b::shot01"));
+    assert!(recorded[1].contains("canvas:a"));
+    assert!(recorded[1].contains("canvas:b"));
+    assert!(recorded[3].contains("canvas:a::shot01"), "{}", recorded[3]);
+    assert!(
+        !recorded[3].contains("canvas:b::shot01"),
+        "{}",
+        recorded[3]
+    );
+    assert!(recorded[3].contains("total"), "{}", recorded[3]);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn semantic_rename_of_a_canvas_node_leaves_other_canvas_untouched() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response(
+            "call-rename",
+            "semantic_rename",
+            json!({"from": "shot01", "to": "shot02", "canvas": "a"}),
+        ),
+        sse_text_response("done"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    let directory = create_semantic_project(&handle, &temp, "rename-scope").await;
+    seed_file(
+        &handle,
+        "canvases/a/nodes/shot01.xml",
+        "<image-gen id=\"shot01\" name=\"Shot A\"><params provider=\"studio\" model=\"image-preview\" /><prompt>a</prompt></image-gen>",
+    )
+    .await;
+    seed_file(
+        &handle,
+        "canvases/a/nodes/probe_a.xml",
+        "<image-gen id=\"probe_a\" name=\"Probe A\"><params provider=\"studio\" model=\"image-preview\" /><prompt>@{shot01}</prompt></image-gen>",
+    )
+    .await;
+    seed_file(
+        &handle,
+        "canvases/b/nodes/shot01.xml",
+        "<image-gen id=\"shot01\" name=\"Shot B\"><params provider=\"studio\" model=\"image-preview\" /><prompt>b</prompt></image-gen>",
+    )
+    .await;
+    seed_file(
+        &handle,
+        "canvases/b/nodes/probe_b.xml",
+        "<image-gen id=\"probe_b\" name=\"Probe B\"><params provider=\"studio\" model=\"image-preview\" /><prompt>@{shot01}</prompt></image-gen>",
+    )
+    .await;
+    run_agent(&handle, selection).await;
+    let recorded = server.recorded_requests();
+    assert!(recorded[1].contains("transaction"));
+    assert!(directory.join("canvases/a/nodes/shot02.xml").is_file());
+    assert!(!directory.join("canvases/a/nodes/shot01.xml").exists());
+    assert!(directory.join("canvases/b/nodes/shot01.xml").is_file());
+    assert!(!directory.join("canvases/b/nodes/shot02.xml").exists());
+    let probe_a = std::fs::read_to_string(directory.join("canvases/a/nodes/probe_a.xml"))
+        .expect("probe a");
+    assert!(probe_a.contains("@{shot02}"));
+    let probe_b = std::fs::read_to_string(directory.join("canvases/b/nodes/probe_b.xml"))
+        .expect("probe b");
+    assert!(probe_b.contains("@{shot01}"), "{probe_b}");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn renaming_a_global_symbol_repairs_references_in_every_scope() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response(
+            "call-rename",
+            "semantic_rename",
+            json!({"from": "hero", "to": "hero2"}),
+        ),
+        sse_text_response("done"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    let directory = create_semantic_project(&handle, &temp, "rename-global").await;
+    seed_file(&handle, "entities/hero.xml", &entity("hero", "Hero")).await;
+    seed_file(
+        &handle,
+        "canvases/a/nodes/probe_a.xml",
+        "<image-gen id=\"probe_a\" name=\"Probe A\"><params provider=\"studio\" model=\"image-preview\" /><prompt>@{hero}</prompt></image-gen>",
+    )
+    .await;
+    seed_file(
+        &handle,
+        "canvases/b/nodes/probe_b.xml",
+        "<image-gen id=\"probe_b\" name=\"Probe B\"><params provider=\"studio\" model=\"image-preview\" /><prompt>@{hero}</prompt></image-gen>",
+    )
+    .await;
+    run_agent(&handle, selection).await;
+    let probe_a =
+        std::fs::read_to_string(directory.join("canvases/a/nodes/probe_a.xml")).expect("probe a");
+    let probe_b =
+        std::fs::read_to_string(directory.join("canvases/b/nodes/probe_b.xml")).expect("probe b");
+    assert!(probe_a.contains("@{hero2}"), "{probe_a}");
+    assert!(probe_b.contains("@{hero2}"), "{probe_b}");
+    assert!(directory.join("entities/hero2.xml").is_file());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn cross_canvas_write_returns_scope_violation_with_fix_hint() {
+    let temp = tempfile::tempdir().expect("temp");
+    let probe = "<image-gen id=\"probe\" name=\"Probe\"><params provider=\"studio\" model=\"image-preview\" /><prompt>@{onlyb}</prompt></image-gen>";
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response(
+            "call-write",
+            "write",
+            json!({
+                "path": "canvases/main/nodes/probe.xml",
+                "content": probe,
+                "expectedRevision": null
+            }),
+        ),
+        sse_text_response("done"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    let directory = create_semantic_project(&handle, &temp, "scope-write").await;
+    seed_file(
+        &handle,
+        "canvases/b/nodes/onlyb.xml",
+        "<image-gen id=\"onlyb\" name=\"Only B\"><params provider=\"studio\" model=\"image-preview\" /><prompt>b</prompt></image-gen>",
+    )
+    .await;
+    run_agent(&handle, selection).await;
+    let recorded = server.recorded_requests();
+    assert!(
+        recorded[1].contains("project_model.ref.scope_violation"),
+        "{}",
+        recorded[1]
+    );
+    assert!(
+        recorded[1].contains("promote the output into an entity variant, then reference the entity"),
+        "{}",
+        recorded[1]
+    );
+    assert!(directory.join("canvases/main/nodes/probe.xml").is_file());
+    app.shutdown().await.expect("shutdown");
+}

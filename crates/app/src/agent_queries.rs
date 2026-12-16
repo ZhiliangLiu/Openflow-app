@@ -11,8 +11,9 @@ use agent::{
 };
 use canvas::{CanvasNode, CanvasNodeData, MediaNodeKind};
 use project_model::{
-    Consumer, Diagnostic, ModelSchema, SearchForms, SearchMatcher, SearchQuery, SymbolId, Target,
-    parse_target, reference_effect, resolve, scan_references,
+    Consumer, Diagnostic, ModelSchema, SearchForms, SearchMatcher, SearchQuery, SymbolId,
+    SymbolScope, Target, parse_target, reference_effect, resolve, resolve_in_scope,
+    scan_references,
 };
 use serde_json::{Value, json};
 use types::CancellationToken;
@@ -429,10 +430,11 @@ impl AppHandle {
         let document = canvas::CanvasDocumentV2::parse(&bytes)
             .map_err(|_| app_error("agent.mention_invalid"))?;
         let revision = snapshot.version();
-        let scope = format!("canvas:{}", path.as_str());
-        let offset = parse_cursor(cursor, &scope, text, revision)?;
+        let cursor_scope = format!("canvas:{}", path.as_str());
+        let offset = parse_cursor(cursor, &cursor_scope, text, revision)?;
         let search_query = SearchQuery::new(text);
         let mut matcher = SearchMatcher::new();
+        let scope = crate::semantic_canvas::canvas_scope(path).unwrap_or(SymbolScope::Global);
         let nodes = document.nodes();
         let mut items = Vec::new();
         let mut scanned = offset;
@@ -440,7 +442,7 @@ impl AppHandle {
         if let Some(window) = nodes.get(offset.min(end)..end) {
             for node in window {
                 scanned += 1;
-                let label = semantic_node_label(&snapshot, node);
+                let label = semantic_node_label(&snapshot, &scope, node);
                 if !search_query.is_empty() {
                     let node_id = node.id().as_str().to_owned();
                     let forms = SearchForms::for_candidate(&label, &[node_id], "", None);
@@ -448,7 +450,8 @@ impl AppHandle {
                         continue;
                     }
                 }
-                let (data_type, available, thumbnail) = semantic_node_candidate(&snapshot, node);
+                let (data_type, available, thumbnail) =
+                    semantic_node_candidate(&snapshot, &scope, node);
                 items.push(MentionCandidate {
                     reference: MentionCandidateRef::CanvasOutput {
                         canvas: path.clone(),
@@ -467,7 +470,7 @@ impl AppHandle {
             }
         }
         let next = if scanned < nodes.len() {
-            Some(make_cursor(&scope, text, revision, scanned))
+            Some(make_cursor(&cursor_scope, text, revision, scanned))
         } else {
             None
         };
@@ -533,7 +536,9 @@ impl AppHandle {
             .iter()
             .find(|node| node.id() == node_id)
             .ok_or_else(|| app_error("app.not_found"))?;
-        let name = semantic_node_label(&snapshot, node);
+        let scope = crate::semantic_canvas::canvas_scope(canvas_path)
+            .unwrap_or(SymbolScope::Global);
+        let name = semantic_node_label(&snapshot, &scope, node);
         let canvas_name = canvas_path
             .as_str()
             .rsplit('/')
@@ -551,8 +556,8 @@ impl AppHandle {
             output_id: None,
             output_name: None,
         };
-        let (data_type, _, _) = semantic_node_candidate(&snapshot, node);
-        let value = semantic_node_value(&snapshot, node)?;
+        let (data_type, _, _) = semantic_node_candidate(&snapshot, &scope, node);
+        let value = semantic_node_value(&snapshot, &scope, node)?;
         Ok(AgentMention {
             id: uuid::Uuid::new_v4().to_string(),
             label: name.chars().take(500).collect(),
@@ -613,11 +618,15 @@ impl AppHandle {
     }
 }
 
-fn semantic_node_label(snapshot: &SemanticSnapshot, node: &CanvasNode) -> String {
+fn semantic_node_label(
+    snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
+    node: &CanvasNode,
+) -> String {
     let text = match node.data() {
         CanvasNodeData::Reference(reference) => parse_target(reference.target())
             .ok()
-            .and_then(|target| resolve(snapshot.core(), &target).ok())
+            .and_then(|target| resolve_in_scope(snapshot.core(), scope, &target).ok())
             .map(|resolved| resolved.display_name().to_owned())
             .unwrap_or_else(|| reference.target().to_owned()),
         CanvasNodeData::Media(media) => match media.label() {
@@ -653,12 +662,13 @@ fn semantic_node_type_name(node: &CanvasNode) -> &'static str {
 
 fn semantic_node_candidate(
     snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
     node: &CanvasNode,
 ) -> (&'static str, bool, Option<MentionThumbnail>) {
     match node.data() {
         CanvasNodeData::Reference(reference) => (
             "REFERENCE",
-            semantic_reference_address(snapshot, reference.target()).is_ok(),
+            semantic_reference_address(snapshot, scope, reference.target()).is_ok(),
             None,
         ),
         CanvasNodeData::Media(media) if media.is_empty() => {
@@ -693,12 +703,15 @@ fn semantic_node_candidate(
     }
 }
 
-fn semantic_node_value(snapshot: &SemanticSnapshot, node: &CanvasNode) -> Result<Value, AppError> {
+fn semantic_node_value(
+    snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
+    node: &CanvasNode,
+) -> Result<Value, AppError> {
     match node.data() {
-        CanvasNodeData::Reference(reference) => Ok(Value::String(semantic_reference_address(
-            snapshot,
-            reference.target(),
-        )?)),
+        CanvasNodeData::Reference(reference) => Ok(Value::String(
+            semantic_reference_address(snapshot, scope, reference.target())?,
+        )),
         CanvasNodeData::Media(media) if media.is_empty() => Err(app_error("app.not_found")),
         CanvasNodeData::Media(media) => {
             let (_, mime_type) = media_type(media.src());
@@ -718,10 +731,11 @@ fn semantic_node_value(snapshot: &SemanticSnapshot, node: &CanvasNode) -> Result
 
 fn semantic_reference_address(
     snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
     target: &str,
 ) -> Result<String, AppError> {
     let target = parse_target(target).map_err(|_| app_error("app.not_found"))?;
-    resolve(snapshot.core(), &target)
+    resolve_in_scope(snapshot.core(), scope, &target)
         .map(|resolved| resolved.address().to_owned())
         .map_err(|_| app_error("app.not_found"))
 }
@@ -813,7 +827,7 @@ fn asset_type_for_mime(mime: &str) -> AssetType {
     }
 }
 
-pub(crate) const CHEAT_SHEET: &str = "V3: entities/*.xml, docs/*.md, canvases/<c>/canvas.json, canvases/<c>/{nodes/*.xml,results/*}, .openflow/scratch/<s>/{nodes,results}, openflow.toml. Use @{id} IDs; one <variant id=\"default\">. read_skill protocol/* first. semantic_query; write with expectedRevision; fix diagnostics.";
+pub(crate) const CHEAT_SHEET: &str = "V3: entities/*.xml, docs/*.md, canvases/<c>/{canvas.json,nodes,results}, .openflow/scratch/<s>, openflow.toml. @{id}; one <variant id=\"default\">. Global=entities/docs; a canvas sees global+own nodes only, never another canvas. semantic_query/semantic_rename take canvas; write with expectedRevision; fix diagnostics.";
 const MAX_CARD_DESCRIPTION_BYTES: usize = 512;
 const MAX_CARD_TEXT_BYTES: usize = 2_000;
 const MAX_CARDS: usize = 20;
@@ -1281,6 +1295,13 @@ fn reference_description(
 }
 
 fn mention_card(snapshot: &SemanticSnapshot, mention: &AgentMention) -> (String, Value) {
+    let mention_scope = match &mention.source {
+        MentionSource::Canvas { canvas_id, .. } => WorkspacePath::parse(canvas_id)
+            .ok()
+            .and_then(|path| crate::semantic_canvas::canvas_scope(&path))
+            .unwrap_or(SymbolScope::Global),
+        MentionSource::Asset { .. } | MentionSource::Template { .. } => SymbolScope::Global,
+    };
     let (address, category) = match &mention.source {
         MentionSource::Canvas {
             canvas_id,
@@ -1302,7 +1323,7 @@ fn mention_card(snapshot: &SemanticSnapshot, mention: &AgentMention) -> (String,
             .value
             .as_str()
             .and_then(|value| parse_target(value).ok())
-            .and_then(|target| resolve(snapshot.core(), &target).ok())
+            .and_then(|target| resolve_in_scope(snapshot.core(), &mention_scope, &target).ok())
             .map_or("unresolved", |resolved| resolved.category().as_str()),
         _ => category,
     };
@@ -1402,6 +1423,7 @@ fn diagnostic_json_at(text: &str, span: &Range<usize>, diagnostic: &Diagnostic) 
         "message": diagnostic_message(diagnostic),
         "severity": diagnostic.severity().as_str(),
         "range": [span.start, span.end],
+        "hint": crate::adapters::semantic_tools::scope_violation_hint(diagnostic.code().as_str()),
     })
 }
 
@@ -1420,6 +1442,7 @@ fn diagnostics_value(diagnostics: &[SemanticAgentDiagnostic]) -> Value {
                     "severity": diagnostic.severity(),
                     "range": diagnostic.byte_range().map(|(start, end)| json!([start, end])),
                     "pending": diagnostic.pending(),
+                    "hint": crate::adapters::semantic_tools::scope_violation_hint(diagnostic.code()),
                 })
             })
             .collect(),

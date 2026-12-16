@@ -28,13 +28,15 @@ use crate::design::{
     IconButton, InputField, MENTION_LIMIT, MentionAcceptance, MentionCandidate,
     MentionCandidateKind, MentionPicker, MentionState, MultiStateButton, SelectTrigger,
     action_button, action_button_sized, apply_mention, check_menu_item,
-    completion_with_recency, contain_vertical_scroll, insert_reference, mention_page_size,
-    mention_refinement_marker, recent_mentions, record_recent_mention, reference_addresses,
-    reference_catalog_for, reopen_closed_chip_for_refinement, text_scale, typography,
+    completion_with_recency_in_scope, contain_vertical_scroll, insert_reference,
+    mention_page_size, mention_refinement_marker, recent_mentions, record_recent_mention,
+    reference_addresses, reference_catalog_in_scope,
+    reopen_closed_chip_for_refinement_in_scope, text_scale, typography,
     with_description_only,
 };
 use crate::format;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
+use crate::state::AppState;
 use crate::state::preferences::{AGENT_DEFAULT_MODEL_KEY, agent_model_key};
 use crate::workspace::semantic_library::SemanticLibraryDrag;
 
@@ -847,6 +849,7 @@ pub(crate) fn render_pending_mention_tray<T: 'static>(
 }
 
 pub struct Composer {
+    app_state: Option<Entity<AppState>>,
     input: Option<Entity<RichTextEditor>>,
     mention: MentionState,
     snapshot: Option<Arc<app::SemanticSnapshot>>,
@@ -932,6 +935,7 @@ impl Composer {
             .as_ref()
             .map(|input| cx.observe(input, |_, _, cx| cx.notify()));
         Self {
+            app_state: None,
             input,
             mention: MentionState::default(),
             snapshot: None,
@@ -955,6 +959,18 @@ impl Composer {
             _input_subscription: input_subscription,
             _input_observation: input_observation,
         }
+    }
+
+    pub(crate) fn set_app_state(&mut self, app_state: Entity<AppState>) {
+        self.app_state = Some(app_state);
+    }
+
+    fn mention_scope(&self, cx: &App) -> app::SymbolScope {
+        self.app_state
+            .as_ref()
+            .map_or(app::SymbolScope::Global, |state| {
+                state.read(cx).active_canvas_scope()
+            })
     }
 
     pub fn input(&self) -> Option<&Entity<RichTextEditor>> {
@@ -983,9 +999,10 @@ impl Composer {
             return;
         };
         let snapshot = self.snapshot.clone();
+        let scope = self.mention_scope(cx);
         let catalog = snapshot.as_ref().map(|snapshot| {
             let sources = reference_addresses(input.read(cx).source_text());
-            reference_catalog_for(snapshot.core(), &sources)
+            reference_catalog_in_scope(snapshot.core(), &scope, &sources, None)
         });
         let project_id = snapshot
             .as_ref()
@@ -1053,8 +1070,14 @@ impl Composer {
         }
         let snapshot = self.snapshot.as_ref()?;
         let recency = recent_mentions(snapshot.project_id());
-        let result =
-            completion_with_recency(snapshot.core(), caret.text(), caret.offset(), &recency);
+        let scope = self.mention_scope(cx);
+        let result = completion_with_recency_in_scope(
+            snapshot.core(),
+            &scope,
+            caret.text(),
+            caret.offset(),
+            &recency,
+        );
         if result.candidates().is_empty() {
             return None;
         }
@@ -1196,6 +1219,7 @@ impl Composer {
     }
 
     fn refresh_mention(&mut self, cx: &mut Context<Self>) {
+        let mention_scope = self.mention_scope(cx);
         let Some(input) = self.input.clone() else {
             self.dismiss_mention();
             cx.notify();
@@ -1279,8 +1303,9 @@ impl Composer {
                     self.active_scope = None;
                     let result = self.snapshot.as_ref().map(|snapshot| {
                         let recency = recent_mentions(snapshot.project_id());
-                        completion_with_recency(
+                        completion_with_recency_in_scope(
                             snapshot.core(),
+                            &mention_scope,
                             caret.text(),
                             caret.offset(),
                             &recency,
@@ -1336,8 +1361,13 @@ impl Composer {
             return;
         };
         let recency = recent_mentions(snapshot.project_id());
-        let result =
-            completion_with_recency(snapshot.core(), caret.text(), caret.offset(), &recency);
+        let result = completion_with_recency_in_scope(
+            snapshot.core(),
+            &mention_scope,
+            caret.text(),
+            caret.offset(),
+            &recency,
+        );
         if result.candidates().is_empty() {
             self.mention.clear();
             self.mention_context = None;
@@ -1544,8 +1574,9 @@ impl Composer {
             && let Some(caret) = input.read(cx).caret_source()
             && !caret.in_code()
             && let Some(snapshot) = self.snapshot.clone()
-            && let Some(reopened) = reopen_closed_chip_for_refinement(
+            && let Some(reopened) = reopen_closed_chip_for_refinement_in_scope(
                 snapshot.core(),
+                &self.mention_scope(cx),
                 caret.text(),
                 caret.offset(),
                 marker,

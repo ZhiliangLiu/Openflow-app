@@ -134,15 +134,9 @@ workspace.library.filter.voices:
 workspace.library.filter.other_entities:
   en: 'Other entities'
   zh-CN: '其他实体'
-workspace.library.filter.generation_nodes:
-  en: 'Nodes'
-  zh-CN: '节点'
 workspace.library.filter.documents:
   en: 'Docs'
   zh-CN: '文档'
-workspace.library.kind.generation_node:
-  en: 'Generation node'
-  zh-CN: '生成节点'
 workspace.library.kind.document:
   en: 'Document'
   zh-CN: '文档'
@@ -150,8 +144,8 @@ workspace.library.empty_title:
   en: 'The library is empty'
   zh-CN: '库还是空的'
 workspace.library.empty_body:
-  en: 'Entities, documents and generation nodes appear here.'
-  zh-CN: '实体、文档和生成节点会显示在这里。'
+  en: 'Entities and documents appear here.'
+  zh-CN: '实体和文档会显示在这里。'
 workspace.library.no_results:
   en: 'No matching objects'
   zh-CN: '没有匹配的对象'
@@ -170,15 +164,6 @@ workspace.library.new_entity_command:
 workspace.library.new_item:
   en: 'New'
   zh-CN: '新建'
-workspace.library.select_audio_mode:
-  en: 'Select audio mode'
-  zh-CN: '选择音频模式'
-workspace.library.audio_mode_required:
-  en: 'Select an audio mode before creating an audio node.'
-  zh-CN: '创建音频节点前请先选择音频模式。'
-workspace.library.search_cleared_for_new:
-  en: 'Cleared search to show the new generation node.'
-  zh-CN: '已清空搜索以显示新建的生成节点。'
 workspace.inspector.missing_default_model_title:
   en: 'No model configured'
   zh-CN: '未配置模型'
@@ -347,6 +332,12 @@ workspace.inspector.not_on_canvas:
 workspace.inspector.no_canvas:
   en: 'Open a canvas to locate or run this node.'
   zh-CN: '请先打开画布，再定位或运行此节点。'
+workspace.inspector.scope_canvas:
+  en: 'Canvas: %{name}'
+  zh-CN: '画布：%{name}'
+workspace.inspector.scope_scratch:
+  en: 'Scratch: %{name}'
+  zh-CN: '草稿：%{name}'
 workspace.inspector.run_in_progress:
   en: 'A generation run is already in progress.'
   zh-CN: '已有生成任务正在运行。'
@@ -737,9 +728,6 @@ workspace.inspector.relink_cancel:
 workspace.inspector.relink_group_entities:
   en: 'Entities'
   zh-CN: '实体'
-workspace.inspector.relink_group_nodes:
-  en: 'Nodes'
-  zh-CN: '节点'
 workspace.inspector.relink_group_docs:
   en: 'Docs'
   zh-CN: '文档'

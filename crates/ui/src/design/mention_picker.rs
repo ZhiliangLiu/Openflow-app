@@ -18,7 +18,8 @@ use gpui_kit::{
 };
 use project_model::{
     CompletionItem, CompletionQuery, EntityKind, SearchForms, SearchMatcher, SearchQuery,
-    SemanticSnapshot, SelectorLabel, SelectorValue, SymbolCategory, Target, resolve,
+    SemanticSnapshot, SelectorLabel, SelectorValue, SymbolCategory, SymbolScope, Target,
+    resolve, resolve_in_scope,
 };
 use rich_text::{
     ReferenceCatalog, ReferenceCategory, ReferenceDisplay, ReferenceDisposition, ReferenceSpan,
@@ -178,7 +179,11 @@ fn selector_preview(selector: &str) -> Option<String> {
     }
 }
 
-fn ancestor_display_label(snapshot: &SemanticSnapshot, address: &str) -> Option<String> {
+fn ancestor_display_label(
+    snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
+    address: &str,
+) -> Option<String> {
     let segments = address.split('/').collect::<Vec<_>>();
     if segments.len() <= 1 {
         return None;
@@ -191,7 +196,7 @@ fn ancestor_display_label(snapshot: &SemanticSnapshot, address: &str) -> Option<
         }
         prefix.push_str(segment);
         let label = snapshot
-            .resolve_row(&prefix)
+            .resolve_row_in_scope(scope, &prefix)
             .map(|row| row.display_name().to_owned())
             .unwrap_or_else(|| (*segment).to_owned());
         labels.push(label);
@@ -199,7 +204,11 @@ fn ancestor_display_label(snapshot: &SemanticSnapshot, address: &str) -> Option<
     Some(labels.join(" / "))
 }
 
-fn display_path_names(snapshot: &SemanticSnapshot, address: &str) -> Option<String> {
+fn display_path_names(
+    snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
+    address: &str,
+) -> Option<String> {
     let segments = address
         .split('/')
         .filter(|segment| !segment.is_empty())
@@ -215,12 +224,19 @@ fn display_path_names(snapshot: &SemanticSnapshot, address: &str) -> Option<Stri
         }
         prefix.push_str(segment);
         let label = snapshot
-            .resolve_row(&prefix)
+            .resolve_row_in_scope(scope, &prefix)
             .map(|row| row.display_name().to_owned())
             .unwrap_or_else(|| segment.to_owned());
         labels.push(label);
     }
     Some(labels.join(" / "))
+}
+
+fn children_count(snapshot: &SemanticSnapshot, scope: &SymbolScope, address: &str) -> usize {
+    snapshot
+        .children_of_in(scope, address)
+        .or_else(|| snapshot.children_of(address))
+        .map_or(0, |children| children.len())
 }
 
 impl MentionCandidate {
@@ -253,6 +269,7 @@ impl MentionCandidate {
 
     fn from_completion_with_context(
         snapshot: &SemanticSnapshot,
+        scope: &SymbolScope,
         item: &CompletionItem,
         top_level_query: bool,
     ) -> Self {
@@ -261,11 +278,9 @@ impl MentionCandidate {
             return candidate;
         }
         let address = item.canonical_address();
-        candidate.child_count = snapshot
-            .children_of(address)
-            .map_or(0, |children| children.len());
+        candidate.child_count = children_count(snapshot, scope, address);
         if top_level_query && address.contains('/') {
-            candidate.parent_label = ancestor_display_label(snapshot, address);
+            candidate.parent_label = ancestor_display_label(snapshot, scope, address);
         }
         candidate
     }
@@ -681,18 +696,16 @@ struct MentionNavigation {
 
 fn mention_navigation(
     snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
     body: &str,
     range: &Range<usize>,
 ) -> MentionNavigation {
     if let Some((address, _)) = body.split_once('#') {
-        let breadcrumb = display_path_names(snapshot, address)
+        let breadcrumb = display_path_names(snapshot, scope, address)
             .map(|names| SharedString::from(format!("{names} · #")));
         let step_back = Target::parse(address).ok().and_then(|target| {
-            resolve(snapshot, &target).ok()?;
-            let text = if snapshot
-                .children_of(address)
-                .is_some_and(|children| !children.is_empty())
-            {
+            resolve_in_scope(snapshot, scope, &target).ok()?;
+            let text = if children_count(snapshot, scope, address) > 0 {
                 format!("@{{{address}/")
             } else if let Some((parent, _)) = address.rsplit_once('/') {
                 format!("@{{{parent}/")
@@ -723,7 +736,7 @@ fn mention_navigation(
             can_step_back_on_left: false,
         };
     }
-    let breadcrumb = display_path_names(snapshot, parent).map(SharedString::from);
+    let breadcrumb = display_path_names(snapshot, scope, parent).map(SharedString::from);
     let text = if let Some((grandparent, _)) = parent.rsplit_once('/') {
         format!("@{{{grandparent}/")
     } else {
@@ -990,14 +1003,34 @@ pub fn completion(
     completion_with_recency(snapshot, source, cursor, &[])
 }
 
+pub fn completion_in_scope(
+    snapshot: &project_model::SemanticSnapshot,
+    scope: &SymbolScope,
+    source: &str,
+    cursor: usize,
+) -> MentionCompletion {
+    completion_with_recency_in_scope(snapshot, scope, source, cursor, &[])
+}
+
 pub fn completion_with_recency(
     snapshot: &project_model::SemanticSnapshot,
     source: &str,
     cursor: usize,
     recency: &[String],
 ) -> MentionCompletion {
-    let items = project_model::complete(
+    completion_with_recency_in_scope(snapshot, &SymbolScope::Global, source, cursor, recency)
+}
+
+pub fn completion_with_recency_in_scope(
+    snapshot: &project_model::SemanticSnapshot,
+    scope: &SymbolScope,
+    source: &str,
+    cursor: usize,
+    recency: &[String],
+) -> MentionCompletion {
+    let items = project_model::complete_in_scope(
         snapshot,
+        scope,
         CompletionQuery::new(source, cursor, MENTION_LIMIT).with_recency(recency),
     );
     let range = items
@@ -1008,9 +1041,11 @@ pub fn completion_with_recency(
     let top_level_query = !body.contains('/');
     let candidates = items
         .iter()
-        .map(|item| MentionCandidate::from_completion_with_context(snapshot, item, top_level_query))
+        .map(|item| {
+            MentionCandidate::from_completion_with_context(snapshot, scope, item, top_level_query)
+        })
         .collect();
-    let navigation = mention_navigation(snapshot, body, &range);
+    let navigation = mention_navigation(snapshot, scope, body, &range);
     MentionCompletion {
         candidates,
         range,
@@ -1022,6 +1057,16 @@ pub fn completion_with_recency(
 
 pub fn reopen_closed_chip_for_refinement(
     snapshot: &SemanticSnapshot,
+    source: &str,
+    cursor: usize,
+    marker: char,
+) -> Option<ReopenedMention> {
+    reopen_closed_chip_for_refinement_in_scope(snapshot, &SymbolScope::Global, source, cursor, marker)
+}
+
+pub fn reopen_closed_chip_for_refinement_in_scope(
+    snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
     source: &str,
     cursor: usize,
     marker: char,
@@ -1058,13 +1103,10 @@ pub fn reopen_closed_chip_for_refinement(
         return None;
     }
     let target = Target::parse(base).ok()?;
-    let resolved = resolve(snapshot, &target).ok()?;
+    let resolved = resolve_in_scope(snapshot, scope, &target).ok()?;
     match marker {
         '/' => {
-            if !snapshot
-                .children_of(resolved.address())
-                .is_some_and(|children| !children.is_empty())
-            {
+            if children_count(snapshot, scope, resolved.address()) == 0 {
                 return None;
             }
         }
@@ -1223,15 +1265,27 @@ pub fn reference_catalog_for_canvas(
     sources: &[String],
     canvas: Option<&app::CanvasDocumentV2>,
 ) -> ReferenceCatalog {
+    reference_catalog_in_scope(snapshot, &SymbolScope::Global, sources, canvas)
+}
+
+pub fn reference_catalog_in_scope(
+    snapshot: &project_model::SemanticSnapshot,
+    scope: &SymbolScope,
+    sources: &[String],
+    canvas: Option<&app::CanvasDocumentV2>,
+) -> ReferenceCatalog {
     let canvas_media_names = canvas_media_names(canvas);
     let mut spans = Vec::new();
     let mut seen = HashSet::new();
-    for row in snapshot.symbols() {
+    for row in snapshot
+        .symbols()
+        .filter(|row| row.scope().is_global() || row.scope() == scope)
+    {
         let source = format!("@{{{}}}", row.address());
         if !seen.insert(source.clone()) {
             continue;
         }
-        let display = resolved_display_with_canvas(snapshot, &source, &canvas_media_names)
+        let display = resolved_display_with_canvas(snapshot, scope, &source, &canvas_media_names)
             .unwrap_or_else(|| {
                 ReferenceDisplay::new(row.display_name())
                     .category(reference_category(row.category()))
@@ -1244,7 +1298,7 @@ pub fn reference_catalog_for_canvas(
         if !seen.insert(source.clone()) {
             continue;
         }
-        let display = resolved_display_with_canvas(snapshot, source, &canvas_media_names)
+        let display = resolved_display_with_canvas(snapshot, scope, source, &canvas_media_names)
             .unwrap_or_else(|| {
                 let address = reference_source_address(source).unwrap_or(source);
                 ReferenceDisplay::new(address)
@@ -1336,11 +1390,12 @@ fn resolved_display(
     snapshot: &project_model::SemanticSnapshot,
     source: &str,
 ) -> Option<ReferenceDisplay> {
-    resolved_display_with_canvas(snapshot, source, &HashMap::new())
+    resolved_display_with_canvas(snapshot, &SymbolScope::Global, source, &HashMap::new())
 }
 
 fn resolved_display_with_canvas(
     snapshot: &project_model::SemanticSnapshot,
+    scope: &SymbolScope,
     source: &str,
     canvas_media_names: &HashMap<String, String>,
 ) -> Option<ReferenceDisplay> {
@@ -1350,7 +1405,7 @@ fn resolved_display_with_canvas(
         .media_path()
         .and_then(|path| canvas_media_names.get(normalize_media_path(path)))
         .map(String::as_str);
-    let Ok(resolved) = resolve(snapshot, &target) else {
+    let Ok(resolved) = resolve_in_scope(snapshot, scope, &target) else {
         let name = canvas_name?;
         let selector = target.selector().map(selector_label_from_value);
         return Some(reference_display(
@@ -1365,7 +1420,7 @@ fn resolved_display_with_canvas(
             let name = if resolved.category() == SymbolCategory::Variant {
                 resolved
                     .source_symbol()
-                    .and_then(|root| snapshot.resolve_row(root.as_str()))
+                    .and_then(|root| snapshot.resolve_row_in_scope(scope, root.as_str()))
                     .map(|row| row.display_name().to_owned())
                     .unwrap_or_else(|| resolved.display_name().to_owned())
             } else {

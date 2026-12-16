@@ -88,7 +88,7 @@ Dropping a `Library` item works by target:
 
 - Dropping an entity or variant onto empty canvas opens a small menu with `New image node with this` and `New video node with this`. The chosen image or video generation node is created and mounted at the drop point with the entity bound: an entity with a primary image binds as a `reference-image` input targeting `<id>#image`; an entity without a primary image binds only as a prompt reference `@{<id>#desc}`.
 - Dropping a document or document section onto empty canvas opens `New text node with this`, creating and mounting a text generation node whose prompt references `@{<address>}`.
-- The created node and its mounted card form one undo step. Dropping a Library item onto an existing generation card keeps the existing prompt-append and input-role binding behavior, and dragging a generation node from the `Library` tab mounts a `Reference` card.
+- The created node and its mounted card form one undo step. Dropping a Library item onto an existing generation card keeps the existing prompt-append and input-role binding behavior. Generation nodes are not listed in the `Library`; create them from a canvas or an entity.
 
 Dropping image, video, or audio files from your OS onto the canvas still imports them directly as plain media nodes. `Import media file…` opens a file picker for image, video, and audio files and creates plain media nodes in one step.
 
