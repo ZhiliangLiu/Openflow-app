@@ -222,7 +222,7 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | --- | --- |
 | Purpose | Hero area of E3 pages: home greeting, welcome page first step, empty project |
 | API | `HeroHeader::new(id, title).subtitle(…).art(Option<GenerativeArt>).wash(bool).child(…)` (`child` holds the input or primary action) |
-| Tokens | `TypographyRole::Display` or `Hero`; `hero_atmosphere()`; under Short height the title drops to `PageTitle` ([Page Layout · Height Classes](LAYOUT.md#height-classes)) |
+| Tokens | `TypographyRole::Display` or `Hero`; `hero_atmosphere()`; under Short height only the `Display` title drops to `PageTitle`, while `Hero` stays `Hero` ([Page Layout · Height Classes](LAYOUT.md#height-classes)) |
 | Rules | One per screen; counts toward the expressive element budget ([Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#expressiveness-tiers)); the first-reveal motion plays only the first time it appears in a session. The Home greeting does not call `.wash(true)`; its E3 expression comes from the `Display` greeting, and the page uses the solid `home_background()` canvas |
 | Replaces | `home/home.rs` greeting area, `home/welcome.rs` title area |
 

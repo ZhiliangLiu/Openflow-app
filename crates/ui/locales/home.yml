@@ -158,9 +158,21 @@ home.activity.open_folder:
 home.activity.approval:
   en: 'Waiting for approval'
   zh-CN: '等待批准'
+home.activity.approval_generation:
+  en: 'Generation cost approval'
+  zh-CN: '生成费用确认'
+home.activity.question:
+  en: 'Needs your answer'
+  zh-CN: '需要你的回答'
 home.activity.task:
   en: 'Task'
   zh-CN: '任务'
+home.activity.failed:
+  en: 'Failed'
+  zh-CN: '失败'
+home.activity.open_task:
+  en: 'Open task'
+  zh-CN: '打开任务'
 home.activity.succeeded:
   en: 'Completed'
   zh-CN: '已完成'

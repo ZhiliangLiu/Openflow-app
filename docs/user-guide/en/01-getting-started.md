@@ -20,7 +20,7 @@ The application enforces a minimum window size of **960 × 700** pixels and defa
 
 ## Launching Openflow and the Welcome Wizard
 
-When you launch Openflow for the first time (before a project has been opened), the **Welcome to Openflow** wizard guides you through three setup steps (`Step 1 of 3` through `Step 3 of 3`). The progress label appears at the top; `Skip` moves past the current step, and `Back` returns to the previous one. The wizard fills the window without the sidebar. A rounded illustration sits beside the first step and moves behind it in a narrow window.
+When you launch Openflow for the first time (before a project has been opened), the **Welcome to Openflow** wizard guides you through three setup steps (`Step 1 of 3` through `Step 3 of 3`). The progress label appears at the top; `Skip` moves past the current step, and `Back` returns to the previous one. The wizard fills the window without the sidebar. A rounded 4:3 illustration sits beside the first step and shrinks to a smaller side card in a narrow window.
 
 1. **Choose interface language**: Use the language dropdown at the top right; it shows the current language. Choose `System` (follows your OS locale), `English`, or `简体中文`. You can change this later in `Settings`.
 2. **Connect a text model**: Click `Connect a text model…` to configure an AI provider so the Assistant can help write scripts, break down storyboards, and edit nodes. You can click the `Skip` button at the top right to configure models later, or `Continue` once the status shows `A text model is connected.`.
@@ -34,7 +34,7 @@ The Global Sidebar sits on the left edge of the window and provides top-level na
 
 | Sidebar Item | Description |
 | :--- | :--- |
-| `Search projects, assets, commands` | Opens the Command Palette (`Cmd/Ctrl+K`, or `Cmd/Ctrl+P` for `Quick Open…`) to search projects, files, canvas nodes, assets, skills, and commands. Prefix with `>` to filter commands only. |
+| `Search projects, assets, commands` | Opens the Command Palette (`Cmd/Ctrl+K`) to search projects and commands. `Cmd/Ctrl+P` opens Quick Open in Files mode for the current project's files; a read-only mode badge (for example `@ Files`) appears above the search field. Type `@` for files or `>` for commands. |
 | `Home` | Opens the launchpad with the prompt composer, `Quick start` templates, `Continue creating` recent projects, `Get started` checklist, `Task queue`, and `Assistant activity`. |
 | `Projects` | Opens the full Projects directory to create, open, filter, sort, rename, export, relocate, or remove recent projects. |
 | `Assets` | Opens the global Asset Library shared across projects. |
@@ -84,14 +84,14 @@ The `Get started` checklist tracks initial setup milestones:
 2. `Create a project` — Initialize or open your first project folder.
 3. `Complete the first generation` — Choose a media model (`Open media models`) and run a generation node on a canvas.
 
-Completed items are marked automatically. Click `Dismiss getting started` to hide the checklist at any time.
+Completed items are marked automatically, and the checklist hides itself once all three are complete. Click `Dismiss getting started` to hide the checklist at any time.
 
 ### Task Queue and Assistant Activity
 
 Two live feeds on `Home` keep long-running work visible across projects:
 
 - **`Task queue`**: Displays active and queued background jobs (image, video, and audio generation, canvas runs, exports) and reflects cancellation requests (`Cancellation requested`).
-- **`Assistant activity`**: This bordered panel groups recent Assistant actions under an `All` / `Needs attention` filter. With no activity yet, it offers actions to create or open a project; with nothing to review, it shows a short message. In a narrow window it appears below the rest of the Home content. Status badges highlight items that are `Waiting for approval`, `Completed`, `Cancelled`, `Interrupted`, or `Result needs review`.
+- **`Assistant activity`**: This bordered panel groups recent Assistant actions under an `All` / `Needs attention` filter. Each row shows the task type, project or node name, and the specific status or error. With no activity yet, it offers actions to create or open a project; with nothing to review, it shows a short message. In a narrow window it appears below the rest of the Home content. `Waiting for approval` rows include the concrete request and open the project when clicked, where its approval card is ready; `Result needs review` rows open the project workspace, whose task center is available in the status bar; failed and interrupted rows show the localized error and offer `Retry` when the backend allows it, or `Open task` otherwise.
 
 ![Home Screen Active Task Queue and Assistant Activity](../assets/screenshots/en/home-activity.png)
 

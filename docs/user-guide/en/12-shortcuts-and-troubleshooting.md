@@ -157,7 +157,7 @@ Commands that require an active project (such as **Search project files**, openi
 
 ### Quick Open (`Cmd/Ctrl+P`)
 
-Press `Cmd+P` (macOS) or `Ctrl+P` (Windows/Linux) to launch the palette pre-scoped to **Files** (`@` mode) so you can jump directly to any canvas, script, or asset file in the current project.
+Press `Cmd+P` (macOS) or `Ctrl+P` (Windows/Linux) to open Quick Open in **Files** mode with an empty query, the placeholder `Search project files…` and a read-only `@ Files` badge above the search field, so you can jump directly to any canvas, script, or asset file in the current project. Typing `@` for files or `>` for commands still switches modes manually.
 
 Quick Open and the file tree open supported images, videos and audio in the media viewer. Other recognized binary files are revealed in your system file manager.
 

@@ -17,7 +17,7 @@ use crate::design::generative_art::art_fallback;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppMenu, AppMenuItem, ArtTone, HeroHeader, HeroHeaderVariant, InlineAlert, ScrollRegion,
-    SelectTrigger, StatusTone, action_button, typography,
+    SelectTrigger, StatusTone, action_button, action_button_sized, typography,
 };
 use crate::format::integer;
 use crate::home::new_project::{
@@ -25,7 +25,6 @@ use crate::home::new_project::{
 };
 use crate::i18n::LocalePreference;
 use crate::layout::{HeightClass, WindowClass};
-use crate::motion::MotionSpring;
 use crate::shell::root::{Navigate, Route, SettingsSection};
 use crate::state::{AppState, AppStateEvent, UiPreferences};
 
@@ -40,7 +39,7 @@ const WELCOME_BANNER_HEIGHT_FRACTION: f32 = 0.22;
 const WELCOME_BANNER_ASPECT: f32 = 16.0 / 9.0;
 const WELCOME_ART_ASPECT: f32 = 4.0 / 3.0;
 const WELCOME_ART_WIDTH_FRACTION: f32 = 0.5;
-const WELCOME_FADE_FRACTION: f32 = 0.12;
+const COMPACT_ART_WIDTH_FRACTION: f32 = 0.32;
 const WELCOME_ART_CARD_ID: &str = "welcome-art-card";
 const WELCOME_ART_SEED: u64 = 0x0f10_2026;
 const AGENT_BANNER_ART_SEED: u64 = 0x0f10_2027;
@@ -61,10 +60,10 @@ impl WelcomeStep {
             Self::Project => 3,
         }
     }
+}
 
-    fn fraction(self) -> f32 {
-        self.index() as f32 / STEP_COUNT as f32
-    }
+fn step_progress_segments(step: WelcomeStep) -> [bool; STEP_COUNT] {
+    std::array::from_fn(|index| index < step.index())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,9 +105,7 @@ fn welcome_action_size(style: &StyleTokens) -> Size {
 
 fn welcome_action_button(action: WelcomeAction, cx: &App) -> Button {
     let size = welcome_action_size(&cx.global::<AppTheme>().style);
-    action_button(action.id(), true, cx)
-        .with_size(size)
-        .with_variant(action.variant())
+    action_button_sized(action.id(), true, size, cx).with_variant(action.variant())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,10 +165,12 @@ fn welcome_body_min_height(
     (viewport_height - toolbar_height - footer_height).max(px(0.))
 }
 
-fn art_visible(window_class: WindowClass) -> bool {
+fn welcome_art_fraction(window_class: WindowClass) -> f32 {
     match window_class {
-        WindowClass::Compact => false,
-        WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => true,
+        WindowClass::Compact => COMPACT_ART_WIDTH_FRACTION,
+        WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => {
+            WELCOME_ART_WIDTH_FRACTION
+        }
     }
 }
 
@@ -408,6 +407,7 @@ impl WelcomeView {
         let theme = cx.global::<AppTheme>().clone();
         let layout = theme.style.layout;
         let window_class = WindowClass::from_width(window.viewport_size().width);
+        let art_fraction = welcome_art_fraction(window_class);
         let last_project = self.app_state.read(cx).projects().first().cloned();
         let actions = h_flex()
             .flex_wrap()
@@ -456,12 +456,11 @@ impl WelcomeView {
             .justify_center()
             .gap(layout.section_gap)
             .child(content)
-            .when(art_visible(window_class), |row| {
-                row.child(welcome_art_slot(
-                    &theme,
-                    body_min_height * WELCOME_ART_ASPECT,
-                ))
-            })
+            .child(welcome_art_slot(
+                &theme,
+                body_min_height * WELCOME_ART_ASPECT,
+                art_fraction,
+            ))
             .into_any_element()
     }
 
@@ -639,7 +638,6 @@ impl Render for WelcomeView {
         let viewport = window.viewport_size();
         let window_class = WindowClass::from_width(viewport.width);
         let height_class = HeightClass::from_height(viewport.height);
-        let compact = window_class == WindowClass::Compact;
         let padding_x = page_inset(window_class, layout);
         let padding_top = page_padding_top(height_class, layout);
         let toolbar_height = welcome_toolbar_height(&theme.style);
@@ -651,19 +649,10 @@ impl Render for WelcomeView {
         let body_min_height =
             welcome_body_min_height(viewport.height, toolbar_height, footer_height);
         let skip_label: SharedString = t!("projects.welcome.skip").into_owned().into();
-        let step_fraction = self.step.fraction();
-        let step_progress = if cx.reduce_motion() || !window.is_window_active() {
-            step_fraction
-        } else {
-            crate::motion::spring(
-                "welcome-step-progress",
-                step_fraction,
-                MotionSpring::Move,
-                window,
-                cx,
-            )
-            .clamp(0.0, 1.0)
-        };
+        let segment_height = theme.style.focus_ring_width() * 3.;
+        let segment_gap = theme.style.focus_ring_width() * 2.;
+        let segment_width = theme.style.size_metrics(size).button_height;
+        let segments = step_progress_segments(self.step);
         let toolbar = h_flex()
             .w_full()
             .flex_shrink_0()
@@ -690,25 +679,26 @@ impl Render for WelcomeView {
                                     .child(self.step_label()),
                             )
                             .child(
-                                div()
+                                h_flex()
                                     .id("welcome-progress")
                                     .role(Role::ProgressIndicator)
                                     .aria_label(self.step_label())
                                     .aria_min_numeric_value(0.)
                                     .aria_max_numeric_value(STEP_COUNT as f64)
                                     .aria_numeric_value(self.step.index() as f64)
-                                    .w(theme.style.size_metrics(size).button_height * 3.)
-                                    .h(theme.style.focus_ring_width() * 2.)
-                                    .rounded(theme.style.radius.full)
-                                    .bg(theme.colors.state.pressed)
-                                    .overflow_hidden()
-                                    .child(
+                                    .items_center()
+                                    .gap(segment_gap)
+                                    .children(segments.into_iter().map(|active| {
                                         div()
-                                            .h_full()
-                                            .w(relative(step_progress))
+                                            .w(segment_width)
+                                            .h(segment_height)
                                             .rounded(theme.style.radius.full)
-                                            .bg(theme.colors.accent.default),
-                                    ),
+                                            .bg(if active {
+                                                theme.colors.accent.default
+                                            } else {
+                                                theme.colors.state.pressed
+                                            })
+                                    })),
                             ),
                     )
                     .child(
@@ -750,8 +740,6 @@ impl Render for WelcomeView {
                     ),
                 )
         });
-        let background = (compact && self.step == WelcomeStep::Welcome)
-            .then(|| compact_welcome_background(&theme).into_any_element());
         v_flex()
             .id("welcome-page")
             .size_full()
@@ -763,7 +751,6 @@ impl Render for WelcomeView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .when_some(background, |container, art| container.child(art))
                     .child(
                         ScrollRegion::new("welcome-body")
                             .header_edge(true)
@@ -819,12 +806,16 @@ impl WelcomeArtCard {
     }
 }
 
-fn welcome_art_slot(theme: &AppTheme, max_width: Pixels) -> impl IntoElement {
+fn welcome_art_slot(
+    theme: &AppTheme,
+    max_width: Pixels,
+    width_fraction: f32,
+) -> impl IntoElement {
     let card = WelcomeArtCard::new(theme);
     div()
         .id(WELCOME_ART_CARD_ID)
         .flex_shrink_0()
-        .w(relative(WELCOME_ART_WIDTH_FRACTION))
+        .w(relative(width_fraction))
         .max_w(max_width)
         .aspect_ratio(WELCOME_ART_ASPECT)
         .rounded(card.radius)
@@ -836,23 +827,6 @@ fn welcome_art_slot(theme: &AppTheme, max_width: Pixels) -> impl IntoElement {
             card.image_fit,
             card_media_radius(theme),
         ))
-}
-
-fn compact_welcome_background(theme: &AppTheme) -> impl IntoElement {
-    div()
-        .absolute()
-        .inset_0()
-        .child(welcome_photo(theme.mode, ObjectFit::Cover, Pixels::ZERO))
-        .child(div().absolute().inset_0().bg(theme.colors.surface.scrim))
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .h(relative(WELCOME_FADE_FRACTION))
-                .bg(theme.canvas_fade(180.)),
-        )
 }
 
 fn welcome_photo(mode: ResolvedMode, fit: ObjectFit, radius: Pixels) -> impl IntoElement {
@@ -868,9 +842,10 @@ fn welcome_photo(mode: ResolvedMode, fit: ObjectFit, radius: Pixels) -> impl Int
 #[cfg(test)]
 mod tests {
     use super::{
-        LOCALES, ModelQuery, STEP_COUNT, WELCOME_ART_ASPECT, WELCOME_FADE_FRACTION, WelcomeAction,
-        WelcomeArtCard, WelcomeStep, advances_to_project, art_visible, back_target, page_inset,
-        page_padding_top, skip_target, welcome_action_size, welcome_actions,
+        COMPACT_ART_WIDTH_FRACTION, LOCALES, ModelQuery, STEP_COUNT, WELCOME_ART_ASPECT,
+        WELCOME_ART_WIDTH_FRACTION, WelcomeAction, WelcomeArtCard, WelcomeStep,
+        advances_to_project, back_target, page_inset, page_padding_top, skip_target,
+        step_progress_segments, welcome_action_size, welcome_actions, welcome_art_fraction,
         welcome_body_min_height, welcome_footer_height, welcome_toolbar_height,
     };
     use crate::i18n::LocalePreference;
@@ -953,13 +928,16 @@ mod tests {
     }
 
     #[test]
-    fn welcome_art_is_hidden_only_under_compact_width() {
-        assert!(!art_visible(WindowClass::Compact));
+    fn welcome_art_stays_beside_content_with_a_smaller_compact_slot() {
+        assert_eq!(
+            welcome_art_fraction(WindowClass::Compact),
+            COMPACT_ART_WIDTH_FRACTION
+        );
         for class in [WindowClass::Regular, WindowClass::Wide, WindowClass::Ultra] {
-            assert!(art_visible(class));
+            assert_eq!(welcome_art_fraction(class), WELCOME_ART_WIDTH_FRACTION);
         }
+        assert!(COMPACT_ART_WIDTH_FRACTION < WELCOME_ART_WIDTH_FRACTION);
         assert!((WELCOME_ART_ASPECT - 4. / 3.).abs() < f32::EPSILON);
-        assert!((0.12..=0.16).contains(&WELCOME_FADE_FRACTION));
     }
 
     #[test]
@@ -1002,17 +980,17 @@ mod tests {
     }
 
     #[test]
-    fn welcome_progress_maps_one_two_three_to_step_fractions() {
+    fn welcome_progress_marks_completed_and_current_segments() {
+        assert_eq!(step_progress_segments(WelcomeStep::Welcome), [true, false, false]);
+        assert_eq!(step_progress_segments(WelcomeStep::Model), [true, true, false]);
+        assert_eq!(step_progress_segments(WelcomeStep::Project), [true, true, true]);
         for (step, index) in [
             (WelcomeStep::Welcome, 1),
             (WelcomeStep::Model, 2),
             (WelcomeStep::Project, 3),
         ] {
             assert_eq!(step.index(), index);
-            assert!(
-                (step.fraction() - index as f32 / STEP_COUNT as f32).abs() < f32::EPSILON,
-                "step {index} must map to its progress fraction"
-            );
         }
+        assert_eq!(STEP_COUNT, 3);
     }
 }

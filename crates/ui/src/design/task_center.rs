@@ -1000,7 +1000,7 @@ fn task_state_label(state: &TaskState, queue_position: Option<u32>) -> String {
     }
 }
 
-fn task_failure_reason(state: &TaskState) -> Option<String> {
+pub(crate) fn task_failure_reason(state: &TaskState) -> Option<String> {
     match state {
         TaskState::Failed(error) => {
             let localized = localize_error(error);
@@ -1038,7 +1038,7 @@ fn task_type_icon(task_type: TaskType) -> ConceptIcon {
     concept(icon)
 }
 
-fn task_type_label(task_type: TaskType) -> String {
+pub(crate) fn task_type_label(task_type: TaskType) -> String {
     let key = match task_type {
         TaskType::ImageGeneration => "tasks.type.image_generation",
         TaskType::VideoGeneration => "tasks.type.video_generation",
@@ -1059,7 +1059,7 @@ fn task_type_label(task_type: TaskType) -> String {
     t!(key).into_owned()
 }
 
-fn task_source_label(source: &TaskSource) -> Option<String> {
+pub(crate) fn task_source_label(source: &TaskSource) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(project) = source.project_name().filter(|name| !name.is_empty()) {
         parts.push(project.to_owned());

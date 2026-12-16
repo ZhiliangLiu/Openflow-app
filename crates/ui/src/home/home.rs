@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
 
-use app::{TaskProgress, TaskSnapshot, TaskState};
+use app::{ApprovalRequest, Freshness, SemanticSnapshot, TaskProgress, TaskSnapshot, TaskState, TaskType};
 use chrono::Timelike;
 use gpui_kit::Size as GeometrySize;
 use gpui_kit::assets::IconName;
@@ -26,6 +26,7 @@ use crate::design::icons::{Concept, concept};
 use crate::design::media::attachment::AttachmentChip;
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaItem, MediaSource};
+use crate::design::task_center::{task_failure_reason, task_source_label, task_type_label};
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, CoverArt, DropZone, EmptyState, EmptyStateVariant, FeatureRow, Field,
@@ -40,7 +41,7 @@ use crate::home::new_project::{
     show_identity_conflict_dialog, show_legacy_migration_dialog, show_new_project_dialog,
 };
 use crate::home::projects::{ProjectDetails, load_project_details, project_metadata};
-use crate::i18n::{localize_error, localize_stage};
+use crate::i18n::localize_stage;
 use crate::layout::{HeightClass, WindowClass};
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 use crate::shell::menu_and_window::OpenCommandPalette;
@@ -52,6 +53,7 @@ const ATTACHMENT_LIMIT_CODE: &str = "error.home.attachment_limit";
 const ACTIVITY_LIMIT: usize = 20;
 const MENU_COMMAND_LIMIT: usize = 10;
 const RECENT_LIMIT: usize = 4;
+const HOME_PROJECT_COVER_ASPECT: f32 = 2.4;
 const THUMBNAIL_BUDGET: usize = 16_777_216;
 
 type QuickStartTemplate = (
@@ -135,12 +137,20 @@ enum StartBlock {
 }
 
 #[derive(Clone)]
+enum ActivityAction {
+    Retry(app::TaskId),
+    Open(Option<PathBuf>),
+}
+
+#[derive(Clone)]
 struct ActivityEntry {
     id: String,
     title: String,
     detail: String,
     tone: StatusTone,
     needs_attention: bool,
+    target: Option<PathBuf>,
+    action: Option<ActivityAction>,
 }
 
 struct StartInput {
@@ -155,6 +165,9 @@ struct StartInput {
 
 #[derive(Clone, Copy)]
 struct QuickStartWidth(Option<Pixels>);
+
+#[derive(Clone, Copy)]
+struct RecentWidth(Option<Pixels>);
 
 pub struct HomeView {
     app_state: Entity<AppState>,
@@ -836,6 +849,39 @@ impl HomeView {
         }
     }
 
+    fn retry_task(&mut self, id: app::TaskId, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        if let Err(error) = handle.retry(&id) {
+            ErrorCenter::report("home.task_retry", error, cx);
+        }
+    }
+
+    fn open_activity_target(&mut self, directory: Option<PathBuf>, cx: &mut Context<Self>) {
+        let current = self.current_directory(cx);
+        match directory {
+            Some(directory) if current.as_deref() != Some(directory.as_path()) => {
+                self.open_recent_project(directory, cx);
+            }
+            _ => {
+                if self.app_state.read(cx).project().is_some() {
+                    cx.emit(Navigate(Route::Workspace));
+                }
+            }
+        }
+    }
+
+    fn generation_milestone(&self, cx: &App) -> bool {
+        let state = self.app_state.read(cx);
+        let has_output = state
+            .semantic_snapshot()
+            .is_some_and(|snapshot| snapshot_has_generation_output(snapshot.as_ref()));
+        generation_milestone(
+            self.prefs.read(cx).first_generation_celebrated(),
+            has_output,
+            tasks_have_generation(state.tasks()),
+        )
+    }
+
     fn dismiss_checklist(&mut self, cx: &mut Context<Self>) {
         self.prefs.update(cx, |prefs, cx| {
             prefs.set_tips_dismissed(true, cx);
@@ -1064,7 +1110,11 @@ impl Render for HomeView {
         let greeting = self.render_greeting(window, cx);
         let composer = self.render_composer(window, cx);
         let quick = self.render_quick_start(window, cx);
-        let recent = has_recent.then(|| self.render_recent(window, cx));
+        let recent = if has_recent {
+            Some(self.render_recent(window, cx))
+        } else {
+            None
+        };
         let activity = self.render_activity_column(window, cx);
 
         let greeting = self.reveal_wrap(greeting, "home-reveal-greeting", 0, window, cx);
@@ -1237,10 +1287,13 @@ impl HomeView {
         let project_view = cx.weak_entity();
         let menu_projects = projects.clone();
         let menu_current = current.clone();
+        let picker_max_width = style.layout.reading_width * 0.4;
+        let project_tooltip = project_label.clone();
         let project_picker = SelectTrigger::new("home-project-picker")
             .icon(Icon::new(concept(Concept::Folder)))
             .label(project_label)
-            .tooltip(t!("home.composer.project"))
+            .tooltip(project_tooltip)
+            .max_w(picker_max_width)
             .disabled(self.project_switching || self.starting)
             .dropdown_menu(move |menu, _, _| {
                 let mut app = AppMenu::new();
@@ -1305,6 +1358,7 @@ impl HomeView {
                 .icon(Icon::new(concept(Concept::Model)))
                 .label(current_label)
                 .tooltip(t!("home.composer.model"))
+                .max_w(picker_max_width)
                 .dropdown_menu(move |menu, _, _| {
                     let mut app = AppMenu::new();
                     for (label, selection) in menu_models.iter().take(MENU_COMMAND_LIMIT) {
@@ -1719,7 +1773,7 @@ impl HomeView {
             .into_any_element()
     }
 
-    fn render_recent(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_recent(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let layout = theme.style.layout;
         let window_class = WindowClass::from_width(window.viewport_size().width);
@@ -1735,11 +1789,56 @@ impl HomeView {
         let compact = window_class == WindowClass::Compact;
         let mut cards = projects
             .iter()
-            .map(|project| self.project_card(project, current.as_deref(), window, cx));
+            .map(|project| self.project_card(project, current.as_deref(), window, cx))
+            .collect::<Vec<_>>()
+            .into_iter();
+        let gutter = match window_class {
+            WindowClass::Compact => layout.grid_gutter_compact,
+            WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => layout.grid_gutter,
+        };
         let body = if compact {
-            HorizontalScroller::new("home-continue-compact")
-                .fade_color(theme.home_background())
-                .children(cards)
+            let measured =
+                window.use_keyed_state(ElementId::from("home-continue-width"), cx, |_, _| {
+                    RecentWidth(None)
+                });
+            let available = measured.read(cx).0;
+            let item_width =
+                compact_recent_item_width(available, gutter, layout.activity_width);
+            let probe = {
+                let measured_width = available;
+                container_query(move |size, window, cx| {
+                    if measured_width != Some(size.width)
+                        && measured.read(cx).0 != Some(size.width)
+                    {
+                        let width = size.width;
+                        window.defer(cx, move |_, cx| {
+                            measured.update(cx, |state, cx| {
+                                if state.0 != Some(width) {
+                                    state.0 = Some(width);
+                                    cx.notify();
+                                }
+                            });
+                        });
+                    }
+                    div()
+                })
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .h_0()
+            };
+            div()
+                .relative()
+                .w_full()
+                .min_w_0()
+                .child(
+                    HorizontalScroller::new("home-continue-compact")
+                        .item_width(item_width)
+                        .fade_color(theme.home_background())
+                        .children(cards),
+                )
+                .child(probe)
                 .into_any_element()
         } else {
             let feature = cards.next();
@@ -1893,7 +1992,7 @@ impl HomeView {
                     .overflow_hidden()
                     .child(div().w_full().child(cover).map(|cover| {
                         let mut cover = cover;
-                        cover.style().aspect_ratio = Some(16. / 10.);
+                        cover.style().aspect_ratio = Some(HOME_PROJECT_COVER_ASPECT);
                         cover
                     })),
             )
@@ -1904,15 +2003,46 @@ impl HomeView {
                     .gap(style.space.control_gap)
                     .p(style.space.panel_padding)
                     .child(
-                        typography(div().truncate(), TypographyRole::Control, size, cx)
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(name.clone()),
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "home-project-name-{}",
+                                directory.display()
+                            ))))
+                            .w_full()
+                            .min_w_0()
+                            .tooltip({
+                                let name = name.clone();
+                                move |window, cx| Tooltip::new(name.clone()).build(window, cx)
+                            })
+                            .child(
+                                typography(div().truncate(), TypographyRole::Control, size, cx)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(name.clone()),
+                            ),
                     )
                     .when_some(description, |card, description| {
+                        let tooltip = description.clone();
                         card.child(
-                            typography(div().truncate(), TypographyRole::Caption, size, cx)
-                                .text_color(theme.colors.text.secondary)
-                                .child(description),
+                            div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "home-project-description-{}",
+                                    directory.display()
+                                ))))
+                                .w_full()
+                                .min_w_0()
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(tooltip.clone()).build(window, cx)
+                                })
+                                .child(
+                                    typography(
+                                        div().truncate(),
+                                        TypographyRole::Caption,
+                                        size,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.secondary)
+                                    .child(description),
+                                ),
                         )
                     })
                     .when_some(metadata, |card, metadata| {
@@ -1965,7 +2095,7 @@ impl HomeView {
         let has_model = !self.text_models.is_empty();
         let has_project = self.app_state.read(cx).project().is_some()
             || !self.app_state.read(cx).projects().is_empty();
-        let generation = generation_milestone_available();
+        let generation = self.generation_milestone(cx);
         let dismissed = self.prefs.read(cx).tips_dismissed();
         if !checklist_visible(has_model, has_project, generation, dismissed) {
             return None;
@@ -2024,7 +2154,6 @@ impl HomeView {
                             concept(Concept::Close),
                             t!("home.checklist.dismiss"),
                         )
-                        .with_size(Size::Small)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.dismiss_checklist(cx);
                         })),
@@ -2042,30 +2171,34 @@ impl HomeView {
                             generation,
                             generation_label,
                         ))
-                        .child(
-                            v_flex()
-                                .w_full()
-                                .min_w_0()
-                                .items_start()
-                                .gap(style.space.control_gap)
-                                .pl(style.space.control_padding_x + metrics.icon + metrics.gap)
-                                .child(
-                                    typography(div(), TypographyRole::Caption, size, cx)
-                                        .text_color(theme.colors.text.secondary)
-                                        .child(t!("home.checklist.generation_hint")),
-                                )
-                                .child(
-                                    action_button("home-checklist-media-models", true, cx)
-                                        .small()
-                                        .label(t!("home.checklist.open_media_models"))
-                                        .child(Icon::new(concept(Concept::Expand)).small())
-                                        .on_click(cx.listener(|_, _, _, cx| {
-                                            cx.emit(Navigate(Route::Settings(
-                                                SettingsSection::MediaModels,
-                                            )));
-                                        })),
-                                ),
-                        ),
+                        .when(!generation, |column| {
+                            column.child(
+                                v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_start()
+                                    .gap(style.space.control_gap)
+                                    .pl(style.space.control_padding_x + metrics.icon + metrics.gap)
+                                    .child(
+                                        typography(div(), TypographyRole::Caption, size, cx)
+                                            .text_color(theme.colors.text.secondary)
+                                            .child(t!("home.checklist.generation_hint")),
+                                    )
+                                    .child(
+                                        action_button("home-checklist-media-models", true, cx)
+                                            .label(t!("home.checklist.open_media_models"))
+                                            .child(
+                                                Icon::new(concept(Concept::Expand))
+                                                    .with_size(metrics.icon),
+                                            )
+                                            .on_click(cx.listener(|_, _, _, cx| {
+                                                cx.emit(Navigate(Route::Settings(
+                                                    SettingsSection::MediaModels,
+                                                )));
+                                            })),
+                                    ),
+                            )
+                        }),
                 )
                 .into_any_element(),
         )
@@ -2174,24 +2307,52 @@ impl HomeView {
     fn render_activity(&self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let entries = {
             let state = self.app_state.read(cx);
-            let approvals = state.approvals().iter().map(|approval| ActivityEntry {
-                id: format!("home-approval-{}", approval.id()),
-                title: t!("home.activity.approval").into_owned(),
-                detail: approval
-                    .project()
-                    .map(|project| project.name().to_owned())
-                    .unwrap_or_default(),
-                tone: StatusTone::Warning,
-                needs_attention: true,
+            let current = state.project();
+            let projects = state.projects();
+            let approvals = state.approvals().iter().map(|approval| {
+                let project = approval.project();
+                let project_name = project.map(|project| project.name().to_owned());
+                let target = project.map(|project| project.directory().to_path_buf());
+                let title = activity_title(
+                    t!("home.activity.approval").into_owned(),
+                    project_name.as_deref(),
+                );
+                ActivityEntry {
+                    id: format!("home-approval-{}", approval.id()),
+                    title,
+                    detail: approval_activity_detail(approval),
+                    tone: StatusTone::Warning,
+                    needs_attention: true,
+                    target: target.clone(),
+                    action: Some(ActivityAction::Open(target)),
+                }
             });
-            let questions = state.questions().iter().map(|question| ActivityEntry {
-                id: format!("home-question-{}", question.id()),
-                title: question.request().title.clone(),
-                detail: question.request().question.clone(),
-                tone: StatusTone::Warning,
-                needs_attention: true,
+            let questions = state.questions().iter().map(|question| {
+                let project = question.project();
+                let project_name = project.map(|project| project.name().to_owned());
+                let target = project.map(|project| project.directory().to_path_buf());
+                let request = question.request();
+                let base = if request.title.trim().is_empty() {
+                    t!("home.activity.question").into_owned()
+                } else {
+                    request.title.trim().to_owned()
+                };
+                ActivityEntry {
+                    id: format!("home-question-{}", question.id()),
+                    title: activity_title(base, project_name.as_deref()),
+                    detail: request.question.trim().to_owned(),
+                    tone: StatusTone::Warning,
+                    needs_attention: true,
+                    target: target.clone(),
+                    action: Some(ActivityAction::Open(target)),
+                }
             });
-            let tasks = state.tasks().iter().rev().filter_map(task_activity);
+            let tasks = state.tasks().iter().rev().filter_map(|task| {
+                task_activity(
+                    task,
+                    task_project_directory(task, current, projects),
+                )
+            });
             approvals.chain(questions).chain(tasks).collect::<Vec<_>>()
         };
         let all_empty = entries.is_empty();
@@ -2215,7 +2376,6 @@ impl HomeView {
                 .id("home-activity-filter-attention"),
             )
             .full_width(false)
-            .small()
             .on_change(cx.listener(|this, filter, _, cx| {
                 this.activity_filter = *filter;
                 cx.notify();
@@ -2252,7 +2412,6 @@ impl HomeView {
                         .flex_wrap()
                         .child(
                             action_button("home-empty-new-project", true, cx)
-                                .small()
                                 .icon(Icon::new(concept(Concept::Add)))
                                 .label(t!("home.composer.new_project"))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -2261,7 +2420,6 @@ impl HomeView {
                         )
                         .child(
                             action_button("home-empty-open-folder", true, cx)
-                                .small()
                                 .icon(Icon::new(concept(Concept::FolderOpen)))
                                 .label(t!("home.activity.open_folder"))
                                 .on_click(cx.listener({
@@ -2291,20 +2449,109 @@ impl HomeView {
                 .min_w_0()
                 .gap(style.space.control_gap)
                 .children(entries.into_iter().map(|entry| {
-                    Row::new(SharedString::from(entry.id))
-                        .leading(StatusDot::new(entry.tone))
-                        .label(entry.title)
-                        .trailing(
-                            typography(
-                                div().min_w_0().truncate(),
-                                TypographyRole::Caption,
-                                size,
-                                cx,
+                    let ActivityEntry {
+                        id,
+                        title,
+                        detail,
+                        tone,
+                        target,
+                        action,
+                        ..
+                    } = entry;
+                    let accessible_label = if detail.is_empty() {
+                        title.clone()
+                    } else {
+                        format!("{} · {}", title, detail)
+                    };
+                    let detail_tooltip = detail.clone();
+                    let title_tooltip = title.clone();
+                    let click_target = match &action {
+                        Some(ActivityAction::Open(target)) => Some(target.clone()),
+                        _ => target.clone().map(Some),
+                    };
+                    let title_line = div()
+                        .id(SharedString::from(format!("{id}-title")))
+                        .w_full()
+                        .min_w_0()
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(title_tooltip.clone()).build(window, cx)
+                        })
+                        .child(
+                            typography(div().truncate(), TypographyRole::Control, size, cx)
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(title),
+                        );
+                    let detail_line = if detail.is_empty() {
+                        div().into_any_element()
+                    } else {
+                        div()
+                            .id(SharedString::from(format!("{id}-detail")))
+                            .w_full()
+                            .min_w_0()
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(detail_tooltip.clone()).build(window, cx)
+                            })
+                            .child(
+                                typography(div().truncate(), TypographyRole::Caption, size, cx)
+                                    .text_color(theme.colors.text.muted)
+                                    .child(detail),
                             )
-                            .text_color(theme.colors.text.muted)
-                            .child(entry.detail),
+                            .into_any_element()
+                    };
+                    let mut row = Row::new(SharedString::from(id.clone()))
+                        .with_size(size)
+                        .multiline()
+                        .leading(StatusDot::new(tone))
+                        .label(accessible_label)
+                        .hide_label()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(style.space.field_detail_gap)
+                                .child(title_line)
+                                .child(detail_line),
                         )
-                        .region_focused(false)
+                        .region_focused(false);
+                    if let Some(target) = click_target {
+                        row = row.on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_activity_target(target.clone(), cx);
+                        }));
+                    }
+                    match action {
+                        Some(ActivityAction::Retry(task_id)) => {
+                            row = row.reserve_trailing_actions().trailing_actions(
+                                action_button_sized(
+                                    SharedString::from(format!("home-activity-retry-{task_id}")),
+                                    true,
+                                    Size::Small,
+                                    cx,
+                                )
+                                .ghost()
+                                .label(t!("shell.action.retry"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.retry_task(task_id.clone(), cx);
+                                })),
+                            );
+                        }
+                        Some(ActivityAction::Open(target)) => {
+                            row = row.reserve_trailing_actions().trailing_actions(
+                                action_button_sized(
+                                    SharedString::from(format!("home-activity-open-{id}")),
+                                    true,
+                                    Size::Small,
+                                    cx,
+                                )
+                                .ghost()
+                                .label(t!("home.activity.open_task"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_activity_target(target.clone(), cx);
+                                })),
+                            );
+                        }
+                        None => {}
+                    }
+                    row
                 }))
                 .into_any_element()
         };
@@ -2464,6 +2711,16 @@ fn greeting_key(hour: u32) -> &'static str {
     }
 }
 
+fn compact_recent_item_width(
+    available: Option<Pixels>,
+    gutter: Pixels,
+    fallback: Pixels,
+) -> Pixels {
+    available
+        .map(|width| ((width - gutter) / 2.).max(px(1.)))
+        .unwrap_or(fallback)
+}
+
 fn quick_start_columns(
     window_class: WindowClass,
     available: Option<Pixels>,
@@ -2553,8 +2810,126 @@ fn checklist_visible(
     !(dismissed || (has_model && has_project && generation))
 }
 
-fn generation_milestone_available() -> bool {
-    false
+fn generation_milestone(celebrated: bool, has_output: bool, has_task: bool) -> bool {
+    celebrated || has_output || has_task
+}
+
+pub(crate) fn persist_generation_milestone(
+    app_state: &Entity<AppState>,
+    prefs: &Entity<UiPreferences>,
+    cx: &mut App,
+) {
+    if prefs.read(cx).first_generation_celebrated() {
+        return;
+    }
+    let reached = {
+        let state = app_state.read(cx);
+        let has_output = state
+            .semantic_snapshot()
+            .is_some_and(|snapshot| snapshot_has_generation_output(snapshot.as_ref()));
+        generation_milestone(false, has_output, tasks_have_generation(state.tasks()))
+    };
+    if reached {
+        prefs.update(cx, |prefs, cx| {
+            prefs.set_first_generation_celebrated(true, cx);
+        });
+    }
+}
+
+fn generation_freshness_has_output(freshness: Option<Freshness>) -> bool {
+    matches!(
+        freshness,
+        Some(Freshness::Fresh | Freshness::Stale | Freshness::UnverifiedOutput)
+    )
+}
+
+fn snapshot_has_generation_output(snapshot: &SemanticSnapshot) -> bool {
+    snapshot
+        .core()
+        .generation_nodes()
+        .any(|row| generation_freshness_has_output(snapshot.freshness(row.root())))
+}
+
+fn task_marks_generation_milestone(task_type: TaskType, state: &TaskState) -> bool {
+    matches!(
+        (task_type, state),
+        (
+            TaskType::ImageGeneration | TaskType::VideoGeneration | TaskType::AudioGeneration,
+            TaskState::Succeeded
+        )
+    )
+}
+
+fn tasks_have_generation(tasks: &[TaskSnapshot]) -> bool {
+    tasks
+        .iter()
+        .any(|task| task_marks_generation_milestone(task.task_type(), task.state()))
+}
+
+fn activity_title(base: String, project: Option<&str>) -> String {
+    match project.filter(|name| !name.trim().is_empty()) {
+        Some(project) => format!("{base} · {project}"),
+        None => base,
+    }
+}
+
+fn approval_activity_detail(approval: &app::PendingApproval) -> String {
+    match approval.request() {
+        ApprovalRequest::AgentCommand { approval } => {
+            let command = approval.command.join(" ");
+            if command.trim().is_empty() {
+                approval.reason.clone().unwrap_or_default()
+            } else {
+                command
+            }
+        }
+        ApprovalRequest::AgentPatch { approval } => {
+            let files = approval
+                .files
+                .iter()
+                .map(|file| file.path.clone())
+                .collect::<Vec<_>>()
+                .join(", ");
+            if files.is_empty() {
+                approval.reason.clone().unwrap_or_default()
+            } else {
+                files
+            }
+        }
+        ApprovalRequest::SemanticGenerationGate { .. }
+        | ApprovalRequest::SemanticGenerationRequote { .. } => {
+            t!("home.activity.approval_generation").into_owned()
+        }
+        _ => String::new(),
+    }
+}
+
+fn task_project_directory(
+    task: &TaskSnapshot,
+    current: Option<&app::ProjectSummary>,
+    projects: &[app::ProjectSummary],
+) -> Option<PathBuf> {
+    let name = task.source().project_name()?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    if let Some(current) = current
+        && current.name() == name
+    {
+        return Some(current.directory().to_path_buf());
+    }
+    projects
+        .iter()
+        .find(|project| project.name() == name)
+        .map(|project| project.directory().to_path_buf())
+}
+
+fn home_task_type_label(task: &TaskSnapshot) -> String {
+    if task.task_type() == TaskType::Other && task.name() == "Semantic run" {
+        t!("tasks.type.canvas_run").into_owned()
+    } else {
+        task_type_label(task.task_type())
+    }
 }
 
 fn attachment_rejection(existing: usize, project_required: bool) -> Option<&'static str> {
@@ -2638,24 +3013,24 @@ fn task_stage(task: &TaskSnapshot) -> String {
         .and_then(|progress| progress.stage())
         .map(localize_stage)
         .filter(|stage| !stage.is_empty())
-        .unwrap_or_else(|| t!("home.activity.task").into_owned())
+        .unwrap_or_else(|| home_task_type_label(task))
 }
 
-fn task_activity(task: &TaskSnapshot) -> Option<ActivityEntry> {
+fn task_activity(
+    task: &TaskSnapshot,
+    project_directory: Option<PathBuf>,
+) -> Option<ActivityEntry> {
     let (tone, detail) = match task.state() {
         TaskState::Queued | TaskState::Running => return None,
         TaskState::Succeeded => (
             StatusTone::Success,
             t!("home.activity.succeeded").into_owned(),
         ),
-        TaskState::Failed(error) => {
-            let localized = localize_error(error);
-            let detail = match localized.external_quote {
-                Some(quote) => format!("{} · “{quote}”", localized.message),
-                None => localized.message,
-            };
-            (StatusTone::Danger, detail)
-        }
+        TaskState::Failed(_) => (
+            StatusTone::Danger,
+            task_failure_reason(task.state())
+                .unwrap_or_else(|| t!("home.activity.failed").into_owned()),
+        ),
         TaskState::Cancelled => (
             StatusTone::Neutral,
             t!("home.activity.cancelled").into_owned(),
@@ -2668,14 +3043,30 @@ fn task_activity(task: &TaskSnapshot) -> Option<ActivityEntry> {
             StatusTone::Warning,
             t!("home.activity.result_unknown").into_owned(),
         ),
-        _ => (StatusTone::Neutral, t!("home.activity.task").into_owned()),
+        _ => (StatusTone::Neutral, t!("home.activity.failed").into_owned()),
+    };
+    let type_label = home_task_type_label(task);
+    let title = match task_source_label(task.source()) {
+        Some(source) if !source.trim().is_empty() => format!("{type_label} · {source}"),
+        _ => type_label,
+    };
+    let action = match task.state() {
+        TaskState::Failed(_) | TaskState::Interrupted if task.retryable() => {
+            Some(ActivityAction::Retry(task.id().clone()))
+        }
+        TaskState::Failed(_) | TaskState::Interrupted | TaskState::ResultUnknown(_) => {
+            Some(ActivityAction::Open(project_directory.clone()))
+        }
+        _ => None,
     };
     Some(ActivityEntry {
         id: format!("home-activity-task-{}", task.id()),
-        title: task_stage(task),
+        title,
         detail,
         tone,
         needs_attention: task_needs_attention(task.state()),
+        target: project_directory,
+        action,
     })
 }
 
@@ -2693,9 +3084,11 @@ mod tests {
     use super::{
         ACTIVITY_LIMIT, ATTACHMENT_LIMIT_CODE, ActivityEmpty, ActivityEntry, ActivityFilter,
         HomeView, MAX_ATTACHMENTS, PrevizHomeView, RevealStart, StartBlock, StartInput,
-        attachment_rejection, checklist_visible, filter_activity,
-        generation_milestone_available, greeting_key, preview_size, quick_start_columns,
-        reveal_cancelled, reveal_start, start_block_reason, task_needs_attention,
+        activity_title, approval_activity_detail, attachment_rejection, checklist_visible,
+        compact_recent_item_width, filter_activity, generation_freshness_has_output,
+        generation_milestone, generation_milestone_available, greeting_key, preview_size,
+        quick_start_columns, reveal_cancelled, reveal_start, start_block_reason,
+        task_marks_generation_milestone, task_needs_attention,
     };
     use crate::design::StatusTone;
     use crate::layout::WindowClass;
@@ -2780,11 +3173,15 @@ mod tests {
     }
 
     #[test]
-    fn recent_metadata_omits_unavailable_fields() {
+    fn recent_metadata_joins_each_available_field() {
         assert_eq!(super::project_metadata([None, Some("")]), None);
         assert_eq!(
             super::project_metadata([Some("2 canvases"), None]).as_deref(),
-            None
+            Some("2 canvases")
+        );
+        assert_eq!(
+            super::project_metadata([None, Some("now")]).as_deref(),
+            Some("now")
         );
         assert_eq!(
             super::project_metadata([Some("2 canvases"), Some("now")]).as_deref(),
@@ -2815,6 +3212,42 @@ mod tests {
     }
 
     #[test]
+    fn compact_continue_cards_split_the_measured_width_in_half() {
+        assert_eq!(
+            compact_recent_item_width(Some(px(844.)), px(16.), px(300.)),
+            px(414.)
+        );
+        assert_eq!(
+            compact_recent_item_width(None, px(16.), px(300.)),
+            px(300.)
+        );
+        assert_eq!(
+            compact_recent_item_width(Some(px(10.)), px(16.), px(300.)),
+            px(1.)
+        );
+    }
+
+    #[test]
+    fn activity_titles_pair_type_with_project_and_keep_concrete_approval_detail() {
+        assert_eq!(
+            activity_title("Waiting for approval".to_owned(), Some("Inn")),
+            "Waiting for approval · Inn"
+        );
+        assert_eq!(activity_title("Waiting for approval".to_owned(), None), "Waiting for approval");
+        let approval = app::PendingApproval::for_snapshot(
+            app::ApprovalId::from_host("approval-1"),
+            app::ApprovalRequest::AgentCommand {
+                approval: app::CommandApproval::new(
+                    "call-1",
+                    vec!["echo".to_owned(), "hello".to_owned()],
+                    "/tmp",
+                ),
+            },
+        );
+        assert_eq!(approval_activity_detail(&approval), "echo hello");
+    }
+
+    #[test]
     fn activity_empty_kind_keeps_no_activity_and_no_matches_distinct() {
         let start = ActivityEmpty::from_contents(true);
         let filtered = ActivityEmpty::from_contents(false);
@@ -2834,6 +3267,8 @@ mod tests {
                 detail: String::new(),
                 tone: StatusTone::Neutral,
                 needs_attention,
+                target: None,
+                action: None,
             }
         }
 
@@ -2907,7 +3342,35 @@ mod tests {
         assert!(!checklist_visible(true, true, true, false));
         assert!(!checklist_visible(true, true, false, true));
         assert!(!checklist_visible(false, false, false, true));
-        assert!(!generation_milestone_available());
+        assert!(!generation_milestone(false, false, false));
+        assert!(generation_milestone(true, false, false));
+        assert!(generation_milestone(false, true, false));
+        assert!(generation_milestone(false, false, true));
+        assert!(generation_freshness_has_output(Some(app::Freshness::Fresh)));
+        assert!(generation_freshness_has_output(Some(app::Freshness::Stale)));
+        assert!(generation_freshness_has_output(Some(
+            app::Freshness::UnverifiedOutput
+        )));
+        assert!(!generation_freshness_has_output(Some(
+            app::Freshness::MissingOutput
+        )));
+        assert!(!generation_freshness_has_output(None));
+        assert!(task_marks_generation_milestone(
+            app::TaskType::ImageGeneration,
+            &app::TaskState::Succeeded
+        ));
+        assert!(task_marks_generation_milestone(
+            app::TaskType::VideoGeneration,
+            &app::TaskState::Succeeded
+        ));
+        assert!(!task_marks_generation_milestone(
+            app::TaskType::AssetImport,
+            &app::TaskState::Succeeded
+        ));
+        assert!(!task_marks_generation_milestone(
+            app::TaskType::ImageGeneration,
+            &app::TaskState::Running
+        ));
         assert!(!task_needs_attention(&app::TaskState::Succeeded));
     }
 

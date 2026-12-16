@@ -225,7 +225,7 @@ Openflow's illustrations combine **generated graphics** (`GenerativeArt`, drawn 
 
 | Scenario | Tone | Size | Example |
 | --- | --- | --- | --- |
-| Welcome page, first step of first run | Curated studio art over Vivid fallback | Uncropped `4:3` beside the left-aligned content; behind the content under Compact | `welcome` |
+| Welcome page, first step of first run | Curated studio art over Vivid fallback | Uncropped `4:3` beside the left-aligned content; a smaller side card beside the content under Compact | `welcome` |
 | Empty project canvas | Vivid | 240 × 180 | Empty canvas after creating a project |
 | Page-level empty state (E1 and above) | Curated studio art over Soft fallback | 240 × 180 (`4:3` frame) | Empty asset library, empty project list, empty canvas |
 | Project cover | Curated studio art over Soft fallback | 4:3 card cover | Project card CoverArt |

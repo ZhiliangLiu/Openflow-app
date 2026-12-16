@@ -214,9 +214,14 @@ impl RenderOnce for HorizontalScroller {
         let (item_width, gutter, fade_color, fade_width) = {
             let theme = cx.global::<AppTheme>();
             let layout = theme.style.layout;
+            let window_class = WindowClass::from_width(window.viewport_size().width);
             (
                 self.item_width.unwrap_or(layout.activity_width),
-                layout.grid_gutter,
+                if window_class == WindowClass::Compact {
+                    layout.grid_gutter_compact
+                } else {
+                    layout.grid_gutter
+                },
                 scroller_fade_color(self.fade_color, theme.colors.surface.canvas),
                 layout.overlay_edge_margin,
             )

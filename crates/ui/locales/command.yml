@@ -2,6 +2,27 @@ _version: 2
 command.placeholder:
   en: 'Search projects and commands…'
   zh-CN: '搜索项目和命令…'
+command.placeholder.files:
+  en: 'Search project files…'
+  zh-CN: '搜索当前项目文件…'
+command.placeholder.commands:
+  en: 'Search commands…'
+  zh-CN: '搜索命令…'
+command.placeholder.nodes:
+  en: 'Search canvas nodes…'
+  zh-CN: '搜索画布节点…'
+command.mode.files:
+  en: 'Files'
+  zh-CN: '文件'
+command.mode.commands:
+  en: 'Commands'
+  zh-CN: '命令'
+command.mode.nodes:
+  en: 'Canvas nodes'
+  zh-CN: '画布节点'
+command.mode.hint:
+  en: 'Type @ for files or > for commands'
+  zh-CN: '输入 @ 切换文件，输入 > 切换命令'
 command.group.recent:
   en: 'Recent'
   zh-CN: '最近使用'

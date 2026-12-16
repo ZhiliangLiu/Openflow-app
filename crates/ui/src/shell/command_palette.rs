@@ -53,6 +53,24 @@ impl PaletteMode {
             PaletteMode::Commands => ">",
         }
     }
+
+    fn placeholder_key(self) -> &'static str {
+        match self {
+            PaletteMode::All => "command.placeholder",
+            PaletteMode::Files => "command.placeholder.files",
+            PaletteMode::CanvasNodes => "command.placeholder.nodes",
+            PaletteMode::Commands => "command.placeholder.commands",
+        }
+    }
+
+    fn label_key(self) -> Option<&'static str> {
+        match self {
+            PaletteMode::All => None,
+            PaletteMode::Files => Some("command.mode.files"),
+            PaletteMode::CanvasNodes => Some("command.mode.nodes"),
+            PaletteMode::Commands => Some("command.mode.commands"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -256,7 +274,7 @@ impl PaletteEntry {
         Self {
             section: PaletteSection::Files,
             label: name.to_owned().into(),
-            detail: Some(directory.to_owned().into()),
+            detail: (!directory.is_empty()).then(|| SharedString::from(directory.to_owned())),
             search_text: path_text.to_lowercase(),
             keywords: Vec::new(),
             icon: file_icon(path_text, is_canvas_path(path_text)),
@@ -336,7 +354,7 @@ impl PaletteEntry {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_ellipsis(),
-                                TypographyRole::Caption,
+                                TypographyRole::Code,
                                 size,
                                 cx,
                             )
@@ -407,6 +425,7 @@ impl FileCache {
 pub struct CommandPalette {
     app_state: Entity<AppState>,
     command: Entity<CommandState>,
+    base_mode: PaletteMode,
     visible: bool,
     entries: Vec<PaletteEntry>,
     file_cache: FileCache,
@@ -463,6 +482,7 @@ impl CommandPalette {
         Self {
             app_state,
             command,
+            base_mode: PaletteMode::All,
             visible: false,
             entries,
             file_cache: FileCache::default(),
@@ -479,9 +499,10 @@ impl CommandPalette {
             self.previous_focus = window.focused(cx);
         }
         self.visible = true;
+        self.base_mode = mode;
         self.rebuild_entries(cx);
         self.command.update(cx, |command, cx| {
-            command.set_query(mode.prefix(), window, cx);
+            command.set_query("", window, cx);
             command.focus(window, cx);
         });
         self.update_file_query(cx);
@@ -518,17 +539,23 @@ impl CommandPalette {
     fn update_file_query(&mut self, cx: &mut Context<Self>) {
         if self.visible {
             let query = self.command.read(cx).query(cx);
-            if parse_query(&query).0 == PaletteMode::Files {
+            let (mode, _) = query_mode(&query, self.base_mode);
+            if mode == PaletteMode::Files {
                 self.load_files(cx);
                 self.rank_files(query, cx);
             } else {
                 self.file_scan = None;
+                self.file_results = None;
             }
             cx.notify();
         }
     }
 
     fn rank_files(&mut self, query: SharedString, cx: &App) {
+        let (mode, terms) = query_mode(&query, self.base_mode);
+        if mode != PaletteMode::Files {
+            return;
+        }
         let Some(project) = self
             .app_state
             .read(cx)
@@ -546,7 +573,7 @@ impl CommandPalette {
         }
         self.file_results = self.file_cache.get(project).map(|cached| FileResults {
             project: project.to_path_buf(),
-            sections: visible_sections(&cached.files.entries, &self.recent, &query),
+            sections: visible_sections_for(&cached.files.entries, &self.recent, mode, terms),
             query,
         });
     }
@@ -999,7 +1026,7 @@ fn is_subsequence(needle: &str, haystack: &str) -> bool {
         .all(|character| haystack.any(|candidate| candidate == character))
 }
 
-fn parse_query(query: &str) -> (PaletteMode, &str) {
+fn query_mode<'a>(query: &'a str, base_mode: PaletteMode) -> (PaletteMode, &'a str) {
     let query = query.trim_start();
     [
         PaletteMode::Commands,
@@ -1008,15 +1035,30 @@ fn parse_query(query: &str) -> (PaletteMode, &str) {
     ]
     .into_iter()
     .find_map(|mode| query.strip_prefix(mode.prefix()).map(|terms| (mode, terms)))
-    .unwrap_or((PaletteMode::All, query))
+    .unwrap_or((base_mode, query))
 }
 
+#[cfg(test)]
+fn parse_query(query: &str) -> (PaletteMode, &str) {
+    query_mode(query, PaletteMode::All)
+}
+
+#[cfg(test)]
 fn visible_sections(
     entries: &[PaletteEntry],
     recent: &[PaletteCommand],
     query: &str,
 ) -> RankedSections {
     let (mode, terms) = parse_query(query);
+    visible_sections_for(entries, recent, mode, terms)
+}
+
+fn visible_sections_for(
+    entries: &[PaletteEntry],
+    recent: &[PaletteCommand],
+    mode: PaletteMode,
+    terms: &str,
+) -> RankedSections {
     let terms = terms.to_lowercase();
     let terms = terms.split_whitespace().collect::<Vec<_>>();
     let sections: &[PaletteSection] = match mode {
@@ -1118,7 +1160,12 @@ impl Render for CommandPalette {
         let size = theme.style.default_size;
         let muted = theme.colors.text.muted;
         let query = self.command.read(cx).query(cx);
-        let mode = parse_query(&query).0;
+        let (mode, terms) = query_mode(&query, self.base_mode);
+        let placeholder = t!(mode.placeholder_key()).into_owned();
+        let mode_header = mode.label_key().map(|key| {
+            let label = format!("{} {}", mode.prefix(), t!(key)).into_owned();
+            SharedString::from(label)
+        });
         let project = self.app_state.read(cx).project();
         let files = project
             .filter(|_| mode == PaletteMode::Files)
@@ -1150,7 +1197,7 @@ impl Render for CommandPalette {
                 })
                 .map_or(&[][..], |results| results.sections.as_slice())
         } else {
-            command_sections = visible_sections(entries, &self.recent, &query);
+            command_sections = visible_sections_for(entries, &self.recent, mode, terms);
             command_sections.retain_mut(|(_, indices)| {
                 indices.retain(|index| {
                     entries[*index]
@@ -1192,7 +1239,45 @@ impl Render for CommandPalette {
             .max_h(result_height)
             .bg(theme.colors.surface.raised)
             .text_color(theme.colors.text.primary)
-            .placeholder(t!("command.placeholder").into_owned())
+            .placeholder(placeholder)
+            .when_some(mode_header, |command, label| {
+                command.header(move |_, _, cx| {
+                    let theme = cx.global::<AppTheme>();
+                    let style = &theme.style;
+                    let size = style.default_size;
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap(style.space.control_gap)
+                        .px(style.space.panel_padding)
+                        .pt(style.space.control_gap)
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .rounded(style.radius.full)
+                                .bg(theme.colors.state.selected)
+                                .px(style.space.control_gap)
+                                .py(style.space.field_detail_gap)
+                                .child(
+                                    typography(div(), TypographyRole::Caption, size, cx)
+                                        .text_color(theme.colors.accent.text)
+                                        .child(label.clone()),
+                                ),
+                        )
+                        .child(
+                            typography(
+                                div().min_w_0().truncate(),
+                                TypographyRole::Caption,
+                                size,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.muted)
+                            .child(t!("command.mode.hint").into_owned()),
+                        )
+                        .into_any_element()
+                })
+            })
             .on_query({
                 let palette = palette.clone();
                 move |_, _, cx| {
@@ -1339,7 +1424,7 @@ mod tests {
     use super::{
         FILE_CACHE_TTL, FileCache, PaletteAction, PaletteCommand, PaletteEntry, PaletteMode,
         PaletteSection, ProjectFiles, disabled_reason, list_project_files, parse_query,
-        scan_current_project, visible_sections,
+        query_mode, scan_current_project, visible_sections,
     };
     use crate::shell::root::Route;
 
@@ -1354,6 +1439,31 @@ mod tests {
         assert_eq!(parse_query("#node"), (PaletteMode::CanvasNodes, "node"));
         assert_eq!(parse_query("demo"), (PaletteMode::All, "demo"));
         assert_eq!(parse_query("  >"), (PaletteMode::Commands, ""));
+    }
+
+    #[test]
+    fn quick_open_keeps_files_mode_without_injecting_the_at_prefix() {
+        assert_eq!(query_mode("", PaletteMode::Files), (PaletteMode::Files, ""));
+        assert_eq!(
+            query_mode("notes", PaletteMode::Files),
+            (PaletteMode::Files, "notes")
+        );
+        assert_eq!(
+            query_mode("> settings", PaletteMode::Files),
+            (PaletteMode::Commands, " settings")
+        );
+        assert_eq!(
+            query_mode("", PaletteMode::Commands),
+            (PaletteMode::Commands, "")
+        );
+        assert_eq!(
+            PaletteMode::Files.placeholder_key(),
+            "command.placeholder.files"
+        );
+        assert_eq!(
+            PaletteMode::Files.label_key(),
+            Some("command.mode.files")
+        );
     }
 
     #[test]
@@ -1814,7 +1924,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![
                 ("main.json".to_owned(), Some("canvases".to_owned())),
-                ("notes.md".to_owned(), Some(String::new())),
+                ("notes.md".to_owned(), None),
                 ("cover.png".to_owned(), Some("assets".to_owned())),
             ]
         );

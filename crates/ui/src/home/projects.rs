@@ -10,6 +10,7 @@ use gpui_kit::base::{Scrollbar, VirtualListScrollHandle, h_flex, v_flex, v_virtu
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size as ControlSize, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -25,9 +26,9 @@ use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaItem, MediaSource};
 use crate::design::{
     AppMenu, AppMenuItem, ArtTone, CheckboxField, CountBadge, CoverArt, EmptyState,
-    EmptyStateVariant, Field, FilterBar, GenerativeArt, InlineAlert, InputField,
+    EmptyStateVariant, Field, FilterBar, GenerativeArt, IconButton, InlineAlert, InputField,
     InteractiveSurface, Row, SearchField, SegmentedControl, SegmentedItem, StatusBadge,
-    SelectTrigger, StatusTone, Surface, action_button, typography,
+    SelectTrigger, StatusTone, Surface, SurfaceVariant, action_button, typography,
 };
 use crate::format::{self, integer};
 use crate::home::new_project::{
@@ -322,9 +323,12 @@ fn sort_project_indices(
 }
 
 pub(crate) fn project_metadata([canvases, opened]: [Option<&str>; 2]) -> Option<String> {
-    let canvases = canvases.filter(|part| !part.is_empty())?;
-    let opened = opened.filter(|part| !part.is_empty())?;
-    Some(format!("{canvases} · {opened}"))
+    let parts = [canvases, opened]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>();
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -401,6 +405,24 @@ fn rename_save_enabled(name: &str, original: &str, submitting: bool) -> bool {
 
 fn rename_has_invalid_characters(name: &str) -> bool {
     name.chars().any(char::is_control)
+}
+
+fn rename_disabled_reason(
+    name: &str,
+    original: &str,
+    submitting: bool,
+) -> Option<&'static str> {
+    if submitting {
+        return None;
+    }
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        Some("projects.rename.empty")
+    } else if trimmed == original.trim() {
+        Some("projects.rename.unchanged")
+    } else {
+        None
+    }
 }
 
 impl ProjectsView {
@@ -979,10 +1001,14 @@ impl ProjectsView {
         let handle = self.app_state.read(cx).handle().clone();
         let restore = restore_focus.unwrap_or_else(|| self.focus.clone());
         window.open_app_dialog(cx, move |_, cx| {
-            let can_save = {
+            let (can_save, disabled_reason) = {
                 let state = rename.read(cx);
                 let value = state.input.read(cx).value().to_string();
-                rename_save_enabled(&value, &original, state.submitting)
+                (
+                    rename_save_enabled(&value, &original, state.submitting),
+                    rename_disabled_reason(&value, &original, state.submitting)
+                        .map(|key| SharedString::from(t!(key).into_owned())),
+                )
             };
             let state = rename.clone();
             AppDialog::new("projects-rename")
@@ -993,7 +1019,8 @@ impl ProjectsView {
                     DialogActions::new()
                         .cancel(t!("shell.action.cancel"))
                         .primary(t!("projects.rename.save"))
-                        .primary_disabled(!can_save),
+                        .primary_disabled(!can_save)
+                        .primary_disabled_reason(disabled_reason),
                 )
                 .child(rename.clone())
                 .on_confirm({
@@ -1453,17 +1480,43 @@ impl ProjectsView {
                     .p(padding)
                     .pr(padding + theme.style.size_metrics(size).button_height + gap)
                     .child(
-                        typography(div(), TypographyRole::Control, size, cx)
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate()
-                            .child(data.name.clone()),
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "project-card-name-{}",
+                                directory.display()
+                            ))))
+                            .w_full()
+                            .min_w_0()
+                            .tooltip({
+                                let name = data.name.clone();
+                                move |window, cx| Tooltip::new(name.clone()).build(window, cx)
+                            })
+                            .child(
+                                typography(div().w_full().min_w_0(), TypographyRole::Control, size, cx)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .truncate()
+                                    .child(data.name.clone()),
+                            ),
                     )
                     .when_some(metadata, |body, metadata| {
                         body.child(
-                            typography(div(), TypographyRole::Caption, size, cx)
-                                .text_color(theme.colors.text.muted)
-                                .truncate()
-                                .child(metadata),
+                            div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "project-card-metadata-{}",
+                                    directory.display()
+                                ))))
+                                .w_full()
+                                .min_w_0()
+                                .tooltip({
+                                    let metadata = metadata.clone();
+                                    move |window, cx| Tooltip::new(metadata.clone()).build(window, cx)
+                                })
+                                .child(
+                                    typography(div().w_full().min_w_0(), TypographyRole::Caption, size, cx)
+                                        .text_color(theme.colors.text.muted)
+                                        .truncate()
+                                        .child(metadata),
+                                ),
                         )
                     }),
             );
@@ -1670,17 +1723,62 @@ impl Render for DeleteProjectOptions {
                     .text_color(theme.colors.text.secondary)
                     .child(t!("projects.delete.trash_hint").into_owned()),
             )
-            .child(
-                typography(div(), TypographyRole::Caption, size, cx)
-                    .text_color(theme.colors.text.muted)
+            .child({
+                let full_path = self.directory.display().to_string();
+                let display_path = format::middle_ellipsis(&full_path, 32);
+                let tooltip_path = full_path.clone();
+                let copy_path = full_path.clone();
+                Surface::new()
+                    .variant(SurfaceVariant::Inset)
+                    .padding(theme.style.space.control_gap)
+                    .w_full()
+                    .min_w_0()
                     .child(
-                        t!(
-                            "projects.delete.folder",
-                            path = self.directory.display().to_string()
-                        )
-                        .into_owned(),
-                    ),
-            )
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(theme.style.space.control_gap)
+                            .child(
+                                div()
+                                    .id("projects-delete-path")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(tooltip_path.clone()).build(window, cx)
+                                    })
+                                    .child(
+                                        typography(
+                                            div()
+                                                .w_full()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_ellipsis(),
+                                            TypographyRole::Code,
+                                            size,
+                                            cx,
+                                        )
+                                        .text_color(theme.colors.text.secondary)
+                                        .child(display_path),
+                                    ),
+                            )
+                            .child(
+                                IconButton::new(
+                                    "projects-delete-path-copy",
+                                    concept(Concept::Copy),
+                                    t!("shell.action.copy"),
+                                )
+                                .with_size(ControlSize::Small)
+                                .confirming(concept(Concept::Copied))
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copy_path.clone(),
+                                    ));
+                                }),
+                            ),
+                    )
+            })
     }
 }
 
@@ -1733,14 +1831,22 @@ pub async fn project_card_summary(
     directory: &Path,
 ) -> Result<ProjectCardSummary, app::AppError> {
     match handle.semantic_project_overview(directory).await {
-        Ok(overview) => Ok(ProjectCardSummary {
-            name: Some(overview.name().to_owned()),
-            description: overview.description().map(str::to_owned),
-            cover: overview.cover().map(|cover| directory.join(cover.as_str())),
-            canvas_count: None,
-            last_opened_ms: None,
-            seed: overview.cover_seed().to_owned(),
-        }),
+        Ok(overview) => {
+            let project_overview = handle.project_overview(directory).await.ok();
+            Ok(ProjectCardSummary {
+                name: Some(overview.name().to_owned()),
+                description: overview.description().map(str::to_owned),
+                cover: overview
+                    .cover()
+                    .map(|cover| directory.join(cover.as_str()))
+                    .or_else(|| project_overview.as_ref().and_then(|overview| overview.cover().map(Path::to_path_buf))),
+                canvas_count: project_overview.as_ref().map(|overview| overview.canvas_count()),
+                last_opened_ms: project_overview
+                    .as_ref()
+                    .and_then(|overview| overview.last_opened_ms()),
+                seed: overview.cover_seed().to_owned(),
+            })
+        }
         Err(error) if error.code().as_str() == "project_model.unsupported_project" => {
             let overview = handle.project_overview(directory).await?;
             Ok(ProjectCardSummary {
@@ -2474,9 +2580,9 @@ mod tests {
     use super::{
         DeleteProjectOptions, ProjectCount, ProjectFilter, ProjectSort, ProjectsView, RenameState,
         arranged_project_indices, filter_row_height, grid_columns, metadata_height,
-        project_card_surface, project_count, project_filter_ids, project_metadata,
-        rename_has_invalid_characters, rename_stem_selection, uniform_grid_rows,
-        visible_project_indices,
+        project_card_summary, project_card_surface, project_count, project_filter_ids,
+        project_metadata, rename_disabled_reason, rename_has_invalid_characters,
+        rename_stem_selection, uniform_grid_rows, visible_project_indices,
     };
     use crate::design::action_button;
     use crate::design::menu_item;
@@ -2889,15 +2995,54 @@ mod tests {
     }
 
     #[test]
-    fn project_metadata_requires_both_values() {
+    fn project_metadata_joins_each_available_field() {
         assert_eq!(
             project_metadata([Some("2 canvases"), Some("just now")]),
             Some("2 canvases · just now".to_owned())
         );
-        assert_eq!(project_metadata([Some("2 canvases"), None]), None);
-        assert_eq!(project_metadata([None, Some("just now")]), None);
-        assert_eq!(project_metadata([Some(""), Some("just now")]), None);
+        assert_eq!(
+            project_metadata([Some("2 canvases"), None]),
+            Some("2 canvases".to_owned())
+        );
+        assert_eq!(
+            project_metadata([None, Some("just now")]),
+            Some("just now".to_owned())
+        );
+        assert_eq!(project_metadata([Some(""), Some("just now")]), Some("just now".to_owned()));
         assert_eq!(project_metadata([None, None]), None);
+    }
+
+    #[test]
+    fn project_card_summary_merges_overview_metadata() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        let directory = harness.data_directory().join("card-summary-project");
+        std::fs::create_dir_all(&directory).expect("project directory");
+        let project = runtime
+            .block_on(handle.create_semantic_project(app::NewSemanticProject::new(
+                directory,
+                "Card Summary",
+            )))
+            .expect("create project");
+        let summary = runtime
+            .block_on(project_card_summary(&handle, project.directory()))
+            .expect("project summary");
+        assert_eq!(summary.canvas_count(), Some(1));
+        assert!(summary.last_opened_ms().is_some());
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[test]
+    fn rename_disabled_reason_explains_empty_and_unchanged_names() {
+        assert_eq!(rename_disabled_reason("", "Inn", false), Some("projects.rename.empty"));
+        assert_eq!(rename_disabled_reason("Inn", "Inn", false), Some("projects.rename.unchanged"));
+        assert_eq!(rename_disabled_reason(" Inn ", "Inn", false), Some("projects.rename.unchanged"));
+        assert_eq!(rename_disabled_reason("New", "Inn", false), None);
+        assert_eq!(rename_disabled_reason("New", "Inn", true), None);
     }
 
     #[test]

@@ -69,7 +69,7 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 
 | Goal | Component / token |
 | --- | --- |
-| The wizard fills the window without a sidebar. The first step pairs a left-aligned Hero with a rounded 4:3 art card. Use Primary for New project… and Outline for Open folder… | HeroHeader, `home/welcome.rs` |
+| The wizard fills the window without a sidebar. The first step pairs a left-aligned Hero with a rounded 4:3 art card, which shrinks to a smaller side card beside the content in a narrow window. Use Primary for New project… and Outline for Open folder… | HeroHeader, `home/welcome.rs` |
 | Subsequent steps: connect a model provider (skippable) → create the first project or open an existing folder; one primary action per step, "跳过" (Skip) as an Outline button at the top right | [Page Layout · Wizard and Onboarding](LAYOUT.md#h-wizard-and-onboarding), Outline `Button` |
 | Offer Continue last project as a Ghost action when a recent project exists. | `welcome_actions` |
 | The language switch is an Outline dropdown labelled with the current language, uses `Control` size, and shares the top-right toolbar row with `Skip` | Kit `DropdownMenu`, Outline `Button` |
@@ -191,7 +191,7 @@ All settings pages: PageScaffold `Reading`; cards are Surface Card + SectionHead
 | slug | Goal | Component / token |
 | --- | --- | --- |
 | `command-palette` | Clip the overlay to its rounded corners. Use `Search projects and commands…` / `搜索项目和命令…`, default-size rows, spacing between groups and trailing shortcut keycaps. Group footer hints by `↑↓`, `↵` and `Esc`. | Surface Overlay, `shell/command_palette.rs` · `shortcut_keycap` |
-| `quick-open` | Same as above; file rows show the relative path on the right (`text.muted`, single-line elided); the panel height follows content when there are few results | Same as above |
+| `quick-open` | Same as above; opens in Files mode with an empty query, a mode-specific placeholder and a read-only mode badge above the field; file rows show the relative path on the right in monospace `Code` (`text.muted`, single-line elided); the panel height follows content when there are few results | Same as above |
 | `canvas-add-node-menu` | Opens from the toolbar `Add node`, `Tab`, or a canvas double-click; `Media` submenu with image/video/audio nodes and `Import media file…`, the Image/Video/Text/Audio generation entries, and the `New entity` submenu with six entity categories; every top-level row keeps the icon column aligned; no search field | Surface Floating, `floating_shadow()`, AppMenu |
 | `canvas-context-menu` | Right-clicking the empty canvas opens the canvas context menu at the pointer: `Add node` submenu, `Paste` / `Select All` / `Undo` / `Redo` disabled when unavailable, `Fit view` / `Reset zoom` / `Snap to grid`, and `Arrange canvas`; every top-level row has an icon and shortcut hints appear where bindings exist | AppMenu, `floating_shadow()` |
 | `canvas-node-context-menu` | "从画布移除" (Remove from canvas) and "复制地址" (Copy address); the menu does not cover the node title | AppMenu |
