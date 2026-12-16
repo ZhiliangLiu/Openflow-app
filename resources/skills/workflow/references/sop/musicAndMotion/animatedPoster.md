@@ -17,7 +17,7 @@ One at a time.
 3. Is the copy final? Are all four items present: main title, time, place, next step?
 4. Is sound needed?—by default deliver both a silent and a sound version.
 
-If they say "你看着办" ("you decide"), settle on: 5 seconds, vertical, one action, one silent and one sound version, and explain that it can be overridden.
+If they say "you decide", settle on: 5 seconds, vertical, one action, one silent and one sound version, and explain that it can be overridden.
 
 ## 3. Specifications
 

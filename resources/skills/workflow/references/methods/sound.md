@@ -31,10 +31,10 @@ Every silence must fit one of three functions: **evaluating, deciding, refusing 
 Every character with dialogue has **one and only one voice block**, one or two sentences, identical word for word in every shot. Pitch, accent and pace must not change from shot to shot — if the same character's voice changes across three scenes, the audience immediately hears a different person. Four items are present:
 
 ```text
-［年龄］岁的［出身 / 口音］。［音高与音色］；［语速与说话方式］；［情绪特点，以及压力下怎么变］。
+[Age]-year-old [origin / accent]. [Pitch and timbre]; [speech rate and manner of speaking]; [emotional temperament, and how it changes under pressure].
 ```
 
-> 三十多岁的本地口音男声。声音偏低、略沙；说话慢，句尾常常收住不说完；平时压着情绪，被逼急了反而更轻、更慢。
+> A local-accented male voice in his thirties. Fairly low and slightly hoarse; speaks slowly and often trails off at the end of a sentence; usually holds his emotions down, but when pushed he becomes even quieter and slower.
 
 Division of labour: the performance section writes "how speaking plays in the scene" (rhythm changes, whispering, stopping halfway); the voice block locks "the voice itself", and the two do not fight. Adding "says angrily" to a line conflicts with the voice block — write emotion into the performance section, not the voice block. A character who appears but does not speak gets no voice block.
 
@@ -63,36 +63,36 @@ The dialogue block states four facts: **who speaks, in what time window, who sta
 | Script marker | How to write it in the prompt |
 |---|---|
 | Character dialogue | Dialogue block: speaker, time window, original text; others keep their lips still |
-| `画外音` (voice-over, off-screen voice) | State that the speaker is not in frame; visible characters keep their lips closed |
-| `旁白` (narration) / `心声` (inner voice) | Not generated with the video by default; added in post at S6; characters in frame keep their lips closed |
-| `书声` (letter reading) | The picture shows the document or letter and the voice is added in post; do not let the model read it |
-| `系统音` (system audio) | Write it into the timeline as a sound event ("at 3.2 s a broadcast chime sounds") |
-| `画面字` (on-screen text) | Goes into the picture description, keeping the original text in quotation marks |
+| `voice-over` (off-screen voice) | State that the speaker is not in frame; visible characters keep their lips closed |
+| `narration` / `inner voice` | Not generated with the video by default; added in post at S6; characters in frame keep their lips closed |
+| `read-aloud text` (letter reading) | The picture shows the document or letter and the voice is added in post; do not let the model read it |
+| `system voice` (system audio) | Write it into the timeline as a sound event ("at 3.2 s a broadcast chime sounds") |
+| `on-screen text` | Goes into the picture description, keeping the original text in quotation marks |
 
 ## 8. Ready-to-use wording
 
 **Audio block** (laid out item by item by material, with time points written as they actually are in this shot):
 
 ```text
-底噪：屋顶的雨，木屋结构的低频，日光灯电流，远处狗叫两声又停。
-0.8 秒 风把窗纸推响一下；3.2 秒 远处有车碾过湿石；7.6 秒 屋檐的水线断开；
-12.0 秒 湿外套在椅背上摩擦；15.7 秒 一滴水砸进桌面水洼正中；
-21.4 秒 全片最响的一下：门被撞开。
-远近：远处街上的雨与人声，中景衣料与椅木，贴身的呼吸。
-收尾：所有声音退到只剩雨和呼吸。只有现场声与画内人声，音乐后期添加。
+Room tone: rain on the roof, low frequency of the wooden cabin structure, fluorescent tube current, a dog barking twice in the distance and stopping.
+0.8 s Wind presses the window paper with a knock; 3.2 s A car in the distance rolls over wet stone; 7.6 s The water line at the eave breaks;
+12.0 s The wet coat rubs against the chair back; 15.7 s A drop hits the center of the puddle on the table;
+21.4 s The loudest moment in the film: the door is kicked open.
+Distance: rain and voices on the street far away, fabric and chair wood at mid distance, breathing close to the body.
+Ending: all sound recedes to nothing but rain and breathing. On-location sound and in-frame voices only; music added in post.
 ```
 
 **Ending constants** (choose one per shot and paste verbatim):
 
-- `无对白、无音乐、仅现场环境声。` (No dialogue, no music, on-location ambience only.)
-- `除写好的台词外全部为现场同期声，音乐后期添加。` (Everything except the written dialogue is on-location sync sound; music added in post.)
-- `台词之外没有人声。` (No voices except the dialogue.)
+- `No dialogue, no music, on-location ambience only.`
+- `Everything except the written dialogue is on-location sync sound; music added in post.`
+- `No voices except the dialogue.`
 
 ## 9. S6: dubbing, sound effects, subtitles
 
 - **Voice before lips**: when using external dubbing or TTS, fix the voice duration first, then write the action timeline to the speech rhythm; if the lips do not match, rerun only this clip, not the whole segment.
 - With native audio, S6 adds only what generation does not have: narration, inner voice, letter reading, score, reinforced sound effects.
-- Sound effects mark impact points and rule triggers; loudness is uniform across the film, and dialogue always sits above music and ambience. Realistic short dramas rely mainly on on-location sync sound and dialogue duels, with sound effects and score held back to land at reversals, conflict peaks or the episode-end cut; comic dramas rely more on voice tension, score entries at emotional turns and high-frequency action reaction sounds (a heartbeat stopping, a weapon leaving its sheath, a frozen-frame accent) to hold up the picture's impact, and when mixing `心声` (inner voice) and `旁白` (narration), give one a little more close-mic or spatial feel so the ear can tell in-frame speech from inner monologue.
+- Sound effects mark impact points and rule triggers; loudness is uniform across the film, and dialogue always sits above music and ambience. Realistic short dramas rely mainly on on-location sync sound and dialogue duels, with sound effects and score held back to land at reversals, conflict peaks or the episode-end cut; comic dramas rely more on voice tension, score entries at emotional turns and high-frequency action reaction sounds (a heartbeat stopping, a weapon leaving its sheath, a frozen-frame accent) to hold up the picture's impact, and when mixing `inner voice` and `narration`, give one a little more close-mic or spatial feel so the ear can tell in-frame speech from inner monologue.
 - Keep subtitles away from the bottom and right edges of the frame and never cover faces; in narrative films subtitles carry dialogue only, not world-building explanations.
 
 ## 10. Common failures

@@ -109,7 +109,7 @@ This category does not use: story and dramaturgy.
 
 The example only demonstrates usage; it is not a template, and project content is written according to reality.
 
-- Requirement: "我是店主，自己出镜卖一口不粘炒锅。" ("I'm the shop owner, appearing on camera myself to sell a non-stick wok.")
+- Requirement: "I'm the shop owner, appearing on camera myself to sell a non-stick wok."
 - Values: the owner on camera (can say "tested myself"); 60 seconds; one main product; evidence is "after scrubbing 100 times with steel wool, the egg does not stick"; landing action is the shopping cart.
 - One sentence: swap the pan for another brand and the script no longer holds — because the evidence is the 100 scrubs she does on camera.
 
@@ -117,10 +117,10 @@ Verbatim script (excerpt, one line per shot):
 
 | Time | Shot | Dialogue | Image |
 |---|---|---|---|
-| 0–3 s | 1 | "我拿钢丝球擦了这口锅一百下。" ("I scrubbed this pan a hundred times with steel wool.") | She holds up steel wool, the pan is on the stove |
-| 3–8 s | 2 | "一个人租房、下班只想十分钟搞定晚饭的，听我说完。" ("If you rent alone and just want dinner done in ten minutes after work, hear me out.") | Medium shot, she looks at the camera |
-| 8–25 s | 3–5 | "煎个蛋粘一锅底——洗锅洗到不想做饭——后来我换了这口。" ("Frying an egg sticks to the pan — washing up until I didn't want to cook — then I switched to this one.") | Three shots: the old pan with a stuck egg, bowls in the sink, her putting the new pan on the stove |
-| 25–52 s | 6–9 | "擦完一百下，不放油，打个蛋……你看，自己滑出来了。" ("After a hundred scrubs, no oil, crack an egg... look, it slides out by itself.") | Count-up subtitle from 1 to 100; close-up of the egg sliding out holds 2 seconds |
-| 52–60 s | 10 | "左下角小黄车，今天下单送一把木铲。" ("Shopping cart at the lower left; order today and get a wooden spatula.") | She points to the lower left of the frame |
+| 0–3 s | 1 | "I scrubbed this pan a hundred times with steel wool." | She holds up steel wool, the pan is on the stove |
+| 3–8 s | 2 | "If you rent alone and just want dinner done in ten minutes after work, hear me out." | Medium shot, she looks at the camera |
+| 8–25 s | 3–5 | "Frying an egg sticks to the pan — washing up until I didn't want to cook — then I switched to this one." | Three shots: the old pan with a stuck egg, bowls in the sink, her putting the new pan on the stove |
+| 25–52 s | 6–9 | "After a hundred scrubs, no oil, crack an egg... look, it slides out by itself." | Count-up subtitle from 1 to 100; close-up of the egg sliding out holds 2 seconds |
+| 52–60 s | 10 | "Shopping cart at the lower left; order today and get a wooden spatula." | She points to the lower left of the frame |
 
 The easiest mistake: cutting the scrubbing process into a three-second fast-cut montage to look natural. The audience must see many scrubs; neither the count-up subtitle nor the hold time can be omitted.

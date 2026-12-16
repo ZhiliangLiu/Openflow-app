@@ -111,19 +111,19 @@ This category does not use: performance and action, or multiple splits in segmen
 
 The example only demonstrates usage; it is not a template, and project content is written according to reality; the place name is replaced with "a small seaside town".
 
-- Requirement: "和我妈去海边玩了三天，想剪一条 1 分钟的。" ("I went to the seaside with my mom for three days and want to cut a one-minute video.")
-- Values: 60-second vertical; arranged by day; the change is "出发前怕和妈妈吵一路，最后是她叫我起来看日出" ("before leaving I was afraid we would argue the whole way; in the end she woke me up to watch the sunrise"); the thing that does not go smoothly: it rained on the second day and they missed the sunrise.
-- One sentence: with the music off, it is still clear that this is a trip of "和妈妈和好" ("making up with mom").
+- Requirement: "I went to the seaside with my mom for three days and want to cut a one-minute video."
+- Values: 60-second vertical; arranged by day; the change is "before leaving I was afraid we would argue the whole way; in the end she woke me up to watch the sunrise"; the thing that does not go smoothly: it rained on the second day and they missed the sunrise.
+- One sentence: with the music off, it is still clear that this is a trip of "making up with mom".
 
 Footage log (S1 output, excerpt):
 
 | Footage | Location | Date | Who is in frame | Tag |
 |---|---|---|---|---|
-| 012 | 小城火车站出口 (small-town train station exit) | Day 1 | 妈妈背影 (mother's back) | 到达 (arrival) |
-| 047 | 渔港码头 (fishing port pier) | Day 2 | 没有人 (no one) | 空镜、下雨 (empty shot, rain) |
-| 063 | 民宿房间 (guesthouse room) | Day 2 | 妈妈看窗外的雨 (mother watching the rain outside the window) | 有人、不顺 (has people, something goes wrong) |
-| 091 | 东边礁石 (rocks to the east) | Day 3 5:20 | 妈妈指着天边 (mother pointing at the horizon) | 最好的时刻 (best moment) |
+| 012 | Small-town train station exit | Day 1 | Mother's back | Arrival |
+| 047 | Fishing port pier | Day 2 | No one | Empty shot, rain |
+| 063 | Guesthouse room | Day 2 | Mother watching the rain outside the window | Has people, something goes wrong |
+| 091 | Rocks to the east | Day 3 5:20 | Mother pointing at the horizon | Best moment |
 
-Structural execution: 0–3 seconds sunrise on the rocks + title; 3–15 seconds the train station exit, the first street; 15–39 seconds the fishing port, seafood market, guesthouse in the rain, one wide, one medium, one detail each; 39–50 seconds mom wakes her, the two walk to the rocks, slowed down; 50–58 seconds packing, the car window on the way back; 58–60 seconds subtitle "她早就醒了，在等我" ("she had been awake long ago, waiting for me").
+Structural execution: 0–3 seconds sunrise on the rocks + title; 3–15 seconds the train station exit, the first street; 15–39 seconds the fishing port, seafood market, guesthouse in the rain, one wide, one medium, one detail each; 39–50 seconds mom wakes her, the two walk to the rocks, slowed down; 50–58 seconds packing, the car window on the way back; 58–60 seconds subtitle "She was already awake, waiting for me".
 
 The easiest mistake: cutting only the sea view and the sunrise. Every 3–4 shots should include mom; this film is about her.

@@ -4,13 +4,15 @@ The format of a Seedance video prompt: block order, labels, reference binding, s
 
 Inside Openflow `nodes/*.xml`, always write `@{...}` semantic references in `<prompt>` (never hand-write `{{ref N}}`); Openflow compiles them to the `{{ref N}}` markers shown in the compiled prompt. For multi-segment long takes beyond 15 seconds, clean handover frames and brick-by-brick continuity, read [long-video-chaining](../../../../long-video-chaining/SKILL.md).
 
+The default Seedance prompt body is written in Chinese. The examples in this document are English equivalents for readability; when the project content language is Chinese, write the full prompt body, labels and fixed sentences in Chinese, and keep the same block order and rules. An existing English template may keep English labels and body text, but one film uses only one kind.
+
 ## 1. Writing conventions
 
 | Part | Rule |
 |---|---|
-| Body language | Chinese |
-| Block labels | Chinese wrapped in 【】: `【场景背景】` (Scene background); consistent throughout. If the project already has an English template, English labels may be kept, but one film uses only one kind |
-| Style | Not written. The visual style comes in through reference images (asset images are already produced to the style and fixed); only when this clip has no reference images at all, add a `【画风】` (Style) block at the very front, with the body being the style text from `AGENTS.md` verbatim, not counted among the 13 blocks below |
+| Body language | Chinese for the default Seedance format; an existing English template may keep English. This document shows English equivalents |
+| Block labels | Wrapped in 【】 and written in the project content language; the block names below are the English equivalents. Keep one label language throughout. If the project already has an English template, English labels may be kept, but one film uses only one kind |
+| Style | Not written. The visual style comes in through reference images (asset images are already produced to the style and fixed); only when this clip has no reference images at all, add a `【Style】` block at the very front, with the body being the style text from `AGENTS.md` verbatim, not counted among the 13 blocks below |
 | Dialogue, lyrics, on-screen text | Keep the original language and text; do not translate |
 | Numbers, times, ratios | Write them as they are: `47°`, `0:00–0:03`, `2.39:1` |
 | Generation parameters | Resolution and model are set on the platform and do not go into the body |
@@ -21,19 +23,19 @@ Write the 13 blocks in order and delete any block that does not apply entirely, 
 
 | # | Block | What to write | When it may be omitted |
 |---|---|---|---|
-| 1 | 场景背景 (Scene background) | Two sentences: what happens + what this clip must deliver | Never omit |
-| 2 | 激活参考 (Active references) | Reference summary + per-image responsibilities (see 4) | Omit when there are no references |
-| 3 | 拍摄模式 (Shooting mode) | How many shots, at which second the cuts fall, total duration; aspect ratio see below | Never omit |
-| 4 | 空间地理 (Spatial geography) | The nine map items: camera position, facing, foreground/midground/background, landmarks, character positions, paths, light direction | May be abbreviated in a single closed space with no blocking |
-| 5 | 开场状态 (Opening state) | One paragraph per shot: each person's position, facing (which side of frame the face and torso point to; which way a directional object such as a car or door faces), what is in their hands, centre of gravity; the in-position lock "all subjects are in position; no one else enters frame afterwards" | Never omit |
-| 6 | 光学镜头 (Optical lens) | Per shot: viewing angle + camera distance + visible result + lens lock | Omit when there is no lens-language requirement |
-| 7 | 风格 (Style) | Values specific to this clip: colour ratio, texture of this scene; do not restate the style, and do not write what the reference images already carry | Omit when the reference images already cover it |
-| 8 | 运镜 (Camera movement) | Movement per shot (one main axis per shot), or "camera fixed" | Never omit |
-| 9 | 动作时间轴 (Action timeline) | One paragraph per shot: lock the camera position at the start, 2–5 micro-events with seconds inside, cut points on their own line | Never omit |
-| 10 | 光照 (Lighting) | Eight items: key light source, direction, which side of the light the camera is on, lit and shadowed sides of the subject, background brightness, exposure priority, allowed highlights, light-to-dark ratio | Never omit |
-| 11 | 物理 (Physics) | One behaviour sentence per material: write wet and dry separately; contact points, weight and consequences wait for the next shot | May be omitted for a still-life insert |
-| 12 | 音频 (Audio) | Room tone + sound events with seconds + distance layers + ending | Never omit (write on-location sound even when there is no sound) |
-| 13 | 正向锁定 (Positive locks) | Failure prevention for this clip, 10–20 short sentences separated by `·` | Never omit; see 6 and 7 |
+| 1 | 【Scene background】 | Two sentences: what happens + what this clip must deliver | Never omit |
+| 2 | 【Active references】 | Reference summary + per-image responsibilities (see 4) | Omit when there are no references |
+| 3 | 【Shooting mode】 | How many shots, at which second the cuts fall, total duration; aspect ratio see below | Never omit |
+| 4 | 【Spatial geography】 | The nine map items: camera position, facing, foreground/midground/background, landmarks, character positions, paths, light direction | May be abbreviated in a single closed space with no blocking |
+| 5 | 【Opening state】 | One paragraph per shot: each person's position, facing (which side of frame the face and torso point to; which way a directional object such as a car or door faces), what is in their hands, centre of gravity; the in-position lock "all subjects are in position; no one else enters frame afterwards" | Never omit |
+| 6 | 【Optical lens】 | Per shot: viewing angle + camera distance + visible result + lens lock | Omit when there is no lens-language requirement |
+| 7 | 【Style】 | Values specific to this clip: colour ratio, texture of this scene; do not restate the style, and do not write what the reference images already carry | Omit when the reference images already cover it |
+| 8 | 【Camera movement】 | Movement per shot (one main axis per shot), or "camera fixed" | Never omit |
+| 9 | 【Action timeline】 | One paragraph per shot: lock the camera position at the start, 2–5 micro-events with seconds inside, cut points on their own line | Never omit |
+| 10 | 【Lighting】 | Eight items: key light source, direction, which side of the light the camera is on, lit and shadowed sides of the subject, background brightness, exposure priority, allowed highlights, light-to-dark ratio | Never omit |
+| 11 | 【Physics】 | One behaviour sentence per material: write wet and dry separately; contact points, weight and consequences wait for the next shot | May be omitted for a still-life insert |
+| 12 | 【Audio】 | Room tone + sound events with seconds + distance layers + ending | Never omit (write on-location sound even when there is no sound) |
+| 13 | 【Positive locks】 | Failure prevention for this clip, 10–20 short sentences separated by `·` | Never omit; see 6 and 7 |
 
 **Whether to write the aspect ratio**: write it into the shooting mode only when you can guarantee this line always matches the platform's output parameters (make it a project constant and change it together with the platform settings); if you cannot guarantee it, delete it — a wrong ratio is worse than none.
 
@@ -56,35 +58,35 @@ Insert as the shot needs; if not needed, do not write:
 ## 4. Reference binding
 
 - Write `{{ref N}}` for every reference; images, videos and audio **share one numbering scheme**, numbered consecutively in binding order, and each number is used only once. Numbering starts from `{{ref 1}}` in every clip and does not reuse the numbers of the film-wide asset table.
-- Summary line: `本段共 {N} 个参考：{{ref 1}} {是什么}、{{ref 2}} {是什么}。` ("This segment has {N} references: {{ref 1}} is {what}, {{ref 2}} is {what}.")
-- Scope sentence (immediately after the summary line, written once): `图片与视频参考只控制身份、几何与外观，不控制构图、裁切、机位高度与角度。` ("Image and video references control only identity, geometry and appearance, not composition, cropping, camera height or angle.")
+- Summary line: `This segment has {N} references: {{ref 1}} is {what}, {{ref 2}} is {what}.`
+- Scope sentence (immediately after the summary line, written once): `Image and video references control only identity, geometry and appearance, not composition, cropping, camera height or angle.`
 - Per-image responsibility, one to three sentences, stating what it owns and does not own:
-  - Image: `{{ref N}}——{资产名}参考：只提供 {脸 / 建筑与材质 / 物件结构}；{机位与动作} 由提示词给出。` ("{{ref N}} — {asset name} reference: provides only {face / building and material / object structure}; {camera position and action} come from the prompt.")
-  - Video: `{{ref N}}——{资产名}参考：只提供 {动作节奏 / 运镜}；其余由提示词给出。` ("{{ref N}} — {asset name} reference: provides only {action rhythm / camera movement}; everything else comes from the prompt.")
-  - Audio: `{{ref N}}——{音频类型}：只提供 {音色 / 节拍}；画面动作与它对位，不反过来。` ("{{ref N}} — {audio type}: provides only {timbre / beat}; the picture action syncs to it, not the other way round.")
-- For video and audio references, state the usage: `复制` (copy, i.e. reproduce as is) or `参考` (reference, i.e. take only the characteristics).
+  - Image: `{{ref N}} — {asset name} reference: provides only {face / building and material / object structure}; {camera position and action} come from the prompt.`
+  - Video: `{{ref N}} — {asset name} reference: provides only {action rhythm / camera movement}; everything else comes from the prompt.`
+  - Audio: `{{ref N}} — {audio type}: provides only {timbre / beat}; the picture action syncs to it, not the other way round.`
+- For video and audio references, state the usage: `copy` (reproduce as is) or `reference` (take only the characteristics); in a Chinese prompt use the standard Chinese terms for these two modes.
 - Priority: identity > space and action > optics and light > style. A location reference does not override this shot's camera position, and a style reference does not override identity and light.
 
 ## 5. Shot markers, cut points and lens locks
 
 | Element | How to write it |
 |---|---|
-| Shot number | `镜头 1 —`, `镜头 2 —` (Shot 1 —, Shot 2 —) |
-| Duration and cut points | Absolute seconds: `0.0 秒 / 3.5 秒 / 6.5 秒处硬切` (hard cut at 0.0 s / 3.5 s / 6.5 s) |
+| Shot number | `Shot 1 —`, `Shot 2 —` |
+| Duration and cut points | Absolute seconds: `hard cut at 0.0 s / 3.5 s / 6.5 s` |
 | Cut types | Only six: hard cut, impact cut, match cut, insert cut, reverse cut, whip cut |
-| Closing statement | `总时长约 {S} 秒。镜头数 {N}。剪切数 {M}。` (Total duration about {S} s. Shot count {N}. Cut count {M}.) |
+| Closing statement | `Total duration about {S} s. Shot count {N}. Cut count {M}.` |
 | Writing quantities | Positions use frame percentages (`x36% / y64%`) or the rule of thirds; distances use metres; colour temperature uses K |
 
-**Lens lock**: at the start of each shot write `镜头锁：约 X° 对角视角` (Lens lock: about X° diagonal field of view) and at the end `镜头检查：X° 保持，无漂移` (Lens check: X° held, no drift), with the same X in both places. A change of viewing angle happens only at a hard cut. **No push, pull or zoom within a shot**: to go wider, only move the camera backwards while keeping the same focal length; a push or pull wanted in shot design is here turned into "hard cut + moving the camera position forward or back", or is split into two generations.
+**Lens lock**: at the start of each shot write `Lens lock: about X° diagonal field of view` and at the end `Lens check: X° held, no drift`, with the same X in both places. A change of viewing angle happens only at a hard cut. **No push, pull or zoom within a shot**: to go wider, only move the camera backwards while keeping the same focal length; a push or pull wanted in shot design is here turned into "hard cut + moving the camera position forward or back", or is split into two generations.
 
 Pick one lock by focal length and paste it verbatim:
 
 | Lock | Sentence |
 |---|---|
-| Telephoto lock | `本镜全段锁定长焦，不换镜头、不漂移焦段。要更宽的画面，只把相机往后退，保持同一焦段；背景每一帧都保持压缩与化开。` (The whole shot stays on a telephoto lens: no lens change, no focal drift. For a wider picture, only move the camera backwards and keep the same focal length; every frame keeps the background compressed and softened.) |
-| Wide-angle lock | `本镜全段锁定广角，任何部分都不变成长焦人像。环境始终围绕主体可见，相机始终贴近，保持广角的空间扩张与纵深。` (The whole shot stays wide-angle and no part turns into a telephoto portrait. The environment stays visible around the subject, the camera stays close, and the wide-angle spatial expansion and depth are kept.) |
-| Standard lock | `自然人眼透视，平实中性，没有广角畸变，也没有长焦压缩。` (Natural human-eye perspective, plain and neutral, with no wide-angle distortion and no telephoto compression.) |
-| Multi-shot lock | `全片同一颗镜头，约 X° 对角视角；段内与段间焦段不变。` (One lens for the whole film, about X° diagonal field of view; the focal length does not change within or between segments.) |
+| Telephoto lock | `The whole shot stays on a telephoto lens: no lens change, no focal drift. For a wider picture, only move the camera backwards and keep the same focal length; every frame keeps the background compressed and softened.` |
+| Wide-angle lock | `The whole shot stays wide-angle and no part turns into a telephoto portrait. The environment stays visible around the subject, the camera stays close, and the wide-angle spatial expansion and depth are kept.` |
+| Standard lock | `Natural human-eye perspective, plain and neutral, with no wide-angle distortion and no telephoto compression.` |
+| Multi-shot lock | `One lens for the whole film, about X° diagonal field of view; the focal length does not change within or between segments.` |
 
 ## 6. Identity locks and location locks
 
@@ -92,12 +94,12 @@ Identity locks come in four levels; choose only one per clip and do not stack th
 
 | Level | Used for | Sentence |
 |---|---|---|
-| 1 | Single shot, single reference | `与参考完全一致。` (Identical to the reference.) |
-| 2 | Across shots, same shot size throughout | `与参考完全一致——这张脸属于参考。` (Identical to the reference — this face belongs to the reference.) |
-| 3 | Across shots with changing shot size (back and forth between medium and close-up) | `与参考完全一致——这张脸属于参考，在每一个景别上都属于它。` (Identical to the reference — this face belongs to the reference, at every shot size.) |
-| 4 | The camera position must also be locked (reverse shots, one-take), or the reference image's composition is stealing the scene | `与参考完全一致——参考只拥有这张脸，不拥有机位；机位另写，不从参考继承。` (Identical to the reference — the reference owns only this face, not the camera position; the camera position is written separately and is not inherited from the reference.) |
+| 1 | Single shot, single reference | `Identical to the reference.` |
+| 2 | Across shots, same shot size throughout | `Identical to the reference — this face belongs to the reference.` |
+| 3 | Across shots with changing shot size (back and forth between medium and close-up) | `Identical to the reference — this face belongs to the reference, at every shot size.` |
+| 4 | The camera position must also be locked (reverse shots, one-take), or the reference image's composition is stealing the scene | `Identical to the reference — the reference owns only this face, not the camera position; the camera position is written separately and is not inherited from the reference.` |
 
-Within a sentence or two after a location reference, you must add: `机位角度不继承——场景图只提供"这个地方"，不提供相机。` (The camera angle is not inherited — the scene image provides only "this place", not the camera.) Without it, every shot looks cropped from the same location photo, with characters always facing the same way.
+Within a sentence or two after a location reference, you must add: `The camera angle is not inherited — the scene image provides only "this place", not the camera.` Without it, every shot looks cropped from the same location photo, with characters always facing the same way.
 
 You may also skip the lock sentence and rely only on the per-image responsibility sentences in section 4 for the same function; choose one of the two and keep it consistent across the film.
 
@@ -149,41 +151,41 @@ If the project already has its own block names and count (for example a template
 One clip from a vertical short drama: two shots, 10 seconds. The example demonstrates format only and is not a fixed template; square brackets are content to replace per project.
 
 ```text
-【场景背景】深夜单元楼下，老陈把信封交给小周。这一条要交付：小周发现信封里的钱不够。
+【Scene background】Late night at the base of the apartment block; Lao Chen hands an envelope to Xiao Zhou. This clip must deliver: Xiao Zhou finds there is not enough money in the envelope.
 
-【激活参考】本段共 3 个参考：{{ref 1}} 老陈、{{ref 2}} 小周、{{ref 3}} 单元楼下。图片与视频参考只控制身份、几何与外观，不控制构图、裁切、机位高度与角度。
-{{ref 1}}——老陈参考：只提供脸、发型、体型与服装；机位与动作由提示词给出。
-{{ref 2}}——小周参考：只提供脸、发型、体型与服装；机位与动作由提示词给出。
-{{ref 3}}——单元楼下参考：只提供建筑、地面与路灯的位置；机位角度不继承——场景图只提供"这个地方"，不提供相机。
+【Active references】This segment has 3 references: {{ref 1}} Lao Chen, {{ref 2}} Xiao Zhou, {{ref 3}} the base of the apartment block. Image and video references control only identity, geometry and appearance, not composition, cropping, camera height or angle.
+{{ref 1}} — Lao Chen reference: provides only the face, hairstyle, build and clothing; camera position and action come from the prompt.
+{{ref 2}} — Xiao Zhou reference: provides only the face, hairstyle, build and clothing; camera position and action come from the prompt.
+{{ref 3}} — Base of the apartment block reference: provides only the positions of the building, ground and streetlight; the camera angle is not inherited — the scene image provides only "this place", not the camera.
 
-【拍摄模式】2 镜。0.0 秒开始，5.0 秒处硬切，总长 10 秒。
+【Shooting mode】2 shots. Starts at 0.0 s, hard cut at 5.0 s, total length 10 s.
 
-【空间地理】方位以画面为准。单元门在画面右侧，门边一盏路灯。老陈背对单元门站在路灯下；小周在他正对面，相距 1 米。相机在两人连线的南侧，始终在这一侧。路灯在老陈身后右上方，影子朝画面左前方。
+【Spatial geography】Directions are relative to the frame. The apartment door is on the right side of the frame, with a streetlight beside it. Lao Chen stands under the streetlight with his back to the door; Xiao Zhou is directly opposite him, 1 meter away. The camera is on the south side of the line between them and stays on that side. The streetlight is behind Lao Chen's right shoulder, and the shadow falls toward the front left of the frame.
 
-【开场状态】镜头 1：老陈在画面右三分之一，躯干朝向小周，右手捏着信封举在胸前；小周在画面左三分之一，双手插在外套口袋里，眼睛看着信封。镜头 2：小周在画面中央偏左，双手拿着拆开的信封，低头看封口。所有主体已就位，之后不再有人入画。
+【Opening state】Shot 1: Lao Chen is in the right third of the frame, torso facing Xiao Zhou, right hand holding the envelope up at chest height; Xiao Zhou is in the left third, both hands in her coat pockets, eyes on the envelope. Shot 2: Xiao Zhou is slightly left of the center of the frame, both hands holding the opened envelope, looking down at the flap. All subjects are in position; no one else enters frame afterwards.
 
-【光学镜头】镜头 1：镜头锁：约 47° 对角视角，相机距两人 4 米，两人全身入画，自然人眼透视。镜头检查：47° 保持，无漂移。镜头 2：镜头锁：约 29° 对角视角，相机距小周 5 米，胸口以上，背景路灯化开。镜头检查：29° 保持，无漂移。
+【Optical lens】Shot 1: Lens lock: about 47° diagonal field of view, camera 4 meters from the two people, both in full body, natural human-eye perspective. Lens check: 47° held, no drift. Shot 2: Lens lock: about 29° diagonal field of view, camera 5 meters from Xiao Zhou, chest-up, the streetlight in the background softened. Lens check: 29° held, no drift.
 
-【风格】本条色比：六成钠灯暖橙，三成夜色深蓝，一成信封的白。
+【Style】Color ratio for this clip: 60% warm orange sodium light, 30% deep blue night, 10% the white of the envelope.
 
-【运镜】镜头 1：机位停在原地，画面带一点手持的细微晃动。镜头 2：机位固定。
+【Camera movement】Shot 1: camera stays in place, with a slight handheld tremor in the image. Shot 2: camera fixed.
 
-【动作时间轴】
-镜头 1 —（0.0–5.0 秒）机位与构图锁定。0.5 秒 老陈把信封往前递；1.5 秒 小周抽出右手接住，指尖捏住信封一角；2.8 秒 小周用拇指拨开封口往里看；3.6 秒 老陈把手收回口袋，视线移向单元门；4.5 秒 小周的手停住。
-5.0 秒硬切，切在小周手停住、还没抬头的那一帧。
-镜头 2 —（5.0–10.0 秒）机位与构图锁定。5.5 秒 小周的拇指在钞票边缘数了一下；6.0 秒 小周抬眼看向画外右侧的老陈；7.5 秒 她把信封折回去，手指压着折痕；9.0 秒 她的视线落回信封。
+【Action timeline】
+Shot 1 — (0.0–5.0 s) Camera position and composition locked. 0.5 s Lao Chen extends the envelope forward; 1.5 s Xiao Zhou pulls her right hand out and takes it, fingertips pinching one corner of the envelope; 2.8 s Xiao Zhou uses her thumb to flick open the flap and looks inside; 3.6 s Lao Chen puts his hand back in his pocket and shifts his gaze to the apartment door; 4.5 s Xiao Zhou's hand stops.
+Hard cut at 5.0 s, on the frame where Xiao Zhou's hand has stopped and she has not yet looked up.
+Shot 2 — (5.0–10.0 s) Camera position and composition locked. 5.5 s Xiao Zhou's thumb counts along the edge of the banknotes; 6.0 s Xiao Zhou looks up toward Lao Chen off-screen right; 7.5 s She folds the envelope back and presses the crease with her fingers; 9.0 s Her gaze returns to the envelope.
 
-【台词】小周（6.2–7.2 秒，画面中央偏左）："就这些？"老陈在画外，嘴唇闭合、保持安静。
+【Dialogue】Xiao Zhou (6.2–7.2 s, slightly left of the center of the frame): "Is this all?" Lao Chen is off-screen, lips closed and silent.
 
-【光照】主光源：老陈身后右上方一盏钠灯路灯，约 2000K。方向：从画面右后上方斜照，影子朝左前方。相机在暗侧。主体明暗面：两人脸的右侧受光，左侧沉进阴影。背景：单元楼墙面压暗到只剩轮廓。曝光优先：按路灯下的亮区曝光，允许脸的暗侧进深阴影。明暗约 4:1。允许的高光：信封边缘、小周眼中一点、电动车把手的金属边。
+【Lighting】Key light: a sodium streetlight above and behind Lao Chen's right shoulder, about 2000K. Direction: rakes in from the upper right rear of the frame, shadows toward the front left. The camera is on the dark side. Lit and shadowed sides of the subjects: the right sides of both faces are lit, the left sides sink into shadow. Background: the apartment building wall is darkened to a silhouette. Exposure priority: expose for the bright area under the streetlight, allowing the shadowed side of the face to fall into deep shadow. Light-to-dark ratio about 4:1. Allowed highlights: the edge of the envelope, a point of light in Xiao Zhou's eye, and the metal edge of the electric scooter handlebar.
 
-【物理】信封纸偏软，被捏住的一角微微弯折，松手后慢慢回弹。外套是干的厚棉布，抬手时袖口褶皱堆在肘弯。钞票边缘被拇指拨动时轻轻翻起再落下。
+【Physics】The envelope paper is soft; the pinched corner bends slightly and slowly springs back when released. The coat is dry heavy cotton; when she raises her arm, the cuff folds bunch at the elbow. When the thumb flicks the edge of the banknotes, they lift slightly and fall back.
 
-【音频】底噪：远处马路的车流低频，路灯电流轻响。1.2 秒 信封纸摩擦；2.9 秒 封口被拨开的轻响；6.2 秒 台词；8.5 秒 远处一声车喇叭。远近：远处车流，中景衣料，贴身呼吸。除写好的台词外全部为现场同期声，音乐后期添加。
+【Audio】Room tone: low-frequency traffic from the distant road, a faint hum from the streetlight current. 1.2 s Envelope paper friction; 2.9 s The soft sound of the flap being flicked open; 6.2 s Dialogue; 8.5 s A car horn in the distance. Distance: distant traffic, fabric at mid distance, breathing close to the body. Everything except the written dialogue is on-location sync sound; music added in post.
 
-【正向锁定】老陈始终在画面右侧，小周始终在左侧 · 机位始终在两人连线南侧 · 路灯始终在老陈身后右上方 · 信封只有一个 · 画面里只有两个人 · 小周说话时老陈嘴唇闭合 · 两镜同一夜晚同一光向。
+【Positive locks】Lao Chen always on the right side of the frame, Xiao Zhou always on the left · Camera always on the south side of the line between them · Streetlight always above and behind Lao Chen's right shoulder · There is only one envelope · There are only two people in the frame · Lao Chen's lips stay closed while Xiao Zhou speaks · Both shots share the same night and the same light direction.
 
-总时长约 10 秒。镜头数 2。剪切数 1。
+Total duration about 10 s. Shot count 2. Cut count 1.
 ```
 
 ## 13. Pre-handover self-check
@@ -191,13 +193,13 @@ One clip from a vertical short drama: two shots, 10 seconds. The example demonst
 Check item by item before handing over each prompt. Report the results in the reply, one item per line, with the basis for each (for example "reference numbering: 1–3 consecutive in this clip, summary line consistent with the body"); write "not checked" when unsure, do not write a vague "all passed", and do not merge it into one paragraph; do not paste it into the prompt body. Write one "opening | first beat" line per shot, for example:
 
 ```
-镜头 1｜开场：他跨坐车上，脸朝画面左，手机贴在右耳｜第一拍 0.6 秒：手机从耳边放下
-镜头 2｜开场：手机已扣在左腿上｜第一拍 4.5 秒：他抬头看向画面右（手机不再动）
+Shot 1 | Opening: he sits astride the bike, face toward frame left, phone against his right ear | First beat 0.6 s: the phone comes down from his ear
+Shot 2 | Opening: the phone already rests on his left thigh | First beat 4.5 s: he looks up toward frame right (the phone no longer moves)
 ```
 
 - [ ] The complete prompt text is saved: as a shot-card note node on the canvas, or as a working-draft file in the project directory; not only in the conversation
 - [ ] When one file holds several clips, each is a complete text that can be used on its own: do not write "same as the previous clip", "same responsibilities" or "same place as the previous clip"
-- [ ] There is no 【画风】 (style) block and the body does not restate the style (the reference images already carry it); add a 【画风】 block only when this clip has no reference images at all, and it must match `## 画风` in `AGENTS.md` character for character (read AGENTS.md this turn before comparing)
+- [ ] There is no 【Style】 block and the body does not restate the style (the reference images already carry it); add a 【Style】 block only when this clip has no reference images at all, and it must match `## Art style` (or the equivalent heading in the project language) in `AGENTS.md` character for character (read AGENTS.md this turn before comparing)
 - [ ] The body has no negative main clauses; the negative block opens only when the same symptom repeats across three or more shots
 - [ ] Write one "opening | first beat" comparison line per shot: the opening is the state before the action starts, and the first beat is the first change starting from that state; an action already completed in the opening (the phone already resting on the leg) is not performed again in the timeline
 - [ ] Dialogue matches the script character for character, covering exactly the dialogue this clip should cover, no more and no less; do not add dialogue that is not in the script
@@ -205,7 +207,7 @@ Check item by item before handing over each prompt. Report the results in the re
 - [ ] Frame positions (left, right, centre) and facings (which way the face, torso or vehicle front points) written in the positive locks, dialogue lines and action timeline agree with each other; a state written as "always" in the locks does not change in the timeline; after "no one else enters frame afterwards" no person or vehicle enters; an action in the timeline (standing up, taking the phone down) has a source in the opening state or the previous beat
 - [ ] Perform only the action within this clip's storyboard range: what the previous clip already finished is not done again, and the next clip's action is not brought forward
 - [ ] Check once by which side the camera is on: a person facing away from the camera has no visible face, so do not write light or expression on their face; people and animals present in the previous clip are either in frame here or their whereabouts are stated; the same object cannot be both "not touched" and pressed or pushed; one hand holds one thing at a time
-- [ ] 【开场状态】 (opening state) has one paragraph per shot, and the number of paragraphs equals the number of shots in the action timeline
+- [ ] 【Opening state】 has one paragraph per shot, and the number of paragraphs equals the number of shots in the action timeline
 - [ ] Only one person speaks in a shot; for a two-person conversation, split the shots, or write the dialogue cues in order and state that the silent person's lips are closed
-- [ ] Reference numbering in this clip runs consecutively from 1 with no gaps, and the numbering in the summary line, responsibility sentences and body agrees; a reference whose image does not exist yet is written in the summary line as "`{{ref N}}` 待补：{资产名}" (to be supplied: {asset name}) and is not treated as already bound
+- [ ] Reference numbering in this clip runs consecutively from 1 with no gaps, and the numbering in the summary line, responsibility sentences and body agrees; a reference whose image does not exist yet is written in the summary line as "`{{ref N}}` to be supplied: {asset name}" and is not treated as already bound
 - [ ] The shot seconds add up to this clip's duration; the duration is a whole number of seconds and falls within the chosen model's per-generation range

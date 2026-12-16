@@ -115,20 +115,20 @@ This category does not use: story and dramaturgy, or group scenes in performance
 
 The example only demonstrates usage; it is not a template, and project content is written according to reality.
 
-- Requirement: "公司内训，给财务新人做 Excel 透视表的课，一共 6 节。" ("Corporate training: an Excel pivot table course for junior finance staff, 6 lessons in total.")
+- Requirement: "Corporate training: an Excel pivot table course for junior finance staff, 6 lessons in total."
 - Values: 8 minutes per lesson, instructor on camera + screen-recorded slides, 2–3 knowledge points per lesson; assessment is an in-class quiz.
 - Course map: Chapter 1 Organizing data (lessons 1–2) / Chapter 2 Pivot tables (lessons 3–5) / Chapter 3 Recap and chapter test (lesson 6).
 
-Lesson 3, "第一张透视表" ("The first pivot table"):
+Lesson 3, "The first pivot table":
 
 | Time | Segment | What goes here |
 |---|---|---|
-| 0:00–0:24 | Lesson goal | "这节学完，你能 30 秒做出按部门汇总的报销表。" ("After this lesson, you can produce a reimbursement summary by department in 30 seconds.") |
-| 0:24–0:48 | Previous review | "上节我们把表整理成一行一条记录——今天就用这张表。" ("Last lesson we organized the table into one record per row — today we use this table.") |
-| 0:48–4:48 | Knowledge points 1–3 | 插入透视表 / 把字段拖进行和值 / 改汇总方式 (insert a pivot table / drag fields into rows and values / change the summary method), 80 seconds each; verbal question at 3:00: "放进'值'和放进'行'有什么区别？" ("What is the difference between putting it in Values and putting it in Rows?") |
+| 0:00–0:24 | Lesson goal | "After this lesson, you can produce a reimbursement summary by department in 30 seconds." |
+| 0:24–0:48 | Previous review | "Last lesson we organized the table into one record per row — today we use this table." |
+| 0:48–4:48 | Knowledge points 1–3 | Insert a pivot table / drag fields into rows and values / change the summary method, 80 seconds each; verbal question at 3:00: "What is the difference between putting it in Values and putting it in Rows?" |
 | 4:48–6:00 | Demo / worked example | Walk through a 200-row reimbursement record completely, deliberately dragging the amount into Rows first, then changing it back |
-| 6:00–6:24 | Checkpoint | "要看每个人每月报销多少，字段该放哪？" ("To see how much each person reimburses per month, where should the field go?") Pause 10 seconds |
+| 6:00–6:24 | Checkpoint | "To see how much each person reimburses per month, where should the field go?" Pause 10 seconds |
 | 6:24–7:36 | Summary | Three points, corresponding to the lesson goal |
-| 7:36–8:00 | Next lesson preview | "原始表更新了，透视表怎么跟着变？" ("When the source table updates, how does the pivot table follow?") |
+| 7:36–8:00 | Next lesson preview | "When the source table updates, how does the pivot table follow?" |
 
 The easiest mistake: casually also covering conditional formatting and charts. That is the knowledge point of another lesson; stuffing it in makes this lesson overlong.

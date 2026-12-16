@@ -18,7 +18,7 @@ One at a time, each with two concrete options.
 4. **How long?** "A 3-minute short version, or an 8–10 minute medium-long version?"
 5. **Will you appear on camera?**—this determines whether to make a commentator board.
 
-If they say "你看着办" ("you decide"), settle on: break down one scene, A-tier material (stills + diagrams + original reenactments), 3 minutes, on-camera commentary, and explain that it can be overridden; if the judgment sentence cannot be elicited, give two angles to choose from.
+If they say "you decide", settle on: break down one scene, A-tier material (stills + diagrams + original reenactments), 3 minutes, on-camera commentary, and explain that it can be overridden; if the judgment sentence cannot be elicited, give two angles to choose from.
 
 ## 3. Specifications
 

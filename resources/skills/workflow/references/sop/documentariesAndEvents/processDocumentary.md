@@ -58,7 +58,7 @@ Three hard constraints: granularity follows "can you see the change", not the pr
 | Time-lapse footage | Needed when conditions allow | — | Fixed camera position, fixed light |
 | Protective gear | Needed when there are hazardous steps | Prop board | Shot in the start section together with the work permit |
 
-The real process is always live action. Generation only fills angles that cannot be filmed: macro, cross-section, internal structure, principle animation, marked as "illustrative" (示意).
+The real process is always live action. Generation only fills angles that cannot be filmed: macro, cross-section, internal structure, principle animation, marked as "illustrative".
 
 ## 6. Method references
 

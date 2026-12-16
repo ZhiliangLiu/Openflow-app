@@ -820,7 +820,7 @@ fn asset_type_for_mime(mime: &str) -> AssetType {
     }
 }
 
-pub(crate) const CHEAT_SHEET: &str = "V2: entities/*.xml, nodes/*.xml, docs/*.md, canvases/*.json (layout only, no semantic edges), openflow.toml. Use @{id} IDs; exactly one <variant id=\"default\">. read_skill protocol/* before edits. semantic_query, write with expectedRevision, fix diagnostics.";
+pub(crate) const CHEAT_SHEET: &str = "V2: entities/*.xml, nodes/*.xml, docs/*.md, canvases/*.json. @{id}; one <variant id=\"default\">. read_skill protocol/*. semantic_rename. grep literal, file/dir. unique oldText edit: semantic_query revision ok, else read; write needs observed revision; apply_patch full lines; verify receipts/diagnosticsOmitted/coverage.";
 const MAX_CARD_DESCRIPTION_BYTES: usize = 512;
 const MAX_CARD_TEXT_BYTES: usize = 2_000;
 const MAX_CARDS: usize = 20;
@@ -1466,4 +1466,18 @@ fn line_column(text: &str, offset: usize) -> (usize, usize) {
         .next()
         .map_or(1, |tail| tail.chars().count() + 1);
     (line, column)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CHEAT_SHEET;
+
+    #[test]
+    fn cheat_sheet_stays_within_prompt_budget() {
+        assert!(CHEAT_SHEET.len() <= 320);
+        assert!(CHEAT_SHEET.contains("semantic_rename"));
+        assert!(CHEAT_SHEET.contains("unique oldText edit: semantic_query revision ok, else read"));
+        assert!(CHEAT_SHEET.contains("write needs observed revision"));
+        assert!(CHEAT_SHEET.contains("apply_patch full lines"));
+    }
 }

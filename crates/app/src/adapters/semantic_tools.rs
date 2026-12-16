@@ -13,8 +13,9 @@ use canvas::{
     MediaContent, NodeId, NoteContent, Point, PrevizContent, ReferenceView, ViewPatch, Viewport,
 };
 use project_model::{
-    Diagnostic, RenameSubject, ResolvedTarget, SearchForms, SymbolCategory, SymbolId, SymbolRow,
-    Target, generate_id, normalize_search_text, parse_id, parse_target, resolve,
+    Diagnostic, RenameSubject, ResolvedTarget, SearchForms, SemanticSnapshot as CoreSemanticSnapshot,
+    SymbolCategory, SymbolId, SymbolRow, Target, generate_id, normalize_search_text, parse_id,
+    parse_target, resolve,
 };
 use serde_json::{Map, Value, json};
 use types::{CancellationToken, RunId};
@@ -35,6 +36,8 @@ const MAX_GREP_RESULTS: usize = 200;
 const MAX_CACHED_BASES: usize = 128;
 const MAX_CACHED_BASE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CACHED_RESULTS: usize = 64;
+const MAX_QUERY_EVIDENCE_PATHS: usize = 128;
+const MAX_QUERY_EVIDENCE_REVISIONS: usize = 8;
 const DEFAULT_QUERY_LIMIT: usize = 20;
 const MAXIMUM_QUERY_LIMIT: usize = 50;
 const MAX_DIAGNOSTICS: usize = 20;
@@ -67,6 +70,7 @@ pub(crate) struct SemanticToolRun {
     migration_source: Option<Arc<LegacyMigrationSource>>,
     bases: StateMutex<BTreeMap<String, ObservedBase>>,
     results: StateMutex<BTreeMap<String, CachedResult>>,
+    query_evidence: StateMutex<BTreeMap<String, BTreeSet<String>>>,
 }
 
 impl SemanticToolRun {
@@ -89,6 +93,7 @@ impl SemanticToolRun {
             migration_source,
             bases: StateMutex::new(BTreeMap::new()),
             results: StateMutex::new(BTreeMap::new()),
+            query_evidence: StateMutex::new(BTreeMap::new()),
         }
     }
 
@@ -315,6 +320,95 @@ impl SemanticToolRun {
         );
         Ok(output)
     }
+
+    fn note_query_source(&self, path: &str, revision: &str) {
+        if path.is_empty() || revision.is_empty() || is_private_path(path) {
+            return;
+        }
+        let Ok(path) = WorkspacePath::parse(path) else {
+            return;
+        };
+        let mut evidence = self
+            .query_evidence
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if !evidence.contains_key(path.as_str()) && evidence.len() >= MAX_QUERY_EVIDENCE_PATHS
+            && let Some(first) = evidence.keys().next().cloned()
+        {
+            evidence.remove(&first);
+        }
+        let revisions = evidence.entry(path.as_str().to_owned()).or_default();
+        if revisions.len() >= MAX_QUERY_EVIDENCE_REVISIONS
+            && let Some(first) = revisions.iter().next().cloned()
+        {
+            revisions.remove(&first);
+        }
+        revisions.insert(revision.to_owned());
+    }
+
+    fn record_query_evidence(&self, value: &Value) {
+        if let Some(items) = value.get("items").and_then(Value::as_array) {
+            for item in items {
+                if let Some(revision) = item.get("revision").and_then(Value::as_str)
+                    && let Some(path) = item
+                        .get("file")
+                        .or_else(|| item.get("path"))
+                        .and_then(Value::as_str)
+                {
+                    self.note_query_source(path, revision);
+                }
+            }
+        }
+        if let Some(item) = value.get("item")
+            && let (Some(revision), Some(path)) = (
+                item.get("revision").and_then(Value::as_str),
+                item.get("file").and_then(Value::as_str),
+            )
+        {
+            self.note_query_source(path, revision);
+        }
+    }
+
+    async fn edit_baseline(
+        &self,
+        path: &WorkspacePath,
+        revision: &str,
+        cancel: &CancellationToken,
+    ) -> Result<ObservedBase, ToolError> {
+        if cancel.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
+        let known = {
+            let evidence = self
+                .query_evidence
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            evidence
+                .get(path.as_str())
+                .is_some_and(|revisions| revisions.contains(revision))
+        };
+        if !known {
+            return Err(ToolError::Failed("semantic_edit.read_required".to_owned()));
+        }
+        let workspace = self.workspace()?;
+        let content = workspace
+            .read_limited(path, MAX_CACHED_BASE_BYTES as u64, cancel)
+            .await
+            .map_err(|error| match error {
+                WorkspaceError::FileTooLarge => ToolError::Failed("app.file_too_large".to_owned()),
+                other => workspace_tool_error(other),
+            })?;
+        let (bytes, actual) = content.into_parts();
+        if actual.as_str() != revision {
+            return Err(ToolError::Failed(
+                "semantic_edit.revision_changed: the file changed after semantic_query; read the file and retry with its current revision".to_owned(),
+            ));
+        }
+        Ok(ObservedBase {
+            bytes: Arc::from(bytes),
+            revision: actual,
+        })
+    }
 }
 
 pub(crate) fn build_semantic_tools(run: Arc<SemanticToolRun>) -> Vec<Arc<dyn Tool>> {
@@ -370,13 +464,13 @@ impl Tool for SemanticReadTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "read",
-            "Read a semantic source file with its exact revision.",
+            "Read a semantic source file. The result starts with the project-relative path, exact revision and line range, then the verbatim file slice; use offset and limit to continue reading.",
             json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": PATH_DESCRIPTION },
-                    "offset": { "type": "integer", "minimum": 1 },
-                    "limit": { "type": "integer", "minimum": 1 }
+                    "offset": { "type": "integer", "minimum": 1, "description": "First line to return, 1-based." },
+                    "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of lines to return." }
                 },
                 "required": ["path"]
             }),
@@ -427,12 +521,23 @@ impl Tool for SemanticReadTool {
                 .and_then(Value::as_u64)
                 .map(|value| value as usize);
             let slice = slice_lines(text, offset, limit);
+            let body = format!(
+                "{}\n{}",
+                read_slice_header(path.as_str(), revision.as_str(), &slice),
+                slice.text
+            );
             let details = json!({
                 "path": path.as_str(),
                 "revision": revision.as_str(),
-                "text": slice,
+                "text": slice.text,
+                "range": {
+                    "startLine": slice.first_line,
+                    "endLine": slice.last_line,
+                    "totalLines": slice.total_lines,
+                    "nextOffset": slice.next_offset,
+                },
             });
-            let output = ToolOutput::text(slice).with_details(details);
+            let output = ToolOutput::text(body).with_details(details);
             self.run.deduplicated(&call, output)
         })
     }
@@ -514,12 +619,12 @@ impl Tool for SemanticFindTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "find",
-            "Find files in the workspace matching a pattern.",
+            "Find files by path substring. path may be a project directory (searched recursively) or a single file; pattern matches the project-relative file path, not file contents. Returns at most 500 paths.",
             json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": PATH_DESCRIPTION },
-                    "pattern": { "type": "string", "description": "Case-insensitive file path substring; \"*\" matches every file." }
+                    "pattern": { "type": "string", "description": "Case-insensitive path substring; empty or \"*\" matches every file. This is not a content search or regular expression; use grep for contents." }
                 }
             }),
         )
@@ -543,41 +648,53 @@ impl Tool for SemanticFindTool {
                 .unwrap_or("")
                 .to_ascii_lowercase();
             let (workspace, root, is_source) = self.run.resolve_read(&root)?;
-            let mut queue = vec![root];
+            let root_is_file = match workspace.stat(&root).await {
+                Ok(Some(info)) => info.entry_type() == EntryType::File,
+                Ok(None) | Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => false,
+                Err(error) => return Err(workspace_tool_error(error)),
+            };
             let mut matches = Vec::new();
-            while let Some(directory) = queue.pop() {
-                if context.cancel.is_cancelled() {
-                    return Err(ToolError::Cancelled);
+            if root_is_file {
+                if path_matches_find(&pattern, root.as_str()) {
+                    matches.push(if is_source {
+                        migration_display(&root)
+                    } else {
+                        root.as_str().to_owned()
+                    });
                 }
-                let entries = match workspace.list(&directory).await {
-                    Ok(entries) => entries,
-                    Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => continue,
-                    Err(error) => return Err(workspace_tool_error(error)),
-                };
-                for entry in entries {
-                    let relative = entry.path().as_str();
-                    if is_private_path(relative) {
-                        continue;
+            } else {
+                let mut queue = vec![root];
+                while let Some(directory) = queue.pop() {
+                    if context.cancel.is_cancelled() {
+                        return Err(ToolError::Cancelled);
                     }
-                    if entry.entry_type() == EntryType::Directory {
-                        queue.push(entry.path().clone());
-                    } else if pattern.is_empty()
-                        || pattern == "*"
-                        || relative.to_ascii_lowercase().contains(&pattern)
-                    {
-                        let shown = if is_source {
-                            migration_display(entry.path())
-                        } else {
-                            relative.to_owned()
-                        };
-                        matches.push(shown);
-                        if matches.len() >= MAX_FIND_RESULTS {
-                            break;
+                    let entries = match workspace.list(&directory).await {
+                        Ok(entries) => entries,
+                        Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => continue,
+                        Err(error) => return Err(workspace_tool_error(error)),
+                    };
+                    for entry in entries {
+                        let relative = entry.path().as_str();
+                        if is_private_path(relative) {
+                            continue;
+                        }
+                        if entry.entry_type() == EntryType::Directory {
+                            queue.push(entry.path().clone());
+                        } else if path_matches_find(&pattern, relative) {
+                            let shown = if is_source {
+                                migration_display(entry.path())
+                            } else {
+                                relative.to_owned()
+                            };
+                            matches.push(shown);
+                            if matches.len() >= MAX_FIND_RESULTS {
+                                break;
+                            }
                         }
                     }
-                }
-                if matches.len() >= MAX_FIND_RESULTS {
-                    break;
+                    if matches.len() >= MAX_FIND_RESULTS {
+                        break;
+                    }
                 }
             }
             matches.sort();
@@ -601,13 +718,13 @@ impl Tool for SemanticGrepTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "grep",
-            "Search text files in the workspace for a substring.",
+            "Search text file contents for a literal substring. pattern is not a regular expression: a|b matches the three characters a, | and b. path may be a project directory (searched recursively) or a single file. Skips protected paths, non-UTF-8 files and files larger than 256 KiB; returns at most 200 matches.",
             json!({
                 "type": "object",
                 "properties": {
-                    "pattern": { "type": "string" },
+                    "pattern": { "type": "string", "description": "Literal substring, not a regular expression. Search alternatives with separate calls." },
                     "path": { "type": "string", "description": PATH_DESCRIPTION },
-                    "ignoreCase": { "type": "boolean" }
+                    "ignoreCase": { "type": "boolean", "description": "Match ASCII case-insensitively." }
                 },
                 "required": ["pattern"]
             }),
@@ -642,71 +759,179 @@ impl Tool for SemanticGrepTool {
             let root = self.run.parse_path(&call.arguments)?;
             deny_private_read(&root)?;
             let (workspace, root, is_source) = self.run.resolve_read(&root)?;
-            let mut queue = vec![root];
-            let mut hits = Vec::new();
-            while let Some(directory) = queue.pop() {
-                if context.cancel.is_cancelled() {
-                    return Err(ToolError::Cancelled);
-                }
-                let entries = match workspace.list(&directory).await {
-                    Ok(entries) => entries,
-                    Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => continue,
-                    Err(error) => return Err(workspace_tool_error(error)),
-                };
-                for entry in entries {
-                    let relative = entry.path().as_str();
-                    if is_private_path(relative) {
-                        continue;
+            let root_is_file = match workspace.stat(&root).await {
+                Ok(Some(info)) => info.entry_type() == EntryType::File,
+                Ok(None) | Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => false,
+                Err(error) => return Err(workspace_tool_error(error)),
+            };
+            let mut scan = GrepScan {
+                workspace: &workspace,
+                needle: &needle,
+                ignore_case,
+                cancel: &context.cancel,
+                hits: Vec::new(),
+                skipped: 0,
+                truncated: false,
+            };
+            if root_is_file {
+                scan.scan_file(&root, is_source).await?;
+            } else {
+                let mut queue = vec![root];
+                while let Some(directory) = queue.pop() {
+                    if context.cancel.is_cancelled() {
+                        return Err(ToolError::Cancelled);
                     }
-                    if entry.entry_type() == EntryType::Directory {
-                        queue.push(entry.path().clone());
-                        continue;
-                    }
-                    if entry.entry_type() != EntryType::File {
-                        continue;
-                    }
-                    let content = match workspace
-                        .read_limited(entry.path(), MAX_READ_BYTES as u64, &context.cancel)
-                        .await
-                    {
-                        Ok(content) => content,
-                        Err(WorkspaceError::Cancelled) => return Err(ToolError::Cancelled),
-                        Err(_) => continue,
+                    let entries = match workspace.list(&directory).await {
+                        Ok(entries) => entries,
+                        Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => continue,
+                        Err(error) => return Err(workspace_tool_error(error)),
                     };
-                    let (bytes, _) = content.into_parts();
-                    let Ok(text) = String::from_utf8(bytes) else {
-                        continue;
-                    };
-                    for (index, line) in text.lines().enumerate() {
-                        let matched = if ignore_case {
-                            line.to_ascii_lowercase().contains(&needle)
-                        } else {
-                            line.contains(&needle)
-                        };
-                        if matched {
-                            let shown = if is_source {
-                                migration_display(entry.path())
-                            } else {
-                                relative.to_owned()
-                            };
-                            hits.push(format!("{shown}:{}:{line}", index + 1));
-                            if hits.len() >= MAX_GREP_RESULTS {
-                                break;
-                            }
+                    for entry in entries {
+                        let relative = entry.path().as_str();
+                        if is_private_path(relative) {
+                            continue;
+                        }
+                        if entry.entry_type() == EntryType::Directory {
+                            queue.push(entry.path().clone());
+                            continue;
+                        }
+                        if entry.entry_type() != EntryType::File {
+                            continue;
+                        }
+                        scan.scan_file(entry.path(), is_source).await?;
+                        if scan.truncated {
+                            break;
                         }
                     }
-                    if hits.len() >= MAX_GREP_RESULTS {
+                    if scan.truncated {
                         break;
                     }
                 }
-                if hits.len() >= MAX_GREP_RESULTS {
-                    break;
-                }
             }
-            self.run
-                .deduplicated(&call, ToolOutput::text(hits.join("\n")))
+            let mut text = scan.hits.join("\n");
+            if let Some(note) = grep_note(pattern, &scan.hits, scan.skipped, scan.truncated) {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&note);
+            }
+            self.run.deduplicated(&call, ToolOutput::text(text))
         })
     }
+}
+
+struct GrepScan<'a> {
+    workspace: &'a Workspace,
+    needle: &'a str,
+    ignore_case: bool,
+    cancel: &'a CancellationToken,
+    hits: Vec<String>,
+    skipped: usize,
+    truncated: bool,
+}
+
+impl GrepScan<'_> {
+    async fn scan_file(
+        &mut self,
+        path: &WorkspacePath,
+        is_source: bool,
+    ) -> Result<(), ToolError> {
+        if self.cancel.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
+        let content = match self
+            .workspace
+            .read_limited(path, MAX_READ_BYTES as u64, self.cancel)
+            .await
+        {
+            Ok(content) => content,
+            Err(WorkspaceError::Cancelled) => return Err(ToolError::Cancelled),
+            Err(_) => {
+                self.skipped = self.skipped.saturating_add(1);
+                return Ok(());
+            }
+        };
+        let (bytes, _) = content.into_parts();
+        let Ok(text) = String::from_utf8(bytes) else {
+            self.skipped = self.skipped.saturating_add(1);
+            return Ok(());
+        };
+        let shown = if is_source {
+            migration_display(path)
+        } else {
+            path.as_str().to_owned()
+        };
+        for (index, line) in text.lines().enumerate() {
+            let matched = if self.ignore_case {
+                line.to_ascii_lowercase().contains(self.needle)
+            } else {
+                line.contains(self.needle)
+            };
+            if matched {
+                self.hits.push(format!("{shown}:{}:{line}", index + 1));
+                if self.hits.len() >= MAX_GREP_RESULTS {
+                    self.truncated = true;
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn path_matches_find(pattern: &str, relative: &str) -> bool {
+    pattern.is_empty() || pattern == "*" || relative.to_ascii_lowercase().contains(pattern)
+}
+
+fn grep_note(pattern: &str, hits: &[String], skipped: usize, truncated: bool) -> Option<String> {
+    let mut notes = Vec::new();
+    if hits.is_empty() && looks_like_regular_expression(pattern) {
+        notes.push(format!(
+            "grep matches literal text, not regular expressions; no literal occurrence of \"{}\" was found. Search each alternative with a separate grep call or read the file.",
+            bounded_pattern(pattern)
+        ));
+    }
+    if skipped > 0 {
+        let suffix = if hits.is_empty() {
+            " Use read on a specific path to inspect one."
+        } else {
+            ""
+        };
+        notes.push(format!(
+            "grep skipped {skipped} unreadable, non-UTF-8 or oversized file(s).{suffix}"
+        ));
+    }
+    if truncated {
+        notes.push(format!(
+            "grep stopped after {MAX_GREP_RESULTS} matches; narrow path or pattern for complete results."
+        ));
+    }
+    if notes.is_empty() {
+        None
+    } else {
+        Some(format!("[note] {}", notes.join("\n[note] ")))
+    }
+}
+
+fn looks_like_regular_expression(pattern: &str) -> bool {
+    pattern.contains('|')
+        || pattern.contains(".*")
+        || pattern.contains(".+")
+        || pattern.contains('\\')
+        || pattern.contains('[')
+        || pattern.contains(']')
+        || pattern.contains('(')
+        || pattern.contains(')')
+        || pattern.starts_with('^')
+        || pattern.ends_with('$')
+}
+
+fn bounded_pattern(pattern: &str) -> String {
+    let mut text = pattern.chars().take(80).collect::<String>();
+    if pattern.chars().count() > 80 {
+        text.push('…');
+    }
+    text
 }
 
 struct SemanticWriteTool {
@@ -723,7 +948,7 @@ impl Tool for SemanticWriteTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "write",
-            "Write a semantic source file using an observed revision or an absence claim. During a legacy migration, sourcePath copies a read-only legacy file into media/imports/ instead of taking content.",
+            "Write or fully replace a semantic source file. For an existing file, read it first and pass the observed revision as expectedRevision; a semantic_query revision alone is not accepted for write. Pass expectedRevision=null to create a new file; if the path already exists, the call returns a conflict. During a legacy migration, sourcePath copies a read-only legacy file into media/imports/ instead of taking content.",
             json!({
                 "type": "object",
                 "properties": {
@@ -879,7 +1104,7 @@ impl Tool for SemanticEditTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "edit",
-            "Replace one unique exact text span inside a semantic source file.",
+            "Replace one unique exact text span inside a semantic source file. expectedRevision is the file revision returned by semantic_query, read or write; semantic_query already returns it, so do not read the whole file just to get a revision. For full lines or multiple files use apply_patch.",
             json!({
                 "type": "object",
                 "properties": {
@@ -926,7 +1151,15 @@ impl Tool for SemanticEditTool {
                 .get("expectedRevision")
                 .and_then(Value::as_str)
                 .ok_or_else(|| ToolError::InvalidArguments("expectedRevision".to_owned()))?;
-            let observed = self.run.cached(&path, revision)?;
+            let observed = match self.run.cached(&path, revision) {
+                Ok(observed) => observed,
+                Err(ToolError::Failed(code)) if code == "semantic_edit.read_required" => {
+                    self.run
+                        .edit_baseline(&path, revision, &context.cancel)
+                        .await?
+                }
+                Err(error) => return Err(error),
+            };
             let text = std::str::from_utf8(&observed.bytes)
                 .map_err(|_| ToolError::Failed("app.invalid_utf8".to_owned()))?;
             match overlapping_match_count(text, old_text) {
@@ -1188,6 +1421,25 @@ impl SemanticQueryTool {
     }
 }
 
+const QUERY_CATEGORIES: [(&str, SymbolCategory); 12] = [
+    ("project", SymbolCategory::Project),
+    ("entity", SymbolCategory::Entity),
+    ("variant", SymbolCategory::Variant),
+    ("media", SymbolCategory::Media),
+    ("generation_node", SymbolCategory::GenerationNode),
+    ("generationnode", SymbolCategory::GenerationNode),
+    ("node", SymbolCategory::GenerationNode),
+    ("document", SymbolCategory::Document),
+    ("section", SymbolCategory::Section),
+    ("time_marker", SymbolCategory::TimeMarker),
+    ("timemarker", SymbolCategory::TimeMarker),
+    ("marker", SymbolCategory::TimeMarker),
+];
+
+fn query_category_names() -> Vec<&'static str> {
+    QUERY_CATEGORIES.iter().map(|(name, _)| *name).collect()
+}
+
 struct QueryArguments {
     search: Option<String>,
     category: Option<String>,
@@ -1236,22 +1488,27 @@ impl Tool for SemanticQueryTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "semantic_query",
-            "Query symbols, ids, aliases and diagnostics in the project model.",
+            "Query project symbols, ids, aliases and diagnostics. Items include id, name, aliases, category, address, file, revision, summary, selectors and members (immediate child symbols with their own address). Pass an item file and revision directly to edit for a unique inline replacement without reading the file first; use read before replacing a whole file. Results are paginated with nextCursor.",
             json!({
                 "type": "object",
                 "properties": {
-                    "search": { "type": "string" },
-                    "category": { "type": "string" },
-                    "target": { "type": "string" },
-                    "suggestIdFor": { "type": "string" },
-                    "diagnosticsPath": { "type": "string" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
-                    "cursor": { "type": "string" }
+                    "search": { "type": "string", "description": "Case-insensitive substring matched against names, aliases, pinyin, initials and ids. Omit to list by category." },
+                    "category": {
+                        "type": "string",
+                        "enum": query_category_names(),
+                        "description": "Symbol category. Canonical names: project, entity, variant, media, generation_node, document, section, time_marker; generationnode/node and timemarker/marker are aliases."
+                    },
+                    "target": { "type": "string", "description": "Resolve one @{id} target address (for example @{hero} or @{hero/lit}) to its item and diagnostics." },
+                    "suggestIdFor": { "type": "string", "description": "Suggest an unused id for a new symbol with this name." },
+                    "diagnosticsPath": { "type": "string", "description": "Project-relative file path; list that file's diagnostics in reading order." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Page size, default 20." },
+                    "cursor": { "type": "string", "description": "nextCursor from the same query; keep search, category, target and diagnosticsPath unchanged between pages." }
                 }
             }),
         )
         .with_access(ToolAccess::ReadOnly)
         .with_execution_mode(ExecutionMode::Parallel)
+        .with_guideline("The file and revision returned by semantic_query are the current baseline for that file and can be passed directly to edit for a unique substring replacement; do not read the whole file again just to get a revision. Replacing a whole file still requires read followed by write. address can be used directly as an @{...} reference, and members are immediate child symbols.")
     }
 
     fn execute(
@@ -1273,6 +1530,7 @@ impl Tool for SemanticQueryTool {
             } else {
                 symbol_query(&snapshot, &self.run.epoch, &arguments, offset)?
             };
+            self.run.record_query_evidence(&value);
             let output = ToolOutput::text(value.to_string()).with_details(value);
             self.run.deduplicated(&call, output)
         })
@@ -1786,7 +2044,7 @@ fn symbol_query(
         .iter()
         .skip(offset)
         .take(arguments.limit)
-        .map(|row| symbol_value(snapshot, row))
+        .map(|row| symbol_value(snapshot.core(), row))
         .collect::<Vec<_>>();
     let next = offset.saturating_add(items.len()) < total;
     let cursor = next.then(|| query_cursor(snapshot, epoch, arguments, offset + items.len()));
@@ -1816,17 +2074,11 @@ fn collect_rows(snapshot: &SemanticSnapshot, category: Option<SymbolCategory>) -
 
 fn parse_category(text: &str) -> Result<SymbolCategory, ToolError> {
     let normalized = text.trim().to_ascii_lowercase();
-    Ok(match normalized.as_str() {
-        "project" => SymbolCategory::Project,
-        "entity" => SymbolCategory::Entity,
-        "variant" => SymbolCategory::Variant,
-        "media" => SymbolCategory::Media,
-        "generation_node" | "generationnode" | "node" => SymbolCategory::GenerationNode,
-        "document" => SymbolCategory::Document,
-        "section" => SymbolCategory::Section,
-        "time_marker" | "timemarker" | "marker" => SymbolCategory::TimeMarker,
-        _ => return Err(ToolError::InvalidArguments("category".to_owned())),
-    })
+    QUERY_CATEGORIES
+        .iter()
+        .find(|(name, _)| *name == normalized.as_str())
+        .map(|(_, category)| *category)
+        .ok_or_else(|| ToolError::InvalidArguments("category".to_owned()))
 }
 
 fn row_matches(row: &SymbolRow, needle: &str) -> bool {
@@ -1841,7 +2093,24 @@ fn row_matches_forms(forms: &SearchForms, needle: &str) -> bool {
         || forms.id().contains(needle)
 }
 
-fn symbol_value(snapshot: &SemanticSnapshot, row: &SymbolRow) -> Value {
+fn symbol_value(snapshot: &CoreSemanticSnapshot, row: &SymbolRow) -> Value {
+    let members = member_values(snapshot, row);
+    json!({
+        "id": row.root().as_str(),
+        "name": row.display_name(),
+        "aliases": row.aliases(),
+        "category": row.category().as_str(),
+        "address": row.address(),
+        "canonicalAddress": row.address(),
+        "file": row.file(),
+        "revision": row.revision(),
+        "summary": row.summary(),
+        "selectors": symbol_selectors(row.category()),
+        "members": members,
+    })
+}
+
+fn member_values(snapshot: &CoreSemanticSnapshot, row: &SymbolRow) -> Vec<Value> {
     let mut children = snapshot
         .symbols()
         .filter(|candidate| {
@@ -1860,7 +2129,7 @@ fn symbol_value(snapshot: &SemanticSnapshot, row: &SymbolRow) -> Value {
             .cmp(&left_default)
             .then_with(|| left.address().cmp(right.address()))
     });
-    let members = children
+    children
         .into_iter()
         .map(|member| {
             json!({
@@ -1871,20 +2140,7 @@ fn symbol_value(snapshot: &SemanticSnapshot, row: &SymbolRow) -> Value {
                 "category": member.category().as_str(),
             })
         })
-        .collect::<Vec<_>>();
-    json!({
-        "id": row.root().as_str(),
-        "name": row.display_name(),
-        "aliases": row.aliases(),
-        "category": row.category().as_str(),
-        "address": row.address(),
-        "canonicalAddress": row.address(),
-        "file": row.file(),
-        "revision": row.revision(),
-        "summary": row.summary(),
-        "selectors": symbol_selectors(row.category()),
-        "members": members,
-    })
+        .collect()
 }
 
 fn symbol_selectors(category: SymbolCategory) -> Vec<&'static str> {
@@ -1912,7 +2168,7 @@ fn target_query(snapshot: &SemanticSnapshot, target: &str) -> Result<Value, Tool
             "project": snapshot.project_id(),
             "snapshotVersion": snapshot.version(),
             "target": target.as_str(),
-            "item": resolved_value(snapshot, &resolved),
+            "item": resolved_value(snapshot.core(), &resolved),
             "diagnostics": [],
         })),
         Err(diagnostic) => {
@@ -1932,9 +2188,9 @@ fn target_query(snapshot: &SemanticSnapshot, target: &str) -> Result<Value, Tool
     }
 }
 
-fn resolved_value(snapshot: &SemanticSnapshot, resolved: &ResolvedTarget) -> Value {
+fn resolved_value(snapshot: &CoreSemanticSnapshot, resolved: &ResolvedTarget) -> Value {
     let root = resolved.target().root();
-    let row = root.and_then(|root| snapshot.row(root.as_str()));
+    let row = snapshot.row(resolved.address());
     json!({
         "id": root.map_or_else(|| resolved.address().to_owned(), |root| root.as_str().to_owned()),
         "name": resolved.display_name(),
@@ -1942,9 +2198,12 @@ fn resolved_value(snapshot: &SemanticSnapshot, resolved: &ResolvedTarget) -> Val
         "category": resolved.category().as_str(),
         "address": resolved.target().as_str(),
         "canonicalAddress": resolved.address(),
+        "file": row.map(|row| row.file()),
+        "revision": row.map(|row| row.revision()),
         "summary": resolved.summary(),
         "description": resolved.description(),
         "selectors": symbol_selectors(resolved.category()),
+        "members": row.map(|row| member_values(snapshot, row)).unwrap_or_default(),
     })
 }
 
@@ -2437,30 +2696,141 @@ fn line_column(text: &str, offset: usize) -> (usize, usize) {
     (line, column)
 }
 
-fn slice_lines(text: &str, offset: usize, limit: Option<usize>) -> String {
+struct ReadSlice {
+    text: String,
+    first_line: usize,
+    last_line: usize,
+    total_lines: usize,
+    next_offset: Option<usize>,
+    oversized_line: Option<usize>,
+    truncated: bool,
+}
+
+fn slice_lines(text: &str, offset: usize, limit: Option<usize>) -> ReadSlice {
     let lines = text.split_inclusive('\n').collect::<Vec<_>>();
-    if offset >= lines.len() {
-        return String::new();
+    let total_lines = lines.len();
+    let first_line = offset.saturating_add(1);
+    if offset >= total_lines {
+        return ReadSlice {
+            text: String::new(),
+            first_line,
+            last_line: offset,
+            total_lines,
+            next_offset: None,
+            oversized_line: None,
+            truncated: false,
+        };
     }
-    let end = limit
-        .map(|count| offset.saturating_add(count).min(lines.len()))
-        .unwrap_or(lines.len());
+    let end = match limit {
+        Some(0) => offset,
+        Some(count) => offset.saturating_add(count).min(total_lines),
+        None => total_lines,
+    };
     let mut result = String::new();
-    for line in &lines[offset..end] {
-        if result.len() >= MAX_READ_BYTES {
-            break;
-        }
+    let mut last_line = offset;
+    let mut next_offset = None;
+    let mut oversized_line = None;
+    let mut truncated = false;
+    let mut stopped = false;
+    for (index, line) in lines[offset..end].iter().enumerate() {
+        let line_number = offset.saturating_add(index).saturating_add(1);
         let remaining = MAX_READ_BYTES.saturating_sub(result.len());
-        let mut end = line.len().min(remaining);
-        while end > 0 && !line.is_char_boundary(end) {
-            end -= 1;
-        }
-        result.push_str(&line[..end]);
-        if end < line.len() {
+        if line.len() > remaining {
+            truncated = true;
+            if line.len() > MAX_READ_BYTES {
+                oversized_line = Some(line_number);
+            } else {
+                next_offset = Some(line_number);
+            }
+            stopped = true;
             break;
+        }
+        result.push_str(line);
+        last_line = line_number;
+    }
+    if !stopped {
+        if end == offset && offset < total_lines {
+            truncated = true;
+        } else if last_line < total_lines {
+            truncated = true;
+            next_offset = Some(last_line.saturating_add(1));
         }
     }
-    result
+    ReadSlice {
+        text: result,
+        first_line,
+        last_line,
+        total_lines,
+        next_offset,
+        oversized_line,
+        truncated,
+    }
+}
+
+fn escape_header_value(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            '\u{2028}' => escaped.push_str("\\u2028"),
+            '\u{2029}' => escaped.push_str("\\u2029"),
+            other if other.is_control() => {
+                escaped.push_str(&format!("\\u{{{:x}}}", other as u32));
+            }
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
+fn read_slice_header(path: &str, revision: &str, slice: &ReadSlice) -> String {
+    let path = escape_header_value(path);
+    let revision = escape_header_value(revision);
+    let mut header = format!("path: {path}\nrevision: {revision}\n");
+    if slice.total_lines == 0 {
+        header.push_str("lines: 0 of 0\n");
+        return header;
+    }
+    if slice.first_line > slice.total_lines {
+        header.push_str(&format!(
+            "lines: 0 of {} (offset {} is past the end)\n",
+            slice.total_lines, slice.first_line
+        ));
+        return header;
+    }
+    if slice.last_line < slice.first_line {
+        if let Some(line) = slice.oversized_line {
+            header.push_str(&format!(
+                "lines: 0 of {} (line {line} exceeds the {} KiB read limit and cannot be returned by read)\n",
+                slice.total_lines,
+                MAX_READ_BYTES / 1024
+            ));
+        } else {
+            header.push_str(&format!(
+                "lines: 0 of {} (no complete lines returned)\n",
+                slice.total_lines
+            ));
+        }
+        return header;
+    }
+    header.push_str(&format!(
+        "lines: {}-{} of {}",
+        slice.first_line, slice.last_line, slice.total_lines
+    ));
+    if let Some(line) = slice.oversized_line {
+        header.push_str(&format!(
+            " (truncated; line {line} exceeds the {} KiB read limit and cannot be returned by read)",
+            MAX_READ_BYTES / 1024
+        ));
+    } else if let Some(next) = slice.next_offset {
+        header.push_str(&format!(" (truncated; continue with offset={next})"));
+    } else if slice.truncated {
+        header.push_str(" (truncated)");
+    }
+    header.push('\n');
+    header
 }
 
 fn overlapping_match_count(text: &str, needle: &str) -> usize {
@@ -3031,5 +3401,125 @@ mod tests {
         assert!(normalize_agent_path(escaped.to_str().expect("path"), &link).is_err());
         let missing = real.join("escape").join("new.md");
         assert!(normalize_agent_path(missing.to_str().expect("path"), &link).is_err());
+    }
+
+    #[test]
+    fn query_categories_parse_every_schema_alias() {
+        for (name, category) in QUERY_CATEGORIES {
+            assert_eq!(parse_category(name).expect("category"), category);
+        }
+        assert!(parse_category("unknown").is_err());
+        assert!(query_category_names().contains(&"marker"));
+    }
+
+    #[test]
+    fn read_slice_reports_range_and_continuation_offset() {
+        let slice = slice_lines("a\nb\nc\n", 1, Some(1));
+        assert_eq!(slice.text, "b\n");
+        assert_eq!(slice.first_line, 2);
+        assert_eq!(slice.last_line, 2);
+        assert_eq!(slice.total_lines, 3);
+        assert_eq!(slice.next_offset, Some(3));
+        assert!(slice.truncated);
+        let header = read_slice_header("docs/x.md", "rev", &slice);
+        assert!(header.contains("path: docs/x.md"));
+        assert!(header.contains("lines: 2-2 of 3"));
+        assert!(header.contains("offset=3"));
+        let empty = slice_lines("", 0, None);
+        assert_eq!(empty.text, "");
+        assert_eq!(empty.total_lines, 0);
+        assert!(!empty.truncated);
+        assert!(read_slice_header("docs/x.md", "rev", &empty).contains("lines: 0 of 0"));
+        let past = slice_lines("a\nb\n", 5, None);
+        assert_eq!(past.text, "");
+        assert_eq!(past.first_line, 6);
+        assert_eq!(past.next_offset, None);
+        assert!(read_slice_header("docs/x.md", "rev", &past).contains("past the end"));
+    }
+
+    #[test]
+    fn read_slice_stops_before_partial_lines_and_reports_oversized_lines() {
+        let mut text = "x".repeat(MAX_READ_BYTES - 2);
+        text.push('\n');
+        text.push_str("中中\n");
+        text.push_str("tail\n");
+        let slice = slice_lines(&text, 0, None);
+        assert_eq!(slice.text, format!("{}\n", "x".repeat(MAX_READ_BYTES - 2)));
+        assert_eq!(slice.last_line, 1);
+        assert_eq!(slice.next_offset, Some(2));
+        assert_eq!(slice.oversized_line, None);
+        assert!(slice.truncated);
+        let header = read_slice_header("docs/x.md", "rev", &slice);
+        assert!(header.contains("lines: 1-1 of 3"));
+        assert!(header.contains("continue with offset=2"));
+
+        let oversized_line = "中".repeat((MAX_READ_BYTES / 3) + 10);
+        let text = format!("head\n{oversized_line}\ntail\n");
+        let slice = slice_lines(&text, 0, None);
+        assert_eq!(slice.text, "head\n");
+        assert_eq!(slice.last_line, 1);
+        assert_eq!(slice.next_offset, None);
+        assert_eq!(slice.oversized_line, Some(2));
+        let header = read_slice_header("docs/x.md", "rev", &slice);
+        assert!(header.contains("truncated"));
+        assert!(header.contains("line 2 exceeds"));
+        assert!(!header.contains("continue with offset"));
+
+        let slice = slice_lines(&oversized_line, 0, None);
+        assert_eq!(slice.text, "");
+        assert_eq!(slice.last_line, 0);
+        assert_eq!(slice.next_offset, None);
+        assert_eq!(slice.oversized_line, Some(1));
+        let header = read_slice_header("docs/x.md", "rev", &slice);
+        assert!(header.contains("lines: 0 of 1"));
+        assert!(header.contains("line 1 exceeds"));
+    }
+
+    #[test]
+    fn read_slice_header_escapes_path_line_breaks() {
+        let slice = slice_lines("a\n", 0, None);
+        let header = read_slice_header("docs/evil\nrevision: forged.md", "real", &slice);
+        assert!(header.contains("path: docs/evil\\nrevision: forged.md"));
+        assert_eq!(
+            header
+                .lines()
+                .filter(|line| line.starts_with("revision: "))
+                .collect::<Vec<_>>(),
+            vec!["revision: real"]
+        );
+    }
+
+    #[test]
+    fn resolved_value_members_follow_the_resolved_row_and_selector() {
+        let source = "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc /></variant><variant id=\"lit\" name=\"Lit\"><desc>Light</desc></variant></entity>";
+        let revision = FileRevision::from_bytes(source.as_bytes())
+            .as_str()
+            .to_owned();
+        let mut update = SemanticUpdate::new();
+        update = update.with_file(parse_source(
+            SourceFile::new(
+                "entities/hero.xml".to_owned(),
+                revision.clone(),
+                Arc::from(source.as_bytes()),
+            ),
+            None,
+        ));
+        let snapshot = update_snapshot(None, update);
+        let variant_target = parse_target("hero/lit#desc").expect("variant target");
+        let resolved = resolve(&snapshot, &variant_target).expect("variant resolved");
+        let value = resolved_value(&snapshot, &resolved);
+        assert_eq!(value["address"], "hero/lit#desc");
+        assert_eq!(value["canonicalAddress"], "hero/lit");
+        assert_eq!(value["file"], "entities/hero.xml");
+        assert_eq!(value["revision"], revision);
+        let members = value["members"].as_array().expect("members");
+        assert!(
+            members.is_empty(),
+            "variant members must not return sibling variants: {members:?}"
+        );
+        let root_target = parse_target("hero").expect("root target");
+        let resolved = resolve(&snapshot, &root_target).expect("root resolved");
+        let value = resolved_value(&snapshot, &resolved);
+        assert_eq!(value["members"].as_array().map(Vec::len), Some(2));
     }
 }

@@ -180,7 +180,7 @@ impl Tool for MemoryListTool {
                 "additionalProperties": false
             }),
         )
-        .with_prompt_snippet("列出已保存的项目或全局记忆索引")
+        .with_prompt_snippet("List saved project and global memory indexes")
         .with_execution_mode(ExecutionMode::Parallel)
         .with_access(ToolAccess::ReadOnly)
     }
@@ -237,7 +237,7 @@ impl Tool for MemoryReadTool {
                 "additionalProperties": false
             }),
         )
-        .with_prompt_snippet("按作用域与 ID 读取完整记忆内容")
+        .with_prompt_snippet("Read full memory content by scope and ID")
         .with_execution_mode(ExecutionMode::Parallel)
         .with_access(ToolAccess::ReadOnly)
     }
@@ -315,7 +315,7 @@ impl Tool for MemorySearchTool {
                 "additionalProperties": false
             }),
         )
-        .with_prompt_snippet("按关键词检索项目或全局记忆")
+        .with_prompt_snippet("Search project or global memories by keyword")
         .with_execution_mode(ExecutionMode::Parallel)
         .with_access(ToolAccess::ReadOnly)
     }
@@ -416,8 +416,8 @@ impl Tool for MemorySaveTool {
                 "additionalProperties": false
             }),
         )
-        .with_prompt_snippet("保存或更新跨轮次、跨会话的长期记忆")
-        .with_guideline("仅保存经用户确认的持久偏好、创作规则或项目决策；更新既有主题时复用原 id，避免重复碎片记忆。新建时省略 expectedVersion；更新前先用 memory_read 取得 version 并原样回传，避免覆盖并行会话或外部编辑。")
+        .with_prompt_snippet("Save or update durable memory across turns and sessions")
+        .with_guideline("Save only durable preferences, creative rules, or project decisions confirmed by the user; reuse the original id when updating an existing topic to avoid duplicate fragmented memories. Omit expectedVersion when creating a new entry; before updating, call memory_read to get the version and pass it back unchanged to avoid overwriting parallel sessions or external edits.")
         .with_execution_mode(ExecutionMode::Sequential)
         .with_access(ToolAccess::Mutating)
     }
@@ -543,9 +543,9 @@ impl Tool for MemoryDeleteTool {
                 "additionalProperties": false
             }),
         )
-        .with_prompt_snippet("删除过时或错误的记忆条目")
+        .with_prompt_snippet("Delete obsolete or incorrect memory entries")
         .with_guideline(
-            "删除前先读取条目；删除会弹出操作审批，只有用户确认且内容版本未变化时才真正移除。",
+            "Read the entry before deleting; deletion shows an approval prompt, and the entry is removed only when the user confirms and the content version has not changed.",
         )
         .with_execution_mode(ExecutionMode::Sequential)
         .with_access(ToolAccess::Mutating)

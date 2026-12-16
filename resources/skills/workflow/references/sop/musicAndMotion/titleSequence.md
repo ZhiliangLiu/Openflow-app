@@ -119,7 +119,7 @@ This category does not use: story and dramaturgy, segmentation and assembly, or 
 
 The example only demonstrates usage; it is not a template, and project content is written according to reality.
 
-- Requirement: "我们做美食账号，想要一个每期都能用的片头。" ("We run a food account and want an opening usable in every episode.")
+- Requirement: "We run a food account and want an opening usable in every episode."
 - Values: brand guideline: primary orange, secondary dark gray; 4-second opening + three end-card tiers; sonic logo is a 2.5-second sizzle as food hits the pan; horizontal, vertical, and square ratios.
 
 Frame-by-frame table (S1 output, 4 seconds = 120 frames at 30 fps):

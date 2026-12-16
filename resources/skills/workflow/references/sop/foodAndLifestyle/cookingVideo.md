@@ -109,7 +109,7 @@ This category does not use: story and dramaturgy, or the performance part of per
 
 The example only demonstrates usage; it is not a template, and project content is written according to reality.
 
-- Requirement: "教一个一人份的番茄炒蛋，要蛋嫩的那种。" ("Teach a one-person portion of tomato and egg stir-fry, the kind with tender eggs.")
+- Requirement: "Teach a one-person portion of tomato and egg stir-fry, the kind with tender eggs."
 - Values: 60-second quick version; can shoot hands, pan, and fire; home gas stove with a range hood; key ratios in grams.
 - One sentence: after watching, they can make it, and know what "tender eggs" looks like.
 
@@ -117,10 +117,10 @@ State change table (S1 output):
 
 | Step | What changed in this step | Subtitle | Shot |
 |---|---|---|---|
-| 1 | Score tomatoes with a cross and blanch for 10 seconds until the skin curls | "先去皮，汤汁才融得进蛋" ("Peel first, so the juices blend into the egg") | Close-up of hands peeling |
-| 2 | Beat two eggs with 10 g of water until fine bubbles form | "2 个蛋 + 10 克水" ("2 eggs + 10 g water") | Beating eggs in a bowl, scale in frame |
-| 3 | Add eggs to hot oil and remove when 70% set | "七成熟就出锅" ("Take it out at 70% done") | Close-up of the egg edges folding in the pan |
-| 4 | Stir tomatoes until collapsed and the sauce turns red; return the eggs and toss twice | "番茄出汁再放蛋" ("Add the egg after the tomatoes release their juice") | Low side angle |
+| 1 | Score tomatoes with a cross and blanch for 10 seconds until the skin curls | "Peel first, so the juices blend into the egg" | Close-up of hands peeling |
+| 2 | Beat two eggs with 10 g of water until fine bubbles form | "2 eggs + 10 g water" | Beating eggs in a bowl, scale in frame |
+| 3 | Add eggs to hot oil and remove when 70% set | "Take it out at 70% done" | Close-up of the egg edges folding in the pan |
+| 4 | Stir tomatoes until collapsed and the sauce turns red; return the eggs and toss twice | "Add the egg after the tomatoes release their juice" | Low side angle |
 
 Structural execution: 0–3 seconds chopsticks lift a piece of egg that wobbles with red sauce; 3–9 seconds "one-person tomato and egg stir-fry, the key is peeling first"; 9–42 seconds four steps; 42–51 seconds judgment: the sauce coats the back of a spoon and the egg springs back when pressed; 51–60 seconds pour over rice and take a bite, last line "if the tomatoes are not ripe, do not add the eggs yet".
 

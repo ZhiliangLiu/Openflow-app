@@ -1,6 +1,6 @@
 ---
 name: storyboard
-description: 'Use this skill whenever the director assigns a text storyboard from an existing plot and production constraints, for example "break this scene into shots", "draft the storyboard for this segment", "把这段剧情拆成镜头", or "给这一集写文字分镜". It defines shot content, continuity, and the written handoff.'
+description: 'Use this skill whenever the director assigns a text storyboard from an existing plot and production constraints, for example "break this scene into shots", "draft the storyboard for this segment", "split this plot into shots", or "write a text storyboard for this episode". It defines shot content, continuity, and the written handoff.'
 metadata:
   version: "1.1.0"
 ---

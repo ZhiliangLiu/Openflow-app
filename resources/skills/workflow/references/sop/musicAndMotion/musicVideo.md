@@ -113,7 +113,7 @@ Not used in this category: script and narration.
 
 The example only demonstrates usage; it is not a template, and project content is written according to the actual case.
 
-- Request: "I wrote a song called 《末班车》 ("Last Bus"), I sing it myself, and I want to make a music video. I won't appear on camera."
+- Request: "I wrote a song called 'Last Bus', I sing it myself, and I want to make a music video. I won't appear on camera."
 - Settled values: the singer does not appear; the protagonist is an original character; 70% narrative, 30% atmosphere; 4-minute full song + 30-second chorus cut; the visual symbol is "a folded bus ticket".
 - One sentence: with the sound off, you can see that someone finally gets off the bus; with the picture off, the song is still complete.
 

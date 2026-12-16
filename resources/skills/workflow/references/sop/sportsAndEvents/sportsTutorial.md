@@ -24,7 +24,7 @@ One at a time.
 3. Any injuries, surgery history, pregnancy, or cardiovascular issues?—if yes, make only a conservative version and put "ask a doctor first" at the beginning.
 4. What space and equipment are available, and what can substitute for what is missing?
 
-If they say "你看着办" ("you decide"), settle on: 120-second single movement, 3 breakdown steps, 1 error demonstration, front and side camera positions, an opening safety card, bodyweight only with no added load, and explain that it can be overridden.
+If they say "you decide", settle on: 120-second single movement, 3 breakdown steps, 1 error demonstration, front and side camera positions, an opening safety card, bodyweight only with no added load, and explain that it can be overridden.
 
 ## 3. Specifications
 
