@@ -1179,6 +1179,15 @@ pub fn reference_catalog_for(
     snapshot: &project_model::SemanticSnapshot,
     sources: &[String],
 ) -> ReferenceCatalog {
+    reference_catalog_for_canvas(snapshot, sources, None)
+}
+
+pub fn reference_catalog_for_canvas(
+    snapshot: &project_model::SemanticSnapshot,
+    sources: &[String],
+    canvas: Option<&app::CanvasDocumentV2>,
+) -> ReferenceCatalog {
+    let canvas_media_names = canvas_media_names(canvas);
     let mut spans = Vec::new();
     let mut seen = HashSet::new();
     for row in snapshot.symbols() {
@@ -1186,39 +1195,135 @@ pub fn reference_catalog_for(
         if !seen.insert(source.clone()) {
             continue;
         }
-        let display = resolved_display(snapshot, &source).unwrap_or_else(|| {
-            ReferenceDisplay::new(row.display_name())
-                .category(reference_category(row.category()))
-                .accessibility_label(accessibility_label(row.category(), row.display_name()))
-                .interactive(true)
-        });
+        let display = resolved_display_with_canvas(snapshot, &source, &canvas_media_names)
+            .unwrap_or_else(|| {
+                ReferenceDisplay::new(row.display_name())
+                    .category(reference_category(row.category()))
+                    .accessibility_label(accessibility_label(row.category(), row.display_name()))
+                    .interactive(true)
+            });
         spans.push(ReferenceSpan::new(source, display));
     }
     for source in sources {
         if !seen.insert(source.clone()) {
             continue;
         }
-        let display = resolved_display(snapshot, source).unwrap_or_else(|| {
-            let address = reference_source_address(source).unwrap_or(source);
-            ReferenceDisplay::new(address)
-                .category(ReferenceCategory::Unknown)
-                .disposition(ReferenceDisposition::Broken)
-                .accessibility_label(invalid_reference_label(address))
-                .open_hint(t!("doc.reference.invalid_hint").into_owned())
-                .interactive(true)
-        });
+        let display = resolved_display_with_canvas(snapshot, source, &canvas_media_names)
+            .unwrap_or_else(|| {
+                let address = reference_source_address(source).unwrap_or(source);
+                ReferenceDisplay::new(address)
+                    .category(ReferenceCategory::Unknown)
+                    .disposition(ReferenceDisposition::Broken)
+                    .accessibility_label(invalid_reference_label(address))
+                    .open_hint(t!("doc.reference.invalid_hint").into_owned())
+                    .interactive(true)
+            });
         spans.push(ReferenceSpan::new(source.clone(), display));
     }
     ReferenceCatalog::from_spans(spans)
+}
+
+fn canvas_media_names(canvas: Option<&app::CanvasDocumentV2>) -> HashMap<String, String> {
+    let mut names = HashMap::new();
+    let Some(canvas) = canvas else {
+        return names;
+    };
+    for node in canvas.nodes() {
+        let app::CanvasNodeData::Media(media) = node.data() else {
+            continue;
+        };
+        if media.is_empty() {
+            continue;
+        }
+        let Some(label) = media
+            .label()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+        else {
+            continue;
+        };
+        names
+            .entry(normalize_media_path(media.src()).to_owned())
+            .or_insert_with(|| label.to_owned());
+    }
+    names
+}
+
+fn normalize_media_path(path: &str) -> &str {
+    path.strip_prefix("media/").unwrap_or(path)
+}
+
+fn selector_label_from_value(selector: SelectorValue) -> SelectorLabel {
+    match selector {
+        SelectorValue::Name => SelectorLabel::Name,
+        SelectorValue::Summary => SelectorLabel::Summary,
+        SelectorValue::Desc => SelectorLabel::Description,
+        SelectorValue::Image => SelectorLabel::Image,
+        SelectorValue::Output => SelectorLabel::Output,
+        SelectorValue::First => SelectorLabel::FirstFrame,
+        SelectorValue::Last => SelectorLabel::LastFrame,
+        SelectorValue::Time(time) => SelectorLabel::Time {
+            milliseconds: time.get(),
+        },
+        SelectorValue::Frame(frame) => SelectorLabel::Frame { index: frame.get() },
+        SelectorValue::Ratio(ratio) => SelectorLabel::Ratio {
+            basis_points: ratio.get(),
+        },
+        _ => SelectorLabel::Name,
+    }
+}
+
+fn reference_display(
+    category: SymbolCategory,
+    base_name: &str,
+    selector_label: Option<SelectorLabel>,
+    open_hint: Option<String>,
+) -> ReferenceDisplay {
+    let mut name = base_name.to_owned();
+    if let Some(selector) = selector_label {
+        let label = selector_label_text(selector);
+        if !label.is_empty() {
+            name = format!("{name} · {label}");
+        }
+    }
+    let mut display = ReferenceDisplay::new(name)
+        .category(reference_category(category))
+        .accessibility_label(accessibility_label(category, base_name))
+        .interactive(true);
+    if let Some(hint) = open_hint {
+        display = display.open_hint(hint);
+    }
+    display
 }
 
 fn resolved_display(
     snapshot: &project_model::SemanticSnapshot,
     source: &str,
 ) -> Option<ReferenceDisplay> {
+    resolved_display_with_canvas(snapshot, source, &HashMap::new())
+}
+
+fn resolved_display_with_canvas(
+    snapshot: &project_model::SemanticSnapshot,
+    source: &str,
+    canvas_media_names: &HashMap<String, String>,
+) -> Option<ReferenceDisplay> {
     let address = reference_source_address(source)?;
     let target = Target::parse(address).ok()?;
-    let resolved = resolve(snapshot, &target).ok()?;
+    let canvas_name = target
+        .media_path()
+        .and_then(|path| canvas_media_names.get(normalize_media_path(path)))
+        .map(String::as_str);
+    let Ok(resolved) = resolve(snapshot, &target) else {
+        let name = canvas_name?;
+        let selector = target.selector().map(selector_label_from_value);
+        return Some(reference_display(
+            SymbolCategory::Media,
+            name,
+            selector,
+            None,
+        ));
+    };
     let open_hint = match resolved.category() {
         SymbolCategory::Entity | SymbolCategory::Variant => {
             let name = if resolved.category() == SymbolCategory::Variant {
@@ -1245,24 +1350,13 @@ fn resolved_display(
         | SymbolCategory::TimeMarker => None,
         _ => None,
     };
-    let mut name = resolved.display_path().to_owned();
-    if let Some(selector) = resolved.selector_label() {
-        let label = selector_label_text(selector);
-        if !label.is_empty() {
-            name = format!("{name} · {label}");
-        }
-    }
-    let mut display = ReferenceDisplay::new(name)
-        .category(reference_category(resolved.category()))
-        .accessibility_label(accessibility_label(
-            resolved.category(),
-            resolved.display_path(),
-        ))
-        .interactive(true);
-    if let Some(hint) = open_hint {
-        display = display.open_hint(hint);
-    }
-    Some(display)
+    let base_name = canvas_name.unwrap_or_else(|| resolved.display_path());
+    Some(reference_display(
+        resolved.category(),
+        base_name,
+        resolved.selector_label(),
+        open_hint,
+    ))
 }
 
 pub fn reference_display_name(
@@ -2468,7 +2562,7 @@ mod tests {
         CreativeDefaults, Diagnostic, DiagnosticCode, SemanticSnapshot, SemanticUpdate, Severity,
         SourceFile, SymbolCategory, parse_source, update_snapshot,
     };
-    use rich_text::ReferenceCategory;
+    use rich_text::{ReferenceCategory, ReferenceDisposition};
     use rust_i18n::t;
     use theme::{ThemePreference, ThemeRegistry};
 
@@ -2477,7 +2571,8 @@ mod tests {
         MentionState, ReferenceChip, ReferenceSelectorMode, candidate_badge,
         candidate_group_label, completion, diagnostic_key, diagnostic_message, format_diagnostic,
         format_diagnostic_error, mention_hint_actions, reopen_closed_chip_for_refinement,
-        reference_addresses, reference_at_offset, reference_catalog_for, reference_display_name,
+        reference_addresses, reference_at_offset, reference_catalog_for,
+        reference_catalog_for_canvas, reference_display_name,
         rewrite_reference_selector, with_description_only,
     };
 
@@ -3490,5 +3585,60 @@ mod tests {
         assert!(catalog
             .display("@{entity/missing}")
             .is_some_and(|display| display.open_hint.is_some()));
+    }
+
+    fn canvas_with_media(src: &str, label: Option<&str>) -> app::CanvasDocumentV2 {
+        let mut media = app::MediaContent::new(src.to_owned()).expect("media");
+        if let Some(label) = label {
+            media = media.with_label(label.to_owned()).expect("label");
+        }
+        let node = app::CanvasNode::new(
+            app::NodeId::parse("image-node").expect("node id"),
+            app::CanvasNodeData::Media(media),
+            app::Point::new(0.0, 0.0).expect("point"),
+        );
+        app::CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+            .expect("canvas")
+            .with_nodes(vec![node])
+            .expect("nodes")
+    }
+
+    #[test]
+    fn reference_catalog_for_canvas_uses_canvas_media_node_labels() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let snapshot = snapshot_with_sources(&[]);
+        let canvas = canvas_with_media(
+            "media/imports/image856e46abcdef.webp",
+            Some(" 苏白_成年_素色上衣长裤 "),
+        );
+        let sources = vec![
+            "@{media:imports/image856e46abcdef.webp}".to_owned(),
+            "@{media:imports/image856e46abcdef.webp#first}".to_owned(),
+            "@{media:imports/image856e46abcdef.webp#image}".to_owned(),
+        ];
+        let catalog = reference_catalog_for_canvas(&snapshot, &sources, Some(&canvas));
+        let bare = catalog.display(&sources[0]).expect("bare display");
+        assert_eq!(bare.name, "苏白_成年_素色上衣长裤");
+        assert_eq!(bare.category, ReferenceCategory::Media);
+        assert_eq!(bare.disposition, ReferenceDisposition::Valid);
+        assert_eq!(bare.accessibility_label, "Media 苏白_成年_素色上衣长裤");
+        let first = catalog.display(&sources[1]).expect("selector display");
+        assert_eq!(first.name, "苏白_成年_素色上衣长裤 · First frame");
+        assert_eq!(first.category, ReferenceCategory::Media);
+        assert_eq!(first.disposition, ReferenceDisposition::Valid);
+        let image = catalog.display(&sources[2]).expect("image selector display");
+        assert_eq!(image.name, "苏白_成年_素色上衣长裤 · Image");
+        let without_canvas = reference_catalog_for_canvas(&snapshot, &sources[..1], None);
+        let fallback = without_canvas
+            .display(&sources[0])
+            .expect("fallback display");
+        assert_eq!(fallback.name, "image856e46abcdef.webp");
+        let unlabeled = canvas_with_media("media/imports/image856e46abcdef.webp", None);
+        let without_label =
+            reference_catalog_for_canvas(&snapshot, &sources[..1], Some(&unlabeled));
+        let fallback = without_label
+            .display(&sources[0])
+            .expect("unlabeled display");
+        assert_eq!(fallback.name, "image856e46abcdef.webp");
     }
 }

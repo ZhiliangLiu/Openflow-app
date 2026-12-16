@@ -72,7 +72,8 @@ pub use mention_picker::{
     diagnostic_message, format_diagnostic, format_diagnostic_error, insert_reference,
     mention_page_size, mention_refinement_marker, recent_mentions, record_recent_mention,
     reference_addresses, reference_at_offset, reference_catalog, reference_catalog_for,
-    reference_category, reference_chips, reference_preview, reference_source_address,
+    reference_catalog_for_canvas, reference_category, reference_chips, reference_preview,
+    reference_source_address,
     reopen_closed_chip_for_refinement, with_description_only,
 };
 pub use menu::{AppMenu, AppMenuItem};
