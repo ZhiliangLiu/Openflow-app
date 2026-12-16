@@ -1,6 +1,7 @@
 use std::cell::Cell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use app::{AgentApprovalPolicy, AppHandle, ContextUsage};
@@ -8,7 +9,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::text::{TextView as StreamingTextView, TextViewMotion};
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::input::{Escape, Input};
+use gpui_kit::component::input::{Escape, Input, InputState, TextareaState};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::message_scroller::MessageScroller;
 use gpui_kit::component::tooltip::Tooltip;
@@ -36,9 +37,10 @@ use crate::design::media::cache::{ThumbnailCache, ThumbnailRequest};
 use crate::design::mention_picker::reference_display_name;
 use crate::design::toast::Toast;
 use crate::design::{
-    AppMenu, AppMenuItem, ArtTone, IconButton, InlineAlert, ReferenceAnchor, ReferenceDetails,
-    ReferenceDetailsEvent, Row, StageProgress, StatusTone, Surface, SurfaceVariant, action_button,
-    action_button_sized, apply_reference_edit, diagnostic_message, reference_chips, typography,
+    AppMenu, AppMenuItem, ArtTone, IconButton, InlineAlert, InputField, ReferenceAnchor,
+    ReferenceDetails, ReferenceDetailsEvent, Row, StageProgress, StatusTone, Surface,
+    SurfaceVariant, SwitchField, TextareaField, ToggleChip, action_button, action_button_sized,
+    apply_reference_edit, diagnostic_message, reference_chips, typography,
 };
 use crate::i18n::localize_error;
 use crate::perf::WorkloadCounters;
@@ -241,6 +243,239 @@ enum ApprovalChoice {
     AllowAllSandboxed,
 }
 
+#[derive(Default)]
+struct QuestionAnswers {
+    answered: HashSet<app::QuestionId>,
+    expired: HashSet<app::QuestionId>,
+}
+
+impl QuestionAnswers {
+    fn begin(&mut self, id: &app::QuestionId) -> bool {
+        if self.expired.contains(id) {
+            return false;
+        }
+        self.answered.insert(id.clone())
+    }
+
+    fn finish(
+        &mut self,
+        id: &app::QuestionId,
+        result: Result<(), app::AppError>,
+    ) -> Option<app::AppError> {
+        match result {
+            Ok(()) => None,
+            Err(error) if error.code().as_str() == "app.request_expired" => {
+                self.answered.remove(id);
+                self.expired.insert(id.clone());
+                None
+            }
+            Err(error) => {
+                self.answered.remove(id);
+                Some(error)
+            }
+        }
+    }
+
+    fn answered(&self, id: &app::QuestionId) -> bool {
+        self.answered.contains(id)
+    }
+
+    fn expired(&self, id: &app::QuestionId) -> bool {
+        self.expired.contains(id)
+    }
+
+    fn retain(&mut self, questions: &[app::PendingQuestion]) {
+        self.answered
+            .retain(|id| questions.iter().any(|question| question.id() == id));
+        self.expired
+            .retain(|id| questions.iter().any(|question| question.id() == id));
+    }
+}
+
+const QUESTION_FREE_TEXT_FIELD: &str = "answer";
+
+#[derive(Clone, Debug, Default)]
+struct QuestionDraft {
+    values: HashMap<String, serde_json::Value>,
+    error: Option<SharedString>,
+}
+
+impl QuestionDraft {
+    fn is_multi(field: &app::QuestionField) -> bool {
+        matches!(field.field_type.as_str(), "checkbox" | "multiselect" | "multiSelect")
+    }
+
+    fn is_switch(field: &app::QuestionField) -> bool {
+        matches!(field.field_type.as_str(), "switch" | "boolean" | "toggle")
+    }
+
+    fn is_number(field: &app::QuestionField) -> bool {
+        matches!(field.field_type.as_str(), "number" | "inputNumber")
+    }
+
+    fn selected_options(&self, field: &str) -> Vec<String> {
+        match self.values.get(field) {
+            Some(serde_json::Value::String(selected)) => vec![selected.clone()],
+            Some(serde_json::Value::Array(items)) => items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn select(&mut self, field: &app::QuestionField, option: &str) {
+        self.error = None;
+        if Self::is_multi(field) {
+            let mut items = self.selected_options(&field.field);
+            if let Some(index) = items.iter().position(|item| item == option) {
+                items.remove(index);
+            } else {
+                items.push(option.to_owned());
+            }
+            self.values.insert(
+                field.field.clone(),
+                serde_json::Value::Array(
+                    items.into_iter().map(serde_json::Value::String).collect(),
+                ),
+            );
+        } else {
+            self.values.insert(
+                field.field.clone(),
+                serde_json::Value::String(option.to_owned()),
+            );
+        }
+    }
+
+    fn set_switch(&mut self, field: &str, enabled: bool) {
+        self.error = None;
+        self.values
+            .insert(field.to_owned(), serde_json::Value::Bool(enabled));
+    }
+
+    fn switch(&self, field: &str) -> bool {
+        matches!(self.values.get(field), Some(serde_json::Value::Bool(true)))
+    }
+
+    fn answer(
+        &self,
+        request: &app::QuestionRequest,
+        text_values: &HashMap<String, String>,
+    ) -> Result<app::QuestionAnswer, SharedString> {
+        let mut values = serde_json::Map::new();
+        if request.fields.is_empty() {
+            let text = text_values
+                .get(QUESTION_FREE_TEXT_FIELD)
+                .map(|text| text.trim())
+                .unwrap_or_default();
+            if text.is_empty() {
+                return Err(SharedString::from(
+                    t!("agent.question.required").into_owned(),
+                ));
+            }
+            values.insert(
+                QUESTION_FREE_TEXT_FIELD.to_owned(),
+                serde_json::Value::String(text.to_owned()),
+            );
+            return Ok(app::QuestionAnswer { values });
+        }
+        for field in &request.fields {
+            let value = if Self::is_switch(field) {
+                serde_json::Value::Bool(self.switch(&field.field))
+            } else if !field.options.is_empty() {
+                if Self::is_multi(field) {
+                    let selected = self.selected_options(&field.field);
+                    if selected.is_empty() {
+                        if field.required {
+                            return Err(SharedString::from(
+                                t!("agent.question.required").into_owned(),
+                            ));
+                        }
+                        continue;
+                    }
+                    serde_json::Value::Array(
+                        selected
+                            .into_iter()
+                            .map(serde_json::Value::String)
+                            .collect(),
+                    )
+                } else {
+                    let Some(selected) = self
+                        .values
+                        .get(&field.field)
+                        .and_then(|value| value.as_str())
+                        .map(str::to_owned)
+                    else {
+                        if field.required {
+                            return Err(SharedString::from(
+                                t!("agent.question.required").into_owned(),
+                            ));
+                        }
+                        continue;
+                    };
+                    if !field.options.iter().any(|option| option == &selected) {
+                        return Err(SharedString::from(
+                            t!("agent.question.invalid").into_owned(),
+                        ));
+                    }
+                    serde_json::Value::String(selected)
+                }
+            } else {
+                let raw = text_values
+                    .get(&field.field)
+                    .map(|text| text.trim())
+                    .unwrap_or_default();
+                if raw.is_empty() {
+                    if field.required {
+                        return Err(SharedString::from(
+                            t!("agent.question.required").into_owned(),
+                        ));
+                    }
+                    continue;
+                }
+                if Self::is_number(field) {
+                    let Ok(number) = raw.parse::<f64>() else {
+                        return Err(SharedString::from(
+                            t!("agent.question.invalid").into_owned(),
+                        ));
+                    };
+                    serde_json::Number::from_f64(number)
+                        .map(serde_json::Value::Number)
+                        .ok_or_else(|| {
+                            SharedString::from(t!("agent.question.invalid").into_owned())
+                        })?
+                } else {
+                    serde_json::Value::String(raw.to_owned())
+                }
+            };
+            values.insert(field.field.clone(), value);
+        }
+        Ok(app::QuestionAnswer { values })
+    }
+}
+
+#[derive(Clone)]
+enum QuestionInput {
+    Single(Entity<InputState>),
+    Multi(Entity<TextareaState>),
+}
+
+fn read_question_text_values(
+    inputs: &HashMap<String, QuestionInput>,
+    cx: &App,
+) -> HashMap<String, String> {
+    inputs
+        .iter()
+        .map(|(field, input)| {
+            let value = match input {
+                QuestionInput::Single(state) => state.read(cx).value().to_string(),
+                QuestionInput::Multi(state) => state.read(cx).value().to_string(),
+            };
+            (field.clone(), value)
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy)]
 enum QueueAction {
     Steer,
@@ -297,6 +532,9 @@ pub struct AgentPanel {
     prefs: Entity<UiPreferences>,
     approvals: Vec<app::PendingApproval>,
     approval_answers: ApprovalAnswers,
+    questions: Vec<app::PendingQuestion>,
+    question_answers: QuestionAnswers,
+    question_drafts: HashMap<app::QuestionId, QuestionDraft>,
     default_selection: Option<app::ModelSelection>,
     session_model: Option<(String, String)>,
     session_thinking: Option<Option<app::ThinkingLevel>>,
@@ -348,6 +586,7 @@ impl AgentPanel {
         let handle = app_state.read(cx).handle().clone();
         let thumbnails = cx.new(|cx| ThumbnailCache::new(handle, MESSAGE_IMAGE_CACHE_BYTES, cx));
         let approvals = app_state.read(cx).approvals().to_vec();
+        let questions = app_state.read(cx).questions().to_vec();
         let window_handle = window.window_handle();
         let history_panel = cx.weak_entity();
         let viewport_panel = cx.weak_entity();
@@ -385,6 +624,9 @@ impl AgentPanel {
             prefs,
             approvals,
             approval_answers: ApprovalAnswers::default(),
+            questions,
+            question_answers: QuestionAnswers::default(),
+            question_drafts: HashMap::new(),
             default_selection: None,
             session_model: None,
             session_thinking: None,
@@ -445,6 +687,7 @@ impl AgentPanel {
                         this.retry_task = None;
                         this.templates.clear();
                         this.refresh_approvals(cx);
+                        this.refresh_questions(cx);
                         this.composer.update(cx, |composer, cx| {
                             composer.set_templates(Vec::new(), cx);
                             composer.set_stopping(false, cx);
@@ -456,6 +699,7 @@ impl AgentPanel {
                     }
                     AppStateEvent::SnapshotReplaced => {
                         this.refresh_approvals(cx);
+                        this.refresh_questions(cx);
                         this.open_session(cx);
                         this.load_templates(cx);
                         this.load_skills(cx);
@@ -477,6 +721,7 @@ impl AgentPanel {
                     }
                     AppStateEvent::PendingInteractionsUpdated => {
                         this.refresh_approvals(cx);
+                        this.refresh_questions(cx);
                         cx.notify();
                     }
                     AppStateEvent::SettingsChanged => this.load_models(cx),
@@ -1555,6 +1800,7 @@ impl AgentPanel {
     ) {
         self.history_open = false;
         self.approvals.clear();
+        self.questions.clear();
         let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
         let default_label = semantic
             .as_ref()
@@ -1592,6 +1838,7 @@ impl AgentPanel {
     ) {
         self.history_open = false;
         self.approvals.clear();
+        self.questions.clear();
         let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
         let default_label = semantic
             .as_ref()
@@ -1625,6 +1872,7 @@ impl AgentPanel {
     ) {
         let zh = rust_i18n::locale().starts_with("zh");
         self.history_open = false;
+        self.questions.clear();
         let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
         let default_label = semantic
             .as_ref()
@@ -1682,6 +1930,50 @@ impl AgentPanel {
                 },
             ),
         ];
+        let question_request = app::QuestionRequest::new(
+            app::RunId::new(),
+            app::SessionHandle::for_snapshot(),
+            if zh {
+                "雨夜分镜方案确认"
+            } else {
+                "Confirm rainy-night storyboard plan"
+            },
+            if zh {
+                "是否按当前方案生成三格分镜并写入 `nodes/shot.xml`？"
+            } else {
+                "Generate the three-panel storyboard and write it to `nodes/shot.xml` with the current plan?"
+            },
+        )
+        .with_fields(vec![
+            app::QuestionField {
+                field: "decision".to_owned(),
+                title: if zh {
+                    "方案决定".to_owned()
+                } else {
+                    "Decision".to_owned()
+                },
+                field_type: "radio".to_owned(),
+                options: vec!["approve".to_owned(), "reject".to_owned()],
+                required: true,
+            },
+            app::QuestionField {
+                field: "feedback".to_owned(),
+                title: if zh {
+                    "补充说明（可选）".to_owned()
+                } else {
+                    "Notes (optional)".to_owned()
+                },
+                field_type: "textarea".to_owned(),
+                options: Vec::new(),
+                required: false,
+            },
+        ]);
+        self.questions = vec![app::PendingQuestion::for_snapshot(
+            app::QuestionId::from_host("snapshot-question-1"),
+            question_request,
+        )];
+        self.question_answers = QuestionAnswers::default();
+        self.question_drafts.clear();
         self.composer.update(cx, |composer, cx| {
             composer.set_semantic_snapshot(semantic, cx);
             composer.set_value("", window, cx);
@@ -1828,6 +2120,13 @@ impl AgentPanel {
     fn refresh_approvals(&mut self, cx: &mut Context<Self>) {
         self.approvals = self.app_state.read(cx).approvals().to_vec();
         self.approval_answers.retain(&self.approvals);
+    }
+
+    fn refresh_questions(&mut self, cx: &mut Context<Self>) {
+        self.questions = self.app_state.read(cx).questions().to_vec();
+        self.question_answers.retain(&self.questions);
+        self.question_drafts
+            .retain(|id, _| self.questions.iter().any(|question| question.id() == id));
     }
 
     fn answer(
@@ -2967,21 +3266,42 @@ impl AgentPanel {
         !self.history_open && self.next_approval().is_some()
     }
 
-    fn render_approvals(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn visible_questions(&self) -> impl Iterator<Item = &app::PendingQuestion> {
+        self.questions
+            .iter()
+            .filter(|question| !self.question_answers.answered(question.id()))
+    }
+
+    fn render_interactions(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let has_questions = self.visible_questions().next().is_some();
+        let has_approvals = self.visible_approvals().next().is_some();
+        if !has_questions && !has_approvals {
+            return None;
+        }
+        let theme = cx.global::<AppTheme>();
+        let gap = theme.style.space.control_gap;
+        let padding = theme.style.space.panel_padding;
+        let max_height = window.viewport_size().height * 0.45;
         let next = self.next_approval().map(|approval| approval.id());
-        v_flex()
-            .id("agent-approval-list")
-            .max_h(window.viewport_size().height * 0.45)
-            .overflow_y_scroll()
-            .gap(cx.global::<AppTheme>().style.space.control_gap)
-            .px(cx.global::<AppTheme>().style.space.panel_padding)
-            .pb_2()
-            .children(self.visible_approvals().map(|approval| {
+        let questions = self
+            .visible_questions()
+            .cloned()
+            .collect::<Vec<_>>();
+        let question_cards = questions
+            .into_iter()
+            .map(|question| self.render_question_card(&question, window, cx))
+            .collect::<Vec<_>>();
+        let approval_cards = self
+            .visible_approvals()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|approval| {
                 let panel = cx.weak_entity();
-                let current = approval.clone();
                 let expired = self.approval_answers.expired(approval.id());
-                let primary = next == Some(approval.id());
-                cards::render_approval(approval, expired, primary, cx, move |action, _, cx| {
+                let primary = next.as_ref() == Some(approval.id());
+                let approval_id = approval.id().clone();
+                cards::render_approval(&approval, expired, primary, cx, move |action, _, cx| {
                     let choice = match action {
                         cards::ApprovalAction::Decide(decision) => ApprovalChoice::Decide(decision),
                         cards::ApprovalAction::AllowAllSandboxed => {
@@ -2989,12 +3309,366 @@ impl AgentPanel {
                         }
                     };
                     if let Err(error) = panel.update(cx, |panel, cx| {
-                        panel.answer(current.clone(), choice, cx);
+                        let Some(approval) = panel
+                            .approvals
+                            .iter()
+                            .find(|item| item.id() == &approval_id)
+                            .cloned()
+                        else {
+                            return;
+                        };
+                        panel.answer(approval, choice, cx);
                     }) {
                         logging::warn!(reason = ?error, "agent panel released before decision");
                     }
                 })
-            }))
+            })
+            .collect::<Vec<_>>();
+        Some(
+            v_flex()
+                .id("agent-pending-interactions")
+                .max_h(max_height)
+                .overflow_y_scroll()
+                .gap(gap)
+                .px(padding)
+                .pb_2()
+                .children(question_cards)
+                .children(approval_cards)
+                .into_any_element(),
+        )
+    }
+
+    fn render_question_card(
+        &self,
+        question: &app::PendingQuestion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let request = question.request();
+        let question_id = question.id().clone();
+        let id_text = question_id.to_string();
+        let expired = self.question_answers.expired(&question_id);
+        let draft = self.question_drafts.get(&question_id).cloned().unwrap_or_default();
+        let placeholder = SharedString::from(t!("agent.question.answer_placeholder").into_owned());
+        let mut text_inputs = HashMap::new();
+        let mut field_elements = Vec::new();
+        if request.fields.is_empty() {
+            let key = ElementId::Name(format!("agent-question-input-{id_text}-answer").into());
+            let placeholder = placeholder.clone();
+            let state = window.use_keyed_state(key, cx, |window, cx| {
+                TextareaState::new(window, cx).placeholder(placeholder)
+            });
+            text_inputs.insert(
+                QUESTION_FREE_TEXT_FIELD.to_owned(),
+                QuestionInput::Multi(state.clone()),
+            );
+            field_elements.push(
+                TextareaField::new(&state)
+                    .aria_label(t!("agent.question.answer_placeholder").into_owned())
+                    .disabled(expired)
+                    .min_h(theme.style.space.control_height * 3.)
+                    .into_any_element(),
+            );
+        } else {
+            for field in &request.fields {
+                let field_id = format!("{id_text}-{}", field.field);
+                if QuestionDraft::is_switch(field) {
+                    let panel = cx.weak_entity();
+                    let field_key = field.field.clone();
+                    let question_id = question_id.clone();
+                    let switch = SwitchField::new(
+                        ElementId::Name(format!("agent-question-switch-{field_id}").into()),
+                        draft.switch(&field.field),
+                    )
+                    .label(SharedString::from(field.title.clone()))
+                    .divider(false)
+                    .disabled(expired)
+                    .on_change(move |enabled, _, cx| {
+                        if let Err(error) = panel.update(cx, |panel, cx| {
+                            let draft = panel
+                                .question_drafts
+                                .entry(question_id.clone())
+                                .or_default();
+                            draft.set_switch(&field_key, *enabled);
+                            cx.notify();
+                        }) {
+                            logging::warn!(reason = ?error, "agent panel released before switch");
+                        }
+                    });
+                    field_elements.push(switch.into_any_element());
+                    continue;
+                }
+                let mut column = v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(theme.style.space.field_label_gap);
+                if !field.title.is_empty() {
+                    column = column.child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                typography(div(), TypographyRole::FieldLabel, size, cx)
+                                    .text_color(theme.colors.text.primary)
+                                    .child(SharedString::from(field.title.clone())),
+                            )
+                            .when(field.required, |row| {
+                                row.child(
+                                    typography(div(), TypographyRole::Caption, size, cx)
+                                        .text_color(theme.colors.text.muted)
+                                        .child(t!("agent.question.required_mark").into_owned()),
+                                )
+                            }),
+                    );
+                }
+                if !field.options.is_empty() {
+                    let label_key = |option: &str| -> SharedString {
+                        let label = match option {
+                            "approve" => t!("agent.question.option.approve").into_owned(),
+                            "reject" => t!("agent.question.option.reject").into_owned(),
+                            other => other.to_owned(),
+                        };
+                        SharedString::from(label)
+                    };
+                    let selected = draft.selected_options(&field.field);
+                    let chips = field
+                        .options
+                        .iter()
+                        .enumerate()
+                        .map(|(option_index, option)| {
+                            let panel = cx.weak_entity();
+                            let field_clone = field.clone();
+                            let option_clone = option.clone();
+                            let question_id = question_id.clone();
+                            ToggleChip::new(
+                                ElementId::Name(
+                                    format!("agent-question-option-{field_id}-{option_index}").into(),
+                                ),
+                                label_key(option),
+                            )
+                            .selected(selected.iter().any(|item| item == option))
+                            .disabled(expired)
+                            .on_change(move |_, _, cx| {
+                                if let Err(error) = panel.update(cx, |panel, cx| {
+                                    let draft = panel
+                                        .question_drafts
+                                        .entry(question_id.clone())
+                                        .or_default();
+                                    draft.select(&field_clone, &option_clone);
+                                    cx.notify();
+                                }) {
+                                    logging::warn!(reason = ?error, "agent panel released before option");
+                                }
+                            })
+                            .into_any_element()
+                        })
+                        .collect::<Vec<_>>();
+                    column = column.child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(chips),
+                    );
+                } else {
+                    let is_multiline = matches!(
+                        field.field_type.as_str(),
+                        "" | "textarea" | "multiline" | "longtext" | "freeform"
+                    );
+                    let key = ElementId::Name(
+                        format!("agent-question-input-{id_text}-{}", field.field).into(),
+                    );
+                    if is_multiline {
+                        let placeholder = placeholder.clone();
+                        let state = window.use_keyed_state(key, cx, |window, cx| {
+                            TextareaState::new(window, cx).placeholder(placeholder)
+                        });
+                        text_inputs.insert(
+                            field.field.clone(),
+                            QuestionInput::Multi(state.clone()),
+                        );
+                        column = column.child(
+                            TextareaField::new(&state)
+                                .aria_label(SharedString::from(field.title.clone()))
+                                .disabled(expired)
+                                .min_h(theme.style.space.control_height * 3.),
+                        );
+                    } else {
+                        let placeholder = placeholder.clone();
+                        let state = window.use_keyed_state(key, cx, |window, cx| {
+                            InputState::new(window, cx).placeholder(placeholder)
+                        });
+                        text_inputs.insert(field.field.clone(), QuestionInput::Single(state.clone()));
+                        column = column.child(
+                            InputField::new(&state)
+                                .aria_label(SharedString::from(field.title.clone()))
+                                .disabled(expired),
+                        );
+                    }
+                }
+                field_elements.push(column.into_any_element());
+            }
+        }
+        let panel_skip = cx.weak_entity();
+        let skip_question = question.clone();
+        let skip = action_button(
+            ElementId::Name(format!("agent-question-skip-{id_text}").into()),
+            !expired,
+            cx,
+        )
+        .ghost()
+        .label(t!("agent.question.skip").into_owned())
+        .on_click(move |_, _, cx| {
+            if let Err(error) = panel_skip.update(cx, |panel, cx| {
+                panel.skip_question(skip_question.clone(), cx);
+            }) {
+                logging::warn!(reason = ?error, "agent panel released before question skip");
+            }
+        });
+        let panel_submit = cx.weak_entity();
+        let submit_question = question.clone();
+        let submit_inputs = text_inputs;
+        let submit = action_button(
+            ElementId::Name(format!("agent-question-submit-{id_text}").into()),
+            !expired,
+            cx,
+        )
+        .primary()
+        .label(t!("agent.question.submit").into_owned())
+        .on_click(move |_, _, cx| {
+            let text_values = read_question_text_values(&submit_inputs, cx);
+            if let Err(error) = panel_submit.update(cx, |panel, cx| {
+                panel.submit_question(submit_question.clone(), text_values, cx);
+            }) {
+                logging::warn!(reason = ?error, "agent panel released before question submit");
+            }
+        });
+        let question_source: Arc<str> = Arc::from(request.question.clone());
+        Surface::new()
+            .variant(SurfaceVariant::Raised)
+            .flex_shrink_0()
+            .padding(theme.style.space.panel_padding)
+            .gap(theme.style.space.control_gap)
+            .w_full()
+            .min_w_0()
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Icon::new(status(StatusTone::Warning))
+                                    .with_size(Size::Small)
+                                    .text_color(theme.colors.status.warning),
+                            )
+                            .child(
+                                typography(div().min_w_0(), TypographyRole::Control, size, cx)
+                                    .truncate()
+                                    .child(t!("agent.question.title").into_owned()),
+                            ),
+                    )
+                    .when(!request.title.trim().is_empty(), |card| {
+                        card.child(
+                            typography(div(), TypographyRole::Metadata, size, cx)
+                                .text_color(theme.colors.text.secondary)
+                                .child(SharedString::from(request.title.clone())),
+                        )
+                    })
+                    .when(!request.question.trim().is_empty(), |card| {
+                        card.child(render_markdown_block(
+                            ElementId::Name(format!("agent-question-body-{id_text}").into()),
+                            &question_source,
+                            false,
+                            cx,
+                        ))
+                    })
+                    .children(field_elements)
+                    .when_some(draft.error.clone(), |card, error| {
+                        card.child(
+                            typography(div(), TypographyRole::Caption, size, cx)
+                                .text_color(theme.colors.status.danger)
+                                .child(error),
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(skip)
+                            .child(div().flex_1())
+                            .child(submit),
+                    )
+                    .when(expired, |card| {
+                        card.child(
+                            typography(div(), TypographyRole::Caption, size, cx)
+                                .text_color(theme.colors.text.muted)
+                                .child(t!("agent.question.expired").into_owned()),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn submit_question(
+        &mut self,
+        question: app::PendingQuestion,
+        text_values: HashMap<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let id = question.id().clone();
+        let mut draft = self.question_drafts.get(&id).cloned().unwrap_or_default();
+        let answer = match draft.answer(question.request(), &text_values) {
+            Ok(answer) => answer,
+            Err(message) => {
+                draft.error = Some(message);
+                self.question_drafts.insert(id, draft);
+                cx.notify();
+                return;
+            }
+        };
+        draft.error = None;
+        self.question_drafts.insert(id.clone(), draft);
+        if !self.question_answers.begin(&id) {
+            return;
+        }
+        cx.notify();
+        let handle = self.app_state.read(cx).handle().clone();
+        let result = handle.answer_question(id.clone(), answer);
+        self.finish_question_answer(&id, result, cx);
+    }
+
+    fn skip_question(&mut self, question: app::PendingQuestion, cx: &mut Context<Self>) {
+        let id = question.id().clone();
+        if !self.question_answers.begin(&id) {
+            return;
+        }
+        cx.notify();
+        let handle = self.app_state.read(cx).handle().clone();
+        let result = handle.skip_question(id.clone());
+        self.finish_question_answer(&id, result, cx);
+    }
+
+    fn finish_question_answer(
+        &mut self,
+        id: &app::QuestionId,
+        result: Result<(), app::AppError>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(error) = self.question_answers.finish(id, result) {
+            self.report_error(error, cx);
+        }
+        cx.notify();
     }
 
     fn render_error(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -3252,8 +3926,6 @@ fn fork_point_for(row: &TranscriptRow) -> Option<app::ForkPoint> {
         | TranscriptRow::ToolDetailChunk { .. }
         | TranscriptRow::BrowserTurn { .. }
         | TranscriptRow::CommandCall { .. }
-        | TranscriptRow::Approval { .. }
-        | TranscriptRow::Question { .. }
         | TranscriptRow::PlanChecklist { .. }
         | TranscriptRow::SubAgent { .. }
         | TranscriptRow::PromptProposal { .. }
@@ -3314,12 +3986,6 @@ fn row_element_id(row: &TranscriptRow) -> ElementId {
         }
         TranscriptRow::CommandCall { entry_id, .. } => {
             ElementId::Name(SharedString::from(format!("{entry_id}-command")))
-        }
-        TranscriptRow::Approval { id, .. } => {
-            ElementId::Name(SharedString::from(format!("agent-approval-{id}")))
-        }
-        TranscriptRow::Question { id } => {
-            ElementId::Name(SharedString::from(format!("agent-question-{id}")))
         }
         TranscriptRow::PlanChecklist { checklist } => ElementId::Name(SharedString::from(format!(
             "agent-plan-{}-{}",
@@ -3806,39 +4472,6 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             total_lines,
             ..
         } => cards::render_command_output(command, cwd, *unsandboxed, tail_lines, *total_lines, cx),
-        TranscriptRow::Approval { expired, .. } => h_flex()
-            .gap_2()
-            .items_center()
-            .child(
-                Icon::new(status(StatusTone::Warning))
-                    .with_size(Size::Small)
-                    .text_color(warning),
-            )
-            .child(
-                typography(div(), TypographyRole::Caption, size, cx)
-                    .child(t!("agent.approval.patch").into_owned()),
-            )
-            .when(*expired, |card| {
-                card.child(
-                    typography(div(), TypographyRole::Caption, size, cx)
-                        .text_color(muted)
-                        .child(t!("agent.approval.expired").into_owned()),
-                )
-            })
-            .into_any_element(),
-        TranscriptRow::Question { .. } => h_flex()
-            .gap_2()
-            .items_center()
-            .child(
-                Icon::new(status(StatusTone::Warning))
-                    .with_size(Size::Small)
-                    .text_color(warning),
-            )
-            .child(
-                typography(div(), TypographyRole::Caption, size, cx)
-                    .child(t!("agent.question.title").into_owned()),
-            )
-            .into_any_element(),
         TranscriptRow::PlanChecklist { checklist } => plan_progress(checklist, cx),
         TranscriptRow::SubAgent { view } => h_flex()
             .gap_2()
@@ -4034,8 +4667,6 @@ impl Render for TranscriptViewportView {
                             | TranscriptRow::ToolDetailChunk { .. }
                             | TranscriptRow::BrowserTurn { .. }
                             | TranscriptRow::CommandCall { .. }
-                            | TranscriptRow::Approval { .. }
-                            | TranscriptRow::Question { .. }
                             | TranscriptRow::PlanChecklist { .. }
                             | TranscriptRow::SubAgent { .. }
                             | TranscriptRow::PromptProposal { .. }
@@ -4157,9 +4788,7 @@ impl Render for AgentPanel {
             .on_action(cx.listener(|panel, _: &NewChat, window, cx| panel.new_chat(window, cx)))
             .child(self.render_header(cx))
             .child(self.viewport.clone())
-            .when(self.visible_approvals().next().is_some(), |view| {
-                view.child(self.render_approvals(window, cx))
-            })
+            .children(self.render_interactions(window, cx))
             .children(error)
             .children(queue)
             .child(self.composer.clone())
@@ -4199,8 +4828,9 @@ mod tests {
     use theme::{AppTheme, ResolvedMode, StyleTheme, ThemePreference, ThemeRegistry};
 
     use super::{
-        AgentPanel, ApprovalAnswers, ApprovalChoice, QueueAction, QueueTarget, TranscriptRow,
-        banner_scrim, error_tone, header_title, retry_seconds, single_line_queue_preview,
+        AgentPanel, ApprovalAnswers, ApprovalChoice, QuestionAnswers, QuestionDraft,
+        QUESTION_FREE_TEXT_FIELD, QueueAction, QueueTarget, TranscriptRow, banner_scrim,
+        error_tone, header_title, retry_seconds, single_line_queue_preview,
         suggestion_affordance, tick_retry_remaining,
     };
     use crate::agent::history_and_auto::{can_delete, can_fork};
@@ -6556,5 +7186,100 @@ mod tests {
             });
         }
         runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[test]
+    fn question_draft_builds_option_and_free_text_answers() {
+        let request = app::QuestionRequest::new(
+            app::RunId::new(),
+            app::SessionHandle::for_snapshot(),
+            "Review",
+            "Proceed?",
+        )
+        .with_fields(vec![
+            app::QuestionField {
+                field: "decision".to_owned(),
+                title: "Decision".to_owned(),
+                field_type: "radio".to_owned(),
+                options: vec!["approve".to_owned(), "reject".to_owned()],
+                required: true,
+            },
+            app::QuestionField {
+                field: "feedback".to_owned(),
+                title: "Feedback".to_owned(),
+                field_type: "textarea".to_owned(),
+                options: Vec::new(),
+                required: false,
+            },
+        ]);
+        let mut draft = QuestionDraft::default();
+        let mut texts = std::collections::HashMap::new();
+        assert!(
+            draft.answer(&request, &texts).is_err(),
+            "a required option cannot be omitted"
+        );
+        draft.select(&request.fields[0], "approve");
+        texts.insert("feedback".to_owned(), "Keep the cyan robe".to_owned());
+        let answer = draft.answer(&request, &texts).expect("valid answer");
+        assert_eq!(answer.values["decision"], serde_json::json!("approve"));
+        assert_eq!(
+            answer.values["feedback"],
+            serde_json::json!("Keep the cyan robe")
+        );
+    }
+
+    #[test]
+    fn question_draft_builds_free_text_and_skip_answers() {
+        let request = app::QuestionRequest::new(
+            app::RunId::new(),
+            app::SessionHandle::for_snapshot(),
+            "Input",
+            "Describe the scene",
+        );
+        let mut texts = std::collections::HashMap::new();
+        let draft = QuestionDraft::default();
+        assert!(draft.answer(&request, &texts).is_err());
+        texts.insert(
+            QUESTION_FREE_TEXT_FIELD.to_owned(),
+            "  Rain on the inn door  ".to_owned(),
+        );
+        let answer = draft.answer(&request, &texts).expect("free text answer");
+        assert_eq!(
+            answer.values[QUESTION_FREE_TEXT_FIELD],
+            serde_json::json!("Rain on the inn door")
+        );
+    }
+
+    #[test]
+    fn question_answers_restore_the_card_after_errors_and_mark_expiry() {
+        let mut answers = QuestionAnswers::default();
+        let id = app::QuestionId::from_host("question");
+        assert!(answers.begin(&id));
+        let error = answers
+            .finish(
+                &id,
+                Err(app::AppError::new(app::ErrorCode::from_static(
+                    "agent.question_invalid",
+                ))),
+            )
+            .expect("a non-expiry error is reported");
+        assert_eq!(error.code().as_str(), "agent.question_invalid");
+        assert!(!answers.answered(&id));
+        assert!(!answers.expired(&id));
+
+        assert!(answers.begin(&id));
+        assert!(
+            answers
+                .finish(
+                    &id,
+                    Err(app::AppError::new(app::ErrorCode::from_static(
+                        "app.request_expired",
+                    ))),
+                )
+                .is_none()
+        );
+        assert!(!answers.answered(&id));
+        assert!(answers.expired(&id));
+        assert!(!answers.begin(&id));
     }
 }

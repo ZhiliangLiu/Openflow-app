@@ -272,6 +272,27 @@ agent.question.submit:
 agent.question.skip:
   en: 'Skip'
   zh-CN: '跳过'
+agent.question.expired:
+  en: 'This request is no longer active.'
+  zh-CN: '此请求已不再有效。'
+agent.question.required:
+  en: 'Fill in the required fields before submitting.'
+  zh-CN: '请先填写必填项。'
+agent.question.invalid:
+  en: 'Enter a valid answer before submitting.'
+  zh-CN: '请填写有效的回答后再提交。'
+agent.question.required_mark:
+  en: 'Required'
+  zh-CN: '必填'
+agent.question.answer_placeholder:
+  en: 'Type your answer'
+  zh-CN: '输入回答'
+agent.question.option.approve:
+  en: 'Approve & run'
+  zh-CN: '批准执行'
+agent.question.option.reject:
+  en: 'Keep planning'
+  zh-CN: '继续规划'
 agent.browser:
   en: 'Open browser'
   zh-CN: '打开浏览器'

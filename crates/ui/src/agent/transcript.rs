@@ -98,13 +98,6 @@ pub enum TranscriptRow {
         tail_lines: Vec<SharedString>,
         total_lines: usize,
     },
-    Approval {
-        id: app::ApprovalId,
-        expired: bool,
-    },
-    Question {
-        id: app::QuestionId,
-    },
     PlanChecklist {
         checklist: app::Checklist,
     },
@@ -196,8 +189,6 @@ impl TranscriptRow {
             Self::ThinkingCard { .. }
             | Self::ToolCall { .. }
             | Self::BrowserTurn { .. }
-            | Self::Approval { .. }
-            | Self::Question { .. }
             | Self::SubAgent { .. }
             | Self::StatusNotice { .. } => BlockMetrics::fixed(36.0).height_px,
             Self::PromptProposal { expanded, .. } => {
@@ -865,8 +856,6 @@ impl TranscriptModel {
                 | TranscriptRow::AssistantReferences { .. }
                 | TranscriptRow::BrowserTurn { .. }
                 | TranscriptRow::CommandCall { .. }
-                | TranscriptRow::Approval { .. }
-                | TranscriptRow::Question { .. }
                 | TranscriptRow::PlanChecklist { .. }
                 | TranscriptRow::SubAgent { .. }
                 | TranscriptRow::PromptProposal { .. }
@@ -925,8 +914,6 @@ impl TranscriptModel {
                 | TranscriptRow::ToolCall { .. }
                 | TranscriptRow::BrowserTurn { .. }
                 | TranscriptRow::CommandCall { .. }
-                | TranscriptRow::Approval { .. }
-                | TranscriptRow::Question { .. }
                 | TranscriptRow::PlanChecklist { .. }
                 | TranscriptRow::SubAgent { .. }
                 | TranscriptRow::PromptProposal { .. }
@@ -1469,13 +1456,6 @@ impl TranscriptModel {
             },
         ];
         self.install_prepared(prepared, Vec::new(), generation, cx);
-        self.rows.push(TranscriptRow::Approval {
-            id: app::ApprovalId::from_host("snapshot-approval-patch"),
-            expired: false,
-        });
-        self.rows.push(TranscriptRow::Question {
-            id: app::QuestionId::from_host("snapshot-question-1"),
-        });
         self.rebuild_indices();
         let count = self.rows.len();
         self.scroller.update(cx, |scroller, cx| {

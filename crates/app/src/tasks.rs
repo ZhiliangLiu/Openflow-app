@@ -1089,6 +1089,41 @@ impl AppHandle {
         Ok(())
     }
 
+    pub fn skip_question(&self, id: QuestionId) -> Result<(), AppError> {
+        let responder = {
+            let mut state = self.state();
+            let current_project_id = state.project.as_ref().map(|project| project.id);
+            let Some(record) = state.tasks.pending_questions.get(&id) else {
+                return Err(app_error("app.request_expired"));
+            };
+            if record.project_id.is_some() && record.project_id != current_project_id {
+                if let Some(removed) = state.tasks.pending_questions.remove(&id) {
+                    state.emit(AppEvent::QuestionChanged { id });
+                    drop(
+                        removed
+                            .responder
+                            .send(Err(app_error("app.request_expired"))),
+                    );
+                }
+                return Err(app_error("app.request_expired"));
+            }
+            let Some(record) = state.tasks.pending_questions.remove(&id) else {
+                return Err(app_error("app.request_expired"));
+            };
+            state.emit(AppEvent::QuestionChanged { id });
+            record.responder
+        };
+        let mut values = serde_json::Map::new();
+        values.insert("skipped".to_owned(), serde_json::Value::Bool(true));
+        if responder
+            .send(Ok(QuestionAnswer { values }))
+            .is_err()
+        {
+            return Err(app_error("app.request_expired"));
+        }
+        Ok(())
+    }
+
     pub fn answer_approval(
         &self,
         id: ApprovalId,

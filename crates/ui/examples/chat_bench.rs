@@ -330,8 +330,6 @@ fn transcript_row(
         | TranscriptRow::UserMessage { .. }
         | TranscriptRow::BrowserTurn { .. }
         | TranscriptRow::CommandCall { .. }
-        | TranscriptRow::Approval { .. }
-        | TranscriptRow::Question { .. }
         | TranscriptRow::PlanChecklist { .. }
         | TranscriptRow::SubAgent { .. }
         | TranscriptRow::AssistantReferences { .. }
