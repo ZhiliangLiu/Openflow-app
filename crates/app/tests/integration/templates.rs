@@ -360,5 +360,15 @@ async fn creative_skill_default_templates_all_exist() {
         assert_eq!(document.entry().id(), id);
         assert!(!document.body().trim().is_empty());
     }
+    let portrait = handle
+        .read_template("portrait/front-closeup")
+        .await
+        .expect("portrait template");
+    for forbidden in ["锁骨", "内衣", "肩带"] {
+        assert!(
+            !portrait.body().contains(forbidden),
+            "portrait/front-closeup must not mention {forbidden}"
+        );
+    }
     app.shutdown().await.expect("shutdown");
 }
