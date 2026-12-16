@@ -2314,66 +2314,16 @@ impl HomeView {
 impl gpui_kit::EventEmitter<Navigate> for PrevizHomeView {}
 impl gpui_kit::EventEmitter<OpenPoseStudio> for PrevizHomeView {}
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum PreviewRatio {
-    #[default]
-    Wide,
-    Portrait,
-    Cinema,
-    Academy,
-    Classic,
-}
-
-impl PreviewRatio {
-    fn value(self) -> f32 {
-        match self {
-            PreviewRatio::Wide => 16. / 9.,
-            PreviewRatio::Portrait => 9. / 16.,
-            PreviewRatio::Cinema => 239. / 100.,
-            PreviewRatio::Academy => 185. / 100.,
-            PreviewRatio::Classic => 4. / 3.,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            PreviewRatio::Wide => "16:9",
-            PreviewRatio::Portrait => "9:16",
-            PreviewRatio::Cinema => "2.39:1",
-            PreviewRatio::Academy => "1.85:1",
-            PreviewRatio::Classic => "4:3",
-        }
-    }
-
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum PreviewDuration {
-    #[default]
-    Auto,
-}
-
-impl PreviewDuration {
-    fn seconds(self) -> Option<u32> {
-        match self {
-            PreviewDuration::Auto => None,
-        }
-    }
-}
+const PREVIZ_RATIO_VALUE: f32 = 16.0 / 9.0;
+const PREVIZ_RATIO_LABEL: &str = "16:9";
 
 pub struct PrevizHomeView {
     app_state: Entity<AppState>,
-    ratio: PreviewRatio,
-    duration: PreviewDuration,
 }
 
 impl PrevizHomeView {
     pub fn new(app_state: Entity<AppState>, _window: &mut Window, _cx: &mut Context<Self>) -> Self {
-        Self {
-            app_state,
-            ratio: PreviewRatio::default(),
-            duration: PreviewDuration::default(),
-        }
+        Self { app_state }
     }
 }
 
@@ -2391,7 +2341,7 @@ impl Render for PrevizHomeView {
         };
         let available = f32::from((viewport.width - padding_x * 2.).min(layout.reading_width));
         let (preview_width, preview_height) =
-            preview_size(available, f32::from(viewport.height), self.ratio.value());
+            preview_size(available, f32::from(viewport.height), PREVIZ_RATIO_VALUE);
         let can_open_pose_studio = self
             .app_state
             .read(cx)
@@ -2469,12 +2419,12 @@ impl Render for PrevizHomeView {
                         FieldRow::new()
                             .child(
                                 Field::new(t!("home.previz.ratio")).child(
-                                    InputField::read_only_value(self.ratio.label()),
+                                    InputField::read_only_value(PREVIZ_RATIO_LABEL),
                                 ),
                             )
                             .child(
                                 Field::new(t!("home.previz.duration")).child(
-                                    InputField::read_only_value(duration_label(self.duration)),
+                                    InputField::read_only_value(t!("home.previz.duration_auto").into_owned()),
                                 ),
                             ),
                     ),
@@ -2490,17 +2440,6 @@ fn preview_size(available_width: f32, viewport_height: f32, ratio: f32) -> (f32,
         .max(MIN_PREVIZ_PREVIEW_HEIGHT);
     let width = (max_height * ratio).min(available_width).max(1.);
     (width, (width / ratio).min(max_height))
-}
-
-fn duration_label(duration: PreviewDuration) -> String {
-    match duration.seconds() {
-        None => t!("home.previz.duration_auto").into_owned(),
-        Some(seconds) => t!(
-            "home.previz.duration_seconds",
-            count = format::integer(i64::from(seconds))
-        )
-        .into_owned(),
-    }
 }
 
 fn greeting_key(hour: u32) -> &'static str {
@@ -2739,8 +2678,8 @@ mod tests {
 
     use super::{
         ACTIVITY_LIMIT, ATTACHMENT_LIMIT_CODE, ActivityEmpty, ActivityEntry, ActivityFilter,
-        HomeView, MAX_ATTACHMENTS, PreviewRatio, PrevizHomeView, RevealStart, StartBlock,
-        StartInput, attachment_rejection, checklist_visible, filter_activity,
+        HomeView, MAX_ATTACHMENTS, PrevizHomeView, RevealStart, StartBlock, StartInput,
+        attachment_rejection, checklist_visible, filter_activity,
         generation_milestone_available, greeting_key, preview_size, quick_start_columns,
         reveal_cancelled, reveal_start, start_block_reason, task_needs_attention,
     };
@@ -2993,29 +2932,19 @@ mod tests {
     #[test]
     fn previz_preview_dominates_the_page_at_every_ratio() {
         for (available, viewport_height) in [(720.0_f32, 800.0_f32), (720.0, 700.0)] {
-            for ratio in [
-                PreviewRatio::Wide,
-                PreviewRatio::Portrait,
-                PreviewRatio::Cinema,
-                PreviewRatio::Academy,
-                PreviewRatio::Classic,
-            ] {
-                let ratio_value = ratio.value();
+            for ratio_value in [16.0 / 9.0, 9.0 / 16.0, 2.39, 1.85, 4.0 / 3.0] {
                 let (width, preview_height) =
                     preview_size(available, viewport_height, ratio_value);
                 assert!((width / preview_height - ratio_value).abs() < 1e-4);
                 assert!(width <= available + 1e-4);
                 assert!(preview_height <= viewport_height * 0.56 + 1e-4);
             }
-            let (width, preview_height) =
-                preview_size(available, viewport_height, PreviewRatio::Wide.value());
+            let (width, preview_height) = preview_size(available, viewport_height, 16.0 / 9.0);
             assert!(width >= available * 0.9);
             assert!(preview_height >= viewport_height * 0.5);
         }
-        let (portrait_width, portrait_height) =
-            preview_size(720.0, 800.0, PreviewRatio::Portrait.value());
+        let (portrait_width, portrait_height) = preview_size(720.0, 800.0, 9.0 / 16.0);
         assert!(portrait_height > portrait_width);
-        assert_eq!(PreviewRatio::default(), PreviewRatio::Wide);
     }
 
     #[test]
@@ -3368,7 +3297,7 @@ mod tests {
         let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
         cx.update(install_theme);
         let handle = harness.handle();
-        let (view, window) = cx.add_window_view(|window, cx| {
+        let (_view, window) = cx.add_window_view(|window, cx| {
             let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
             PrevizHomeView::new(app_state, window, cx)
         });
@@ -3389,8 +3318,6 @@ mod tests {
             window.click("previz-open-pose-studio", cx);
             window.render_frame(cx);
         });
-        assert_eq!(view.read(cx).ratio, PreviewRatio::Wide);
-        assert_eq!(view.read(cx).duration, super::PreviewDuration::Auto);
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 }

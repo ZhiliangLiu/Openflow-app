@@ -325,6 +325,7 @@ fn creative_drawers_load_selected_node_candidates_and_script_context(cx: &mut Te
     });
     window.update(|window, cx| {
         window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
         assert_eq!(window.find("contact-bind-voice").disabled(), Some(true));
     });
 
