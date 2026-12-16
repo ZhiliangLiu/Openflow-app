@@ -11,8 +11,8 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::audio_first::VoiceBinding;
 use crate::contracts::{
-    Diagnostic, DiagnosticCode, Parsed, RelatedLocation, Severity, SourceLocation, SymbolId,
-    TextEdit, is_valid_id,
+    Diagnostic, DiagnosticCode, Parsed, RelatedLocation, SemanticSnapshot, Severity,
+    SourceLocation, SymbolId, SymbolScope, TextEdit, is_valid_id,
 };
 use crate::syntax::{TimeMilliseconds, parse_time_literal};
 
@@ -1678,6 +1678,26 @@ pub fn generate_id(name: &str, category: &str, occupied: &BTreeSet<SymbolId>) ->
         occupied.iter().any(|id| id.as_str() == value)
     });
     SymbolId::from_valid(candidate)
+}
+
+pub fn generate_scoped_id(
+    name: &str,
+    category: &str,
+    scope: &SymbolScope,
+    snapshot: &SemanticSnapshot,
+) -> SymbolId {
+    let occupied = snapshot
+        .root_rows
+        .keys()
+        .filter(|key| match scope {
+            SymbolScope::Global => true,
+            SymbolScope::Canvas(_) | SymbolScope::Scratch(_) => {
+                key.scope() == &SymbolScope::Global || key.scope() == scope
+            }
+        })
+        .map(|key| key.id().clone())
+        .collect::<BTreeSet<_>>();
+    generate_id(name, category, &occupied)
 }
 
 pub fn ascii_short_name(name: &str, occupied: &BTreeSet<String>) -> String {
