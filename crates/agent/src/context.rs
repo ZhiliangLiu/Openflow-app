@@ -32,6 +32,52 @@ const VIDEO_TOKEN_ESTIMATE: u64 = 4_000;
 const DOCUMENT_TOKEN_ESTIMATE: u64 = 2_000;
 const PRUNE_PREVIEW_CHARS: usize = 200;
 
+fn encoded_image_bytes(raw_len: usize) -> u64 {
+    (raw_len as u64).div_ceil(3) * 4
+}
+
+fn media_input_image_bytes(input: &providers::MediaInput) -> u64 {
+    match &input.source {
+        providers::MediaInputSource::Bytes(bytes) => encoded_image_bytes(bytes.len()),
+        providers::MediaInputSource::Base64(data) => {
+            let data = data.split_once(',').map(|(_, data)| data).unwrap_or(data);
+            data.len() as u64
+        }
+        providers::MediaInputSource::Url(_) => 0,
+        _ => 0,
+    }
+}
+
+fn request_image_bytes(request: &providers::TextRequest) -> Vec<u64> {
+    let mut bytes = Vec::new();
+    for message in &request.messages {
+        for block in &message.blocks {
+            match block {
+                providers::MessageBlock::Image { input } => {
+                    if input.kind() == Some(providers::MediaType::Image) {
+                        bytes.push(media_input_image_bytes(input));
+                    }
+                }
+                providers::MessageBlock::ToolResult { images, .. } => {
+                    bytes.extend(
+                        images
+                            .iter()
+                            .filter(|input| input.kind() == Some(providers::MediaType::Image))
+                            .map(media_input_image_bytes),
+                    );
+                }
+                providers::MessageBlock::Text(_)
+                | providers::MessageBlock::Thinking { .. }
+                | providers::MessageBlock::ToolCall { .. }
+                | providers::MessageBlock::Video { .. }
+                | providers::MessageBlock::Document { .. } => {}
+                _ => {}
+            }
+        }
+    }
+    bytes
+}
+
 /// CJK characters count as four quarter-tokens, everything else as one.
 pub(crate) fn text_units(text: &str) -> u64 {
     text.chars()
@@ -417,25 +463,56 @@ impl RuntimeInner {
         Err(AgentError::ContextOverflow)
     }
 
-    pub(crate) async fn offload_oldest_image_for_request(
+    pub(crate) async fn offload_images_for_request(
         &self,
         state: &Arc<SessionState>,
+        request: &providers::TextRequest,
+        limit: u64,
+        reported_size: Option<u64>,
+        budget: providers::RequestBudget,
     ) -> Result<bool, AgentError> {
-        let next_offload = {
+        if !matches!(
+            budget,
+            providers::RequestBudget::Images | providers::RequestBudget::Request
+        ) {
+            return Ok(false);
+        }
+        let request_bytes = request_image_bytes(request);
+        let (images, assistant_thinking) = {
             let loaded = state
                 .document
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            find_oldest_active_image_for_offload(
+            active_image_offload_candidates(
                 &loaded.document,
                 state.handle.session_id().as_str(),
                 state.project_epoch().as_deref(),
+                &request_bytes,
             )
         };
-        let Some((oldest_id, thinking_hashes)) = next_offload else {
+        let Some(earliest_entry_index) = images.first().map(|image| image.entry_index) else {
             return Ok(false);
         };
-        self.append_image_offload(state, vec![oldest_id], thinking_hashes)
+        let mut offloaded_ids = Vec::new();
+        match reported_size {
+            None => {
+                let count = images.len().div_ceil(2);
+                offloaded_ids.extend(images.iter().take(count).map(|image| image.id.clone()));
+            }
+            Some(reported_size) => {
+                let excess = reported_size.saturating_sub(limit);
+                let mut reclaimed = 0u64;
+                for image in &images {
+                    if !offloaded_ids.is_empty() && reclaimed >= excess {
+                        break;
+                    }
+                    offloaded_ids.push(image.id.clone());
+                    reclaimed = reclaimed.saturating_add(image.bytes);
+                }
+            }
+        }
+        let thinking_hashes = affected_thinking_hashes(&assistant_thinking, earliest_entry_index);
+        self.append_image_offload(state, offloaded_ids, thinking_hashes)
             .await?;
         Ok(true)
     }
@@ -479,12 +556,14 @@ struct AssistantThinking {
     content_hash: String,
 }
 
-fn find_oldest_active_image_for_offload(
+fn active_image_offload_candidates(
     document: &SessionDocument,
     session_id: &str,
     project_epoch: Option<&str>,
-) -> Option<(String, Vec<String>)> {
+    request_bytes: &[u64],
+) -> (Vec<ActiveImage>, Vec<AssistantThinking>) {
     let full_branch: Vec<SessionEntry> = document.branch().into_iter().cloned().collect();
+    let pruned = pruned_entry_ids(&full_branch);
     let active_start = full_branch
         .iter()
         .rposition(|entry| entry.entry_type == "compaction")
@@ -500,7 +579,7 @@ fn find_oldest_active_image_for_offload(
     let branch = full_branch.get(active_start..).unwrap_or(&[]);
     let (offloaded_images, offloaded_thinking) = document.offloaded_images();
     let project_contexts = stored_project_contexts_for_epoch(document, session_id, project_epoch);
-    let mut oldest: Option<(usize, String)> = None;
+    let mut occurrences: Vec<(usize, String, u64)> = Vec::new();
     let mut assistant_thinking = Vec::new();
     for (entry_index, entry) in branch.iter().enumerate() {
         if entry.custom_type() == Some("openflowDeletedUser")
@@ -509,18 +588,20 @@ fn find_oldest_active_image_for_offload(
             continue;
         }
         if entry.role() == Some("user")
-            && oldest.is_none()
             && let Some(frozen) = project_contexts.get(&entry.id)
         {
             for reference in frozen.images() {
                 if !offloaded_images.contains(&reference.id) {
-                    oldest = Some((entry_index, reference.id.clone()));
-                    break;
+                    occurrences.push((
+                        entry_index,
+                        reference.id.clone(),
+                        encoded_image_bytes(reference.bytes as usize),
+                    ));
                 }
             }
         }
         if matches!(entry.role(), Some("user") | Some("toolResult"))
-            && oldest.is_none()
+            && !(entry.role() == Some("toolResult") && pruned.contains(&entry.id))
             && let Some(content) = entry.content().and_then(Value::as_array)
         {
             for part in content {
@@ -531,8 +612,11 @@ fn find_oldest_active_image_for_offload(
                     serde_json::from_value::<ImageReference>(reference_value.clone())
                     && !offloaded_images.contains(&reference.id)
                 {
-                    oldest = Some((entry_index, reference.id));
-                    break;
+                    occurrences.push((
+                        entry_index,
+                        reference.id,
+                        encoded_image_bytes(reference.bytes as usize),
+                    ));
                 }
             }
         }
@@ -546,10 +630,27 @@ fn find_oldest_active_image_for_offload(
             }
         }
     }
-    oldest.map(|(entry_index, id)| {
-        let thinking = affected_thinking_hashes(&assistant_thinking, entry_index);
-        (id, thinking)
-    })
+    let sizes = if request_bytes.len() == occurrences.len() {
+        request_bytes.to_vec()
+    } else {
+        occurrences
+            .iter()
+            .map(|(_, _, bytes)| *bytes)
+            .collect::<Vec<_>>()
+    };
+    let mut images: Vec<ActiveImage> = Vec::new();
+    for ((entry_index, id, _), bytes) in occurrences.into_iter().zip(sizes) {
+        if let Some(existing) = images.iter_mut().find(|image| image.id == id) {
+            existing.bytes = existing.bytes.saturating_add(bytes);
+        } else {
+            images.push(ActiveImage {
+                id,
+                bytes,
+                entry_index,
+            });
+        }
+    }
+    (images, assistant_thinking)
 }
 
 fn affected_thinking_hashes(
@@ -1049,7 +1150,7 @@ impl RuntimeInner {
                 })?;
             active.push(ActiveImage {
                 id: reference.id.clone(),
-                bytes: bytes.len() as u64,
+                bytes: encoded_image_bytes(bytes.len()),
                 entry_index,
             });
             blocks.push(providers::MessageBlock::image(
@@ -1194,7 +1295,7 @@ impl RuntimeInner {
                 Ok(bytes) if !bytes.is_empty() => {
                     active.push(ActiveImage {
                         id: reference.id.clone(),
-                        bytes: bytes.len() as u64,
+                        bytes: encoded_image_bytes(bytes.len()),
                         entry_index,
                     });
                     blocks.push(providers::MessageBlock::image(
@@ -2120,8 +2221,11 @@ mod tests {
         )
         .expect("project context");
 
-        let found = find_oldest_active_image_for_offload(&document, "session-1", None);
-        assert_eq!(found, Some(("frozen-img-1".to_owned(), Vec::new())));
+        let found = active_image_offload_candidates(&document, "session-1", None, &[]);
+        assert_eq!(
+            found.0.first().map(|image| image.id.as_str()),
+            Some("frozen-img-1")
+        );
 
         document
             .append_custom(
@@ -2133,7 +2237,7 @@ mod tests {
                 "2026-01-01T00:00:03.000Z",
             )
             .expect("image offload");
-        let after = find_oldest_active_image_for_offload(&document, "session-1", None);
-        assert_eq!(after, None);
+        let after = active_image_offload_candidates(&document, "session-1", None, &[]);
+        assert!(after.0.is_empty());
     }
 }
