@@ -224,6 +224,10 @@ impl AppState {
     fn apply_event(&mut self, event: AppEvent, cx: &mut gpui_kit::Context<Self>) -> bool {
         match event {
             AppEvent::ProjectChanged(project) => {
+                if project.is_none() {
+                    self.can_undo = false;
+                    self.can_redo = false;
+                }
                 self.project = project;
                 self.prompt_drafts.clear();
                 self.semantic_candidates.clear();

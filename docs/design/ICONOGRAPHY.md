@@ -114,6 +114,8 @@ One concept maps to exactly one icon, consistently across the app. The "Current 
 | More | `Ellipsis` | — |
 | Search | `Search` | — |
 | Undo / redo | `Undo2` / `Redo2` | — |
+| Paste | `ClipboardPaste` | — |
+| Select all | `SquareDashedMousePointer` | — |
 | Retry, refresh | `RefreshCw` | — |
 | History, past conversations | `Clock` | — |
 | Back / Forward | `ChevronLeft` / `ChevronRight` | — |

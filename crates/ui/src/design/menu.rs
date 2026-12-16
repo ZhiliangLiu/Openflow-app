@@ -234,12 +234,19 @@ impl AppMenu {
                 } => {
                     let child = Rc::new(RefCell::new(Some(child)));
                     let icon = icon.map(|icon| Icon::new(icon));
-                    menu = menu.submenu_with_icon(icon, label, window, cx, move |menu, _, _| {
-                        match child.borrow_mut().take() {
-                            Some(child) => child.apply_leaf(menu),
-                            None => menu,
-                        }
-                    });
+                    menu = menu.submenu_with_icon(
+                        icon,
+                        label,
+                        window,
+                        cx,
+                        move |menu, window, cx| {
+                            let child = child.borrow_mut().take();
+                            match child {
+                                Some(child) => child.build_in(menu, window, cx),
+                                None => menu,
+                            }
+                        },
+                    );
                 }
             }
         }
@@ -299,10 +306,6 @@ impl AppMenu {
         );
         for entry in &self.entries {
             if let MenuEntry::Submenu { menu, .. } = entry {
-                debug_assert!(
-                    !menu.has_submenu(),
-                    "popup menus support one submenu level; deeper menus are discarded"
-                );
                 menu.debug_assert_shape();
             }
         }
@@ -390,11 +393,12 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "one submenu level")]
-    fn rejects_second_submenu_in_debug() {
+    fn keeps_nested_submenus_in_shape() {
         let nested =
             AppMenu::new().submenu("deeper", AppMenu::new().item(AppMenuItem::new("command")));
-        AppMenu::new().submenu("first", nested).debug_assert_shape();
+        let menu = AppMenu::new().submenu("first", nested);
+        assert!(menu.has_submenu());
+        menu.debug_assert_shape();
     }
 
     #[test]

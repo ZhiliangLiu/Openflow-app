@@ -5748,7 +5748,7 @@ impl Render for SemanticInspector {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
-        let narrow_panel = self.inspector_width.is_some_and(|width| width < px(360.));
+        let narrow_panel = self.inspector_width.is_some_and(|width| width < px(380.));
         if let Some(card) = self.canvas_card.clone() {
             return self.render_canvas_card(card, window, cx);
         }
@@ -6575,10 +6575,8 @@ impl Render for SemanticInspector {
                 .into_any_element()
         };
         let header_navigation = self.navigation_controls(Some(snapshot.as_ref()), cx);
-        let header_two_row = editable_name
-            && self.inspector_width.is_some_and(|width| {
-                width < px(if is_generation { 430. } else { 360. })
-            });
+        let header_two_row =
+            editable_name && self.inspector_width.is_some_and(|width| width < px(430.));
         let header = if header_two_row {
             let input = div()
                 .flex_1()
@@ -11333,7 +11331,7 @@ impl SemanticInspector {
                         let path_tooltip = media.source.clone();
                         let path_budget = if self
                             .inspector_width
-                            .is_some_and(|width| width < px(360.))
+                            .is_some_and(|width| width < px(380.))
                         {
                             32
                         } else {
@@ -12871,7 +12869,7 @@ impl SemanticInspector {
                     SharedString::from(card.path.clone()),
                     ElementId::Name("semantic-inspector-media-path".into()),
                     size,
-                    if self.inspector_width.is_some_and(|width| width < px(360.)) {
+                    if self.inspector_width.is_some_and(|width| width < px(380.)) {
                         20
                     } else {
                         34
@@ -13036,7 +13034,7 @@ impl SemanticInspector {
         .on_click(cx.listener(|this, _, _, cx| {
             this.locate_canvas_card(cx);
         }));
-        let header = if self.inspector_width.is_some_and(|width| width < px(360.)) {
+        let header = if self.inspector_width.is_some_and(|width| width < px(380.)) {
             v_flex()
                 .id("semantic-inspector-header")
                 .test_support()
@@ -13256,7 +13254,7 @@ impl SemanticInspector {
                     SharedString::from(card.src.clone()),
                     ElementId::Name("semantic-inspector-scene-path".into()),
                     size,
-                    if self.inspector_width.is_some_and(|width| width < px(360.)) {
+                    if self.inspector_width.is_some_and(|width| width < px(380.)) {
                         20
                     } else {
                         34
@@ -13304,7 +13302,7 @@ impl SemanticInspector {
                 .text_color(theme.colors.text.primary)
                 .child(card.title.clone()),
             );
-        let header = if self.inspector_width.is_some_and(|width| width < px(360.)) {
+        let header = if self.inspector_width.is_some_and(|width| width < px(380.)) {
             v_flex()
                 .id("semantic-inspector-header")
                 .test_support()
@@ -16205,34 +16203,38 @@ summary: First episode
     }
 
     #[gpui_kit::test]
-    fn narrow_inspector_header_uses_two_rows_and_keeps_the_name_input_wide(
+    fn inspector_header_uses_two_rows_when_the_name_input_would_be_narrow(
         cx: &mut gpui_kit::TestAppContext,
     ) {
         let project = start_inspector_project(cx);
         let (inspector, window) = cx.add_window_view(|window, cx| {
             SemanticInspector::new(project.state.clone(), window, cx)
         });
-        window.simulate_resize(size(px(320.), px(800.)));
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| inspector.select("hero", window, cx));
         });
-        for _ in 0..4 {
-            window.update(|window, cx| {
-                window.draw(cx).clear(cx);
-            });
-            window.run_until_parked();
+        for width in [320., 400.] {
+            window.simulate_resize(size(px(width), px(800.)));
+            for _ in 0..4 {
+                window.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                });
+                window.run_until_parked();
+            }
+            let header =
+                window.update(|window, _| window.find("semantic-inspector-header").bounds());
+            let input =
+                window.update(|window, _| window.find("semantic-inspector-name").bounds());
+            assert!(
+                input.size.width >= px(160.),
+                "name input width was {} at {width}",
+                input.size.width
+            );
+            assert!(
+                input.top() >= header.top() + px(30.),
+                "the name input should sit on a second header row at {width}"
+            );
         }
-        let header = window.update(|window, _| window.find("semantic-inspector-header").bounds());
-        let input = window.update(|window, _| window.find("semantic-inspector-name").bounds());
-        assert!(
-            input.size.width >= px(160.),
-            "name input width was {}",
-            input.size.width
-        );
-        assert!(
-            input.top() >= header.top() + px(30.),
-            "the name input should sit on a second header row"
-        );
         project
             .runtime
             .block_on(project.harness.shutdown())

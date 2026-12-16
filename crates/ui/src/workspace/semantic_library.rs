@@ -2602,7 +2602,6 @@ impl Render for SemanticLibrary {
             .test_support()
             .size_full()
             .min_h_0()
-            .px(theme.style.space.panel_padding)
             .pb(theme.style.space.panel_padding)
             .gap(theme.style.space.section_gap)
             .child(
