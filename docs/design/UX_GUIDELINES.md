@@ -241,7 +241,7 @@ Motion is limited to the placements below and the [expressiveness tier](DESIGN_L
 | --- | --- | --- | --- |
 | Overlay enter/exit | Dialog and AlertDialog (FadeSlide) | E0 | Show and hide immediately |
 | Status color transition | Navigation and list selection, switch tracks, primary buttons becoming enabled, save status dot | E1 | Show the final color immediately |
-| Sliding indicator | SegmentedControl (grid / list, all / needs attention, ratio, duration, language, Files / Outline / Assets / Skills), Settings Underline Tabs, and the active row in an equal-height `AppSidebar` group | E0 | Position switches immediately |
+| Sliding indicator | SegmentedControl (grid / list, all / needs attention, ratio, duration, language, Files / Outline / Assets / Skills), Settings Underline Tabs | E0 | Position switches immediately |
 | Content swap | Provider configuration dialog changing from configuring to configured, and asset preview switching between image and video | E0 dialog, E2 preview | `motion.fast` cross-fade, height and position immediate |
 | Route Content Swap | Main content only for Home, Projects, Assets and Plugins, and for entering or leaving Workspace or Settings. Also applies to Settings model list ↔ detail and Workspace canvas ↔ document split. Sidebars and top bar stay fixed. | E0 Settings, E1 shell and split | Fade capped at `motion.fast`, no offset |
 | Expand / collapse | Log row details, Agent tool call cards and form Advanced group. In the file tree only the folder chevron rotates. Child rows are shown and hidden immediately. | E0 logs and forms, E1 tool calls and file tree | Rotation and height immediate. Any fade is capped at `motion.fast`. |

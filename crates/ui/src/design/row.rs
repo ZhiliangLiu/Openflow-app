@@ -182,7 +182,6 @@ pub(super) struct RowProfile {
     selected_weight: Option<FontWeight>,
     selected_indicator: bool,
     animate_selection: bool,
-    section_indicator: bool,
     role: Role,
     icon_size: Pixels,
     text_size: Size,
@@ -206,7 +205,6 @@ pub(super) fn list_profile(theme: &AppTheme, size: Size) -> RowProfile {
         selected_weight: Some(FontWeight::MEDIUM),
         selected_indicator: true,
         animate_selection: true,
-        section_indicator: false,
         role: Role::Button,
         icon_size: metrics.icon,
         text_size: size,
@@ -225,18 +223,13 @@ pub(super) fn table_profile(theme: &AppTheme, size: Size) -> RowProfile {
         selected_weight: None,
         selected_indicator: false,
         animate_selection: false,
-        section_indicator: false,
         role: Role::Row,
         icon_size: metrics.icon,
         text_size: size,
     }
 }
 
-pub(super) fn navigation_profile(
-    theme: &AppTheme,
-    rail: bool,
-    section_indicator: bool,
-) -> RowProfile {
+pub(super) fn navigation_profile(theme: &AppTheme, rail: bool) -> RowProfile {
     let metrics = theme.style.size_metrics(Size::Medium);
     let ring = theme.style.focus_ring_width();
     let height = match theme.style_theme {
@@ -258,7 +251,6 @@ pub(super) fn navigation_profile(
         selected_weight: Some(FontWeight::MEDIUM),
         selected_indicator: false,
         animate_selection: false,
-        section_indicator,
         role: Role::Button,
         icon_size: metrics.icon,
         text_size: theme.style.default_size,
@@ -418,7 +410,7 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
         })
         .when(!multiline, |this| this.h(row_height).overflow_hidden())
         .rounded(radius)
-        .when(!profile.section_indicator, |element| element.bg(background))
+        .bg(background)
         .text_color(text_color)
         .aria_selected(selected)
         .role(profile.role)
@@ -722,7 +714,7 @@ mod tests {
                 .child(
                     Row::new("row-navigation")
                         .child(two_line_content(line_height))
-                        .render_profile(navigation_profile(&theme, false, false), window, cx),
+                        .render_profile(navigation_profile(&theme, false), window, cx),
                 )
         }
     }
@@ -772,7 +764,7 @@ mod tests {
     fn navigation_label_inset_matches_the_shared_icon_and_text_columns() {
         let theme = theme();
         let metrics = theme.style.size_metrics(Size::Medium);
-        let profile = navigation_profile(&theme, false, false);
+        let profile = navigation_profile(&theme, false);
         assert_eq!(
             profile.label_inset(),
             metrics.button_padding_x + metrics.icon + metrics.gap
@@ -1067,8 +1059,9 @@ mod tests {
         let table = table_profile(&theme, size);
         assert!(!table.selected_indicator);
         assert_eq!(table.selected_weight, None);
-        let navigation = navigation_profile(&theme, false, false);
+        let navigation = navigation_profile(&theme, false);
         assert!(!navigation.selected_indicator);
+        assert!(!navigation.animate_selection);
         assert_eq!(navigation.selected_weight, Some(FontWeight::MEDIUM));
     }
 
@@ -1105,7 +1098,7 @@ mod tests {
             );
             assert_eq!(
                 window.find("row-navigation").bounds().size.height,
-                navigation_profile(&theme, false, false).height
+                navigation_profile(&theme, false).height
             );
         });
     }
