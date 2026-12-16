@@ -597,6 +597,7 @@ pub struct SemanticInspector {
     generation_preview_expanded: bool,
     prompt_editor_expanded: bool,
     generation_preview_load: u64,
+    preview_timer: Option<Task<()>>,
     generation_schema: Option<app::SemanticModelSchema>,
     generation_param_inputs: BTreeMap<String, Entity<InputState>>,
     inputs_time_input: Entity<InputState>,
@@ -939,6 +940,7 @@ impl SemanticInspector {
             generation_preview_expanded: false,
             prompt_editor_expanded: false,
             generation_preview_load: 0,
+            preview_timer: None,
             generation_schema: None,
             generation_param_inputs: BTreeMap::new(),
             inputs_time_input,
@@ -1110,6 +1112,7 @@ impl SemanticInspector {
                             }
                         }
                         inspector.clear_node_prompt_draft(node, cx);
+                        inspector.refresh_live_preview_if_expanded(window, cx);
                     }
                     inspector.sync_prompt_proposal_diff(None, window, cx);
                     cx.notify();
@@ -1789,6 +1792,7 @@ impl SemanticInspector {
 
     fn reset_generation_form(&mut self) {
         self.generation_preview_load = self.generation_preview_load.wrapping_add(1);
+        self.preview_timer = None;
         self.generation_node = None;
         self.generation_recipe = None;
         self.generation_preview = None;
@@ -6535,16 +6539,14 @@ impl InputPickerDialogState {
             .filter(|request| request.item.asset_type() == app::AssetType::Video)
             .map(|request| request.item.clone())
             .collect();
-        if !video_items.is_empty() {
-            let active_ids = video_items
-                .iter()
-                .map(|item| item.id().clone())
-                .collect();
-            self.extraction.update(cx, |extraction, cx| {
-                extraction.set_active(active_ids, cx);
-                extraction.request_items(&video_items, cx);
-            });
-        }
+        let active_ids = video_items
+            .iter()
+            .map(|item| item.id().clone())
+            .collect();
+        self.extraction.update(cx, |extraction, cx| {
+            extraction.set_active("semantic-input-picker", active_ids, cx);
+            extraction.request_items(&video_items, cx);
+        });
         self.thumbnails.update(cx, |cache, cx| {
             cache.replace_interest(requests, Vec::new(), window, cx);
         });
@@ -8517,7 +8519,7 @@ impl Render for SemanticInspector {
                         cache.replace_interest(media_interests, Vec::new(), window, cx);
                     });
                     interest_extraction.update(cx, |extraction, cx| {
-                        extraction.set_active(active_ids, cx);
+                        extraction.set_active("semantic-inspector", active_ids, cx);
                         extraction.request_items(&video_items, cx);
                     });
                 });
@@ -9197,6 +9199,7 @@ impl SemanticInspector {
             self.prompt_mention.clear();
             self.close_reference_details(cx);
             self.generation_preview_load = self.generation_preview_load.wrapping_add(1);
+            self.preview_timer = None;
             self.generation_preview = None;
             self.generation_preview_expanded = false;
             self.incompatible_params.clear();
@@ -9231,7 +9234,7 @@ impl SemanticInspector {
                             inspector.generation_preview_load =
                                 inspector.generation_preview_load.wrapping_add(1);
                             let load = inspector.generation_preview_load;
-                            cx.spawn_in(window, async move |this, cx| {
+                            let task = cx.spawn_in(window, async move |this, cx| {
                                 cx.background_executor().timer(PREVIEW_DEBOUNCE).await;
                                 if let Err(error) = this.update_in(cx, |inspector, window, cx| {
                                     if inspector.generation_preview_load == load
@@ -9246,8 +9249,8 @@ impl SemanticInspector {
                                         "generation preview debounce update dropped"
                                     );
                                 }
-                            })
-                            .detach();
+                            });
+                            inspector.preview_timer = Some(task);
                         }
                         let panel = cx.weak_entity();
                         cx.defer(move |cx| {
@@ -10205,6 +10208,7 @@ impl SemanticInspector {
 
     fn refresh_live_preview_if_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.generation_preview.is_some() && self.generation_preview_expanded {
+            self.preview_timer = None;
             self.refresh_preview_if_needed(window, cx);
         }
     }
@@ -10914,6 +10918,9 @@ impl SemanticInspector {
                     .asset_type(asset_type)
                     .fit(MediaFit::Cover)
                     .aspect(Some(aspect))
+                    .when(asset_type == app::AssetType::Video, |frame| {
+                        frame.show_state_copy(false)
+                    })
                     .when_some(presentation, |frame, presentation| {
                         frame.presentation(presentation)
                     }),
@@ -14982,7 +14989,7 @@ impl SemanticInspector {
                         cache.replace_interest(interests, Vec::new(), window, cx);
                     });
                     card_extraction.update(cx, |extraction, cx| {
-                        extraction.set_active(active_ids, cx);
+                        extraction.set_active("semantic-inspector-card", active_ids, cx);
                         extraction.request_items(&video_items, cx);
                     });
                 });

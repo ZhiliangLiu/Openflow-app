@@ -6001,14 +6001,16 @@ fn compile_with_prompt(
                 continue;
             }
         };
-        record_explicit_visual_media(
-            snapshot,
-            &resolved,
-            &mut explicit_visual_roots,
-            &mut explicit_visual_variants,
-        );
         if role == InputRole::Sequence {
             continue;
+        }
+        if role != InputRole::SystemContext {
+            record_explicit_visual_media(
+                snapshot,
+                &resolved,
+                &mut explicit_visual_roots,
+                &mut explicit_visual_variants,
+            );
         }
         if let Some(media) = resolved.media() {
             validate_frame_media(

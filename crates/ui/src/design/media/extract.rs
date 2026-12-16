@@ -102,7 +102,7 @@ pub struct ExtractionService {
     requested: HashSet<(ItemKey, ExtractionKind)>,
     failed: HashSet<(ItemKey, ExtractionKind)>,
     pending: HashMap<ExtractionId, PendingRequest>,
-    active: HashSet<ElementId>,
+    active: HashMap<&'static str, HashSet<ElementId>>,
     bytes: usize,
     touched: u64,
     writes: u64,
@@ -146,7 +146,7 @@ impl ExtractionService {
             requested: HashSet::new(),
             failed: HashSet::new(),
             pending: HashMap::new(),
-            active: HashSet::new(),
+            active: HashMap::new(),
             bytes: 0,
             touched: 0,
             writes: 0,
@@ -203,16 +203,28 @@ impl ExtractionService {
         }
     }
 
-    pub fn set_active(&mut self, ids: Vec<ElementId>, cx: &mut Context<Self>) {
+    pub fn set_active(
+        &mut self,
+        owner: &'static str,
+        ids: Vec<ElementId>,
+        cx: &mut Context<Self>,
+    ) {
         let active: HashSet<ElementId> = ids.into_iter().collect();
-        if active == self.active {
+        let previous = self.active.insert(owner, active.clone()).unwrap_or_default();
+        if previous == active {
             return;
         }
-        self.active = active;
+        let retired: Vec<ElementId> = previous
+            .into_iter()
+            .filter(|id| !active.contains(id) && !self.is_active(id))
+            .collect();
+        if retired.is_empty() {
+            return;
+        }
         let stale: Vec<ExtractionId> = self
             .pending
             .iter()
-            .filter(|(_, pending)| !self.active.contains(&pending.key.id))
+            .filter(|(_, pending)| retired.contains(&pending.key.id))
             .map(|(id, _)| *id)
             .collect();
         for id in stale {
@@ -222,6 +234,10 @@ impl ExtractionService {
                     .update(cx, |runtime, _| runtime.cancel_extraction(id));
             }
         }
+    }
+
+    fn is_active(&self, id: &ElementId) -> bool {
+        self.active.values().any(|active| active.contains(id))
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
@@ -256,7 +272,7 @@ impl ExtractionService {
     fn is_request_current(&self, generation: u64, key: &ItemKey, kind: ExtractionKind) -> bool {
         self.generation == generation
             && self.requested.contains(&(key.clone(), kind))
-            && (self.active.is_empty() || self.active.contains(&key.id))
+            && (self.active.is_empty() || self.is_active(&key.id))
     }
 
     fn request(&mut self, item: MediaItem, kind: ExtractionKind, cx: &mut Context<Self>) {
@@ -522,7 +538,7 @@ impl ExtractionService {
         let mut candidates: Vec<(ItemKey, u64, usize)> = self
             .entries
             .iter()
-            .filter(|(key, _)| !self.active.contains(&key.id))
+            .filter(|(key, _)| !self.is_active(&key.id))
             .map(|(key, entry)| (key.clone(), entry.touched, entry.bytes))
             .collect();
         candidates.sort_by_key(|(_, touched, _)| *touched);
@@ -924,6 +940,56 @@ mod tests {
         assert!(
             fake.extraction_ids().is_empty(),
             "a probed file without a duration is not requested again"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn scoped_active_sets_keep_other_views_extractions_pending(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let first_path = directory.path().join("first.webm");
+        let second_path = directory.path().join("second.webm");
+        std::fs::write(&first_path, b"first").expect("fixture");
+        std::fs::write(&second_path, b"second").expect("fixture");
+        let (_runtime, fake) = cx.update(test_support::install);
+        let service = cx.update(|cx| ExtractionService::ensure(cx, None));
+        let first = MediaItem::new(
+            "scoped-first",
+            "first.webm",
+            AssetType::Video,
+            MediaSource::LocalFile(first_path),
+        );
+        let second = MediaItem::new(
+            "scoped-second",
+            "second.webm",
+            AssetType::Video,
+            MediaSource::LocalFile(second_path),
+        );
+        cx.update(|cx| {
+            service.update(cx, |service, cx| {
+                service.set_active("grid", vec![first.id().clone()], cx);
+                service.request_items(std::slice::from_ref(&first), cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(fake.extraction_ids().len(), 2);
+        cx.update(|cx| {
+            service.update(cx, |service, cx| {
+                service.set_active("inspector", vec![second.id().clone()], cx);
+            });
+        });
+        assert_eq!(
+            fake.extraction_ids().len(),
+            2,
+            "another view's active set must not cancel pending extractions"
+        );
+        cx.update(|cx| {
+            service.update(cx, |service, cx| {
+                service.set_active("grid", Vec::new(), cx);
+            });
+        });
+        assert!(
+            fake.extraction_ids().is_empty(),
+            "retiring an owner's items cancels pending extractions no other view needs"
         );
     }
 

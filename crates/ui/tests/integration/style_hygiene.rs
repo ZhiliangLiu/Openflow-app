@@ -238,7 +238,7 @@ const ALLOW: &[Exception] = &[
     Exception {
         check: CHECK_DURATION_CONST,
         path: "src/workspace/semantic_inspector.rs",
-        reason: "The entity description autosave debounce is a named data-write constant.",
+        reason: "The entity description autosave and generation preview refresh debounces are named data-write and query constants.",
     },
     Exception {
         check: CHECK_DURATION,
