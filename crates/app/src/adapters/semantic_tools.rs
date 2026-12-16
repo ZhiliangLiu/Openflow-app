@@ -1536,7 +1536,9 @@ async fn apply_canvas_patch(
         SemanticCanvasOperation::SetViewport => {}
     }
     let snapshot = run.snapshot()?;
-    crate::semantic_canvas::validate_canvas_patches(&snapshot, &patches)
+    let scope = crate::semantic_canvas::canvas_scope(&path)
+        .ok_or_else(|| ToolError::Failed("app.invalid_path".to_owned()))?;
+    crate::semantic_canvas::validate_canvas_patches(&snapshot, &scope, &patches)
         .map_err(|error| ToolError::Failed(error.code().as_str().to_owned()))?;
     let (bytes, _) = crate::semantic_canvas::encode_canvas_patches(&document, &patches)
         .map_err(|error| ToolError::Failed(error.code().as_str().to_owned()))?;

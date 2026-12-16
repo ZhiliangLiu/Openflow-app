@@ -3,7 +3,7 @@ use crate::common;
 use std::path::Path;
 
 use app::{
-    AppHandle, AudioMode, EntityImageSource, EntityMediaPlacement, EntityMediaTarget,
+    AppHandle, AudioMode, SemanticNodeTarget, EntityImageSource, EntityMediaPlacement, EntityMediaTarget,
     FileRevision, GenerationKind, SaveEntityImageRequest, SemanticEntityReceipt,
     SemanticEntityRequest, SemanticGenerationNodeRequest, SymbolId,
 };
@@ -77,6 +77,7 @@ async fn generation_nodes_of_every_kind_are_created_and_audio_requires_a_mode() 
     let missing_mode = handle
         .create_generation_node(
             SemanticGenerationNodeRequest::new(epoch.clone(), "配音", GenerationKind::Audio),
+            SemanticNodeTarget::scratch("test"),
             None,
             CancellationToken::new(),
         )
@@ -88,6 +89,7 @@ async fn generation_nodes_of_every_kind_are_created_and_audio_requires_a_mode() 
         .create_generation_node(
             SemanticGenerationNodeRequest::new(epoch.clone(), "配音", GenerationKind::Audio)
                 .with_audio_mode(AudioMode::Tts),
+            SemanticNodeTarget::scratch("test"),
             None,
             CancellationToken::new(),
         )
@@ -103,6 +105,7 @@ async fn generation_nodes_of_every_kind_are_created_and_audio_requires_a_mode() 
         handle
             .create_generation_node(
                 SemanticGenerationNodeRequest::new(epoch.clone(), "节点", kind),
+                SemanticNodeTarget::scratch("test"),
                 None,
                 CancellationToken::new(),
             )
@@ -114,12 +117,13 @@ async fn generation_nodes_of_every_kind_are_created_and_audio_requires_a_mode() 
         .create_generation_node(
             SemanticGenerationNodeRequest::new(epoch, "雨夜定妆", GenerationKind::Image)
                 .with_prompt("银色短发，黑色风衣"),
+            SemanticNodeTarget::scratch("test"),
             None,
             CancellationToken::new(),
         )
         .await
         .expect("create image node");
-    assert!(image.path().as_str().starts_with("nodes/"));
+    assert!(image.path().as_str().starts_with(".openflow/scratch/test/nodes/"));
     assert!(image.transaction().recorded_in_history());
 
     handle.undo_project().await.expect("undo image node");
@@ -149,6 +153,7 @@ async fn generation_node_from_an_entity_prefills_its_description_without_touchin
             )
             .with_prompt(prompt.clone())
             .with_source_entity(entity.id().clone(), symbol("default")),
+            SemanticNodeTarget::scratch("test"),
             None,
             CancellationToken::new(),
         )

@@ -23,6 +23,7 @@ use project_model::MarkdownField;
 use project_model::MarkdownFrontMatter;
 use project_model::MarkdownHeading;
 use project_model::MarkdownSourceView;
+use project_model::NodeKey;
 use project_model::ProjectManifest;
 use project_model::RelatedLocation;
 use project_model::RenameSubject;
@@ -32,6 +33,7 @@ use project_model::SemanticUpdate;
 use project_model::Severity;
 use project_model::SourceFile;
 use project_model::SymbolId;
+use project_model::SymbolScope;
 use project_model::Target;
 use project_model::Usage;
 use project_model::parse_manifest;
@@ -2258,6 +2260,7 @@ impl AppHandle {
     pub async fn create_generation_node(
         &self,
         request: SemanticGenerationNodeRequest,
+        target: SemanticNodeTarget,
         mount: Option<crate::semantic_canvas::SemanticCanvasMount>,
         cancel: CancellationToken,
     ) -> Result<SemanticGenerationNodeReceipt, AppError> {
@@ -2268,19 +2271,29 @@ impl AppHandle {
             }
             let trimmed_name = validate_generation_node_request(&request)?;
             let epoch = request.epoch().clone();
+            let target_scope = target.scope()?;
             let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
             let lane = semantic.lane.lock().await;
             handle.validate_epoch(&semantic, Some(&epoch))?;
             let snapshot = semantic.snapshot();
-            validate_generation_node_references(&snapshot, &request)?;
-            let occupied = occupied_root_ids(&snapshot);
-            let id = project_model::generate_id(
+            validate_generation_node_references(&snapshot, &target_scope, &request)?;
+            if let Some(mount_target) = mount.as_ref() {
+                if target.canvas_path() != Some(mount_target.path()) {
+                    return Err(app_error("app.semantic_transaction_invalid"));
+                }
+            } else if let Some(canvas_path) = target.canvas_path()
+                && workspace.stat(canvas_path).await?.is_none()
+            {
+                return Err(app_error("app.not_found"));
+            }
+            let id = project_model::generate_scoped_id(
                 &trimmed_name,
                 generation_kind_prefix(request.kind()),
-                &occupied,
+                &target_scope,
+                snapshot.core(),
             );
-            let xml = build_generation_node_xml(&id, &trimmed_name, &request)?;
-            let path = WorkspacePath::parse(&format!("nodes/{}.xml", id.as_str()))?;
+            let path = crate::semantic_canvas::node_path_in(&target_scope, &id)?;
+            let xml = build_generation_node_xml(&id, &trimmed_name, &request, path.as_str())?;
             let revision = FileRevision::from_bytes(xml.as_bytes());
             let mut patches = vec![ProjectPatch::write(path.clone(), xml.into_bytes(), None)];
             let canvas_info = match mount.as_ref() {
@@ -2321,7 +2334,7 @@ impl AppHandle {
                 )
             });
             Ok(SemanticGenerationNodeReceipt {
-                id,
+                key: NodeKey::new(target_scope, id),
                 path,
                 revision,
                 transaction: tx_receipt,
@@ -5465,6 +5478,47 @@ mod tests {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
+pub enum SemanticNodeTarget {
+    Canvas(WorkspacePath),
+    Scratch(String),
+}
+
+impl SemanticNodeTarget {
+    pub fn canvas(path: WorkspacePath) -> Self {
+        Self::Canvas(path)
+    }
+
+    pub fn scratch(session: impl Into<String>) -> Self {
+        Self::Scratch(session.into())
+    }
+
+    pub fn canvas_path(&self) -> Option<&WorkspacePath> {
+        match self {
+            Self::Canvas(path) => Some(path),
+            Self::Scratch(_) => None,
+        }
+    }
+
+    pub fn session(&self) -> Option<&str> {
+        match self {
+            Self::Canvas(_) => None,
+            Self::Scratch(session) => Some(session),
+        }
+    }
+
+    pub(crate) fn scope(&self) -> Result<SymbolScope, AppError> {
+        match self {
+            Self::Canvas(path) => crate::semantic_canvas::canvas_scope(path)
+                .ok_or_else(|| app_error("app.invalid_path")),
+            Self::Scratch(session) => {
+                SymbolScope::scratch(session.clone()).map_err(|_| app_error("app.invalid_path"))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SemanticGenerationNodeRequest {
     epoch: ProjectEpoch,
     name: String,
@@ -5562,7 +5616,7 @@ impl SemanticGenerationNodeRequest {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct SemanticGenerationNodeReceipt {
-    id: SymbolId,
+    key: NodeKey,
     path: WorkspacePath,
     revision: FileRevision,
     transaction: TransactionReceipt,
@@ -5571,7 +5625,15 @@ pub struct SemanticGenerationNodeReceipt {
 
 impl SemanticGenerationNodeReceipt {
     pub fn id(&self) -> &SymbolId {
-        &self.id
+        self.key.id()
+    }
+
+    pub fn scope(&self) -> &SymbolScope {
+        self.key.scope()
+    }
+
+    pub fn key(&self) -> &NodeKey {
+        &self.key
     }
 
     pub fn path(&self) -> &WorkspacePath {
@@ -5646,6 +5708,7 @@ fn validate_generation_node_request(
 
 fn validate_generation_node_references(
     snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
     request: &SemanticGenerationNodeRequest,
 ) -> Result<(), AppError> {
     if let Some((entity_id, variant_id)) = request.source_entity() {
@@ -5671,7 +5734,7 @@ fn validate_generation_node_references(
         }
         let parsed_target = project_model::Target::parse(input.target())
             .map_err(|_| app_error("project_model.invalid_schema"))?;
-        project_model::resolve(snapshot.core(), &parsed_target)
+        project_model::resolve_in_scope(snapshot.core(), scope, &parsed_target)
             .map_err(|_| app_error("project_model.ref.root_missing"))?;
     }
     Ok(())
@@ -5681,6 +5744,7 @@ fn build_generation_node_xml(
     id: &SymbolId,
     trimmed_name: &str,
     request: &SemanticGenerationNodeRequest,
+    file_path: &str,
 ) -> Result<String, AppError> {
     let mut params = project_model::GenerationParams::new();
     if let Some(mode) = request.audio_mode() {
@@ -5704,11 +5768,10 @@ fn build_generation_node_xml(
         node = node.with_input(input.clone());
     }
     let xml = node.to_xml();
-    let file_path = format!("nodes/{}.xml", id.as_str());
     let revision = FileRevision::from_bytes(xml.as_bytes());
     let delta = project_model::parse_source(
         project_model::SourceFile::new(
-            file_path,
+            file_path.to_owned(),
             revision.as_str().to_owned(),
             Arc::from(xml.as_bytes()),
         ),

@@ -1667,8 +1667,9 @@ impl SemanticLibrary {
             self.create_error = None;
             cx.notify();
             cx.spawn_in(window, async move |this, cx| {
+                let target = app::SemanticNodeTarget::scratch("library");
                 let result = handle
-                    .create_generation_node(request, None, Default::default())
+                    .create_generation_node(request, target, None, Default::default())
                     .await;
                 if let Err(error) = this.update_in(cx, |library, window, cx| {
                     let current_epoch = library.app_state.read(cx).handle().project_epoch().ok();

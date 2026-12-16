@@ -1104,7 +1104,8 @@ impl AppHandle {
                 return Err(app_error("project_model.revision_conflict"));
             }
             let document = parse_semantic_canvas(&bytes)?;
-            validate_canvas_patches(&snapshot, &edit.patches)?;
+            let scope = canvas_scope(&edit.path).ok_or_else(|| app_error("app.invalid_path"))?;
+            validate_canvas_patches(&snapshot, &scope, &edit.patches)?;
             let patch_count = edit.patches.len() as u64;
             let encode_started = Instant::now();
             let (bytes, node_ids) = encode_canvas_patches(&document, &edit.patches)?;
@@ -1914,13 +1915,14 @@ pub(crate) fn encode_canvas_patches(
 
 pub(crate) fn validate_canvas_patches(
     snapshot: &SemanticSnapshot,
+    scope: &project_model::SymbolScope,
     patches: &[ViewPatch],
 ) -> Result<(), AppError> {
     for patch in patches {
         let node = match patch {
             ViewPatch::AddNode { node, .. } => Some(node),
             ViewPatch::SetData { data, .. } => {
-                validate_canvas_data(snapshot, data)?;
+                validate_canvas_data(snapshot, scope, data)?;
                 None
             }
             ViewPatch::RemoveNode { .. }
@@ -1932,7 +1934,7 @@ pub(crate) fn validate_canvas_patches(
             _ => None,
         };
         if let Some(node) = node {
-            validate_canvas_data(snapshot, node.data())?;
+            validate_canvas_data(snapshot, scope, node.data())?;
         }
     }
     Ok(())
@@ -1940,6 +1942,7 @@ pub(crate) fn validate_canvas_patches(
 
 pub(crate) fn validate_canvas_data(
     snapshot: &SemanticSnapshot,
+    scope: &project_model::SymbolScope,
     data: &CanvasNodeData,
 ) -> Result<(), AppError> {
     let CanvasNodeData::Reference(view) = data else {
@@ -1947,7 +1950,7 @@ pub(crate) fn validate_canvas_data(
     };
     let target = Target::parse(view.target())
         .map_err(|_| app_error("project_model.ref.unexpected_token"))?;
-    resolve(snapshot.core(), &target)
+    project_model::resolve_in_scope(snapshot.core(), scope, &target)
         .map(|_| ())
         .map_err(|diagnostic| {
             AppError::builder(types::ErrorCode::from_static(diagnostic.code().as_str())).build()

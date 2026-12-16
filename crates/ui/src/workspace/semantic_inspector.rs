@@ -2175,8 +2175,9 @@ impl SemanticInspector {
         let source_entity = Some(entity_id.as_str().to_owned());
         let source_variant = Some(variant_id.as_str().to_owned());
         cx.spawn_in(window, async move |this, cx| {
+            let target = app::SemanticNodeTarget::scratch("inspector");
             let result = handle
-                .create_generation_node(request, None, Default::default())
+                .create_generation_node(request, target, None, Default::default())
                 .await;
             if let Err(error) = this.update_in(cx, |inspector, _window, cx| {
                 inspector.saving = false;

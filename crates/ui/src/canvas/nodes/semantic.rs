@@ -2094,8 +2094,9 @@ impl SemanticCanvasActions {
         drop: Point,
     ) -> Result<app::SemanticGenerationNodeReceipt, AppError> {
         let mount = app::SemanticCanvasMount::new(self.path.clone(), drop);
+        let target = app::SemanticNodeTarget::canvas(self.path.clone());
         self.handle
-            .create_generation_node(request, Some(mount), Default::default())
+            .create_generation_node(request, target, Some(mount), Default::default())
             .await
     }
 

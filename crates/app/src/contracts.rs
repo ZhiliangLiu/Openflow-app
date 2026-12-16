@@ -48,9 +48,10 @@ pub use project_model::{
     AudioMode, CompileMode, CompilePlan, CompileResult, ConsumedFieldKind, ConsumedReferenceDigest,
     CreativeDefaults, Diagnostic, EntityKind, EntityMediaPlacement, FileTextEdits, Freshness,
     FreshnessInput, GenerationKind, InputBinding, ManifestEdit, ManifestField, ManifestValue,
-    MediaFactError, ModelDefaults, ModelSchema, ModelTask, NodeCompileState, OutputVerification,
-    ProjectId, ProjectManifest, RenamePlan, RenameSubject, ResolvedTarget, RunLayers, SkipReason,
-    SkippedNode, SlotSource, SymbolCategory, SymbolId, SymbolRow, Target, TextEdit, Usage,
+    MediaFactError, ModelDefaults, ModelSchema, ModelTask, NodeCompileState, NodeKey,
+    OutputVerification, ProjectId, ProjectManifest, RenamePlan, RenameSubject, ResolvedTarget,
+    RunLayers, SkipReason, SkippedNode, SlotSource, SymbolCategory, SymbolId, SymbolRow,
+    SymbolScope, Target, TextEdit, Usage,
     code_actions, complete, compile_prompt_for_preview, definition, escape_xml_attribute,
     escape_xml_text, hover, rename_entity_variant_media,
 };
@@ -95,8 +96,8 @@ pub use crate::project_library::{
 pub use crate::project_overview::project_export_file_name;
 pub use crate::semantic::{
     BrokenSemanticReference, SemanticEntityReceipt, SemanticEntityRequest,
-    SemanticGenerationNodeReceipt, SemanticGenerationNodeRequest, SemanticRelinkRequest,
-    SemanticRelinkScope,
+    SemanticGenerationNodeReceipt, SemanticGenerationNodeRequest, SemanticNodeTarget,
+    SemanticRelinkRequest, SemanticRelinkScope,
 };
 pub use crate::semantic_canvas::{
     MOUNT_ROW_STEP, SemanticCanvasCopyReceipt, SemanticCanvasCreation, SemanticCanvasEdit,
