@@ -7,6 +7,7 @@ use gpui_kit::base::text::TextViewState;
 use gpui_kit::base::{ElementExt as _, h_flex, v_flex};
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::input::{Editor, EditorState, InputEvent};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -164,6 +165,9 @@ pub struct DocumentPanel {
     app_state: Entity<AppState>,
     prefs: Entity<UiPreferences>,
     editor: Option<Entity<RichTextEditor>>,
+    source_editor: Entity<EditorState>,
+    source_active: bool,
+    source_mention_range: Option<Range<usize>>,
     preview: Entity<TextViewState>,
     mention: MentionState,
     mention_target: Option<u64>,
@@ -200,6 +204,7 @@ impl DocumentPanel {
                 .scrollable(true)
         });
         let reference_details = cx.new(|cx| ReferenceDetails::new(app_state.clone(), cx));
+        let source_editor = cx.new(|cx| EditorState::new(window, cx).language("markdown"));
         let handle = app_state.read(cx).handle().clone();
         let open_path = path.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -222,6 +227,9 @@ impl DocumentPanel {
             app_state,
             prefs,
             editor: None,
+            source_editor,
+            source_active: false,
+            source_mention_range: None,
             preview,
             mention: MentionState::default(),
             mention_target: None,
@@ -304,6 +312,16 @@ impl DocumentPanel {
             },
         );
         panel._subscriptions.push(details_subscription);
+        let source_subscription = cx.subscribe_in(
+            &panel.source_editor,
+            window,
+            |panel, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    panel.on_source_changed(cx);
+                }
+            },
+        );
+        panel._subscriptions.push(source_subscription);
         panel
     }
 
@@ -323,8 +341,13 @@ impl DocumentPanel {
         self.conflict = false;
         self.mention.clear();
         self.mention_target = None;
+        self.source_mention_range = None;
         self.close_reference_details(cx);
         self.editor = None;
+        self.source_active = false;
+        self.source_editor.update(cx, |state, cx| {
+            state.set_value(SharedString::from(text.clone()), window, cx);
+        });
         self.error = None;
         self.refresh_dirty(cx);
         self.sync_preview(cx);
@@ -428,6 +451,17 @@ impl DocumentPanel {
     }
 
     fn on_editor_changed(&mut self, cx: &mut Context<Self>) {
+        self.refresh_dirty(cx);
+        self.sync_preview(cx);
+        self.refresh_mention(cx);
+        if self.dirty {
+            self.schedule_autosave(cx);
+        }
+    }
+
+    fn on_source_changed(&mut self, cx: &mut Context<Self>) {
+        self.source_active = true;
+        self.source_mention_range = None;
         self.refresh_dirty(cx);
         self.sync_preview(cx);
         self.refresh_mention(cx);
@@ -636,6 +670,42 @@ impl DocumentPanel {
     }
 
     fn refresh_mention(&mut self, cx: &mut Context<Self>) {
+        if self.mode == DocumentViewMode::Preview {
+            self.clear_mention(cx);
+            return;
+        }
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            self.clear_mention(cx);
+            return;
+        };
+        let recency = recent_mentions(snapshot.project_id());
+        if self.mode == DocumentViewMode::Source {
+            let (composing, text, cursor) = {
+                let state = self.source_editor.read(cx);
+                (state.is_composing(), state.value().to_string(), state.cursor())
+            };
+            if composing {
+                self.clear_mention(cx);
+                return;
+            }
+            let result = completion_with_recency(snapshot.core(), &text, cursor, &recency);
+            if result.candidates().is_empty() {
+                self.clear_mention(cx);
+                return;
+            }
+            self.mention_target = None;
+            self.source_mention_range = Some(result.range().clone());
+            let candidates = with_description_only(snapshot.core(), result.candidates().to_vec());
+            self.mention.refresh_with_navigation(
+                candidates,
+                result.range().clone(),
+                result.breadcrumb().cloned(),
+                result.step_back(),
+                result.can_step_back_on_left(),
+            );
+            cx.notify();
+            return;
+        }
         let Some(editor) = self.editor.clone() else {
             self.clear_mention(cx);
             return;
@@ -644,7 +714,7 @@ impl DocumentPanel {
             let editor = editor.read(cx);
             (editor.is_composing(), editor.caret_source())
         };
-        if self.mode == DocumentViewMode::Preview || composing {
+        if composing {
             self.clear_mention(cx);
             return;
         }
@@ -656,17 +726,13 @@ impl DocumentPanel {
             self.clear_mention(cx);
             return;
         }
-        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
-            self.clear_mention(cx);
-            return;
-        };
-        let recency = recent_mentions(snapshot.project_id());
         let result = completion_with_recency(snapshot.core(), caret.text(), caret.offset(), &recency);
         if result.candidates().is_empty() {
             self.clear_mention(cx);
             return;
         }
         let range = result.range().clone();
+        self.source_mention_range = None;
         self.mention_target = Some(editor.update(cx, |editor, _cx| {
             editor.capture_source_range_at_caret(range)
         }));
@@ -687,6 +753,40 @@ impl DocumentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.mode == DocumentViewMode::Source {
+            if self.source_editor.read(cx).is_composing() {
+                self.clear_mention(cx);
+                return;
+            }
+            if let Some(address) = acceptance.address()
+                && let Some(project_id) = self
+                    .app_state
+                    .read(cx)
+                    .semantic_snapshot()
+                    .map(|snapshot| snapshot.project_id().to_owned())
+            {
+                record_recent_mention(&project_id, address);
+            }
+            let range = self
+                .source_mention_range
+                .take()
+                .unwrap_or_else(|| acceptance.range().clone());
+            let replacement = SharedString::from(acceptance.text().to_owned());
+            self.source_editor.update(cx, |state, cx| {
+                state.set_selected_range(range, cx);
+                state.replace(replacement, window, cx);
+                state.focus(window, cx);
+            });
+            self.source_active = true;
+            self.refresh_dirty(cx);
+            self.sync_preview(cx);
+            self.refresh_mention(cx);
+            if self.dirty {
+                self.schedule_autosave(cx);
+            }
+            cx.notify();
+            return;
+        }
         let Some(editor) = self.editor.clone() else {
             return;
         };
@@ -727,6 +827,22 @@ impl DocumentPanel {
     }
 
     fn drop_reference(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == DocumentViewMode::Source {
+            let reference = SharedString::from(address.to_owned());
+            self.source_editor.update(cx, |state, cx| {
+                state.insert(reference, window, cx);
+                state.focus(window, cx);
+            });
+            self.source_active = true;
+            self.refresh_dirty(cx);
+            self.sync_preview(cx);
+            self.refresh_mention(cx);
+            if self.dirty {
+                self.schedule_autosave(cx);
+            }
+            cx.notify();
+            return;
+        }
         let Some(editor) = self.editor.clone() else {
             return;
         };
@@ -743,11 +859,18 @@ impl DocumentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(editor) = self.editor.clone() else {
-            return false;
-        };
-        if editor.read(cx).is_composing() {
-            return false;
+        let source_mode = self.mode == DocumentViewMode::Source;
+        if source_mode {
+            if self.source_editor.read(cx).is_composing() {
+                return false;
+            }
+        } else {
+            let Some(editor) = self.editor.as_ref() else {
+                return false;
+            };
+            if editor.read(cx).is_composing() {
+                return false;
+            }
         }
         let key = event.keystroke.key.as_str();
         let shift = event.keystroke.modifiers.shift;
@@ -824,10 +947,19 @@ impl DocumentPanel {
         let Some(marker) = mention_refinement_marker(key, shift) else {
             return false;
         };
-        let Some(caret) = editor.read(cx).caret_source() else {
-            return false;
+        let (caret_text, caret_offset, in_code) = if source_mode {
+            let state = self.source_editor.read(cx);
+            (state.value().to_string(), state.cursor(), false)
+        } else {
+            let Some(editor) = self.editor.as_ref() else {
+                return false;
+            };
+            let Some(caret) = editor.read(cx).caret_source() else {
+                return false;
+            };
+            (caret.text().to_owned(), caret.offset(), caret.in_code())
         };
-        if caret.in_code() {
+        if in_code {
             return false;
         }
         let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
@@ -835,8 +967,8 @@ impl DocumentPanel {
         };
         let Some(reopened) = reopen_closed_chip_for_refinement(
             snapshot.core(),
-            caret.text(),
-            caret.offset(),
+            &caret_text,
+            caret_offset,
             marker,
         ) else {
             return false;
@@ -866,6 +998,9 @@ impl DocumentPanel {
     }
 
     fn editor_text(&self, cx: &App) -> String {
+        if self.source_active {
+            return self.source_editor.read(cx).value().to_string();
+        }
         self.editor
             .as_ref()
             .map(|editor| editor.read(cx).source_text().to_owned())
@@ -873,16 +1008,20 @@ impl DocumentPanel {
     }
 
     fn refresh_dirty(&mut self, cx: &mut Context<Self>) {
-        let dirty = self.editor.as_ref().is_some_and(|editor| {
-            let editor = editor.read(cx);
-            if self.saved_revision == Some(editor.revision()) {
-                return false;
-            }
-            if self.saved_matches_initial {
-                return editor.is_edited();
-            }
-            editor.source_text() != &*self.saved_text
-        });
+        let dirty = if self.source_active {
+            self.source_editor.read(cx).value().to_string() != self.saved_text.to_string()
+        } else {
+            self.editor.as_ref().is_some_and(|editor| {
+                let editor = editor.read(cx);
+                if self.saved_revision == Some(editor.revision()) {
+                    return false;
+                }
+                if self.saved_matches_initial {
+                    return editor.is_edited();
+                }
+                editor.source_text() != &*self.saved_text
+            })
+        };
         if self.dirty != dirty {
             self.dirty = dirty;
             cx.emit(DocumentDirtyChanged);
@@ -1201,6 +1340,15 @@ impl DocumentPanel {
         if self.mode == DocumentViewMode::Preview {
             self.set_mode(DocumentViewMode::RichText, window, cx);
         }
+        if self.mode == DocumentViewMode::Source {
+            if let Some(range) = self.pending_reveal.take() {
+                self.source_editor.update(cx, |state, cx| {
+                    state.set_selected_range(range, cx);
+                    state.focus(window, cx);
+                });
+            }
+            return;
+        }
         let Some(editor) = self.editor.clone() else {
             return;
         };
@@ -1225,6 +1373,9 @@ impl DocumentPanel {
     }
 
     pub fn is_composing(&self, cx: &App) -> bool {
+        if self.mode == DocumentViewMode::Source {
+            return self.source_editor.read(cx).is_composing();
+        }
         self.editor
             .as_ref()
             .is_some_and(|editor| editor.read(cx).is_composing())
@@ -1235,7 +1386,7 @@ impl DocumentPanel {
     }
 
     pub fn is_loaded(&self) -> bool {
-        self.document.is_some() && self.editor.is_some()
+        self.document.is_some() && (self.editor.is_some() || self.mode == DocumentViewMode::Source)
     }
 
     pub fn caret_source(&self, cx: &App) -> Option<CaretSource> {
@@ -1248,21 +1399,62 @@ impl DocumentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.mode == mode {
+            self.sync_preview(cx);
+            self.refresh_mention(cx);
+            cx.notify();
+            return;
+        }
+        if mode == DocumentViewMode::RichText
+            && self.source_active
+            && let Err(error) = self.apply_source_to_editor(window, cx)
+        {
+            logging::warn!(reason = ?error, "document source text could not open in rich text");
+            self.error = Some(app::AppError::new(app::ErrorCode::from_static(
+                "doc.unsupported",
+            )));
+            cx.notify();
+            return;
+        }
+        if mode == DocumentViewMode::Source {
+            let text = self.editor_text(cx);
+            self.source_editor.update(cx, |state, cx| {
+                state.set_value(SharedString::from(text), window, cx);
+            });
+            self.source_active = false;
+            self.source_mention_range = None;
+        }
         self.mode = mode;
         self.apply_mode(window, cx);
         self.sync_preview(cx);
         self.refresh_mention(cx);
+        self.refresh_dirty(cx);
         cx.notify();
+    }
+
+    fn apply_source_to_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), EditError> {
+        let Some(editor) = self.editor.clone() else {
+            return Err(EditError::UnsupportedStructure);
+        };
+        let text = self.source_editor.read(cx).value().to_string();
+        editor.update(cx, |editor, cx| editor.set_source_text(&text, window, cx))?;
+        self.source_active = false;
+        self.saved_revision = None;
+        self.saved_matches_initial = false;
+        self.refresh_references(cx);
+        self.refresh_dirty(cx);
+        Ok(())
     }
 
     fn apply_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.clone() else {
             return;
         };
-        let source_mode = self.mode == DocumentViewMode::Source;
-        editor.update(cx, |editor, cx| {
-            editor.set_source_mode(source_mode, window, cx)
-        });
+        editor.update(cx, |editor, cx| editor.set_source_mode(false, window, cx));
     }
 
     fn render_toolbar(
@@ -1445,10 +1637,8 @@ impl Render for DocumentPanel {
         let loaded = self.document.is_some();
         let handle = self.app_state.read(cx).handle().clone();
         let size = style.default_size;
-        let waiting_for_editor = matches!(
-            self.mode,
-            DocumentViewMode::RichText | DocumentViewMode::Source
-        ) && self.editor.is_none();
+        let waiting_for_editor =
+            self.mode == DocumentViewMode::RichText && self.editor.is_none();
         let content = {
             if (!loaded || waiting_for_editor) && self.error.is_none() {
                 v_flex()
@@ -1464,13 +1654,28 @@ impl Render for DocumentPanel {
                     .into_any_element()
             } else {
                 match self.mode {
-                    DocumentViewMode::RichText | DocumentViewMode::Source => {
-                        match self.editor.clone() {
-                            Some(editor) => {
-                                v_flex().flex_1().min_h_0().child(editor).into_any_element()
-                            }
-                            None => div().into_any_element(),
+                    DocumentViewMode::RichText => match self.editor.clone() {
+                        Some(editor) => {
+                            v_flex().flex_1().min_h_0().child(editor).into_any_element()
                         }
+                        None => div().into_any_element(),
+                    },
+                    DocumentViewMode::Source => {
+                        let code = style.typography(TypographyRole::Code, size);
+                        v_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .child(
+                                Editor::new(&self.source_editor)
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .font_family(code.family)
+                                    .text_size(crate::design::scaled(code.size, cx))
+                                    .line_height(crate::design::scaled(code.line_height, cx))
+                                    .text_color(colors.text.primary)
+                                    .size_full(),
+                            )
+                            .into_any_element()
                     }
                     DocumentViewMode::Preview => markdown_with_code_copy(&self.preview, cx)
                         .flex_1()

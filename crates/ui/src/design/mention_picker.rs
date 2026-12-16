@@ -1288,6 +1288,14 @@ pub fn reference_display_name(
     )
 }
 
+pub fn resolved_reference_name(
+    snapshot: &project_model::SemanticSnapshot,
+    source: &str,
+) -> Option<String> {
+    reference_source_address(source)?;
+    resolved_display(snapshot, source).map(|display| display.name)
+}
+
 fn accessibility_label(category: SymbolCategory, name: &str) -> String {
     format!("{} {name}", category_name(category))
 }

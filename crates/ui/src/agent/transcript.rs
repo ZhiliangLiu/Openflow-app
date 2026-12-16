@@ -10,6 +10,7 @@ use gpui_kit::base::text::TextViewState;
 use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::*;
 use project_model::{SemanticSnapshot, scan_references};
+use rust_i18n::t;
 
 use crate::agent::markdown_block::parse_markdown_blocks_cached;
 use crate::agent::tool_details::{self, ToolPresentation};
@@ -18,7 +19,9 @@ use crate::agent::virtual_index::{
     STREAM_SEAL_BYTES, TranscriptIndex, VIEWPORT_OVERSCAN_AFTER, VIEWPORT_OVERSCAN_BEFORE,
     split_detail_chunks,
 };
-use crate::design::mention_picker::reference_display_name;
+use crate::design::mention_picker::{
+    reference_display_name, reference_source_address, resolved_reference_name,
+};
 use crate::design::reference_addresses;
 use crate::perf::WorkloadCounters;
 
@@ -510,14 +513,25 @@ pub(crate) fn readable_references(
         if span.start < cursor {
             continue;
         }
-        let Some(name) = reference_display_name(snapshot, reference.text()) else {
+        let Some(address) = reference_source_address(reference.text()) else {
             continue;
         };
         output.push_str(&source[cursor..span.start]);
-        if markdown {
-            output.push_str(&escape_markdown(&name));
+        if let Some(name) = resolved_reference_name(snapshot, reference.text()) {
+            if markdown {
+                output.push_str(&escape_markdown(&name));
+            } else {
+                output.push_str(&name);
+            }
         } else {
-            output.push_str(&name);
+            let label = t!("doc.reference.invalid", address = address).into_owned();
+            if markdown {
+                output.push_str("**");
+                output.push_str(&escape_markdown(&label));
+                output.push_str("**");
+            } else {
+                output.push_str(&label);
+            }
         }
         cursor = span.end;
     }
@@ -2550,6 +2564,7 @@ mod tests {
         assert!(display.contains("    @{linxiao}"));
         assert!(display.contains("林霄 · 老年"));
         assert!(display.contains("missing"));
+        assert!(!display.contains("@{missing}"));
         assert_eq!(display.matches("@{linxiao}").count(), 3);
     }
 
