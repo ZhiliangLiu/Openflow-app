@@ -10,6 +10,7 @@ use gpui_kit::base::text::TextViewState;
 use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::*;
 use project_model::{SemanticSnapshot, scan_references};
+use rust_i18n::t;
 
 use crate::agent::markdown_block::parse_markdown_blocks_cached;
 use crate::agent::tool_details::{self, ToolPresentation};
@@ -18,7 +19,7 @@ use crate::agent::virtual_index::{
     STREAM_SEAL_BYTES, TranscriptIndex, VIEWPORT_OVERSCAN_AFTER, VIEWPORT_OVERSCAN_BEFORE,
     split_detail_chunks,
 };
-use crate::design::mention_picker::reference_display_name;
+use crate::design::mention_picker::{reference_source_address, resolved_reference_name};
 use crate::design::reference_addresses;
 use crate::perf::WorkloadCounters;
 
@@ -97,13 +98,6 @@ pub enum TranscriptRow {
         unsandboxed: bool,
         tail_lines: Vec<SharedString>,
         total_lines: usize,
-    },
-    Approval {
-        id: app::ApprovalId,
-        expired: bool,
-    },
-    Question {
-        id: app::QuestionId,
     },
     PlanChecklist {
         checklist: app::Checklist,
@@ -196,8 +190,6 @@ impl TranscriptRow {
             Self::ThinkingCard { .. }
             | Self::ToolCall { .. }
             | Self::BrowserTurn { .. }
-            | Self::Approval { .. }
-            | Self::Question { .. }
             | Self::SubAgent { .. }
             | Self::StatusNotice { .. } => BlockMetrics::fixed(36.0).height_px,
             Self::PromptProposal { expanded, .. } => {
@@ -519,14 +511,25 @@ pub(crate) fn readable_references(
         if span.start < cursor {
             continue;
         }
-        let Some(name) = reference_display_name(snapshot, reference.text()) else {
+        let Some(address) = reference_source_address(reference.text()) else {
             continue;
         };
         output.push_str(&source[cursor..span.start]);
-        if markdown {
-            output.push_str(&escape_markdown(&name));
+        if let Some(name) = resolved_reference_name(snapshot, reference.text()) {
+            if markdown {
+                output.push_str(&escape_markdown(&name));
+            } else {
+                output.push_str(&name);
+            }
         } else {
-            output.push_str(&name);
+            let label = t!("doc.reference.invalid", address = address).into_owned();
+            if markdown {
+                output.push_str("**");
+                output.push_str(&escape_markdown(&label));
+                output.push_str("**");
+            } else {
+                output.push_str(&label);
+            }
         }
         cursor = span.end;
     }
@@ -865,8 +868,6 @@ impl TranscriptModel {
                 | TranscriptRow::AssistantReferences { .. }
                 | TranscriptRow::BrowserTurn { .. }
                 | TranscriptRow::CommandCall { .. }
-                | TranscriptRow::Approval { .. }
-                | TranscriptRow::Question { .. }
                 | TranscriptRow::PlanChecklist { .. }
                 | TranscriptRow::SubAgent { .. }
                 | TranscriptRow::PromptProposal { .. }
@@ -925,8 +926,6 @@ impl TranscriptModel {
                 | TranscriptRow::ToolCall { .. }
                 | TranscriptRow::BrowserTurn { .. }
                 | TranscriptRow::CommandCall { .. }
-                | TranscriptRow::Approval { .. }
-                | TranscriptRow::Question { .. }
                 | TranscriptRow::PlanChecklist { .. }
                 | TranscriptRow::SubAgent { .. }
                 | TranscriptRow::PromptProposal { .. }
@@ -1293,7 +1292,7 @@ impl TranscriptModel {
                 content: PreparedContent::Text(chunk),
             });
         }
-        self.install_prepared(prepared, Vec::new(), generation, cx);
+        self.install_prepared(prepared, Vec::new(), Vec::new(), generation, cx);
     }
 
     pub(crate) fn snapshot_show_thinking_and_tools(&mut self, cx: &mut Context<Self>) {
@@ -1381,7 +1380,7 @@ impl TranscriptModel {
                 content: PreparedContent::Text(assistant_text.to_owned()),
             },
         ];
-        self.install_prepared(prepared, Vec::new(), generation, cx);
+        self.install_prepared(prepared, Vec::new(), Vec::new(), generation, cx);
         let mut checklist = app::Checklist::default();
         checklist.explanation = Some(if zh {
             "雨夜推门分镜核查计划".to_owned()
@@ -1522,14 +1521,7 @@ impl TranscriptModel {
                 }),
             },
         ];
-        self.install_prepared(prepared, Vec::new(), generation, cx);
-        self.rows.push(TranscriptRow::Approval {
-            id: app::ApprovalId::from_host("snapshot-approval-patch"),
-            expired: false,
-        });
-        self.rows.push(TranscriptRow::Question {
-            id: app::QuestionId::from_host("snapshot-question-1"),
-        });
+        self.install_prepared(prepared, Vec::new(), Vec::new(), generation, cx);
         self.rebuild_indices();
         let count = self.rows.len();
         self.scroller.update(cx, |scroller, cx| {
@@ -1557,6 +1549,7 @@ impl TranscriptModel {
             .as_ref()
             .map(|node| app::AppHandle::prompt_proposals_from_snapshot(&snapshot, node))
             .unwrap_or_default();
+        let sub_agents = snapshot.sub_agents.clone();
         let messages = snapshot.messages;
         logging::debug!(
             total_chars = snapshot.stats.total,
@@ -1569,7 +1562,7 @@ impl TranscriptModel {
                 .background_spawn(async move { prepare_rows(messages) })
                 .await;
             if let Err(error) = this.update(cx, |model, cx| {
-                model.install_prepared(prepared, proposals, generation, cx)
+                model.install_prepared(prepared, proposals, sub_agents, generation, cx)
             }) {
                 logging::warn!(reason = ?error, "transcript released before snapshot install");
             }
@@ -1607,6 +1600,7 @@ impl TranscriptModel {
         &mut self,
         prepared: Vec<PreparedRow>,
         proposals: Vec<app::PromptProposal>,
+        sub_agents: Vec<app::SubAgentView>,
         generation: u64,
         cx: &mut Context<Self>,
     ) {
@@ -1648,6 +1642,11 @@ impl TranscriptModel {
                 expanded: false,
             });
         }
+        built.extend(
+            sub_agents
+                .into_iter()
+                .map(|view| TranscriptRow::SubAgent { view }),
+        );
         self.rows.extend(built);
         if self.rows.is_empty() {
             self.rows.push(TranscriptRow::Welcome);
@@ -1685,6 +1684,10 @@ impl TranscriptModel {
                 return;
             }
             AgentEvent::UserMessage(view) => self.apply_user_message(view, cx),
+            AgentEvent::SubAgent(view) => {
+                self.apply_sub_agent(view, cx);
+                return;
+            }
             AgentEvent::SessionInfoUpdated { name } => {
                 self.set_session_name(Some(SharedString::from(name)), cx);
                 cx.notify();
@@ -1819,6 +1822,34 @@ impl TranscriptModel {
             self.index.image_user_indices.push(index);
             self.image_generation = self.image_generation.wrapping_add(1);
         }
+        self.scroller.update(cx, |scroller, cx| {
+            scroller.append(1, cx);
+            scroller.remeasure_items(index..index + 1, cx);
+        });
+        cx.notify();
+    }
+
+    fn apply_sub_agent(&mut self, view: app::SubAgentView, cx: &mut Context<Self>) {
+        let existing = self.rows.iter().position(|row| {
+            matches!(
+                row,
+                TranscriptRow::SubAgent { view: current } if current.file == view.file
+            )
+        });
+        if let Some(index) = existing {
+            if let Some(TranscriptRow::SubAgent { view: current }) = self.rows.get_mut(index) {
+                *current = view;
+            }
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.remeasure_items(index..index + 1, cx);
+            });
+            cx.notify();
+            return;
+        }
+        self.note_new_row(cx);
+        self.rows.push(TranscriptRow::SubAgent { view });
+        let index = self.rows.len().saturating_sub(1);
+        self.rebuild_indices();
         self.scroller.update(cx, |scroller, cx| {
             scroller.append(1, cx);
             scroller.remeasure_items(index..index + 1, cx);
@@ -2617,6 +2648,7 @@ mod tests {
         assert!(display.contains("    @{linxiao}"));
         assert!(display.contains("林霄 · 老年"));
         assert!(display.contains("missing"));
+        assert!(!display.contains("@{missing}"));
         assert_eq!(display.matches("@{linxiao}").count(), 3);
     }
 
@@ -3487,7 +3519,7 @@ mod tests {
         cx.update(|cx| {
             model.update(cx, |model, cx| {
                 let generation = model.load_generation;
-                model.install_prepared(prepared, Vec::new(), generation, cx);
+                model.install_prepared(prepared, Vec::new(), Vec::new(), generation, cx);
             });
         });
         cx.update(|cx| {

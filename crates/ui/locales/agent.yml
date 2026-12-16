@@ -26,6 +26,27 @@ agent.node_tools:
 agent.subagent.back:
   en: 'Back to parent Assistant'
   zh-CN: '返回上级 AI 助手'
+agent.subagent.open:
+  en: 'Open subagent'
+  zh-CN: '打开子代理'
+agent.subagent.status.running:
+  en: 'Running'
+  zh-CN: '运行中'
+agent.subagent.status.completed:
+  en: 'Completed'
+  zh-CN: '已完成'
+agent.subagent.status.error:
+  en: 'Failed'
+  zh-CN: '失败'
+agent.subagent.status.limited:
+  en: 'Limit reached'
+  zh-CN: '已达上限'
+agent.subagent.status.cancelled:
+  en: 'Cancelled'
+  zh-CN: '已取消'
+agent.subagent.status.input_required:
+  en: 'Awaiting input'
+  zh-CN: '等待输入'
 agent.thinking.active:
   en: 'Thinking…'
   zh-CN: '正在思考…'
@@ -272,6 +293,27 @@ agent.question.submit:
 agent.question.skip:
   en: 'Skip'
   zh-CN: '跳过'
+agent.question.expired:
+  en: 'This request is no longer active.'
+  zh-CN: '此请求已不再有效。'
+agent.question.required:
+  en: 'Fill in the required fields before submitting.'
+  zh-CN: '请先填写必填项。'
+agent.question.invalid:
+  en: 'Enter a valid answer before submitting.'
+  zh-CN: '请填写有效的回答后再提交。'
+agent.question.required_mark:
+  en: 'Required'
+  zh-CN: '必填'
+agent.question.answer_placeholder:
+  en: 'Type your answer'
+  zh-CN: '输入回答'
+agent.question.option.approve:
+  en: 'Approve & run'
+  zh-CN: '批准执行'
+agent.question.option.reject:
+  en: 'Keep planning'
+  zh-CN: '继续规划'
 agent.browser:
   en: 'Open browser'
   zh-CN: '打开浏览器'
@@ -452,12 +494,21 @@ agent.fork.note:
 agent.command.more:
   en: 'Showing the last %{shown} of %{total} lines'
   zh-CN: '显示最后 %{shown} 行，共 %{total} 行'
+agent.command.directory:
+  en: 'Directory: %{path}'
+  zh-CN: '目录：%{path}'
 agent.model.default:
   en: 'Default model'
   zh-CN: '默认模型'
+agent.model.trigger:
+  en: 'Model: %{model}'
+  zh-CN: '模型：%{model}'
 agent.reasoning.default:
   en: 'Model default'
   zh-CN: '模型默认'
+agent.reasoning.trigger:
+  en: 'Thinking: %{level}'
+  zh-CN: '思考：%{level}'
 agent.reasoning.off:
   en: 'Off'
   zh-CN: '关闭思考'

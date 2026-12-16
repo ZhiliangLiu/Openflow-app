@@ -17,6 +17,36 @@ doc.action.more:
 doc.action.insert_asset:
   en: 'Insert asset…'
   zh-CN: '插入素材…'
+doc.asset_picker.title:
+  en: 'Insert asset'
+  zh-CN: '插入素材'
+doc.asset_picker.hint:
+  en: 'Choose an asset to insert as a media reference at the cursor.'
+  zh-CN: '选择素材，以媒体引用插入到光标处。'
+doc.asset_picker.search_placeholder:
+  en: 'Filter assets'
+  zh-CN: '筛选素材'
+doc.asset_picker.loading:
+  en: 'Loading assets…'
+  zh-CN: '正在载入素材…'
+doc.asset_picker.empty:
+  en: 'This project has no image, video, or audio assets.'
+  zh-CN: '此项目暂无图片、视频或音频素材。'
+doc.asset_picker.no_match:
+  en: 'No matching assets'
+  zh-CN: '没有匹配的素材'
+doc.asset_picker.insert:
+  en: 'Insert'
+  zh-CN: '插入'
+doc.asset_picker.select_hint:
+  en: 'Select an asset to insert.'
+  zh-CN: '请选择一个要插入的素材。'
+doc.asset_picker.preview_disabled:
+  en: 'Switch to Rich text or Source to insert assets.'
+  zh-CN: '切换到富文本或原文后再插入素材。'
+doc.asset_picker.truncated:
+  en: 'Showing the first %{shown} of %{total} assets; type to narrow the list.'
+  zh-CN: '显示前 %{shown} 项，共 %{total} 项；输入文字可缩小范围。'
 doc.status.saved:
   en: 'Saved'
   zh-CN: '已保存'

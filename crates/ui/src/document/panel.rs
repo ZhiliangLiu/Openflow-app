@@ -5,12 +5,15 @@ use std::time::Duration;
 
 use gpui_kit::base::text::TextViewState;
 use gpui_kit::base::{ElementExt as _, h_flex, v_flex};
-use gpui_kit::component::Sizable;
+use gpui_kit::component::{Selectable as _, Sizable};
 use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::input::{Editor, EditorState, InputEvent};
+use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rich_text::{
-    CaretSource, EditError, EditorEvent, ReferenceBounds, RichTextEditor, RichTextSession,
+    CaretSource, EditError, EditorCommand, EditorEvent, ReferenceBounds, RichTextEditor,
+    RichTextSession,
 };
 use rust_i18n::t;
 use theme::{SharedAppTheme, StyleTokens, TypographyRole};
@@ -20,12 +23,13 @@ use crate::design::icon_button::markdown_with_code_copy;
 use crate::design::icons::{Concept, concept};
 use crate::design::reference_details::AttachedOverlay;
 use crate::design::{
-    AppDialog, DialogActions, DialogSize, DialogVariant, IconButton, InlineAlert, MentionAcceptance,
-    MentionPicker, MentionState, ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent,
-    SegmentedControl, SegmentedItem, StatusTone, action_button, apply_reference_edit,
-    check_menu_item, completion_with_recency, insert_reference, mention_page_size,
-    mention_refinement_marker, recent_mentions, record_recent_mention, reference_addresses,
-    reference_catalog_for, reopen_closed_chip_for_refinement, typography, with_description_only,
+    AppDialog, DialogActions, DialogSize, DialogVariant, EmptyState, EmptyStateVariant, IconButton,
+    InlineAlert, InputField, MentionAcceptance, MentionPicker, MentionState, ReferenceAnchor,
+    ReferenceDetails, ReferenceDetailsEvent, Row, SegmentedControl, SegmentedItem, StatusTone,
+    action_button, apply_reference_edit, check_menu_item, completion_with_recency, insert_reference,
+    mention_page_size, mention_refinement_marker, recent_mentions, record_recent_mention,
+    reference_addresses, reference_catalog_for, reopen_closed_chip_for_refinement, typography,
+    with_description_only,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 use crate::workspace::semantic_library::SemanticLibraryDrag;
@@ -60,45 +64,305 @@ impl DocumentReferenceJump {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DocumentToolbarGroup {
     Modes,
+    InsertAsset,
     Actions,
-}
-
-impl DocumentToolbarGroup {
-    const ALL: [Self; 2] = [Self::Actions, Self::Modes];
-
-    fn priority(self) -> u8 {
-        match self {
-            Self::Modes => 1,
-            Self::Actions => 2,
-        }
-    }
-}
-
-fn overflowing_groups(available: Pixels, inline_min_width: Pixels) -> Vec<DocumentToolbarGroup> {
-    if available >= inline_min_width {
-        return Vec::new();
-    }
-    let mut ordered = DocumentToolbarGroup::ALL.to_vec();
-    ordered.sort_by_key(|group| group.priority());
-    ordered.truncate(ordered.len().saturating_sub(1));
-    ordered
 }
 
 fn toolbar_overflow(
     available: Option<Pixels>,
     inline_left: Option<Pixels>,
+    insert_asset: Option<Pixels>,
     actions: Option<Pixels>,
+    menu: Pixels,
     gap: Pixels,
 ) -> Vec<DocumentToolbarGroup> {
-    let (Some(available), Some(inline_left), Some(actions)) = (available, inline_left, actions)
+    let (
+        Some(available),
+        Some(inline_left),
+        Some(insert_asset),
+        Some(actions),
+    ) = (available, inline_left, insert_asset, actions)
     else {
         return Vec::new();
     };
-    overflowing_groups(available, inline_left + actions + gap)
+    if inline_left + insert_asset + actions + gap * 2. <= available {
+        return Vec::new();
+    }
+    if inline_left + menu + actions + gap * 2. <= available {
+        return vec![DocumentToolbarGroup::InsertAsset];
+    }
+    vec![
+        DocumentToolbarGroup::InsertAsset,
+        DocumentToolbarGroup::Modes,
+    ]
 }
 
 fn save_visible(dirty: bool, loaded: bool, conflict: bool) -> bool {
     dirty && loaded && !conflict
+}
+
+fn media_reference(path: &app::AssetPath) -> String {
+    project_model::Target::media(path.as_str()).as_braced()
+}
+
+async fn list_project_media_assets(
+    handle: &app::AppHandle,
+) -> Result<Vec<app::AssetEntry>, app::AppError> {
+    const MAX_ASSET_DIRECTORIES: usize = 128;
+    let mut assets = Vec::new();
+    let mut pending = vec![app::AssetPath::root()];
+    let mut visited = 0usize;
+    while let Some(directory) = pending.pop() {
+        if visited >= MAX_ASSET_DIRECTORIES {
+            break;
+        }
+        visited += 1;
+        let page = handle
+            .list_assets(&directory, app::AssetQuery::default())
+            .await?;
+        for entry in page.entries() {
+            match entry.asset_type() {
+                app::AssetType::Directory => pending.push(entry.path().clone()),
+                app::AssetType::Image | app::AssetType::Video | app::AssetType::Audio => {
+                    assets.push(entry.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+    assets.sort_by(|left, right| {
+        left.name()
+            .to_lowercase()
+            .cmp(&right.name().to_lowercase())
+            .then_with(|| left.path().as_str().cmp(right.path().as_str()))
+    });
+    Ok(assets)
+}
+
+struct AssetPickerDialog {
+    handle: app::AppHandle,
+    search: Entity<InputState>,
+    entries: Vec<app::AssetEntry>,
+    loading: bool,
+    error: Option<app::AppError>,
+    selected: Option<app::AssetPath>,
+    validation_error: Option<SharedString>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl AssetPickerDialog {
+    fn new(
+        handle: app::AppHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("doc.asset_picker.search_placeholder").into_owned())
+        });
+        let mut subscriptions = Vec::new();
+        subscriptions.push(cx.subscribe_in(
+            &search,
+            window,
+            |picker, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    picker.validation_error = None;
+                    cx.notify();
+                }
+            },
+        ));
+        Self {
+            handle,
+            search,
+            entries: Vec::new(),
+            loading: true,
+            error: None,
+            selected: None,
+            validation_error: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn load(&mut self, cx: &mut Context<Self>) {
+        self.loading = true;
+        self.error = None;
+        self.validation_error = None;
+        cx.notify();
+        let handle = self.handle.clone();
+        cx.spawn(async move |this, cx| {
+            let result = list_project_media_assets(&handle).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |picker, cx| {
+                    picker.loading = false;
+                    match result {
+                        Ok(entries) => {
+                            picker.entries = entries;
+                            picker.error = None;
+                        }
+                        Err(error) => picker.error = Some(error),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+}
+
+impl Render for AssetPickerDialog {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = SharedAppTheme::get(cx);
+        let size = theme.style.default_size;
+        let query = self.search.read(cx).value().to_lowercase();
+        let matching = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                query.is_empty()
+                    || entry.name().to_lowercase().contains(&query)
+                    || entry.path().as_str().to_lowercase().contains(&query)
+            })
+            .collect::<Vec<_>>();
+        let total = matching.len();
+        let shown = matching.into_iter().take(200).collect::<Vec<_>>();
+        let has_rows = !shown.is_empty();
+        let empty_text = if query.trim().is_empty() {
+            t!("doc.asset_picker.empty").into_owned()
+        } else {
+            t!("doc.asset_picker.no_match").into_owned()
+        };
+        let mut body = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .child(
+                InputField::new(&self.search)
+                    .aria_label(t!("doc.asset_picker.search_placeholder").into_owned())
+                    .w_full(),
+            );
+        if self.loading {
+            body = body.child(
+                typography(div(), TypographyRole::Caption, size, cx)
+                    .text_color(theme.colors.text.muted)
+                    .child(t!("doc.asset_picker.loading").into_owned()),
+            );
+        } else if let Some(error) = &self.error {
+            let retry_picker = cx.entity();
+            body = body.child(
+                InlineAlert::new(
+                    "doc-asset-picker-error",
+                    crate::i18n::localize_error(error).message,
+                )
+                    .tone(StatusTone::Danger)
+                    .action(
+                        action_button("doc-asset-picker-retry", true, cx)
+                            .label(t!("agent.retry.button"))
+                            .on_click(move |_, _, cx| {
+                                retry_picker.update(cx, |picker, cx| picker.load(cx));
+                            }),
+                    ),
+            );
+        } else if shown.is_empty() {
+            body = body.child(
+                EmptyState::new(
+                    "doc-asset-picker-empty",
+                    Icon::new(concept(Concept::AssetLibrary)),
+                    empty_text,
+                )
+                .variant(EmptyStateVariant::Inline),
+            );
+        } else {
+            let dialog = cx.entity();
+            let selected_row = self.selected.clone();
+            let rows = shown
+                .into_iter()
+                .map(|entry| {
+                    let path = entry.path().clone();
+                    let row_path = path.clone();
+                    let row_dialog = dialog.clone();
+                    let row_id = ElementId::Name(
+                        format!("doc-asset-picker-{}", path.as_str()).into(),
+                    );
+                    Row::new(row_id)
+                        .with_size(size)
+                        .multiline()
+                        .selected(selected_row.as_ref() == Some(&path))
+                        .label(entry.name().to_owned())
+                        .hide_label()
+                        .leading(
+                            Icon::new(concept(asset_concept(entry.asset_type())))
+                                .with_size(size)
+                                .text_color(theme.colors.text.muted),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(theme.style.space.field_detail_gap)
+                                .child(
+                                    typography(
+                                        div().min_w_0().truncate(),
+                                        TypographyRole::Control,
+                                        size,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.primary)
+                                    .child(SharedString::from(entry.name().to_owned())),
+                                )
+                                .child(
+                                    typography(
+                                        div().min_w_0().truncate(),
+                                        TypographyRole::Caption,
+                                        size,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.muted)
+                                    .child(SharedString::from(path.as_str().to_owned())),
+                                ),
+                        )
+                        .on_click(move |_, _, cx| {
+                            row_dialog.update(cx, |picker, cx| {
+                                picker.selected = Some(row_path.clone());
+                                picker.validation_error = None;
+                                cx.notify();
+                            });
+                        })
+                        .into_any_element()
+                })
+                .collect::<Vec<_>>();
+            body = body.child(v_flex().w_full().min_w_0().gap_1().children(rows));
+            if total > 200 {
+                body = body.child(
+                    typography(div(), TypographyRole::Caption, size, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(
+                            t!(
+                                "doc.asset_picker.truncated",
+                                shown = 200,
+                                total = total
+                            )
+                            .into_owned(),
+                        ),
+                );
+            }
+        }
+        if !self.loading && self.error.is_none() {
+            if let Some(error) = self.validation_error.as_ref() {
+                body = body.child(
+                    typography(div(), TypographyRole::Caption, size, cx)
+                        .text_color(theme.colors.status.danger)
+                        .child(error.clone()),
+                );
+            } else if self.selected.is_none() && has_rows {
+                body = body.child(
+                    typography(div(), TypographyRole::Caption, size, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(t!("doc.asset_picker.select_hint").into_owned()),
+                );
+            }
+        }
+        body
+    }
 }
 
 fn picker_anchor(caret: Option<&ReferenceBounds>, fallback: Point<Pixels>) -> ReferenceAnchor {
@@ -112,12 +376,14 @@ fn picker_anchor(caret: Option<&ReferenceBounds>, fallback: Point<Pixels>) -> Re
 struct MeasuredToolbarWidths {
     available: Option<Pixels>,
     inline_left: Option<Pixels>,
+    insert_asset: Option<Pixels>,
     actions: Option<Pixels>,
 }
 
 #[derive(Clone, Copy)]
 enum ToolbarWidth {
     InlineLeft,
+    InsertAsset,
     Actions,
 }
 
@@ -125,6 +391,7 @@ impl MeasuredToolbarWidths {
     fn get(&self, slot: ToolbarWidth) -> Option<Pixels> {
         match slot {
             ToolbarWidth::InlineLeft => self.inline_left,
+            ToolbarWidth::InsertAsset => self.insert_asset,
             ToolbarWidth::Actions => self.actions,
         }
     }
@@ -132,8 +399,18 @@ impl MeasuredToolbarWidths {
     fn set(&mut self, slot: ToolbarWidth, width: Pixels) {
         match slot {
             ToolbarWidth::InlineLeft => self.inline_left = Some(width),
+            ToolbarWidth::InsertAsset => self.insert_asset = Some(width),
             ToolbarWidth::Actions => self.actions = Some(width),
         }
+    }
+}
+
+fn asset_concept(asset_type: app::AssetType) -> Concept {
+    match asset_type {
+        app::AssetType::Image => Concept::Image,
+        app::AssetType::Video => Concept::Video,
+        app::AssetType::Audio => Concept::Audio,
+        _ => Concept::AssetLibrary,
     }
 }
 
@@ -163,6 +440,9 @@ pub struct DocumentPanel {
     app_state: Entity<AppState>,
     prefs: Entity<UiPreferences>,
     editor: Option<Entity<RichTextEditor>>,
+    source_editor: Entity<EditorState>,
+    source_active: bool,
+    source_mention_range: Option<Range<usize>>,
     preview: Entity<TextViewState>,
     mention: MentionState,
     mention_target: Option<u64>,
@@ -199,6 +479,7 @@ impl DocumentPanel {
                 .scrollable(true)
         });
         let reference_details = cx.new(|cx| ReferenceDetails::new(app_state.clone(), cx));
+        let source_editor = cx.new(|cx| EditorState::new(window, cx).language("markdown"));
         let handle = app_state.read(cx).handle().clone();
         let open_path = path.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -221,6 +502,9 @@ impl DocumentPanel {
             app_state,
             prefs,
             editor: None,
+            source_editor,
+            source_active: false,
+            source_mention_range: None,
             preview,
             mention: MentionState::default(),
             mention_target: None,
@@ -303,6 +587,16 @@ impl DocumentPanel {
             },
         );
         panel._subscriptions.push(details_subscription);
+        let source_subscription = cx.subscribe_in(
+            &panel.source_editor,
+            window,
+            |panel, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    panel.on_source_changed(cx);
+                }
+            },
+        );
+        panel._subscriptions.push(source_subscription);
         panel
     }
 
@@ -322,8 +616,13 @@ impl DocumentPanel {
         self.conflict = false;
         self.mention.clear();
         self.mention_target = None;
+        self.source_mention_range = None;
         self.close_reference_details(cx);
         self.editor = None;
+        self.source_active = false;
+        self.source_editor.update(cx, |state, cx| {
+            state.set_value(SharedString::from(text.clone()), window, cx);
+        });
         self.error = None;
         self.refresh_dirty(cx);
         self.sync_preview(cx);
@@ -427,6 +726,17 @@ impl DocumentPanel {
     }
 
     fn on_editor_changed(&mut self, cx: &mut Context<Self>) {
+        self.refresh_dirty(cx);
+        self.sync_preview(cx);
+        self.refresh_mention(cx);
+        if self.dirty {
+            self.schedule_autosave(cx);
+        }
+    }
+
+    fn on_source_changed(&mut self, cx: &mut Context<Self>) {
+        self.source_active = true;
+        self.source_mention_range = None;
         self.refresh_dirty(cx);
         self.sync_preview(cx);
         self.refresh_mention(cx);
@@ -635,6 +945,42 @@ impl DocumentPanel {
     }
 
     fn refresh_mention(&mut self, cx: &mut Context<Self>) {
+        if self.mode == DocumentViewMode::Preview {
+            self.clear_mention(cx);
+            return;
+        }
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            self.clear_mention(cx);
+            return;
+        };
+        let recency = recent_mentions(snapshot.project_id());
+        if self.mode == DocumentViewMode::Source {
+            let (composing, text, cursor) = {
+                let state = self.source_editor.read(cx);
+                (state.is_composing(), state.value().to_string(), state.cursor())
+            };
+            if composing {
+                self.clear_mention(cx);
+                return;
+            }
+            let result = completion_with_recency(snapshot.core(), &text, cursor, &recency);
+            if result.candidates().is_empty() {
+                self.clear_mention(cx);
+                return;
+            }
+            self.mention_target = None;
+            self.source_mention_range = Some(result.range().clone());
+            let candidates = with_description_only(snapshot.core(), result.candidates().to_vec());
+            self.mention.refresh_with_navigation(
+                candidates,
+                result.range().clone(),
+                result.breadcrumb().cloned(),
+                result.step_back(),
+                result.can_step_back_on_left(),
+            );
+            cx.notify();
+            return;
+        }
         let Some(editor) = self.editor.clone() else {
             self.clear_mention(cx);
             return;
@@ -643,7 +989,7 @@ impl DocumentPanel {
             let editor = editor.read(cx);
             (editor.is_composing(), editor.caret_source())
         };
-        if self.mode == DocumentViewMode::Preview || composing {
+        if composing {
             self.clear_mention(cx);
             return;
         }
@@ -655,17 +1001,13 @@ impl DocumentPanel {
             self.clear_mention(cx);
             return;
         }
-        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
-            self.clear_mention(cx);
-            return;
-        };
-        let recency = recent_mentions(snapshot.project_id());
         let result = completion_with_recency(snapshot.core(), caret.text(), caret.offset(), &recency);
         if result.candidates().is_empty() {
             self.clear_mention(cx);
             return;
         }
         let range = result.range().clone();
+        self.source_mention_range = None;
         self.mention_target = Some(editor.update(cx, |editor, _cx| {
             editor.capture_source_range_at_caret(range)
         }));
@@ -686,6 +1028,40 @@ impl DocumentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.mode == DocumentViewMode::Source {
+            if self.source_editor.read(cx).is_composing() {
+                self.clear_mention(cx);
+                return;
+            }
+            if let Some(address) = acceptance.address()
+                && let Some(project_id) = self
+                    .app_state
+                    .read(cx)
+                    .semantic_snapshot()
+                    .map(|snapshot| snapshot.project_id().to_owned())
+            {
+                record_recent_mention(&project_id, address);
+            }
+            let range = self
+                .source_mention_range
+                .take()
+                .unwrap_or_else(|| acceptance.range().clone());
+            let replacement = SharedString::from(acceptance.text().to_owned());
+            self.source_editor.update(cx, |state, cx| {
+                state.set_selected_range(range, cx);
+                state.replace(replacement, window, cx);
+                state.focus(window, cx);
+            });
+            self.source_active = true;
+            self.refresh_dirty(cx);
+            self.sync_preview(cx);
+            self.refresh_mention(cx);
+            if self.dirty {
+                self.schedule_autosave(cx);
+            }
+            cx.notify();
+            return;
+        }
         let Some(editor) = self.editor.clone() else {
             return;
         };
@@ -726,6 +1102,22 @@ impl DocumentPanel {
     }
 
     fn drop_reference(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == DocumentViewMode::Source {
+            let reference = SharedString::from(format!("@{{{address}}}"));
+            self.source_editor.update(cx, |state, cx| {
+                state.insert(reference, window, cx);
+                state.focus(window, cx);
+            });
+            self.source_active = true;
+            self.refresh_dirty(cx);
+            self.sync_preview(cx);
+            self.refresh_mention(cx);
+            if self.dirty {
+                self.schedule_autosave(cx);
+            }
+            cx.notify();
+            return;
+        }
         let Some(editor) = self.editor.clone() else {
             return;
         };
@@ -742,11 +1134,18 @@ impl DocumentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(editor) = self.editor.clone() else {
-            return false;
-        };
-        if editor.read(cx).is_composing() {
-            return false;
+        let source_mode = self.mode == DocumentViewMode::Source;
+        if source_mode {
+            if self.source_editor.read(cx).is_composing() {
+                return false;
+            }
+        } else {
+            let Some(editor) = self.editor.as_ref() else {
+                return false;
+            };
+            if editor.read(cx).is_composing() {
+                return false;
+            }
         }
         let key = event.keystroke.key.as_str();
         let shift = event.keystroke.modifiers.shift;
@@ -823,10 +1222,19 @@ impl DocumentPanel {
         let Some(marker) = mention_refinement_marker(key, shift) else {
             return false;
         };
-        let Some(caret) = editor.read(cx).caret_source() else {
-            return false;
+        let (caret_text, caret_offset, in_code) = if source_mode {
+            let state = self.source_editor.read(cx);
+            (state.value().to_string(), state.cursor(), false)
+        } else {
+            let Some(editor) = self.editor.as_ref() else {
+                return false;
+            };
+            let Some(caret) = editor.read(cx).caret_source() else {
+                return false;
+            };
+            (caret.text().to_owned(), caret.offset(), caret.in_code())
         };
-        if caret.in_code() {
+        if in_code {
             return false;
         }
         let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
@@ -834,8 +1242,8 @@ impl DocumentPanel {
         };
         let Some(reopened) = reopen_closed_chip_for_refinement(
             snapshot.core(),
-            caret.text(),
-            caret.offset(),
+            &caret_text,
+            caret_offset,
             marker,
         ) else {
             return false;
@@ -865,6 +1273,9 @@ impl DocumentPanel {
     }
 
     fn editor_text(&self, cx: &App) -> String {
+        if self.source_active {
+            return self.source_editor.read(cx).value().to_string();
+        }
         self.editor
             .as_ref()
             .map(|editor| editor.read(cx).source_text().to_owned())
@@ -872,16 +1283,24 @@ impl DocumentPanel {
     }
 
     fn refresh_dirty(&mut self, cx: &mut Context<Self>) {
-        let dirty = self.editor.as_ref().is_some_and(|editor| {
-            let editor = editor.read(cx);
-            if self.saved_revision == Some(editor.revision()) {
-                return false;
-            }
-            if self.saved_matches_initial {
-                return editor.is_edited();
-            }
-            editor.source_text() != &*self.saved_text
-        });
+        let dirty = if self.source_active {
+            let state = self.source_editor.read(cx);
+            let value = state.value();
+            let value_ref: &str = value.as_ref();
+            let saved_ref: &str = self.saved_text.as_ref();
+            value_ref != saved_ref
+        } else {
+            self.editor.as_ref().is_some_and(|editor| {
+                let editor = editor.read(cx);
+                if self.saved_revision == Some(editor.revision()) {
+                    return false;
+                }
+                if self.saved_matches_initial {
+                    return editor.is_edited();
+                }
+                editor.source_text() != &*self.saved_text
+            })
+        };
         if self.dirty != dirty {
             self.dirty = dirty;
             cx.emit(DocumentDirtyChanged);
@@ -1200,6 +1619,15 @@ impl DocumentPanel {
         if self.mode == DocumentViewMode::Preview {
             self.set_mode(DocumentViewMode::RichText, window, cx);
         }
+        if self.mode == DocumentViewMode::Source {
+            if let Some(range) = self.pending_reveal.take() {
+                self.source_editor.update(cx, |state, cx| {
+                    state.set_selected_range(range, cx);
+                    state.focus(window, cx);
+                });
+            }
+            return;
+        }
         let Some(editor) = self.editor.clone() else {
             return;
         };
@@ -1224,6 +1652,9 @@ impl DocumentPanel {
     }
 
     pub fn is_composing(&self, cx: &App) -> bool {
+        if self.mode == DocumentViewMode::Source {
+            return self.source_editor.read(cx).is_composing();
+        }
         self.editor
             .as_ref()
             .is_some_and(|editor| editor.read(cx).is_composing())
@@ -1234,7 +1665,7 @@ impl DocumentPanel {
     }
 
     pub fn is_loaded(&self) -> bool {
-        self.document.is_some() && self.editor.is_some()
+        self.document.is_some() && (self.editor.is_some() || self.mode == DocumentViewMode::Source)
     }
 
     pub fn caret_source(&self, cx: &App) -> Option<CaretSource> {
@@ -1247,21 +1678,167 @@ impl DocumentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.mode == mode {
+            self.sync_preview(cx);
+            self.refresh_mention(cx);
+            cx.notify();
+            return;
+        }
+        if mode == DocumentViewMode::RichText && self.source_active {
+            let source_text = self.source_editor.read(cx).value();
+            let source_ref: &str = source_text.as_ref();
+            let unchanged = self
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.read(cx).source_text() == source_ref);
+            if unchanged {
+                self.source_active = false;
+            } else if let Err(error) = self.apply_source_to_editor(window, cx) {
+                logging::warn!(reason = ?error, "document source text could not open in rich text");
+                self.error = Some(app::AppError::new(app::ErrorCode::from_static(
+                    "doc.unsupported",
+                )));
+                cx.notify();
+                return;
+            }
+        }
+        if mode == DocumentViewMode::Source {
+            if !self.source_active {
+                let text = self.editor_text(cx);
+                self.source_editor.update(cx, |state, cx| {
+                    state.set_value(SharedString::from(text), window, cx);
+                });
+            }
+            self.source_mention_range = None;
+        }
         self.mode = mode;
         self.apply_mode(window, cx);
         self.sync_preview(cx);
         self.refresh_mention(cx);
+        self.refresh_dirty(cx);
         cx.notify();
+    }
+
+    fn apply_source_to_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), EditError> {
+        let Some(editor) = self.editor.clone() else {
+            return Err(EditError::UnsupportedStructure);
+        };
+        let text = self.source_editor.read(cx).value().to_string();
+        editor.update(cx, |editor, cx| editor.set_source_text(&text, window, cx))?;
+        self.source_active = false;
+        self.saved_revision = None;
+        self.saved_matches_initial = false;
+        if self
+            .error
+            .as_ref()
+            .is_some_and(|error| error.code().as_str() == "doc.unsupported")
+        {
+            self.error = None;
+        }
+        self.refresh_references(cx);
+        self.refresh_dirty(cx);
+        Ok(())
     }
 
     fn apply_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.clone() else {
             return;
         };
-        let source_mode = self.mode == DocumentViewMode::Source;
-        editor.update(cx, |editor, cx| {
-            editor.set_source_mode(source_mode, window, cx)
+        editor.update(cx, |editor, cx| editor.set_source_mode(false, window, cx));
+    }
+
+    fn open_insert_asset_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.document.is_none()
+            || self.mode == DocumentViewMode::Preview
+            || (self.mode == DocumentViewMode::RichText && self.editor.is_none())
+        {
+            return;
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        let picker = cx.new(|cx| AssetPickerDialog::new(handle, window, cx));
+        picker.update(cx, |picker, cx| picker.load(cx));
+        let panel_entity = cx.entity();
+        let dialog_picker = picker.clone();
+        window.open_app_dialog(cx, move |_, cx| {
+            let confirm_panel = panel_entity.clone();
+            let confirm_picker = dialog_picker.clone();
+            AppDialog::new("doc-insert-asset")
+                .variant(DialogVariant::Form)
+                .size(DialogSize::Medium)
+                .title(t!("doc.asset_picker.title").into_owned())
+                .subtitle(t!("doc.asset_picker.hint").into_owned())
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel").into_owned())
+                        .primary(t!("doc.asset_picker.insert").into_owned()),
+                )
+                .on_confirm(move |_, window, cx| {
+                    let selected = confirm_picker.update(cx, |picker, cx| {
+                        if let Some(path) = picker.selected.clone() {
+                            Some(path)
+                        } else {
+                            picker.validation_error = Some(SharedString::from(
+                                t!("doc.asset_picker.select_hint").into_owned(),
+                            ));
+                            cx.notify();
+                            None
+                        }
+                    });
+                    let Some(path) = selected else {
+                        return false;
+                    };
+                    confirm_panel.update(cx, |panel, cx| {
+                        panel.insert_asset_reference(&path, window, cx);
+                    });
+                    true
+                })
+                .child(dialog_picker.clone())
         });
+    }
+
+    fn insert_asset_reference(
+        &mut self,
+        path: &app::AssetPath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mode == DocumentViewMode::Preview {
+            return;
+        }
+        let reference = media_reference(path);
+        if self.mode == DocumentViewMode::Source {
+            let reference = SharedString::from(reference);
+            self.source_editor.update(cx, |state, cx| {
+                state.insert(reference, window, cx);
+                state.focus(window, cx);
+            });
+            self.source_active = true;
+            self.refresh_dirty(cx);
+            self.sync_preview(cx);
+            self.refresh_mention(cx);
+            if self.dirty {
+                self.schedule_autosave(cx);
+            }
+            cx.notify();
+            return;
+        }
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        if let Err(error) = editor.update(cx, |editor, cx| {
+            editor.execute(EditorCommand::InsertText(reference), window, cx)
+        }) {
+            logging::warn!(reason = ?error, "asset reference insertion refused");
+            return;
+        }
+        editor.update(cx, |editor, cx| editor.focus(window, cx));
+        self.refresh_references(cx);
+        self.refresh_mention(cx);
+        cx.notify();
     }
 
     fn render_toolbar(
@@ -1284,6 +1861,7 @@ impl DocumentPanel {
             ),
         ];
         let modes_overflow = overflow.contains(&DocumentToolbarGroup::Modes);
+        let insert_overflow = overflow.contains(&DocumentToolbarGroup::InsertAsset);
         let mode_control = modes
             .iter()
             .fold(
@@ -1294,10 +1872,17 @@ impl DocumentPanel {
                 panel.set_mode(*mode, window, cx)
             }));
         let current_mode = self.mode;
+        let insert_enabled = loaded
+            && current_mode != DocumentViewMode::Preview
+            && (current_mode == DocumentViewMode::Source || self.editor.is_some());
+        let insert_label = SharedString::from(t!("doc.action.insert_asset").into_owned());
         let panel = cx.weak_entity();
         let more = IconButton::new("doc-more", concept(Concept::More), t!("doc.action.more"))
+            .with_size(style.default_size)
             .dropdown_menu(move |menu, _, cx| {
-            modes.iter().fold(menu, |menu, (mode, label)| {
+            let panel = panel.clone();
+            let insert_label = insert_label.clone();
+            let menu = modes.iter().fold(menu, |menu, (mode, label)| {
                 let panel = panel.clone();
                 let mode = *mode;
                 menu.item(
@@ -1309,7 +1894,19 @@ impl DocumentPanel {
                         },
                     ),
                 )
-            })
+            });
+            let panel = panel.clone();
+            menu.separator().item(
+                check_menu_item(insert_label, false, None, cx)
+                    .disabled(!insert_enabled)
+                    .on_click(move |_, window, cx| {
+                        if let Some(panel) = panel.upgrade() {
+                            panel.update(cx, |panel, cx| {
+                                panel.open_insert_asset_dialog(window, cx)
+                            });
+                        }
+                    }),
+            )
         });
         let save_shown = save_visible(self.dirty, loaded, conflict);
         let save = action_button("doc-save", save_shown, cx)
@@ -1323,21 +1920,45 @@ impl DocumentPanel {
             .danger()
             .label(t!("doc.conflict.overwrite"))
             .on_click(cx.listener(|panel, _, window, cx| panel.confirm_overwrite(window, cx)));
+        let insert_asset = action_button("doc-insert-asset", insert_enabled, cx)
+            .icon(concept(Concept::Add))
+            .label(t!("doc.action.insert_asset"))
+            .when(
+                current_mode == DocumentViewMode::Preview,
+                |button| button.tooltip(t!("doc.asset_picker.preview_disabled")),
+            )
+            .on_click(
+                cx.listener(|panel, _, window, cx| panel.open_insert_asset_dialog(window, cx)),
+            );
 
-        let left = h_flex()
-            .items_center()
-            .gap(gap)
-            .when(!modes_overflow, |row| row.child(mode_control))
-            .when(modes_overflow, |row| row.child(more))
-            .when(!modes_overflow, |row| {
-                row.on_prepaint(width_recorder(measured.clone(), ToolbarWidth::InlineLeft))
-            });
+        let left = h_flex().items_center().gap(gap);
+        let left = if modes_overflow {
+            left.child(more)
+        } else {
+            left.child(
+                div()
+                    .on_prepaint(width_recorder(measured.clone(), ToolbarWidth::InlineLeft))
+                    .child(mode_control),
+            )
+            .when(insert_overflow, |row| row.child(more))
+        };
         let actions = h_flex()
             .items_center()
             .gap(gap)
             .when(conflict, |row| row.child(save_copy).child(overwrite))
             .when(!conflict && save_shown, |row| row.child(save))
-            .on_prepaint(width_recorder(measured, ToolbarWidth::Actions));
+            .on_prepaint(width_recorder(measured.clone(), ToolbarWidth::Actions));
+        let right = h_flex()
+            .items_center()
+            .gap(gap)
+            .when(!insert_overflow, |row| {
+                row.child(
+                    div()
+                        .on_prepaint(width_recorder(measured, ToolbarWidth::InsertAsset))
+                        .child(insert_asset),
+                )
+            })
+            .child(actions);
 
         h_flex()
             .w_full()
@@ -1345,7 +1966,7 @@ impl DocumentPanel {
             .justify_between()
             .gap(gap)
             .child(left)
-            .child(actions)
+            .child(right)
     }
 
     fn toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1357,7 +1978,18 @@ impl DocumentPanel {
             |_, _| MeasuredToolbarWidths::default(),
         );
         let widths = *measured.read(cx);
-        let overflow = toolbar_overflow(widths.available, widths.inline_left, widths.actions, gap);
+        let menu = crate::design::scaled(
+            theme.style.size_metrics(theme.style.default_size).button_height,
+            cx,
+        );
+        let overflow = toolbar_overflow(
+            widths.available,
+            widths.inline_left,
+            widths.insert_asset,
+            widths.actions,
+            menu,
+            gap,
+        );
         let probe_state = measured.clone();
         let known_available = widths.available;
         let probe = container_query(move |size, window, cx| {
@@ -1444,10 +2076,8 @@ impl Render for DocumentPanel {
         let loaded = self.document.is_some();
         let handle = self.app_state.read(cx).handle().clone();
         let size = style.default_size;
-        let waiting_for_editor = matches!(
-            self.mode,
-            DocumentViewMode::RichText | DocumentViewMode::Source
-        ) && self.editor.is_none();
+        let waiting_for_editor =
+            self.mode == DocumentViewMode::RichText && self.editor.is_none();
         let content = {
             if (!loaded || waiting_for_editor) && self.error.is_none() {
                 v_flex()
@@ -1463,13 +2093,29 @@ impl Render for DocumentPanel {
                     .into_any_element()
             } else {
                 match self.mode {
-                    DocumentViewMode::RichText | DocumentViewMode::Source => {
-                        match self.editor.clone() {
-                            Some(editor) => {
-                                v_flex().flex_1().min_h_0().child(editor).into_any_element()
-                            }
-                            None => div().into_any_element(),
+                    DocumentViewMode::RichText => match self.editor.clone() {
+                        Some(editor) => {
+                            v_flex().flex_1().min_h_0().child(editor).into_any_element()
                         }
+                        None => div().into_any_element(),
+                    },
+                    DocumentViewMode::Source => {
+                        let code = style.typography(TypographyRole::Code, size);
+                        v_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .child(
+                                Editor::new(&self.source_editor)
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .aria_label(t!("doc.mode.source").into_owned())
+                                    .font_family(code.family)
+                                    .text_size(crate::design::scaled(code.size, cx))
+                                    .line_height(crate::design::scaled(code.line_height, cx))
+                                    .text_color(colors.text.primary)
+                                    .size_full(),
+                            )
+                            .into_any_element()
                     }
                     DocumentViewMode::Preview => markdown_with_code_copy(&self.preview, cx)
                         .flex_1()
@@ -1534,7 +2180,11 @@ impl Render for DocumentPanel {
                 style.layout.page_padding_x_compact,
                 toolbar_height(style) + style.layout.editor_padding_y,
             );
-            let anchor = picker_anchor(self.caret_bounds.as_ref(), fallback);
+            let anchor = if self.mode == DocumentViewMode::Source {
+                picker_anchor(None, fallback)
+            } else {
+                picker_anchor(self.caret_bounds.as_ref(), fallback)
+            };
             deferred(
                 AttachedOverlay::new(
                     anchor,
@@ -1623,7 +2273,7 @@ impl gpui_kit::EventEmitter<DocumentReferenceJump> for DocumentPanel {}
 mod tests {
     use super::{
         AttachedOverlay, DocumentToolbarGroup, ReferenceAnchor, ReferenceBounds, copy_file_name,
-        is_external_link, overflowing_groups, picker_anchor, project_relative, save_visible,
+        is_external_link, media_reference, picker_anchor, project_relative, save_visible,
         toolbar_overflow,
     };
     use gpui_kit::test::TestWindowExt as _;
@@ -1727,6 +2377,31 @@ mod tests {
         window.update(|_, cx| state.update(cx, |state, cx| state.resync(cx)));
         assert!(wait_for_preview(window, "Meet Rae and `@{hero}`."));
         window.update(|_, cx| assert_eq!(panel.read(cx).editor_text(cx), source));
+        for _ in 0..200 {
+            window.run_until_parked();
+            if window.update(|_, cx| panel.read(cx).editor.is_some()) {
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            });
+        }
+        window.update(|_, cx| assert!(panel.read(cx).editor.is_some()));
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_mode(super::DocumentViewMode::Source, window, cx);
+                panel.source_editor.update(cx, |state, cx| {
+                    state.set_value("# Edited\n\n@{hero}", window, cx);
+                });
+                panel.on_source_changed(cx);
+                assert!(panel.is_dirty());
+                panel.set_mode(super::DocumentViewMode::RichText, window, cx);
+                assert_eq!(panel.mode, super::DocumentViewMode::RichText);
+                assert!(panel.editor_text(cx).contains("# Edited"));
+                assert!(panel.editor_text(cx).contains("@{hero}"));
+                assert!(panel.is_dirty());
+            });
+        });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
@@ -1762,16 +2437,58 @@ mod tests {
 
     #[test]
     fn narrow_toolbars_move_low_priority_groups_into_the_more_menu() {
-        assert!(overflowing_groups(px(420.), px(420.)).is_empty());
+        let gap = px(8.);
         assert_eq!(
-            overflowing_groups(px(400.), px(420.)),
-            vec![DocumentToolbarGroup::Modes]
+            toolbar_overflow(
+                Some(px(470.)),
+                Some(px(314.)),
+                Some(px(100.)),
+                Some(px(96.)),
+                px(32.),
+                gap
+            ),
+            vec![DocumentToolbarGroup::InsertAsset]
+        );
+        assert_eq!(
+            toolbar_overflow(
+                Some(px(420.)),
+                Some(px(314.)),
+                Some(px(100.)),
+                Some(px(96.)),
+                px(32.),
+                gap
+            ),
+            vec![
+                DocumentToolbarGroup::InsertAsset,
+                DocumentToolbarGroup::Modes
+            ]
+        );
+        assert_eq!(
+            toolbar_overflow(
+                Some(px(300.)),
+                Some(px(314.)),
+                Some(px(100.)),
+                Some(px(96.)),
+                px(32.),
+                gap
+            ),
+            vec![
+                DocumentToolbarGroup::InsertAsset,
+                DocumentToolbarGroup::Modes
+            ]
         );
     }
 
     #[test]
     fn the_toolbar_keeps_its_highest_priority_group_inline() {
-        let overflow = overflowing_groups(px(320.), px(420.));
+        let overflow = toolbar_overflow(
+            Some(px(320.)),
+            Some(px(420.)),
+            Some(px(100.)),
+            Some(px(96.)),
+            px(32.),
+            px(8.),
+        );
         assert!(!overflow.contains(&DocumentToolbarGroup::Actions));
         assert!(overflow.contains(&DocumentToolbarGroup::Modes));
     }
@@ -1785,15 +2502,51 @@ mod tests {
     }
 
     #[test]
+    fn inserted_media_references_use_canonical_encoding() {
+        let path = app::AssetPath::parse("imports/A B}.png").expect("asset path");
+        assert_eq!(media_reference(&path), "@{media:imports/A%20B%7D.png}");
+    }
+
+    #[test]
     fn measured_groups_keep_modes_inline_at_the_central_width() {
         let gap = px(8.);
-        assert!(toolbar_overflow(Some(px(656.)), Some(px(314.)), Some(px(96.)), gap).is_empty());
-        assert_eq!(
-            toolbar_overflow(Some(px(300.)), Some(px(314.)), Some(px(96.)), gap),
-            vec![DocumentToolbarGroup::Modes]
+        assert!(
+            toolbar_overflow(
+                Some(px(656.)),
+                Some(px(314.)),
+                Some(px(100.)),
+                Some(px(96.)),
+                px(32.),
+                gap
+            )
+            .is_empty()
         );
-        assert!(toolbar_overflow(None, None, None, gap).is_empty());
-        assert!(toolbar_overflow(Some(px(300.)), None, Some(px(96.)), gap).is_empty());
+        assert_eq!(
+            toolbar_overflow(
+                Some(px(300.)),
+                Some(px(314.)),
+                Some(px(100.)),
+                Some(px(96.)),
+                px(32.),
+                gap
+            ),
+            vec![
+                DocumentToolbarGroup::InsertAsset,
+                DocumentToolbarGroup::Modes
+            ]
+        );
+        assert!(toolbar_overflow(None, None, None, None, px(32.), gap).is_empty());
+        assert!(
+            toolbar_overflow(
+                Some(px(300.)),
+                None,
+                Some(px(100.)),
+                Some(px(96.)),
+                px(32.),
+                gap
+            )
+            .is_empty()
+        );
     }
 
     #[test]

@@ -7,12 +7,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::{Scrollbar, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu};
 use gpui_kit::component::tag::Tag;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, Selectable, Sizable, Size};
+use gpui_kit::Size as GeometrySize;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -26,9 +28,9 @@ use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, EmptyState,
-    EmptyStateVariant, IconButton, InlineAlert, InputField, Row, ScrollRegion, SearchField,
-    SegmentedControl, SegmentedItem, StatusTone, TabItem, Tabs, TabsVariant, action_button,
-    action_button_sized, typography,
+    EmptyStateVariant, IconButton, InlineAlert, InputField, Row, SearchField, SegmentedControl,
+    SegmentedItem, StatusTone, TabItem, Tabs, TabsVariant, action_button, action_button_sized,
+    typography,
 };
 use crate::i18n::localize_error;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
@@ -682,6 +684,9 @@ pub struct LeftSidebarPanel {
     reload_task: Option<Task<()>>,
     focus_handle: FocusHandle,
     scroll: UniformListScrollHandle,
+    skills_scroll: VirtualListScrollHandle,
+    templates_scroll: VirtualListScrollHandle,
+    previewed_template: Option<String>,
     tab: LeftTab,
     skills: Vec<app::SkillEntry>,
     cached_skill_rows: Arc<Vec<SkillRowData>>,
@@ -755,6 +760,9 @@ impl LeftSidebarPanel {
             reload_task: None,
             focus_handle,
             scroll: UniformListScrollHandle::new(),
+            skills_scroll: VirtualListScrollHandle::new(),
+            templates_scroll: VirtualListScrollHandle::new(),
+            previewed_template: None,
             tab: LeftTab::Files,
             skills: Vec::new(),
             cached_skill_rows: Arc::new(Vec::new()),
@@ -868,6 +876,17 @@ impl LeftSidebarPanel {
         {
             self.tab = tab;
             cx.emit(FileTreeEvent::TabChanged(key.to_owned()));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_previewed_template(
+        &mut self,
+        id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.previewed_template != id {
+            self.previewed_template = id;
             cx.notify();
         }
     }
@@ -1412,126 +1431,167 @@ impl LeftSidebarPanel {
             .variant(EmptyStateVariant::Compact)
             .into_any_element()
         } else {
-            let list_theme = SharedAppTheme::get(cx);
-            let muted = list_theme.colors.text.muted;
-            ScrollRegion::new("file-tree-templates-scroll")
-                .child(
-                    v_flex()
-                        .w_full()
-                        .children(template_rows.iter().map(|row| match row {
-                            TemplateListRow::Heading { title, first } => {
-                                sidebar_section_heading(title.clone(), *first, cx)
-                            }
-                            TemplateListRow::Entry {
-                                id,
-                                kind,
-                                scope,
-                                display_name,
-                                description,
-                                edit_tooltip,
-                            } => {
-                                let preview_id = id.clone();
-                                let insert_id = id.clone();
-                                let edit_id = id.clone();
-                                let preview_panel = panel.clone();
-                                let insert_panel = panel.clone();
-                                let edit_panel = panel.clone();
-                                let scope_tag = template_scope_tag(*scope);
-                                Row::new(ElementId::Name(format!("template-row-{id}").into()))
-                                    .with_size(row_size)
-                                    .multiline()
-                                    .leading(
-                                        Icon::new(concept(template_icon(id, *kind)))
-                                            .small()
-                                            .text_color(muted),
-                                    )
-                                    .label(display_name.clone())
-                                    .hide_label()
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap(list_theme.style.space.field_detail_gap)
-                                            .child(
-                                                typography(
-                                                    div().min_w_0().truncate(),
-                                                    TypographyRole::Navigation,
-                                                    row_size,
-                                                    cx,
-                                                )
-                                                .text_color(list_theme.colors.text.primary)
-                                                .child(display_name.clone()),
-                                            )
-                                            .when(!description.is_empty(), |col| {
-                                                col.child(
+            let sizes = Rc::new(
+                template_rows
+                    .iter()
+                    .map(|row| match row {
+                        TemplateListRow::Heading { first, .. } => GeometrySize::new(
+                            Pixels::ZERO,
+                            template_heading_height(&theme, size, *first, cx),
+                        ),
+                        TemplateListRow::Entry { description, .. } => GeometrySize::new(
+                            Pixels::ZERO,
+                            template_entry_height(
+                                &theme,
+                                row_size,
+                                !description.is_empty(),
+                                cx,
+                            ),
+                        ),
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            let list_items = template_rows.clone();
+            let scroll = self.templates_scroll.clone();
+            let list = v_virtual_list(
+                cx.entity(),
+                "file-tree-templates-scroll",
+                sizes,
+                move |view, range, _window, cx| {
+                    let theme = SharedAppTheme::get(cx);
+                    let muted = theme.colors.text.muted;
+                    let selected = view.previewed_template.clone();
+                    range
+                        .filter_map(|index| {
+                            list_items.get(index).map(|row| match row {
+                                TemplateListRow::Heading { title, first } => {
+                                    sidebar_section_heading(title.clone(), *first, cx)
+                                }
+                                TemplateListRow::Entry {
+                                    id,
+                                    kind,
+                                    scope,
+                                    display_name,
+                                    description,
+                                    edit_tooltip,
+                                } => {
+                                    let preview_id = id.clone();
+                                    let insert_id = id.clone();
+                                    let edit_id = id.clone();
+                                    let preview_panel = panel.clone();
+                                    let insert_panel = panel.clone();
+                                    let edit_panel = panel.clone();
+                                    let scope_tag = template_scope_tag(*scope);
+                                    let is_selected = selected.as_deref() == Some(id.as_str());
+                                    Row::new(ElementId::Name(format!("template-row-{id}").into()))
+                                        .with_size(row_size)
+                                        .multiline()
+                                        .selected(is_selected)
+                                        .leading(
+                                            Icon::new(concept(template_icon(id, *kind)))
+                                                .small()
+                                                .text_color(muted),
+                                        )
+                                        .label(display_name.clone())
+                                        .hide_label()
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap(theme.style.space.field_detail_gap)
+                                                .child(
                                                     typography(
                                                         div().min_w_0().truncate(),
-                                                        TypographyRole::Caption,
+                                                        TypographyRole::Navigation,
                                                         row_size,
                                                         cx,
                                                     )
-                                                    .text_color(muted)
-                                                    .child(description.clone()),
+                                                    .text_color(theme.colors.text.primary)
+                                                    .child(display_name.clone()),
                                                 )
-                                            }),
-                                    )
-                                    .when_some(scope_tag, |row, tag| row.trailing(tag))
-                                    .reserve_trailing_actions()
-                                    .trailing_actions(
-                                        h_flex()
-                                            .items_center()
-                                            .gap(list_theme.style.space.field_detail_gap)
-                                            .child(
-                                                IconButton::new(
-                                                    ElementId::Name(
-                                                        format!("template-attach-{id}").into(),
-                                                    ),
-                                                    Icon::new(concept(Concept::Add)),
-                                                    t!("file_tree.template.action.attach")
-                                                        .into_owned(),
-                                                )
-                                                .with_size(Size::Small)
-                                                .on_click(move |_, _, cx| {
-                                                    cx.stop_propagation();
-                                                    insert_panel.update(cx, |_, cx| {
-                                                        cx.emit(FileTreeEvent::InsertTemplate(
-                                                            insert_id.clone(),
-                                                        ));
-                                                    });
+                                                .when(!description.is_empty(), |col| {
+                                                    col.child(
+                                                        typography(
+                                                            div().min_w_0().truncate(),
+                                                            TypographyRole::Caption,
+                                                            row_size,
+                                                            cx,
+                                                        )
+                                                        .text_color(muted)
+                                                        .child(description.clone()),
+                                                    )
                                                 }),
-                                            )
-                                            .child(
-                                                IconButton::new(
-                                                    ElementId::Name(
-                                                        format!("template-edit-{id}").into(),
-                                                    ),
-                                                    Icon::new(concept(Concept::Edit)),
-                                                    edit_tooltip.clone(),
+                                        )
+                                        .when_some(scope_tag, |row, tag| row.trailing(tag))
+                                        .reserve_trailing_actions()
+                                        .trailing_actions(
+                                            h_flex()
+                                                .items_center()
+                                                .gap(theme.style.space.field_detail_gap)
+                                                .child(
+                                                    IconButton::new(
+                                                        ElementId::Name(
+                                                            format!("template-attach-{id}").into(),
+                                                        ),
+                                                        Icon::new(concept(Concept::Add)),
+                                                        t!("file_tree.template.action.attach")
+                                                            .into_owned(),
+                                                    )
+                                                    .with_size(Size::Small)
+                                                    .on_click(move |_, _, cx| {
+                                                        cx.stop_propagation();
+                                                        insert_panel.update(cx, |_, cx| {
+                                                            cx.emit(FileTreeEvent::InsertTemplate(
+                                                                insert_id.clone(),
+                                                            ));
+                                                        });
+                                                    }),
                                                 )
-                                                .with_size(Size::Small)
-                                                .on_click(move |_, _, cx| {
-                                                    cx.stop_propagation();
-                                                    edit_panel.update(cx, |_, cx| {
-                                                        cx.emit(
-                                                            FileTreeEvent::EditTemplateExternal(
-                                                                edit_id.clone(),
-                                                            ),
-                                                        );
-                                                    });
-                                                }),
-                                            ),
-                                    )
-                                    .on_click(move |_, _, cx| {
-                                        preview_panel.update(cx, |_, cx| {
-                                            cx.emit(FileTreeEvent::PreviewTemplate(
-                                                preview_id.clone(),
-                                            ));
-                                        });
-                                    })
-                                    .into_any_element()
-                            }
-                        })),
-                )
+                                                .child(
+                                                    IconButton::new(
+                                                        ElementId::Name(
+                                                            format!("template-edit-{id}").into(),
+                                                        ),
+                                                        Icon::new(concept(Concept::Edit)),
+                                                        edit_tooltip.clone(),
+                                                    )
+                                                    .with_size(Size::Small)
+                                                    .on_click(move |_, _, cx| {
+                                                        cx.stop_propagation();
+                                                        edit_panel.update(cx, |_, cx| {
+                                                            cx.emit(
+                                                                FileTreeEvent::EditTemplateExternal(
+                                                                    edit_id.clone(),
+                                                                ),
+                                                            );
+                                                        });
+                                                    }),
+                                                ),
+                                        )
+                                        .on_click(move |_, _, cx| {
+                                            preview_panel.update(cx, |_, cx| {
+                                                cx.emit(FileTreeEvent::PreviewTemplate(
+                                                    preview_id.clone(),
+                                                ));
+                                            });
+                                        })
+                                        .into_any_element()
+                                }
+                            })
+                        })
+                        .collect::<Vec<AnyElement>>()
+                },
+            )
+            .track_scroll(&scroll)
+            .size_full()
+            .into_any_element();
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(list)
+                .child(Scrollbar::vertical(&scroll))
                 .into_any_element()
         };
         let toolbar = v_flex()
@@ -1547,6 +1607,187 @@ impl LeftSidebarPanel {
             .min_h_0()
             .child(toolbar)
             .child(v_flex().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    fn skills_tab(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = SharedAppTheme::get(cx);
+        let size = control_size(cx);
+        let skill_rows = self.cached_skill_rows.clone();
+        if skill_rows.is_empty() {
+            return v_flex()
+                .flex_1()
+                .w_full()
+                .min_h_0()
+                .p(theme.style.space.panel_padding)
+                .child(
+                    EmptyState::new(
+                        "file-tree-skills-empty",
+                        Icon::new(concept(Concept::Generate)),
+                        t!("file_tree.tab.skills"),
+                    )
+                    .variant(EmptyStateVariant::Inline),
+                )
+                .into_any_element();
+        }
+        let width_state = window.use_keyed_state(
+            ElementId::from("file-tree-skills-width"),
+            cx,
+            |_, _| Cell::new(None::<Pixels>),
+        );
+        let known_width = width_state.read(cx).get();
+        let probe_state = width_state.clone();
+        let probe = container_query(move |size, window, cx| {
+            if probe_state.read(cx).get() != Some(size.width) {
+                let width = size.width;
+                window.defer(cx, move |_, cx| {
+                    probe_state.update(cx, |state, cx| {
+                        if state.get() != Some(width) {
+                            state.set(Some(width));
+                            cx.notify();
+                        }
+                    });
+                });
+            }
+            div()
+        })
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h_0();
+        let content_width = known_width.unwrap_or(theme.style.layout.sidebar_width);
+        let metrics = theme.style.size_metrics(size);
+        let text_width = (content_width
+            - theme.style.space.control_padding_x * 2.
+            - metrics.icon
+            - metrics.gap
+            - Scrollbar::width())
+            .max(theme.style.space.control_gap);
+        let title_line = crate::design::scaled(
+            theme.style.typography(TypographyRole::Control, size).line_height,
+            cx,
+        );
+        let caption_line = crate::design::scaled(
+            theme.style.typography(TypographyRole::Caption, size).line_height,
+            cx,
+        );
+        let detail_gap = theme.style.space.field_detail_gap;
+        let vertical_padding = theme.style.space.control_gap * 2.;
+        let minimum_height = metrics.list_row_height;
+        let sizes = Rc::new(
+            skill_rows
+                .iter()
+                .map(|skill| {
+                    let lines = if skill.description.is_empty() {
+                        0
+                    } else {
+                        crate::design::wrap_text(
+                            &skill.description,
+                            TypographyRole::Caption,
+                            size,
+                            text_width,
+                            cx,
+                        )
+                        .lines()
+                        .count()
+                        .max(1)
+                    };
+                    let extra_gap = if lines > 0 { detail_gap } else { Pixels::ZERO };
+                    let height = (title_line + caption_line * lines as f32 + extra_gap + vertical_padding)
+                        .max(minimum_height);
+                    GeometrySize::new(Pixels::ZERO, height)
+                })
+                .collect::<Vec<_>>(),
+        );
+        let list_rows = skill_rows.clone();
+        let scroll = self.skills_scroll.clone();
+        let panel = cx.entity();
+        let list = v_virtual_list(
+            cx.entity(),
+            "file-tree-skills-scroll",
+            sizes,
+            move |_, range, _window, cx| {
+                let theme = SharedAppTheme::get(cx);
+                let muted = theme.colors.text.muted;
+                range
+                    .filter_map(|index| {
+                        list_rows.get(index).map(|skill| {
+                            let name = skill.name.clone();
+                            let click_panel = panel.clone();
+                            let tooltip_name = name.clone();
+                            let tooltip_text = skill.description.clone();
+                            Row::new(SharedString::from(format!("skill-{name}")))
+                                .with_size(size)
+                                .multiline()
+                                .leading(
+                                    Icon::new(concept(skill_icon(&name)))
+                                        .with_size(size)
+                                        .text_color(muted),
+                                )
+                                .label(skill.label.clone())
+                                .hide_label()
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .pr(Scrollbar::width())
+                                        .gap(theme.style.space.field_detail_gap)
+                                        .child(
+                                            typography(
+                                                div().min_w_0().truncate(),
+                                                TypographyRole::Control,
+                                                size,
+                                                cx,
+                                            )
+                                            .text_color(theme.colors.text.primary)
+                                            .child(skill.label.clone()),
+                                        )
+                                        .when(!skill.description.is_empty(), |col| {
+                                            col.child(
+                                                typography(
+                                                    div()
+                                                        .id(ElementId::Name(
+                                                            format!("skill-desc-{tooltip_name}")
+                                                                .into(),
+                                                        ))
+                                                        .min_w_0()
+                                                        .whitespace_normal()
+                                                        .tooltip(move |window, cx| {
+                                                            Tooltip::new(tooltip_text.clone())
+                                                                .build(window, cx)
+                                                        }),
+                                                    TypographyRole::Caption,
+                                                    size,
+                                                    cx,
+                                                )
+                                                .text_color(muted)
+                                                .child(skill.description.clone()),
+                                            )
+                                        }),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    click_panel.update(cx, |_, cx| {
+                                        cx.emit(FileTreeEvent::InsertSkill(name.clone()));
+                                    });
+                                })
+                                .into_any_element()
+                        })
+                    })
+                    .collect::<Vec<AnyElement>>()
+            },
+        )
+        .track_scroll(&scroll)
+        .size_full()
+        .into_any_element();
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(list)
+            .child(Scrollbar::vertical(&scroll))
+            .child(probe)
             .into_any_element()
     }
 
@@ -2278,83 +2519,7 @@ impl Render for LeftSidebarPanel {
                 .into_any_element(),
             LeftTab::Library => self.library.clone().cached(full_size()).into_any_element(),
             LeftTab::Templates => self.templates_tab(cx),
-            LeftTab::Skills => {
-                let theme = SharedAppTheme::get(cx);
-                let size = control_size(cx);
-                let skill_rows = self.cached_skill_rows.clone();
-                if skill_rows.is_empty() {
-                    v_flex()
-                        .flex_1()
-                        .w_full()
-                        .min_h_0()
-                        .p(theme.style.space.panel_padding)
-                        .child(
-                            EmptyState::new(
-                                "file-tree-skills-empty",
-                                Icon::new(concept(Concept::Generate)),
-                                t!("file_tree.tab.skills"),
-                            )
-                            .variant(EmptyStateVariant::Inline),
-                        )
-                        .into_any_element()
-                } else {
-                    let panel = cx.entity();
-                    let row_count = skill_rows.len();
-                    uniform_list("file-tree-skills-scroll", row_count, move |range, _, cx| {
-                        let theme = SharedAppTheme::get(cx);
-                        range
-                            .filter_map(|index| {
-                                skill_rows.get(index).map(|skill| {
-                                    let name = skill.name.clone();
-                                    let click_panel = panel.clone();
-                                    Row::new(SharedString::from(format!("skill-{name}")))
-                                        .with_size(size)
-                                        .multiline()
-                                        .label(skill.label.clone())
-                                        .hide_label()
-                                        .child(
-                                            v_flex()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .gap(px(2.))
-                                                .child(
-                                                    typography(
-                                                        div().truncate(),
-                                                        TypographyRole::Control,
-                                                        size,
-                                                        cx,
-                                                    )
-                                                    .text_color(theme.colors.text.primary)
-                                                    .child(skill.label.clone()),
-                                                )
-                                                .when(!skill.description.is_empty(), |col| {
-                                                    col.child(
-                                                        typography(
-                                                            div().truncate(),
-                                                            TypographyRole::Caption,
-                                                            size,
-                                                            cx,
-                                                        )
-                                                        .text_color(theme.colors.text.muted)
-                                                        .child(skill.description.clone()),
-                                                    )
-                                                }),
-                                        )
-                                        .on_click(move |_, _, cx| {
-                                            click_panel.update(cx, |_, cx| {
-                                                cx.emit(FileTreeEvent::InsertSkill(name.clone()));
-                                            });
-                                        })
-                                        .into_any_element()
-                                })
-                            })
-                            .collect::<Vec<AnyElement>>()
-                    })
-                    .flex_1()
-                    .min_h_0()
-                    .into_any_element()
-                }
-            }
+            LeftTab::Skills => self.skills_tab(window, cx),
         };
         let theme = SharedAppTheme::get(cx);
         let index = tabs
@@ -2411,6 +2576,53 @@ fn sidebar_section_heading(title: impl Into<SharedString>, first: bool, cx: &App
     .text_color(theme.colors.text.muted)
     .child(title.into())
     .into_any_element()
+}
+
+fn template_heading_height(theme: &AppTheme, size: Size, first: bool, cx: &App) -> Pixels {
+    let top_padding = if first {
+        theme.style.space.control_gap
+    } else {
+        theme.style.space.section_gap
+    };
+    top_padding
+        + crate::design::scaled(
+            theme.style.typography(TypographyRole::Eyebrow, size).line_height,
+            cx,
+        )
+        + theme.style.space.control_gap
+}
+
+fn template_entry_height(theme: &AppTheme, size: Size, has_description: bool, cx: &App) -> Pixels {
+    let title = crate::design::scaled(
+        theme.style.typography(TypographyRole::Navigation, size).line_height,
+        cx,
+    );
+    let caption = if has_description {
+        crate::design::scaled(
+            theme.style.typography(TypographyRole::Caption, size).line_height,
+            cx,
+        ) + theme.style.space.field_detail_gap
+    } else {
+        Pixels::ZERO
+    };
+    let padding = theme.style.space.control_gap * 2.;
+    let minimum = theme.style.size_metrics(size).list_row_height;
+    let height = title + caption + padding;
+    if height > minimum { height } else { minimum }
+}
+
+fn skill_icon(name: &str) -> Concept {
+    match name {
+        "workflow" => Concept::Run,
+        "asset-design" => Concept::Personalization,
+        "storyboard-shot" => Concept::Scene,
+        "video-prompting" => Concept::Video,
+        "image-prompting" => Concept::Image,
+        "long-video-chaining" => Concept::Group,
+        "project-migration" => Concept::Branch,
+        "template-authoring" => Concept::Document,
+        _ => Concept::Generate,
+    }
 }
 
 fn template_icon(id: &str, kind: app::TemplateKind) -> Concept {

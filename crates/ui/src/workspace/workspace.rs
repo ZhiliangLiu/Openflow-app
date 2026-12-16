@@ -510,9 +510,13 @@ impl WorkspaceShell {
             window,
             |this, _, event: &FileTreeEvent, window, cx| match event {
                 FileTreeEvent::OpenFile(path) => this.open_project_file(path.clone(), window, cx),
-                FileTreeEvent::InsertSkill(skill) => this.agent.update(cx, |agent, cx| {
-                    agent.insert_skill_command(skill, window, cx);
-                }),
+                FileTreeEvent::InsertSkill(skill) => {
+                    this.ensure_assistant_visible(cx);
+                    this.agent.update(cx, |agent, cx| {
+                        agent.insert_skill_command(skill, window, cx);
+                    });
+                    cx.notify();
+                }
                 FileTreeEvent::PreviewTemplate(id) => {
                     this.open_template_preview(id.clone(), cx);
                 }
@@ -872,6 +876,8 @@ impl WorkspaceShell {
             self.template_preview_open = false;
             self.template_preview
                 .update(cx, |panel, cx| panel.clear(cx));
+            self.left
+                .update(cx, |left, cx| left.set_previewed_template(None, cx));
             self.creative_studio
                 .update(cx, |panel, cx| panel.reset_project_state(cx));
             self.show_search = false;
@@ -952,6 +958,8 @@ impl WorkspaceShell {
             self.template_preview_open = false;
             self.template_preview
                 .update(cx, |panel, cx| panel.clear(cx));
+            self.left
+                .update(cx, |left, cx| left.set_previewed_template(None, cx));
             self.show_search = false;
             self.local_state_generation = self.local_state_generation.wrapping_add(1);
             self.local_state_saving = false;
@@ -2788,6 +2796,9 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
 
     fn open_template_preview(&mut self, id: String, cx: &mut Context<Self>) {
         self.template_preview_open = true;
+        self.left.update(cx, |left, cx| {
+            left.set_previewed_template(Some(id.clone()), cx);
+        });
         self.template_preview
             .update(cx, |panel, cx| panel.open(id, cx));
         cx.notify();
@@ -2799,16 +2810,24 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             .update(cx, |agent, cx| agent.refresh_templates(cx));
     }
 
-    fn attach_template_to_chat(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.right_tab != WorkspaceRightTab::Assistant {
-            self.right_tab = WorkspaceRightTab::Assistant;
-            if self.is_compact() {
-                self.compact_right_open = true;
-                self.compact_left_overlay = false;
-            }
-            self.persist_local_state(cx);
-            self.reset_columns(cx);
+    fn ensure_assistant_visible(&mut self, cx: &mut Context<Self>) {
+        let needs_tab = self.right_tab != WorkspaceRightTab::Assistant;
+        let needs_compact = self.is_compact()
+            && (!self.compact_right_open || self.compact_left_overlay);
+        if !needs_tab && !needs_compact {
+            return;
         }
+        self.right_tab = WorkspaceRightTab::Assistant;
+        if self.is_compact() {
+            self.compact_right_open = true;
+            self.compact_left_overlay = false;
+        }
+        self.persist_local_state(cx);
+        self.reset_columns(cx);
+    }
+
+    fn attach_template_to_chat(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_assistant_visible(cx);
         self.agent.update(cx, |agent, cx| {
             agent.attach_template(id, window, cx);
         });
@@ -5416,6 +5435,9 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 };
                 workspace.update(cx, |workspace, cx| {
                     workspace.template_preview_open = false;
+                    workspace.left.update(cx, |left, cx| {
+                        left.set_previewed_template(None, cx);
+                    });
                     cx.notify();
                 });
             })

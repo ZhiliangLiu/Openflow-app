@@ -196,6 +196,11 @@ impl SessionHandle {
     pub fn session_id(&self) -> &SessionId {
         &self.session_id
     }
+
+    #[doc(hidden)]
+    pub fn for_snapshot() -> Self {
+        Self::new(WorkspaceId::new(), SessionFile::new(), SessionId::new())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

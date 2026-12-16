@@ -1089,6 +1089,41 @@ impl AppHandle {
         Ok(())
     }
 
+    pub fn skip_question(&self, id: QuestionId) -> Result<(), AppError> {
+        let responder = {
+            let mut state = self.state();
+            let current_project_id = state.project.as_ref().map(|project| project.id);
+            let Some(record) = state.tasks.pending_questions.get(&id) else {
+                return Err(app_error("app.request_expired"));
+            };
+            if record.project_id.is_some() && record.project_id != current_project_id {
+                if let Some(removed) = state.tasks.pending_questions.remove(&id) {
+                    state.emit(AppEvent::QuestionChanged { id });
+                    drop(
+                        removed
+                            .responder
+                            .send(Err(app_error("app.request_expired"))),
+                    );
+                }
+                return Err(app_error("app.request_expired"));
+            }
+            let Some(record) = state.tasks.pending_questions.remove(&id) else {
+                return Err(app_error("app.request_expired"));
+            };
+            state.emit(AppEvent::QuestionChanged { id });
+            record.responder
+        };
+        let mut values = serde_json::Map::new();
+        values.insert("skipped".to_owned(), serde_json::Value::Bool(true));
+        if responder
+            .send(Ok(QuestionAnswer { values }))
+            .is_err()
+        {
+            return Err(app_error("app.request_expired"));
+        }
+        Ok(())
+    }
+
     pub fn answer_approval(
         &self,
         id: ApprovalId,
@@ -1954,5 +1989,41 @@ mod tests {
                 .as_str(),
             "agent.approval_invalid"
         );
+    }
+
+    #[tokio::test]
+    async fn skip_question_settles_a_required_question_without_answering_it() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (_app, handle) = test_app(&temp).await;
+
+        let request = QuestionRequest::new(
+            RunId::new(),
+            SessionHandle::for_snapshot(),
+            "Input",
+            "Choose one",
+        );
+        let validator: QuestionValidator = Arc::new(|answer| {
+            if answer.values.get("decision").is_some() {
+                Ok(())
+            } else {
+                Err(app_error("agent.question_invalid"))
+            }
+        });
+        let (id, receiver) =
+            handle.register_question(None, None, None, None, request, Some(validator));
+        handle.skip_question(id.clone()).expect("skip");
+        let answer = receiver
+            .await
+            .expect("receiver")
+            .expect("skipped answer");
+        assert_eq!(
+            answer.values.get("skipped"),
+            Some(&serde_json::Value::Bool(true))
+        );
+        assert!(handle.pending_question(&id).is_none());
+        let duplicate = handle
+            .skip_question(id)
+            .expect_err("skipped questions expire");
+        assert_eq!(duplicate.code().as_str(), "app.request_expired");
     }
 }

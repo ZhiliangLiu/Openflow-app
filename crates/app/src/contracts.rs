@@ -1009,6 +1009,16 @@ impl PendingQuestion {
     pub fn request(&self) -> &QuestionRequest {
         &self.request
     }
+
+    #[doc(hidden)]
+    pub fn for_snapshot(id: QuestionId, request: QuestionRequest) -> Self {
+        Self {
+            id,
+            project: None,
+            task: None,
+            request,
+        }
+    }
 }
 
 #[derive(Clone)]

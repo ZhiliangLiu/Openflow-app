@@ -1721,10 +1721,13 @@ impl Composer {
     fn render_model_selector(&self, cx: &mut Context<Self>) -> AnyElement {
         let composer = cx.entity().downgrade();
         let selected = self.selected_model;
-        let label = selected
+        let model_label = selected
             .and_then(|index| self.models.get(index))
             .map(|model| model.label.clone())
             .unwrap_or_else(|| SharedString::from(t!("agent.model.default").into_owned()));
+        let label = SharedString::from(
+            t!("agent.model.trigger", model = model_label.as_str()).into_owned(),
+        );
         let entries = self
             .models
             .iter()
@@ -1733,6 +1736,8 @@ impl Composer {
             .collect::<Vec<_>>();
         let button = SelectTrigger::new("agent-composer-model")
             .with_size(Size::Small)
+            .w_full()
+            .min_w_0()
             .label(label.clone())
             .tooltip(label.clone())
             .accessibility_label(label.clone())
@@ -1778,6 +1783,7 @@ impl Composer {
             });
         div()
             .id("agent-composer-model-slot")
+            .w_full()
             .min_w_0()
             .test_support()
             .child(button)
@@ -1799,14 +1805,19 @@ impl Composer {
         }
         let off_supported = levels.contains(&app::ThinkingLevel::Off);
         let composer = cx.entity().downgrade();
-        let label = reasoning_label(current);
+        let level_label = reasoning_label(current);
+        let label = SharedString::from(
+            t!("agent.reasoning.trigger", level = level_label.as_str()).into_owned(),
+        );
         let entries = app::ThinkingLevel::ALL
             .into_iter()
             .filter(|level| *level != app::ThinkingLevel::Off && levels.contains(level))
             .collect::<Vec<_>>();
         let button = SelectTrigger::new("agent-composer-reasoning")
             .with_size(Size::Small)
-            .label(label)
+            .label(label.clone())
+            .tooltip(label.clone())
+            .accessibility_label(label)
             .dropdown_menu(move |menu, _, cx| {
                 let on_default = {
                     let composer = composer.clone();
@@ -2206,6 +2217,56 @@ impl Render for Composer {
             })
             .id("agent-composer-frame")
             .test_support();
+        let model_selector = (!self.models.is_empty()).then(|| self.render_model_selector(cx));
+        let reasoning_selector = self.render_reasoning_selector(cx);
+        let selector_row = (model_selector.is_some() || reasoning_selector.is_some()).then(|| {
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap_1()
+                .items_center()
+                .when_some(model_selector, |row, selector| {
+                    row.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_x_hidden()
+                            .child(selector),
+                    )
+                })
+                .when_some(reasoning_selector, |row, selector| row.child(selector))
+        });
+        let permission = self.render_permission_selector(cx);
+        let context_usage = self.render_context_usage(cx);
+        let action_slot = div()
+            .id("agent-composer-action-slot")
+            .flex_shrink_0()
+            .test_support()
+            .child(self.render_action(cx))
+            .into_any_element();
+        let footer: AnyElement = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_2()
+            .when_some(selector_row, |column, row| column.child(row))
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .items_center()
+                            .gap_1()
+                            .child(permission)
+                            .when_some(context_usage, |row, usage| row.child(usage)),
+                    )
+                    .child(action_slot),
+            )
+            .into_any_element();
         v_flex()
             .id("agent-composer")
             .w_full()
@@ -2227,41 +2288,7 @@ impl Render for Composer {
             .when_some(pending_mentions, |column, tray| column.child(tray))
             .child(frame)
             .when_some(picker, |column, picker| column.child(picker))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_x_hidden()
-                            .gap_1()
-                            .items_center()
-                            .when(!self.models.is_empty(), |row| {
-                                row.child(self.render_model_selector(cx))
-                            })
-                            .when_some(self.render_reasoning_selector(cx), |row, selector| {
-                                row.child(selector)
-                            }),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .gap_1()
-                            .child(self.render_permission_selector(cx))
-                            .when_some(self.render_context_usage(cx), |row, usage| row.child(usage))
-                            .child(
-                                div()
-                                    .id("agent-composer-action-slot")
-                                    .flex_shrink_0()
-                                    .test_support()
-                                    .child(self.render_action(cx)),
-                            ),
-                    ),
-            )
+            .child(footer)
     }
 }
 
@@ -3486,11 +3513,11 @@ mod tests {
 
         assert!(
             narrow_model.size.width < natural_model.size.width,
-            "the narrow toolbar truncates the model name: {narrow_model:?} vs {natural_model:?}"
+            "the narrow footer gives the model name less width: {narrow_model:?} vs {natural_model:?}"
         );
         assert!(
-            reasoning.right() <= readout.left(),
-            "the reasoning button clears the context readout: {reasoning:?} vs {readout:?}"
+            reasoning.bottom() <= readout.top(),
+            "the selectors sit above the permission and context controls: {reasoning:?} vs {readout:?}"
         );
         assert!(
             readout.left() <= send.left(),

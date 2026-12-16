@@ -155,6 +155,7 @@ pub struct IconButton {
     id: ElementId,
     icon: Icon,
     label: SharedString,
+    label_visible: bool,
     variant: IconButtonVariant,
     selected: bool,
     disabled: bool,
@@ -181,6 +182,7 @@ impl IconButton {
             id: id.into(),
             icon: icon.into(),
             label: label.into(),
+            label_visible: false,
             variant: IconButtonVariant::default(),
             selected: false,
             disabled: false,
@@ -246,6 +248,11 @@ impl IconButton {
 
     pub fn confirming(mut self, icon: impl Into<Icon>) -> Self {
         self.confirming = Some(icon.into());
+        self
+    }
+
+    pub fn label_visible(mut self) -> Self {
+        self.label_visible = true;
         self
     }
 
@@ -318,7 +325,12 @@ impl RenderOnce for IconButton {
         let tooltip = self.tooltip.clone().unwrap_or_else(|| self.label.clone());
         let mut button = Button::new(self.id.clone())
             .with_size(projected_kit_size(metrics))
-            .size(height)
+            .when(self.label_visible, |button| {
+                button
+                    .h(height)
+                    .px(scaled(metrics.button_padding_x, cx))
+            })
+            .when(!self.label_visible, |button| button.size(height))
             .disabled(self.disabled)
             .loading(self.loading)
             .when_some(self.toggled, |button, toggled| button.toggled(toggled))
@@ -390,6 +402,17 @@ impl RenderOnce for IconButton {
             None => self.icon,
         };
         button = button.icon(icon);
+        if self.label_visible {
+            button = button.child(
+                typography(
+                    div().min_w_0().whitespace_nowrap(),
+                    TypographyRole::Button,
+                    button_size,
+                    cx,
+                )
+                .child(self.label.clone()),
+            );
+        }
         button = match self.variant {
             IconButtonVariant::Ghost => button.ghost(),
             IconButtonVariant::Outline => button,

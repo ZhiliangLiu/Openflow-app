@@ -9,8 +9,8 @@ Open any Markdown file from the `Files` or `Library` tab to edit it in `Document
 | Mode | Purpose |
 | :--- | :--- |
 | `Rich text` | WYSIWYG editing with formatted headings, inline marks, lists, interactive `@` reference pills, and visual table editing. |
-| `Source` | Raw Markdown and YAML front matter view for direct syntax editing. If a file contains structures unsupported by the rich-text editor, Openflow displays `Rich text editing is unavailable for this document; use the source view.`. |
-| `Preview` | Read the rendered document with media and resolved reference names. Names refresh when the project index changes. Use `Source` to see the original references. |
+| `Source` | Editable raw Markdown and YAML front matter with monospace Markdown highlighting; edits are written back to the rich-text buffer when you switch to `Rich text`, and the `@` picker and drag-and-drop still work here. If a file contains structures unsupported by the rich-text editor, Openflow displays `Rich text editing is unavailable for this document; use the source view.`. |
+| `Preview` | Read the rendered document with media and resolved reference names. Names refresh when the project index changes; unresolved references are marked `Invalid reference <address>` instead of plain text. Use `Source` to see the original references. |
 
 ![Openflow Document Editor in Rich Text Mode](../assets/screenshots/en/document-editor.png)
 
@@ -60,7 +60,7 @@ Type `@` to open `Insert reference` at the caret.
 
 ### Picker Navigation
 
-The keyboard hint bar changes with the highlighted row; at the root it reads `↑↓ preview · / or → expand · # selector · Enter insert · Esc close`.
+The keyboard hint bar changes with the highlighted row and shows keycaps for each available shortcut; at the root it shows `↑↓` preview, `/` or `→` expand, `#` selector, `Enter` insert, and `Esc` close. Each hint is its own item, so narrow popovers wrap between shortcuts without leaving stray separators.
 
 - Type a name, ID, alias, or Pinyin query to filter across `Entity`, `Variant`, `Document`, `Section`, `Generation`, `Media`, `Selector`, and `Time marker` entries. A bare `@` or `@{` lists root symbols; starting a query also searches nested variants, media, and sections, ranking root matches first and showing the parent path on nested results.
 - Press `/` or `→`, or click the trailing chevron button on a row with children, to browse its variants, media entries, or document sections.
@@ -71,14 +71,16 @@ The keyboard hint bar changes with the highlighted row; at the root it reads `�
 
 ### Working with Inline Reference Pills
 
-- Click a reference chip to see its resolved name, address and any diagnostics.
+Resolved references render as interactive pills in `Rich text` and as resolved names in `Preview`.
+
+- Click a reference chip in `Rich text` to see its resolved name, address and any diagnostics.
 - Choose `Jump to definition` to open the target.
 - **Edit inline**: Adjust `Variant`, `Media`, or `Selector` directly on the pill (`Tab switches fields · arrows choose · Enter applies`).
-- **Invalid references**: Broken references highlight inline (`Invalid reference <address>`) so you can fix or relink them immediately.
+- **Invalid references**: Broken or unresolved references are marked explicitly — invalid pills in `Rich text` show the invalid state, and `Preview` shows bold `Invalid reference <address>` text — so you can fix or relink them immediately.
 
 ## Inserting Assets
 
-Click `Insert asset…` in the document toolbar (or under `More actions`) to embed an image or media file from your project into the document at the cursor position.
+Click `Insert asset…` in the document toolbar — or in the `More actions` menu when the toolbar is narrow — to open the asset picker and insert a project image, video, or audio asset at the cursor as a canonical media reference such as `@{media:imports/ref.png}`. Filter the list by name or path, select an asset, and click `Insert`. Inserting is available in `Rich text` and `Source`; in `Preview` the action is disabled with a tooltip.
 
 ## Saving and Disk Conflict Resolution
 
