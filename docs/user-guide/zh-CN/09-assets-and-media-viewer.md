@@ -120,4 +120,4 @@ Openflow 为视频和音频素材提供集成播放器，既可在`媒体查看�
 
 ---
 
-[上一章：第 8 章 3D 物理人偶姿势台与白模预演](08-pose-studio-and-previz.md) · [目录](README.md) · [下一章：第 10 章 模型、连接器与插件](10-models-connectors-and-plugins.md)
+[上一章：第 8 章 白模预演](08-previz.md) · [目录](README.md) · [下一章：第 10 章 模型、连接器与插件](10-models-connectors-and-plugins.md)

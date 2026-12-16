@@ -1685,38 +1685,6 @@ impl WorkspaceShell {
         self.open_inspector_target(SemanticInspectorTarget::Address(address.into()), window, cx);
     }
 
-    pub fn open_pose_studio_for_first_image_node(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(address) = self
-            .app_state
-            .read(cx)
-            .semantic_snapshot()
-            .and_then(|snapshot| {
-                snapshot
-                    .core()
-                    .generation_nodes()
-                    .find(|row| row.generation_kind() == Some(project_model::GenerationKind::Image))
-                    .map(|row| row.root().as_str().to_owned())
-            })
-        else {
-            return;
-        };
-        self.open_inspector_target(
-            SemanticInspectorTarget::Address(address.clone()),
-            window,
-            cx,
-        );
-        if self.inspector.read(cx).selected_address() == Some(address.as_str()) {
-            self.inspector.update(cx, |inspector, cx| {
-                inspector.open_pose_studio_for_selected(window, cx);
-            });
-        }
-        cx.notify();
-    }
-
     pub fn open_inspector_target(
         &mut self,
         target: SemanticInspectorTarget,
@@ -1767,7 +1735,7 @@ impl WorkspaceShell {
             self.compact_right_open = compact_right_open;
             self.reset_columns(cx);
         }
-        if !assistant && fixture != SnapshotFixture::PoseStudioInspector {
+        if !assistant {
             self.layout.right_collapsed = true;
         }
         if !matches!(
@@ -2277,13 +2245,6 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 cx.notify();
                 Ok(true)
             }
-            SnapshotFixture::PoseStudioInspector => {
-                self.open_inspector("shot", window, cx);
-                let opened = self.inspector.update(cx, |inspector, cx| {
-                    inspector.snapshot_open_pose_studio(window, cx)
-                });
-                opened.map(|()| true)
-            }
         }
     }
 
@@ -2318,9 +2279,6 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             | SnapshotFixture::CreativeStudioRecipes
             | SnapshotFixture::CreativeStudioScriptSync => {
                 self.creative_studio.read(cx).is_drawer_open()
-            }
-            SnapshotFixture::PoseStudioInspector => {
-                self.inspector.read(cx).snapshot_pose_studio_ready(cx)
             }
         }
     }

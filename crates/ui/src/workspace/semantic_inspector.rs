@@ -62,7 +62,6 @@ use crate::design::{
 };
 use crate::settings::{SettingsChoice, choice_select, is_select_confirm};
 use crate::state::{AppState, ErrorCenter, UiPreferences};
-use crate::workspace::pose_studio::PoseStudioPanel;
 use crate::workspace::semantic_library::{
     EntityCategory, LibraryEntry, LibraryEntryGroup, SemanticLibraryDrag,
     SemanticLibraryDragPreview, entries_from_snapshot, search_entries,
@@ -628,9 +627,6 @@ pub struct SemanticInspector {
     saving: bool,
     save_generation: u64,
     media_generation: u64,
-    pose_studio: Option<Entity<PoseStudioPanel>>,
-    pose_studio_open: bool,
-    pose_studio_target: Option<String>,
     generation_sources: BTreeMap<String, (String, Option<String>)>,
     history_back: Vec<SemanticInspectorTarget>,
     history_forward: Vec<SemanticInspectorTarget>,
@@ -967,9 +963,6 @@ impl SemanticInspector {
             saving: false,
             save_generation: 0,
             media_generation: 0,
-            pose_studio: None,
-            pose_studio_open: false,
-            pose_studio_target: None,
             generation_sources: BTreeMap::new(),
             history_back: Vec::new(),
             history_forward: Vec::new(),
@@ -1309,9 +1302,6 @@ impl SemanticInspector {
         self.identity_expanded = false;
         self.generation_preview = None;
         self.generation_preview_expanded = false;
-        self.pose_studio = None;
-        self.pose_studio_open = false;
-        self.pose_studio_target = None;
         self.last_saved_name.clear();
         self.last_saved_aliases.clear();
         self.last_saved_description.clear();
@@ -1683,11 +1673,6 @@ impl SemanticInspector {
         self.identity_expanded = false;
         self.generation_preview = None;
         self.generation_preview_expanded = false;
-        if self.pose_studio_target.as_deref() != Some(address.as_str()) {
-            self.pose_studio = None;
-            self.pose_studio_open = false;
-            self.pose_studio_target = None;
-        }
         self.selected = Some(address);
         self.selected_variant = variant;
         self.selected_media.clear();
@@ -1749,9 +1734,6 @@ impl SemanticInspector {
         self.description_source = None;
         self.last_saved_variant_name.clear();
         self.reset_generation_form();
-        self.pose_studio = None;
-        self.pose_studio_open = false;
-        self.pose_studio_target = None;
         self.error = None;
         self.renaming = false;
         self.rename_error = None;
@@ -3272,72 +3254,6 @@ impl SemanticInspector {
             }
         })
         .detach();
-    }
-
-    fn toggle_pose_studio(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.pose_studio_open {
-            if let Some(panel) = self.pose_studio.clone() {
-                panel.update(cx, |panel, cx| {
-                    panel.shutdown(cx);
-                    cx.notify();
-                });
-            }
-            self.pose_studio_open = false;
-            cx.notify();
-            return;
-        }
-        let Some(row) = self.selected_row(cx) else {
-            return;
-        };
-        if row.generation_kind().map(|kind| kind.tag_name()) != Some("image-gen") {
-            return;
-        }
-        let address = row.address().to_owned();
-        let reusing = self.pose_studio_target.as_deref() == Some(address.as_str())
-            && self.pose_studio.is_some();
-        if !reusing {
-            let handle = self.app_state.read(cx).handle().clone();
-            let target = row.root().clone();
-            let panel = cx.new(|cx| PoseStudioPanel::new(handle, target, cx));
-            panel.update(cx, |panel, cx| panel.start(cx));
-            self.pose_studio = Some(panel);
-            self.pose_studio_target = Some(address);
-        } else if let Some(panel) = self.pose_studio.clone() {
-            panel.update(cx, |panel, cx| panel.resume_preview(cx));
-        }
-        self.pose_studio_open = true;
-        cx.notify();
-    }
-
-    pub(crate) fn open_pose_studio_for_selected(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.pose_studio_open {
-            self.toggle_pose_studio(window, cx);
-        }
-    }
-
-    pub(crate) fn snapshot_open_pose_studio(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        self.open_pose_studio_for_selected(window, cx);
-        if self.pose_studio_open {
-            Ok(())
-        } else {
-            Err("pose studio is unavailable for the selected node".to_owned())
-        }
-    }
-
-    pub(crate) fn snapshot_pose_studio_ready(&self, cx: &App) -> bool {
-        self.pose_studio_open
-            && self
-                .pose_studio
-                .as_ref()
-                .is_some_and(|panel| panel.read(cx).snapshot_ready())
     }
 
     fn sync_from_snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -7843,7 +7759,6 @@ impl Render for SemanticInspector {
         } else {
             None
         };
-        let generation_kind = row.generation_kind();
         let generation_output = snapshot.core().output_media(row.root()).is_some();
         let header_actions = h_flex()
             .items_center()
@@ -8343,39 +8258,6 @@ impl Render for SemanticInspector {
                         .child(text.to_owned()),
                 )
             });
-        let pose_studio =
-            (is_generation && generation_kind == Some(GenerationKind::Image)).then(|| {
-                let open = self.pose_studio_open;
-                let toggle_label = if open {
-                    t!("pose.studio.close")
-                } else {
-                    t!("pose.studio.open")
-                };
-                let studio = self.pose_studio.clone().filter(|_| open);
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap(theme.style.space.control_gap)
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                typography(div(), TypographyRole::FieldLabel, size, cx)
-                                    .child(t!("pose.studio.title")),
-                            )
-                            .child(
-                                action_button("semantic-inspector-pose-studio", true, cx)
-                                    .label(toggle_label)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_pose_studio(window, cx);
-                                    })),
-                            ),
-                    )
-                    .when_some(studio, |column, studio| column.child(studio))
-            });
         let mut body = v_flex()
             .on_children_prepainted(move |_, window, cx| {
                 if interest_cache
@@ -8419,9 +8301,6 @@ impl Render for SemanticInspector {
             );
         }
         if is_generation {
-            if let Some(studio) = pose_studio {
-                body = body.child(studio);
-            }
             body = body.child(self.generation_form(&row, &snapshot, window, cx));
         } else if is_entity {
             if let Some(header) = variant_header {

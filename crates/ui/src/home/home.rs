@@ -47,7 +47,7 @@ use crate::i18n::localize_stage;
 use crate::layout::{HeightClass, WindowClass};
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 use crate::shell::menu_and_window::OpenCommandPalette;
-use crate::shell::root::{Navigate, OpenPoseStudio, Route, SettingsSection};
+use crate::shell::root::{Navigate, Route, SettingsSection};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
 const MAX_ATTACHMENTS: usize = 20;
@@ -2587,32 +2587,19 @@ impl HomeView {
 }
 
 impl gpui_kit::EventEmitter<Navigate> for PrevizHomeView {}
-impl gpui_kit::EventEmitter<OpenPoseStudio> for PrevizHomeView {}
 
 const PREVIZ_RATIO_VALUE: f32 = 16.0 / 9.0;
 const PREVIZ_RATIO_LABEL: &str = "16:9";
 
-pub struct PrevizHomeView {
-    app_state: Entity<AppState>,
-    _subscription: Subscription,
-}
+pub struct PrevizHomeView;
 
 impl PrevizHomeView {
-    pub fn new(app_state: Entity<AppState>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let subscription = cx.subscribe(&app_state, |_, _, event: &AppStateEvent, cx| {
-            if matches!(
-                event,
-                AppStateEvent::ProjectChanged
-                    | AppStateEvent::ProjectsListChanged
-                    | AppStateEvent::SnapshotReplaced
-            ) {
-                cx.notify();
-            }
-        });
-        Self {
-            app_state,
-            _subscription: subscription,
-        }
+    pub fn new(
+        _app_state: Entity<AppState>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Self {
+        Self
     }
 }
 
@@ -2631,23 +2618,6 @@ impl Render for PrevizHomeView {
         let available = f32::from((viewport.width - padding_x * 2.).min(layout.reading_width));
         let (preview_width, preview_height) =
             preview_size(available, f32::from(viewport.height), PREVIZ_RATIO_VALUE);
-        let can_open_pose_studio =
-            self.app_state
-                .read(cx)
-                .semantic_snapshot()
-                .is_some_and(|snapshot| {
-                    snapshot.core().generation_nodes().any(|row| {
-                        row.generation_kind() == Some(project_model::GenerationKind::Image)
-                    })
-                });
-        let open_pose_studio = action_button("previz-open-pose-studio", can_open_pose_studio, cx)
-            .label(t!("scene.generate.open_pose_studio"))
-            .when(!can_open_pose_studio, |button| {
-                button.tooltip(t!("scene.generate.open_pose_studio_unavailable"))
-            })
-            .on_click(cx.listener(|_, _, _, cx| {
-                cx.emit(OpenPoseStudio);
-            }));
         PageScaffold::new("previz-page")
             .width(PageWidth::Reading)
             .title(t!("home.previz.title"))
@@ -2701,8 +2671,7 @@ impl Render for PrevizHomeView {
                             "previz-generate-unavailable",
                             t!("scene.generate.unavailable"),
                         )
-                        .tone(StatusTone::Info)
-                        .action(open_pose_studio),
+                        .tone(StatusTone::Info),
                     )
                     .child(
                         FieldRow::new()
@@ -3786,7 +3755,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn previz_unavailable_page_shows_preview_alert_and_pose_studio_action(cx: &mut TestAppContext) {
+    fn previz_unavailable_page_shows_preview_alert(cx: &mut TestAppContext) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -3808,15 +3777,9 @@ mod tests {
             assert!(frame.size.width >= px(560.));
             assert!(frame.size.height >= px(300.));
             assert!(window.try_find("previz-generate-unavailable").is_some());
-            assert!(window.try_find("previz-open-pose-studio").is_some());
-            assert_eq!(
-                window.find("previz-open-pose-studio").disabled(),
-                Some(true)
-            );
+            assert!(window.try_find("previz-open-pose-studio").is_none());
             assert!(window.try_find("previz-ratio-classic").is_none());
             assert!(window.try_find("previz-generate").is_none());
-            window.click("previz-open-pose-studio", cx);
-            window.render_frame(cx);
         });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }

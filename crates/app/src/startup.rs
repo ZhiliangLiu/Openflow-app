@@ -130,7 +130,6 @@ impl App {
             logs: logs.clone(),
             media: Arc::new(crate::media_generation::MediaCoordinator::new()),
             plugins: Arc::new(crate::plugins_runtime::PluginCoordinator::new()),
-            pose_studio: Arc::new(crate::pose_studio::PoseStudioCoordinator::new()),
             agent: Arc::new(crate::adapters::session_store::AgentCoordinator::new()),
             clipboard: StateMutex::new(None),
             clipboard_lock: Mutex::new(()),

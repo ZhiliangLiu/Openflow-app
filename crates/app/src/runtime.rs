@@ -33,7 +33,6 @@ pub(crate) struct Shared {
     pub(crate) logs: Option<LogHandle>,
     pub(crate) media: Arc<crate::media_generation::MediaCoordinator>,
     pub(crate) plugins: Arc<crate::plugins_runtime::PluginCoordinator>,
-    pub(crate) pose_studio: Arc<crate::pose_studio::PoseStudioCoordinator>,
     pub(crate) agent: Arc<crate::adapters::session_store::AgentCoordinator>,
     pub(crate) clipboard: StateMutex<Option<ClipboardEntry>>,
     pub(crate) clipboard_lock: Mutex<()>,

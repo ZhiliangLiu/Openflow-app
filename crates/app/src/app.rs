@@ -13,7 +13,6 @@ mod operations;
 mod perf;
 mod personalization;
 pub mod playback;
-mod pose_studio;
 
 mod platform_entry;
 mod plugins_runtime;
@@ -49,12 +48,6 @@ pub use creative_workflow::{
     MatrixShootDispatchResult, NleExportFormat, ScratchAudioTrack,
 };
 pub use project_model::IncrementalScriptCanvasIndex;
-#[cfg(feature = "test-support")]
-pub use pose_studio::PoseExportGate;
-pub use pose_studio::{
-    LoadedPoseDocument, PoseAdoptionReceipt, PoseAdoptionRequest, PoseDragOutcome,
-    PosePreviewOutput,
-};
 pub use project_history::{
     CheckpointOrigin, HistoryEntry, HistoryPage, HistoryQuery, IDLE_CHECKPOINT_DELAY,
     RepositoryStatus, RestoreAction, RestoreChange, RestoreMedia, RestoreMediaStatus, RestorePlan,
@@ -203,9 +196,6 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "app.plugin_package_sweep_failed",
     "app.plugin_skipped",
     "app.plugin_storage_operation_failed",
-    "app.pose_sheet_character_portrait_missing",
-    "app.pose_sheet_character_portrait_not_found",
-    "app.pose_studio_character_reference_skipped",
     "app.pre_start_agent_run_stop_skipped",
     "app.project_archive_cleanup_failed",
     "app.project_checkpoint_created",

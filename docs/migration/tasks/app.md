@@ -662,29 +662,28 @@ Every command exits with 0. The direct workspace dependencies of `app` are still
 
 ## 10. Media and scene assembly
 
-`ui` operates authorized media, offscreen scenes and previz only through `AppHandle`. "Player and media tool assembly", "Offscreen scene preview and framing" and "Previz sessions and canvas assembly" in the [app module specification](../../architecture/modules/app.md) define the security, task and submission boundaries; type signatures are in "Public API" of the same specification.
+`ui` operates authorized media and previz only through `AppHandle`. "Player and media tool assembly" and "Previz sessions and canvas assembly" in the [app module specification](../../architecture/modules/app.md) define the security, task and submission boundaries; type signatures are in "Public API" of the same specification.
 
 | Order | Task | Prerequisite |
 |---|---|---|
 | 1 | U13 media and scene assembly scaffolding | U12 |
 | 2 | U14 player and media tool assembly | U13, [media work order](media.md) M1–M3 |
-| 2 | U15 offscreen scene preview and framing | U13, [scene work order](scene.md) S3 |
 | 3 | U16 previz sessions and canvas assembly | U13, U14's media engine configuration, [media M4](media.md#m4-preview-video-encoding), [previz work order](previz.md) T1–T4 |
 
-U14 and U15 modify their own files and can be merged independently. U16 does not need to wait for U15. U13 owns the manifest, the lock file and shared lifecycle wiring, and syncs the root `Cargo.lock` serially per the [interlocking order](README.md#ui). This section adds only media and scene business dependencies; code carries no comments, and new dependencies not listed, production `unwrap`, `panic!` and `unsafe` are forbidden, as is bypassing `workspace` for persistence. Before the UI consumes real capabilities, cancellation and degradation can be verified through this section's test assembly.
+U13 owns the manifest, the lock file and shared lifecycle wiring, and syncs the root `Cargo.lock` serially per the [interlocking order](README.md#ui). This section adds only media and previz business dependencies; code carries no comments, and new dependencies not listed, production `unwrap`, `panic!` and `unsafe` are forbidden, as is bypassing `workspace` for persistence. Before the UI consumes real capabilities, cancellation and degradation can be verified through this section's test assembly.
 
 ### U13 Media and scene assembly scaffolding
 
 - **Purpose** Fix the file ownership of the existing modules and the new AppHandle methods; centrally handle the release of background resources when a project, canvas or the application closes.
 - **Prerequisites** U12 passed. Read `crates/app/src/{runtime,startup,project,canvas_slot}.rs` and `crates/workspace/src/{private_temporary,files}.rs`.
 - **Files**
-  - Modify: `crates/app/Cargo.toml`, `Cargo.lock`, declaring the workspace dependencies on `media`, `scene` and `previz`, plus the `local-models` workspace dependency needed for file transcription assembly. `previz` uses the library target that does not pull in the Bevy editor.
+  - Modify: `crates/app/Cargo.toml`, `Cargo.lock`, declaring the workspace dependencies on `media` and `previz`, plus the `local-models` workspace dependency needed for file transcription assembly. `previz` uses the library target that does not pull in the Bevy editor.
   - Modify: `crates/app/src/{app,contracts}.rs`, declaring the assembly files in `app.rs` and the previz session identifier, state and `AppEvent::PrevizStudioChanged` in `contracts.rs`. The other public types are provided by the individual assembly modules.
-  - Modify: `crates/app/src/{runtime,startup,project,canvas_slot}.rs`, adding lazy state for the three assemblies and unified shutdown wiring; do not create a GPU, open an audio device or start an editor at startup.
-  - Create: `crates/app/src/{media_view,scene_view,previz_studio}.rs` and `crates/app/src/media_scene_files.rs`. The first three files are filled by their corresponding tasks, and the last is edited only by U13, reusing authorized file snapshots, staging and batch publication, with its private interface verified inside that file.
-- **Interfaces** U13 declares the previz session identifier, state and event; U14–U16 are responsible for the actual functionality and the public types of each assembly module. U13's shared functions are exposed only within the crate. A publication target records the original project, canvas, node and source file revision; a preview snapshot does not need a canvas output target.
+  - Modify: `crates/app/src/{runtime,startup,project,canvas_slot}.rs`, adding lazy state for the two assemblies and unified shutdown wiring; do not open an audio device or start an editor at startup.
+  - Create: `crates/app/src/{media_view,previz_studio}.rs` and `crates/app/src/media_scene_files.rs`. The first two files are filled by their corresponding tasks, and the last is edited only by U13, reusing authorized file snapshots, staging and batch publication, with its private interface verified inside that file.
+- **Interfaces** U13 declares the previz session identifier, state and event; U14 and U16 are responsible for the actual functionality and the public types of each assembly module. U13's shared functions are exposed only within the crate. A publication target records the original project, canvas, node and source file revision.
 - **Steps**
-  1. Declare the three assemblies as `pub` submodules, invoked through the existing AppHandle entry points. When the scaffolding is merged the three modules need not export business types; each implementer declares and re-exports the public types listed in the specification in its own file, keeping `AppHandle` at the crate root. The submodules initially declare only the existing `pub(crate)` lifecycle entry points and minimal lazy state, do not reference module types still being implemented, and do not predefine empty shell public frame types.
+  1. Declare the two assemblies as `pub` submodules, invoked through the existing AppHandle entry points. When the scaffolding is merged the two modules need not export business types; each implementer declares and re-exports the public types listed in the specification in its own file, keeping `AppHandle` at the crate root. The submodules initially declare only the existing `pub(crate)` lifecycle entry points and minimal lazy state, do not reference module types still being implemented, and do not predefine empty shell public frame types.
   2. In `media_scene_files.rs`, read authorized snapshots with directory entry keys and revisions through `workspace`. Allocate source and output directories with `PrivateTemporaryRoot::create_directory`; at most one input snapshot is being copied at a time, and the read buffer is released once writing completes. Check size and concurrency budget before allocating output. Grouped publication reuses U7's media node data mapping and drives the same original canvas session queue; after writing media through an exclusive path, submit the nodes as one `CanvasCommand::Batch`. Check ownership and source revisions before publishing, and re-check the target identity within the same session queue. Failure reclaims only the exclusive temporary files and artifacts of this task that are not yet referenced.
   3. Notify the affected assembly state before a canvas closes or reloads, a project switches, or the application shuts down, and release sessions per module. Any session that might hold disk writes must wait for completion, cancel, or report a save failure before the lease is released. After cancellation, leave a verifiable terminal state in the lease and state tables.
 - **Caveats and pitfalls** Leaving the startup scope does not mean background IO has finished. Do not shut down tasks of another module that is not yet assembled as part of a global synchronous close. `file_ops`, the session serial queue and the global state lock follow the ordering of §9.
@@ -712,24 +711,6 @@ U14 and U15 modify their own files and can be merged independently. U16 does not
 - **i18n** Stable codes and stages are defined by [media](../../architecture/modules/media.md#events-and-errors), [local models](../../architecture/modules/local-models.md#events-and-errors) and the existing generation states; new app contexts use `app.stale_edit`, `app.cancelled` or `app.capability_unavailable`.
 - **Tests** Cover playback states, slow consumers and late frames, releasing staging files after snapshotting, cancellation after a compatible preview, subtitle path escapes, refusal to export after a source revision change, a single submission against the original node, FFmpeg missing and available, transcription not ready, and retake submitting nothing without approval.
 - **Completion criteria** `cargo test -p app --features test-support --test media_view --locked` and `cargo build -p app --locked` exit with code 0; real module entry points additionally run controlled FFmpeg and audio device samples per the media work order.
-
-### U15 Offscreen scene preview and framing
-
-- **Purpose** Bridge `scene`'s CPU RGBA previews and write actual framing results into the original canvas, without depending on the previz window.
-- **Prerequisites** U13, [scene](scene.md) S3; read the framing layout in `master:packages/nodes/imageNode/src/usePanoramaCapture.ts` and the [app slot conventions](../../architecture/modules/app.md#runtime-and-canvas-slots).
-- **Files**
-  - Modify: `crates/app/src/scene_view.rs`, implementing lazy assembly of the offscreen device, scoped requests, framing publication and test doubles.
-  - Create: `crates/app/tests/scene_view.rs`, verifying GPU availability and the real submission boundary.
-- **Interfaces** `render_scene_preview`, `start_scene_capture` and the corresponding app contracts. Test doubles are injected by `TestAppHarness::install_scene_view_fake(&self, fake: Arc<SceneViewFake>)`; `SceneViewFake::new()`, `push_preview(&self, result: Result<PreviewFrame, AppError>)`, `push_capture(&self, result: Result<Vec<Vec<u8>>, AppError>)`, `take_calls(&self) -> Vec<SceneViewCall>`.
-- **Steps**
-  1. Create a `scene::SceneContext` once in the lazy scene state of `Shared`. Resolve the original canvas, node and input on Tokio; the panorama image is read from that node through an allowlisted image path, then passed to `PanoramaRenderer::set_image`. Bound file reads with the app staging boundary and bound decoded sizes per the scene module. Lighting and multi-angle use the scene module's normalized arguments.
-  2. Return the `PreviewFrame` produced by the real renderer directly to the request still in the original canvas. Early cancellation and concurrency budget rejection produce only stable errors and the corresponding events; stale renders never enter the next project.
-  3. Have the framing task call `scene`'s `capture`, respecting the layout, view order and number of returned PNGs. Re-validate the frame output, original path and revision, reuse U13's batch publication, place the images near the original node and avoid existing nodes downward. Return the created node IDs.
-- **Caveats and pitfalls** Pixel data does not go into global events, avoiding filling the broadcast. A project switch must not wait for GPU readback to finish before releasing the caller; device-side resource recovery is managed by scene.
-- **Logging** Use the request size, duration, background result and stable code; never log file names, image content or scene content.
-- **i18n** From [scene](../../architecture/modules/scene.md#events-and-errors) and `app.stale_edit`, localized by the UI.
-- **Tests** Use fake frames to verify valid results, a full queue, cancellation and late results after a project switch; verify that real U13 publication does not write to the wrong canvas, and that after a PNG output failure only this task's files are cleaned up.
-- **Completion criteria** `cargo test -p app --features test-support --test scene_view --locked` and `cargo build -p app --locked` exit with code 0.
 
 ### U16 Previz sessions and canvas assembly
 
@@ -763,4 +744,4 @@ cargo fmt --check
 git diff --check
 ```
 
-Commands return 0. Default and test features stay independent, and `app` pulls in only the listed business dependencies. An installation without the previz companion can still play media and show offscreen scenes; an environment without a GPU can continue to play or process media. Real-environment acceptance is described in the work order of each corresponding module.
+Commands return 0. Default and test features stay independent, and `app` pulls in only the listed business dependencies. An installation without the previz companion can still play media. Real-environment acceptance is described in the work order of each corresponding module.

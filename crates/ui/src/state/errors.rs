@@ -137,7 +137,6 @@ const CLASSIFIED_CODES: &[(&str, ErrorClass)] = &[
     ("project_model.git_unavailable", ErrorClass::Program),
     ("project_model.recovery_required", ErrorClass::Program),
     ("canvas.stale_arrangement", ErrorClass::ExternalModification),
-    ("scene.invalid_image", ErrorClass::Program),
     ("agent.attachment_invalid", ErrorClass::Program),
     ("agent.attachment_read_failed", ErrorClass::Program),
     ("agent.session_store_io", ErrorClass::Program),

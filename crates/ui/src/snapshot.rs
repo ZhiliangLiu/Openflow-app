@@ -73,7 +73,6 @@ pub enum SnapshotFixture {
     CreativeStudioStaleness,
     CreativeStudioRecipes,
     CreativeStudioScriptSync,
-    PoseStudioInspector,
 }
 
 impl SnapshotFixture {
@@ -98,7 +97,6 @@ impl SnapshotFixture {
             SnapshotFixture::CreativeStudioStaleness => "creative-studio-staleness",
             SnapshotFixture::CreativeStudioRecipes => "creative-studio-recipes",
             SnapshotFixture::CreativeStudioScriptSync => "creative-studio-script-sync",
-            SnapshotFixture::PoseStudioInspector => "pose-studio-inspector",
         }
     }
 }

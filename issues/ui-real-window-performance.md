@@ -48,24 +48,24 @@ Retested on the same machine at 0.2 zoom on December 9. Three rounds with 1000 n
 
 ## Current gap
 
-- Both benchmarks run only short windows of 60 / 197 frames, and dynamic frame paths for audio, video and 3D preview are still uncovered; scrolling, zooming, dragging, fit-to-view and select-all are not timed separately either, so only static whole-frame numbers exist.
+- Both benchmarks run only short windows of 60 / 197 frames, and dynamic frame paths for audio and video are still uncovered; scrolling, zooming, dragging, fit-to-view and select-all are not timed separately either, so only static whole-frame numbers exist.
 - The canvas benchmark runs at 0.2 zoom (`DetailLevel::Simplified`); full node cards and image thumbnails at 1.0 zoom are unmeasured; the chat benchmark streams plain text only and does not include thinking blocks or tool cards.
 - Measurements exist only on macOS with Intel integrated graphics; there is no data for Windows, Linux or Apple Silicon.
 
 ## Impact
 
-Users may observe latency when interacting with a large canvas, opening a long conversation, scrolling or streaming input. Per the data above, a 1000-node canvas has a p50 of 41–59 ms (about 17–24 fps) on a 60 Hz display, already below the module specification's requirement of p95 ≤ 16.7 ms; conversation streaming is limited by vsync and misses p95 by only 0.5 ms, so the real problem is the canvas. Long playback and scene adjustment may also show atlas usage growth or drag lag. Headless counts can verify old-frame eviction and work amount, but frame time and video memory on the real backend still need measurement.
+Users may observe latency when interacting with a large canvas, opening a long conversation, scrolling or streaming input. Per the data above, a 1000-node canvas has a p50 of 41–59 ms (about 17–24 fps) on a 60 Hz display, already below the module specification's requirement of p95 ≤ 16.7 ms; conversation streaming is limited by vsync and misses p95 by only 0.5 ms, so the real problem is the canvas. Long playback may also show atlas usage growth or drag lag. Headless counts can verify old-frame eviction and work amount, but frame time and video memory on the real backend still need measurement.
 
 ## Suggested next steps
 
 1. The far-zoom level with edges has been sampled: bounding-box tree insertion almost disappears, about 45% of the whole frame is in merged edge paths (tiny-skia stroking cubic curves and GPUI's CPU-side `path_winding` binning), `prepaint_canvas` clones all edge geometry every frame (visible `memmove`), and Metal drawing is about 30%. Options: degrade edges to polylines at far zoom, share edge geometry by reference instead of cloning every frame, reuse the path built in the previous frame when viewport and graph are unchanged. Also measure the node-card level at 25% and above.
 2. Add interaction dimensions to the canvas benchmark: one run each for pan, zoom, drag, fit-to-view and select-all, corresponding to those separate budget rows in the module specification, instead of reporting only static whole frames.
 3. Add thinking blocks and tool cards to the chat benchmark, and compare the 176 ms first frame with the specification's "opening a session to the last screen visible ≤ 300 ms", confirming how much projection and layout time the first frame includes.
-4. Use the same fixed assets for UI-22 and UI-25a. Play a 1080p 30 fps video continuously for 10 minutes and seek repeatedly; adjust parameters and toggle each of the three 3D previews repeatedly. Record GPU backend, peak memory, frame time, and resources and idle wakeups after closing. Record separately the reusable atlas idle capacity and the capacity still held by dynamic frames.
+4. Use the same fixed assets for UI-22. Play a 1080p 30 fps video continuously for 10 minutes and seek repeatedly. Record GPU backend, peak memory, frame time, and resources and idle wakeups after closing. Record separately the reusable atlas idle capacity and the capacity still held by dynamic frames.
 5. Closing condition: static budgets are met, the resident count and memory of dynamic frames reach a stable upper bound, no atlas entries remain held by dynamic frames after closing, and there is no continued decoding or repainting. All three platforms keep real-window records.
 
 ## Related
 
 - [UI module specification](../docs/architecture/modules/ui.md#acceptance-and-tests)
 - [UI work order](../docs/migration/tasks/ui.md#7-final-acceptance)
-- [Frame composition specification](../docs/architecture/modules/ui.md#frame-composition-for-video-and-offscreen-previews)
+- [Frame composition specification](../docs/architecture/modules/ui.md#frame-composition-for-video)

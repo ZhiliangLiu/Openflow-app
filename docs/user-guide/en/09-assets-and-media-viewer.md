@@ -138,4 +138,4 @@ If a media file uses an unsupported codec or cannot decode in-app (`This codec c
 
 ---
 
-**Navigation:** [Previous: Pose Studio and Previz](08-pose-studio-and-previz.md) · [Index](README.md) · [Next: Models, Connectors, and Plugins](10-models-connectors-and-plugins.md)
+**Navigation:** [Previous: Previz](08-previz.md) · [Index](README.md) · [Next: Models, Connectors, and Plugins](10-models-connectors-and-plugins.md)

@@ -15,7 +15,7 @@ Owns the GPUI interface and executable entry point of Openflow. All business cal
 - **Documents**: rich text, source and preview views; save conflicts, external changes and file extension open modes.
 - **AI assistant**: session transcript (streaming text, thinking, tool calls, command output, browser panel, patch and command approvals, question forms, plan checklist and review, goal bar, subagents), input box (`@` references, `/` commands and skills, attachments), model and reasoning tiers, context usage, node tool control, conversation history, automation.
 - **Settings**: general, text models, media models, appearance, personalization, connectors, plugins, developer, logs and diagnostics, about.
-- **Plugin UI**: render a plugin's declarative `UiTree` as GPUI components; composite 3D preview frames.
+- **Plugin UI**: render a plugin's declarative `UiTree` as GPUI components.
 - **Localization**: `rust-i18n` is the only source of all visible text, including the mapping of every stable error code and stage code.
 - **Theme**: resolve and mount `AppTheme` through [theme](theme.md), and read and write theme preferences.
 - **Platform**: implement `PlatformPorts`; package and update the interface per platform.
@@ -325,11 +325,11 @@ Each node type has one view module providing the Full view, the Simplified view,
 | Audio (`audio`) | Out `AUDIO` | Waveform thumbnail or file name and duration; empty state "Upload", "Choose from asset library" | Waveform playback, speech to text (generating a text node), trim audio, adjust speed, replace audio | [media](media.md) |
 | Audio generation (`audioGeneration`) | In `[IMAGE, AUDIO, STRING]`; out `AUDIO` | Waveform player (connection validation: image and audio references are mutually exclusive and at most 1 in total, text unlimited) | Language (Chinese / English), sample rate (8k–48k), output format (wav / mp3 / pcm / ogg_opus), price label, generate / stop / review task | [media](media.md), [app canvas run orchestration](app.md#canvas-run-orchestration) |
 | Frame analysis (`frameAnalysis`) | In `VIDEO` | Player or "Waiting for upstream video", progress, "n shots" and a keyframe thumbnail strip | Checkboxes to export keyframes / video clips / the original audio track (generating `S01`/`M01`/`A01` in groups of 12), detection parameters, the AI assistance switch (focus hint ≤ 2000 characters and the model), start / re-analyze, view report | [media](media.md) |
-| Previz (`trumanMap`) | In `STRING`; no output | Scene thumbnail frame and "Open scene editor" | Opens the full-screen 3D scene editor and exports image / video / text nodes to the canvas or a packaged download | [scene](scene.md), [previz](previz.md) |
+| Previz (`trumanMap`) | In `STRING`; no output | Scene thumbnail frame and "Open scene editor" | Opens the full-screen 3D scene editor and exports image / video / text nodes to the canvas or a packaged download | [previz](previz.md) |
 | Group (`group`) | None (container) | Title bar (double-click to rename, default "Group") and a translucent background color | Background color swatches, ungroup, merge groups, resize from the four corners (at least 120×80) | — |
 | Plugin nodes | Declared by the plugin | Plugin `UiTree` | Driven by plugin events | [plugins](plugins.md) |
 
-Nodes that depend on `media`, `scene` or `plugins` are shown with the Simplified view plus a "This node needs X" hint until the corresponding module is integrated, with data preserved as-is.
+Nodes that depend on `media` or `plugins` are shown with the Simplified view plus a "This node needs X" hint until the corresponding module is integrated, with data preserved as-is.
 
 ### Documents
 
@@ -686,21 +686,19 @@ Sizes uniformly use the Kit's `Size` tiers, and the default tier is decided by t
 
 The visual designs of each component in both styles, light and dark modes, and the four size tiers are on the `Components` page of the Figma file.
 
-### Frame composition for video and offscreen previews
+### Frame composition for video
 
-Video and offscreen scenes obtain immutable, tightly packed CPU RGBA8 frames from `app`. Frame composition belongs to the view entities inside the window. Business modules manage the decoding clock, the rendering device and input authorization. Cross-platform composition uses the bitmap path GPUI already has.
+Video obtains immutable, tightly packed CPU RGBA8 frames from `app`. Frame composition belongs to the view entities inside the window. Business modules manage the decoding clock and input authorization. Cross-platform composition uses the bitmap path GPUI already has.
 
-1. First validate the dimensions, the checked byte count `width × height × 4` and the pixel limit. Video display is at most 1920 on each side and 1920×1080 pixels, preserving orientation and aspect ratio; interactive scene previews are at most 1024 per side. Capture, screenshots and export use their own business sizes.
+1. First validate the dimensions, the checked byte count `width × height × 4` and the pixel limit. Video display is at most 1920 on each side and 1920×1080 pixels, preserving orientation and aspect ratio. Capture, screenshots and export use their own business sizes.
 2. Each dynamic view keeps only the currently displayed image, one latest frame to be converted and at most one conversion task or completed result. The background swaps the red and blue channels of a valid RGBA8 frame once and constructs the BGRA `RenderImage` GPUI needs. Each image ID binds only immutable pixels. The next window paint adopts at most one new result, using `gpui_kit::img` composition.
-3. Before adopting a new result, check it against the view generation, source and frame sequence number. Late results are rejected when the project, source or view changes, when the view is closed, or when the player seek generation changes; camera updates from the same scene source are merged and completed frames adopted by increasing sequence number. The last valid frame may be kept when no new frame has arrived yet.
+3. Before adopting a new result, check it against the view generation, source and frame sequence number. Late results are rejected when the project, source or view changes, when the view is closed, or when the player seek generation changes. The last valid frame may be kept when no new frame has arrived yet.
 4. When changing frames, hiding or closing a view, call `Window::drop_image` in an update of the window that owns the atlas, removing old `RenderImage`s that are no longer displayed. Dropping the Rust `Arc` does not evict the atlas. Dynamic frames are owned exclusively by one window, and static thumbnails are managed by the existing cache.
-5. Playback is woken by the backend's latest frame notification, and offscreen rendering by input and visible-state changes. Paused media adopts only one update after seeking; when a view is hidden it pauses and drops the subscription. Scenes submit previews only inside the real viewport and at `ZoomTier::Full`, and cancel and release dynamic frames when leaving. Zero timed redraws when idle. On GPU, device or decoding failure, show the corresponding recoverable state and never write to the project.
+5. Playback is woken by the backend's latest frame notification. Paused media adopts only one update after seeking; when a view is hidden it pauses and drops the subscription. Zero timed redraws when idle. On decoding failure, show the corresponding recoverable state and never write to the project.
 
-### 3D and plugin views
+### Previz and plugin views
 
-In a semantic project, the panorama, lighting and multi-angle preview entries are in the image-gen Inspector; an adopted framing image is shown in the structural input of that node. See [project-model decision 17](project-model.md#key-decisions).
-
-- [scene](scene.md) owns its device and provides bounded-readback `PreviewFrame`s, displayed per the [frame composition spec](#frame-composition-for-video-and-offscreen-previews). Offscreen previews and captures for panorama, lighting and multi-angle are delivered separately. The home page and canvas entries of Previz start a separate Bevy editor window through `app`, and process and release verification are in the [Previz spec](previz.md#process-and-window). The two paths are accepted separately.
+- The home page and canvas entries of Previz start a separate Bevy editor window through `app`, and process and release verification are in the [Previz spec](previz.md#process-and-window).
 - Plugin `UiTree`: mapped to a fixed component set and theme tokens; plugins may not specify arbitrary styles or scripts; tree nodes and depth are limited; events are returned as `UiEvent`.
 
 ### Platform ports and windows
@@ -787,7 +785,7 @@ The dependency on `app` is limited to `AppHandle`, `AppEvent` and re-exported ty
 ## Requirements for other modules
 
 - **`app`**: provide [document sessions](app.md#document-sessions), the [global asset library](app.md#global-asset-library), [canvas run orchestration](app.md#canvas-run-orchestration), [interface support interfaces](app.md#ui-support-interfaces) (re-exports, synchronous reads of pending interactions, progress merging, sessions/skills/automation, `mention_candidates`/`resolve_mention`, project overview/rename/export of unopened projects/`project_export_file_name`, new canvas and layout, provider and model settings, media balance and quotes, `test-support` test assembly), [project full-text search and replace](app.md#project-full-text-search-and-replace) and [personalization documents and local memory](app.md#personalization-documents-and-local-memory); implementation is in [app task sheet §9](../../migration/tasks/app.md#9-ui-support-interfaces). Connector operations are in [`issues/app-connectors-integration.md`](../../../archive/issues/app-connectors-integration.md).
-- **`media`, `scene`, `previz`**: check the delivery conditions of each in [app media and scene assembly](../../migration/tasks/app.md#10-media-and-scene-assembly) in order; the UI calls only `app`.
+- **`media`, `previz`**: check the delivery conditions of each in [app media and scene assembly](../../migration/tasks/app.md#10-media-and-scene-assembly) in order; the UI calls only `app`.
 - **`plugins`, `local-models`**: the corresponding interfaces are integrated after the module and its `app` assembly are delivered; before that the interface shows an unavailable explanation and data is preserved as-is.
 - **`node-graph`**: provide host interaction and edge presentation extensions (`GraphEvent::CanvasDoubleClicked`, `GraphEvent::NodeHovered`, `EdgePresentation` with visibility / custom highlight color / external highlight set / low-frequency dashed flow animation that pauses on pan and zoom, `GraphController::fit_with_max_zoom`, see the [node-graph spec](node-graph.md#provided) and [node-graph task sheet T10](../../migration/tasks/node-graph.md#t10-host-interaction-and-edge-presentation-extensions)); when benchmarks miss the budget, optimize in `node-graph`, see [Performance design](#performance-design).
 - The "Events and errors" of business modules must list all stable codes, from which `ui` generates the key table; new codes must be synced to `ui`.
@@ -822,7 +820,3 @@ UI integration tests run `cargo test -p ui` using `#[gpui_kit::test]`, `gpui_kit
 ## Open questions
 
 - **App Store** (owner question): if a Mac App Store release is added, re-verify sandbox requirements; DMG is used for now.
-
-
-
-- **Native texture sharing**: listed as a separate optimization, and whether to introduce it is decided by the platform verification in [scene](scene.md). Video and offscreen scene acceptance use the CPU frame path.

@@ -11,7 +11,7 @@
 locales = ["en", "zh-CN"]
 mode = "light"
 # Routes with their own window height (settings-appearance-full,
-# assistant-thinking-tools, creative-studio-lightbox, pose-studio-inspector)
+# assistant-thinking-tools, creative-studio-lightbox)
 # override the height.
 size = "1280x800"
 
@@ -306,14 +306,8 @@ shows = "Creative Studio 剧本-画布双向联动（Script-Canvas Sync）抽屉
 [[screenshot]]
 id = "previz-view"
 route = "previz"
-chapter = "08-pose-studio-and-previz.md"
-shows = "Previz 路由：InlineAlert 提示、默认尺寸的 Aspect ratio / Duration 分段控件、场景描述、禁用状态的 Generate 与不可用说明、空预览画布。"
-
-[[screenshot]]
-id = "pose-studio-inspector"
-route = "pose-studio-inspector"
-chapter = "08-pose-studio-and-previz.md"
-shows = "画布选中生成节点 + Inspector 的 3D Pose Studio：带身份徽章的物理人偶、Pose Preset、Mannequin/Depth/OpenPose 切换、Character-to-Mannequin Mapping、XPBD 摘要、Adopt to Image Node。"
+chapter = "08-previz.md"
+shows = "Previz 路由：大幅空预览画布（图标、暂无预览与说明）、不可用提示、只读的 Aspect ratio（16:9）与 Duration（Auto）摘要。"
 
 [[screenshot]]
 id = "assets-library"

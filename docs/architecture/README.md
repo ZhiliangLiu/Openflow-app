@@ -24,7 +24,6 @@ This directory owns the crate-level design specifications, public API contracts,
 | [previz](modules/previz.md) | `crates/previz/` | 3D blockout scene model, satellite Bevy editor process, pipe protocol, and export |
 | [project-model](modules/project-model.md) | `crates/project-model/` | Semantic project format, incremental index, reference DSL, slot compilation, and dependency fingerprints |
 | [providers](modules/providers.md) | `crates/providers/` | Multi-provider text streaming protocols, media generation tasks, checkpoints, and templates |
-| [scene](modules/scene.md) | `crates/scene/` | Offscreen wgpu panorama, lighting, and multi-angle preview rendering |
 | [text](modules/text.md) | `crates/text/` | Document formats, encoding detection, original-text preservation, and text extraction |
 | [types](modules/types.md) | `crates/types/` | Shared identifiers, stable error and stage codes, task events, cancellation tokens, and `AppError` |
 | [ui](modules/ui.md) | `crates/ui/` | Binary entry point, GPUI views, input handling, localization, system integration, and `PlatformPorts` |

@@ -1,7 +1,4 @@
 _version: 2
-scene.gpu_unavailable:
-  en: '3D preview is unavailable on this GPU.'
-  zh-CN: '当前 GPU 无法提供 3D 预览。'
 scene.capture:
   en: 'Capture views'
   zh-CN: '截取视角'
@@ -15,17 +12,11 @@ scene.preview.empty:
   en: 'No preview yet'
   zh-CN: '暂无预览'
 scene.preview.empty_detail:
-  en: 'Scene generation is not enabled yet. Stage the camera and blocking in Pose Studio instead.'
-  zh-CN: '场景生成尚未开放，可改用姿势台预演机位与人物站位。'
+  en: 'Scene generation is not enabled yet.'
+  zh-CN: '场景生成尚未开放。'
 scene.generate.unavailable:
-  en: 'Scene generation is unavailable in this build. Use the 3D Pose Studio in an image generation node inspector instead.'
-  zh-CN: '此版本暂不支持生成场景。可在图像生成节点的检查器中使用 3D 物理人偶姿势台。'
-scene.generate.open_pose_studio:
-  en: 'Open Pose Studio'
-  zh-CN: '打开姿势台'
-scene.generate.open_pose_studio_unavailable:
-  en: 'Open a project that contains an image generation node to use Pose Studio.'
-  zh-CN: '请打开包含图像生成节点的项目后再使用姿势台。'
+  en: 'Scene generation is unavailable in this build.'
+  zh-CN: '此版本暂不支持生成场景。'
 scene.tool.panorama:
   en: 'Panorama'
   zh-CN: '全景'

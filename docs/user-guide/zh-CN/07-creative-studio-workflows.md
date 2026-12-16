@@ -213,4 +213,4 @@
 
 ---
 
-[上一章：第 6 章 AI 助手、技能与模板](06-ai-assistant-skills-and-templates.md) · [目录](README.md) · [下一章：第 8 章 3D 物理人偶姿势台与白模预演](08-pose-studio-and-previz.md)
+[上一章：第 6 章 AI 助手、技能与模板](06-ai-assistant-skills-and-templates.md) · [目录](README.md) · [下一章：第 8 章 白模预演](08-previz.md)

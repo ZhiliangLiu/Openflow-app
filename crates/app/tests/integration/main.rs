@@ -43,7 +43,6 @@ mod media_trash_revision;
 mod personalization;
 mod plugin_scope;
 mod plugins;
-mod pose_studio_adoption;
 mod project_lifecycle;
 mod project_migration;
 mod project_overview;

@@ -10,7 +10,7 @@ Work in a separate worktree based on `rust` and, for each task, change only the 
 
 ## 3. Dependencies and parallelism
 
-T1 first verifies and locks the window, process and dependencies. Production assembly for T2 and T3 requires T1 to pass; T3 depends on the T2 scene contract. T4 depends on T3's snapshot rendering and port implementation. Pure scene-data tests may be developed against a fake transport while T1 performs hardware verification; do not claim UI-25b platform acceptance before all three platforms record a pass. The final U16 connects the real ports; `UI-25a` has no such dependency.
+T1 first verifies and locks the window, process and dependencies. Production assembly for T2 and T3 requires T1 to pass; T3 depends on the T2 scene contract. T4 depends on T3's snapshot rendering and port implementation. Pure scene-data tests may be developed against a fake transport while T1 performs hardware verification; do not claim UI-25b platform acceptance before all three platforms record a pass. The final U16 connects the real ports.
 
 ## 4. File ownership
 

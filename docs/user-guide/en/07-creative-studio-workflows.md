@@ -233,4 +233,4 @@ The **Script-Canvas Sync** drawer maintains a live bidirectional index between s
 
 ---
 
-**Navigation:** [Previous: AI Assistant, Skills, and Templates](06-ai-assistant-skills-and-templates.md) · [Index](README.md) · [Next: Pose Studio and Previz](08-pose-studio-and-previz.md)
+**Navigation:** [Previous: AI Assistant, Skills, and Templates](06-ai-assistant-skills-and-templates.md) · [Index](README.md) · [Next: Previz](08-previz.md)

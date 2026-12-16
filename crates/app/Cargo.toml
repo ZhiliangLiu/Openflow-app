@@ -13,7 +13,6 @@ logging.workspace = true
 types.workspace = true
 media.workspace = true
 plugins.workspace = true
-scene.workspace = true
 canvas.workspace = true
 workspace.workspace = true
 project-model = { path = "../project-model" }

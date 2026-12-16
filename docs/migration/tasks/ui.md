@@ -49,10 +49,10 @@ Dependencies:
 - `UI-11b` needs `UI-9`, `UI-11a`, `UI-12` and [node-graph task specification T10](node-graph.md#t10-host-interaction-and-edge-presentation-extensions).
 - `UI-14`, `UI-15a`, `UI-16`, `UI-17`, `UI-18`, `UI-19`, `UI-20` and `UI-21` need wave 3c (`UI-11b`, `UI-12`, `UI-13`, `UI-10`); the corresponding real `app` implementation tasks are in parentheses, and work can start against the `U1` contract stubs and the `U9` test fixtures before they merge.
 - `UI-15b` needs `UI-15a` and `app`'s `U2`, `U3`, `U4` and `U11`.
-- `UI-F` needs `UI-1` and is accepted with synthesized frame fixtures; it can be delivered before the media and scene business implementations.
+- `UI-F` needs `UI-1` and is accepted with synthesized frame fixtures; it can be delivered before the media and previz business implementations.
 - `UI-22` needs wave 4b, `UI-F` and [app U14](app.md#u14-player-and-media-tool-assembly). `UI-24` may come before or after; `UI-22`'s playback and local processing acceptance uses a configured system FFmpeg.
 - `UI-23` and `UI-24` need wave 4b and their respective business assembly.
-- `UI-25a` needs wave 4b, `UI-F` and [app U15](app.md#u15-offscreen-scene-preview-and-framing). `UI-25b` needs wave 4b and [app U16](app.md#u16-previz-sessions-and-canvas-assembly). The two are accepted separately.
+- `UI-25b` needs wave 4b and [app U16](app.md#u16-previz-sessions-and-canvas-assembly).
 - `UI-26` needs wave 4b (native menus and packaging do not depend on undelivered modules; no rework is needed after wave 5 integrates).
 - `UI-27` runs the first acceptance round after waves 0–4b and `UI-26` are complete. After wave 5 merges, rerun the final acceptance and verify wave 5's real capabilities.
 
@@ -66,8 +66,8 @@ Dependencies:
 | 3c | `UI-11b` canvas panel interaction, edge presentation and the 1000-node benchmark | `UI-9`, `UI-11a`, `UI-12` | `U6`, `U7`, [node-graph T10](node-graph.md#t10-host-interaction-and-edge-presentation-extensions) |
 | 4a | `UI-14` document panel and full-text search and replace, `UI-15a` session transcript model and the million-character benchmark, `UI-16` asset library and image viewer, `UI-17` run orchestration and generation nodes/cost confirmation/B3, `UI-18` settings shell/appearance/general/personalization/developer/about, `UI-19` text and media models/balance, `UI-20` connector settings, `UI-21` logs and diagnostics | Wave 3c | `UI-14` needs `U5`/`U10`; `UI-16` needs `U7`; `UI-17` needs `U8`; `UI-18` personalization needs `U11`; `UI-19` needs `U4`; complete `UI-20` operations follow [`issues/app-connectors-integration.md`](../../../archive/issues/app-connectors-integration.md) |
 | 4b | `UI-15b` full AI assistant view (cards, composer, history, automations) | `UI-15a` | `U2`, `U3`, `U4`, `U11` (`agentNodeTools`) |
-| Independent prerequisite | `UI-F` frame compositing shared by video and offscreen preview | `UI-1` | None |
-| 5 | `UI-22` video/audio playback and media nodes, `UI-23` plugins page and `UiTree`, `UI-24` FFmpeg and local model settings, `UI-25a` offscreen preview, `UI-25b` previz | Wave 4b; `UI-22` and `UI-25a` also need `UI-F` | `UI-22` needs `U14`; `UI-25a` needs `U15`; `UI-25b` needs `U16`; the rest follow each task's prerequisites |
+| Independent prerequisite | `UI-F` frame compositing shared by video | `UI-1` | None |
+| 5 | `UI-22` video/audio playback and media nodes, `UI-23` plugins page and `UiTree`, `UI-24` FFmpeg and local model settings, `UI-25b` previz | Wave 4b; `UI-22` also needs `UI-F` | `UI-22` needs `U14`; `UI-25b` needs `U16`; the rest follow each task's prerequisites |
 | 6 | `UI-26` native menus, window state, single instance, protocol links and packaging/update UI → `UI-27` acceptance | The first round needs waves 0–4b and `UI-26`; full acceptance also needs wave 5 | The `app` interfaces used in the first round and `node-graph` T10 are accepted; `UI-20` is accepted per its own availability conditions |
 
 **File ownership and conflict avoidance rules**:
@@ -116,12 +116,11 @@ Dependencies:
 | `crates/ui/src/canvas/panel.rs` | `CanvasPanel` (`node-graph` host, `EdgePresentation` visibility/coloring/flow animation, three empty states, toolbar, zoom, minimap, selection toolbar, selection connect handles, add node B2, context menus, shortcuts, clipboard and drag and drop C7/C9) | `UI-11b` |
 | `crates/ui/src/canvas/save_status.rs` | Canvas save state, conflict dialog (reload/save copy/second confirmation overwrite), external change banner and manual reload after watch degradation | `UI-13` |
 | `crates/ui/src/canvas/node_card.rs` | Generic node card skeleton (three detail tiers, `AppTheme::shadow(Elevation::Node)`, title rename, ports, reference highlight, status dot `Keyframes` breathing) and the 256 MiB viewport-priority LRU thumbnail decode cache | `UI-12` |
-| `crates/ui/src/canvas/nodes.rs` | Built-in and plugin node dispatch (routes by node type to `basic`/`generation`/`media_nodes`/`scene_nodes`/`previz`/`plugin_ui`) | `UI-1` |
-| `crates/ui/src/canvas/nodes/basic.rs` | Text node, image node and group node views and tool operations | `UI-12`, `UI-25a` (wiring the three image tools) |
+| `crates/ui/src/canvas/nodes.rs` | Built-in and plugin node dispatch (routes by node type to `basic`/`generation`/`media_nodes`/`previz`/`plugin_ui`) | `UI-1` |
+| `crates/ui/src/canvas/nodes/basic.rs` | Text node, image node and group node views and tool operations | `UI-12` |
 | `crates/ui/src/canvas/nodes/generation.rs` | Image generation, video generation (including the 6 modes and `retake`), audio generation and text generation views, reference order `{{ref N}}`, price labels, history (20/page) and run orchestration/cost confirmation/B3 | `UI-17` |
 | `crates/ui/src/canvas/nodes/media_nodes.rs` | Video node, audio node, frame analysis node and player controls | `UI-22` |
 | `crates/ui/src/live_frame.rs` | Bounded RGBA8 frame conversion, window atlas eviction and view lifecycle | `UI-F` |
-| `crates/ui/src/canvas/nodes/scene_nodes.rs` | Panorama, lighting and multi-angle offscreen preview and view capture | `UI-25a` |
 | `crates/ui/src/canvas/nodes/previz.rs` | Previz node cover, edit and export entry points | `UI-25b` |
 | `crates/ui/src/document.rs` | Document parent module declarations and exports | `UI-1` |
 | `crates/ui/src/document/panel.rs` | `DocumentPanel` (C1 rich text / C2 source / preview tri-state, 4 encodings, 400 ms autosave, C3/C8/C10/C11 conflicts and external changes, `openWithDialog`) | `UI-14` |
@@ -207,7 +206,7 @@ pub fn run(args: CliArgs) -> std::process::ExitCode;
 ```
 
 Pre-declare the following cross-wave `pub(crate)` stubs in the corresponding parent module files (returning a degraded placeholder or no-op by default, filled in by their owning tasks, so later tasks never modify other tasks' files):
-- `canvas::nodes::render_node_body(node_type: &str, vm: &NodeViewModel, zoom_tier: ZoomTier, ...)` (routes by type to `basic`, `generation`, `media_nodes`, `scene_nodes`, `previz`, `plugin_ui`);
+- `canvas::nodes::render_node_body(node_type: &str, vm: &NodeViewModel, zoom_tier: ZoomTier, ...)` (routes by type to `basic`, `generation`, `media_nodes`, `previz`, `plugin_ui`);
 - `settings::render_settings_section(section: SettingsSection, ...)` (routes by section to `shell_and_general`, `models`, `connectors`, `logs`, `media_and_local_models` and `home::plugins`);
 - `shell::menu_and_window::{sync_keymap_and_menus, clamp_window_bounds, install_close_guard, enqueue_protocol_urls, drain_protocol_urls}`;
 - `home::assets::render_sidebar_browser(...)` and `home::asset_viewer::open_video_viewer(...)`.
@@ -1175,7 +1174,7 @@ impl ThumbnailCache {
      - `NodeViewModel` caches the text summary (≤ 200 characters), and `render` never parses Markdown or reads the disk.
   3. Implement `TextNodeView`: the default state shows a 200-character plain text summary (SRT/VTT subtitles as plain text); after activation, edit `assets/<id>/content.md` in a popover/editing state with `RichTextEditor::open`, falling back to the source `Editor` on `EditError::UnsupportedStructure`; when reading fails provide "Copy text" and "Reload from disk".
   4. Implement `ImageNodeView`: the empty state shows "Upload" and "Choose from assets" `Button`s; with an image, show the `ThumbnailCache` thumbnail and resolution, and activation opens the C5 image viewer; the selection toolbar at the top provides entries for compare original, panorama, inpaint (annotate then generate a child node), adjust lighting, change angle, split grid, replace image, annotate and more retouch/matting tools (depending on media processing or generation tasks).
-  5. Implement `GroupNodeView` and degraded cards for nodes of modules not yet ready (`media`, `scene`, `plugins`) ("This node requires X", with data preserved verbatim).
+  5. Implement `GroupNodeView` and degraded cards for nodes of modules not yet ready (`media`, `plugins`) ("This node requires X", with data preserved verbatim).
 - **Cautions and pitfalls**
   - `ThumbnailCache` may decode only from validated paths returned by `app` (`ProjectFileSource::absolute_path` / `AssetFileSource::absolute_path`) and must never join paths itself.
   - Update the node card layout measurement cache when node size or `window.rem_size()` changes.
@@ -1927,10 +1926,10 @@ impl AgentPanel {
 
 ---
 
-### UI-F Frame compositing shared by video and offscreen preview
+### UI-F Frame compositing shared by video
 
-- **Purpose**　Let C6 and the three offscreen preview tools display the latest frame through the same cross-platform GPUI path, ensuring the atlas can be reclaimed after frame changes and on close.
-- **Prerequisites**　`UI-1` has declared the `live_frame` module and locked GPUI Kit. Read the [frame compositing specification](../../architecture/modules/ui.md#frame-composition-for-video-and-offscreen-previews) and the locked version's `RenderImage::new`, `Window::{on_next_frame, drop_image, has_image_atlas_entry}`.
+- **Purpose**　Let C6 display the latest frame through the same cross-platform GPUI path, ensuring the atlas can be reclaimed after frame changes and on close.
+- **Prerequisites**　`UI-1` has declared the `live_frame` module and locked GPUI Kit. Read the [frame compositing specification](../../architecture/modules/ui.md#frame-composition-for-video) and the locked version's `RenderImage::new`, `Window::{on_next_frame, drop_image, has_image_atlas_entry}`.
 - **Files**
 
 | Path | Action | Notes |
@@ -1950,14 +1949,14 @@ impl LiveFrameSurface {
 ```
 
 - **Steps**
-  1. `reset` withdraws pending frames of the current generation and returns the new generation; only a same-source seek or camera refresh may keep the current image. Changing the source, hiding or closing always releases. Make `submit` return `false` for invalid dimensions, byte counts, generations or non-increasing sequence numbers, and replace the single pending slot for all other frames.
+  1. `reset` withdraws pending frames of the current generation and returns the new generation; only a same-source seek may keep the current image. Changing the source, hiding or closing always releases. Make `submit` return `false` for invalid dimensions, byte counts, generations or non-increasing sequence numbers, and replace the single pending slot for all other frames.
   2. Allow only one background conversion or one pending delivery result. Receive results with a weak entity and re-validate the generation. After the new image is ready, merge the window update with `Window::on_next_frame`, notify the view and evict the old atlas entry only after a successful replacement. Do not wake the window when there is no submission or completion callback.
   3. `render` only reads the current `Arc<RenderImage>` and presents it with `img` at the original aspect ratio. Remove the last image using the held release subscription and the caller's hide/close events. When the window is already closed, its atlas is released by window destruction; background tasks must not extend the window's lifetime.
 - **Cautions and pitfalls**　`RenderImage` uploads as BGRA; use the existing `image::Frame` and `RenderImage::new([frame])` without adding dependencies. Do not fake texture updates with a repeated ImageId, and do not release only the CPU reference.
 - **Logging**　Log rejected invalid dimensions once at `warn` (width, height, error category), log eviction failures at `warn`, and frame counts at `trace`. No pixel or path logging.
-- **i18n**　No user copy; C6 and scene callers show their own error states.
+- **i18n**　No user copy; C6 callers show their own error states.
 - **Tests**　In the `tests` module of `live_frame.rs`, check channels with red and blue pixel fixtures; in a GPUI test window, render, change frames, hide and reopen in sequence, first asserting with `has_image_atlas_entry` that the first frame was uploaded, then verifying that the old image after a frame change and the last frame after closing have been evicted. Use a slow consumer, an old generation, oversized dimensions and pausing to verify the capacity cap and no extra frames.
-- **Completion conditions**　`cargo test -p ui --lib --locked live_frame::tests` is fully green. Continuous playback/dragging and resource peaks on a real GPU are accepted per [real window performance](../../../issues/ui-real-window-performance.md).
+- **Completion conditions**　`cargo test -p ui --lib --locked live_frame::tests` is fully green. Continuous playback and resource peaks on a real GPU are accepted per [real window performance](../../../issues/ui-real-window-performance.md).
 
 ---
 
@@ -2110,32 +2109,6 @@ pub struct LocalModelsSettingsTab { }
 
 ---
 
-### UI-25a Panorama, lighting and multi-angle offscreen preview
-
-- **Purpose**　Wire interactive offscreen preview and panorama framing into the image node tool entries, ensuring the original image can still be viewed without a GPU.
-- **Prerequisites**　Waves 4b, `UI-F` and [app U15](app.md#u15-offscreen-scene-preview-and-framing). Read `master:packages/nodes/imageNode/src/{imagePanorama.ts,imageLighting.ts,imageMultiAngle.ts,usePanoramaCapture.ts}` and [scene](../../architecture/modules/scene.md#device-and-preview-readback).
-- **Files**
-
-| Path | Action | Notes |
-|---|---|---|
-| `crates/ui/src/canvas/nodes/basic.rs` | Modify | Make the image node's existing panorama, lighting and multi-angle buttons open the corresponding tools |
-| `crates/ui/src/canvas/nodes/scene_nodes.rs` | Modify | The three preview inputs, visibility and `LiveFrameSurface` binding; the panorama capture call |
-| `crates/ui/locales/scene.yml` | Modify | The three offscreen previews, capture and degradation entries |
-| `crates/ui/tests/scene_preview.rs` | Create | Visibility, errors and capture interactions |
-
-- **Interface**　Through `AppHandle::render_scene_preview` / `start_scene_capture`, construct `app::scene_view::ScenePreviewRequest` / `SceneCaptureRequest`. Preview entities provide shared pixels through `PreviewFrame::shared_rgba8`.
-- **Steps**
-  1. Assemble the corresponding panels at the image node's three tool entries. The tools keep the legacy mouse and keyboard operations. Request a frame for the current node and preview parameters through `app`, using the real visible area, zoom tier and editor state to decide whether to issue it.
-  2. At most one in-flight render request and one latest pending parameter set per view; camera or lighting changes overwrite the pending parameter set. Cancel the in-flight request and remove the dynamic image on source change, node removal, tool close or leaving the effective viewport. Scenes that remain visible keep the last valid frame and present new frames by request sequence number; when `scene.preview_busy`, keep the picture and request again on the next parameter change or when the user triggers "Retry". If there is no valid frame yet, show a retryable state without continuous polling.
-  3. Capture calls `start_scene_capture`, showing progress and cancellation. Refresh nodes only after `app` completes file publication and the canvas batch; dimensions and counts are decided by the capture contract. When a GPU is unavailable, keep the original image, current parameters and scene data.
-- **Cautions and pitfalls**　Preview is read-only. Saving control changes and capture go through the existing canvas edit and new task interfaces respectively. The CPU frame path is used; Previz window state is irrelevant to this task.
-- **Logging**　Log the stable code of preview degradation and the capture elapsed time. Frame counts are `trace`, without logging pixels, paths or prompts.
-- **i18n**　`scene.gpu_unavailable` (en: 3D preview is unavailable on this GPU., zh-CN: 当前 GPU 无法提供 3D 预览。); `scene.capture` (en: Capture views, zh-CN: 截取视角); reuse the existing panorama, lighting and camera entries. Cover the [scene stable codes](../../architecture/modules/scene.md#events-and-errors) in `scene.yml` and test that both languages match.
-- **Tests**　Verify the request shapes of the three tools, that rapid adjustments keep only the latest pending parameters, that late frames do not overwrite a new source, that shrinking or hiding cancels immediately, that busy and missing-frame states keep the previous frame, that an unavailable GPU keeps the original image, and that a successful capture refreshes the target canvas while a cancel adds no nodes.
-- **Completion conditions**　`cargo test -p ui --test scene_preview --locked` is fully green. Verify the three preview types, continuous adjustments and capture in a real window, and record resource usage per [real window performance](../../../issues/ui-real-window-performance.md).
-
----
-
 ### UI-25b Previz entry
 
 - **Purpose**　Complete the launch, scene management and export integration of the real Previz editor from the home page and canvas, preserving legacy scenes and references.
@@ -2248,7 +2221,7 @@ pub fn clamp_window_bounds(
 
 ## 7. Final acceptance
 
-The first round and full delivery share the commands and performance budgets below. The first round is based on waves 0–4b, `UI-26` and their dependencies, running each task's completion conditions one by one. After wave 5 merges, run the completion conditions of `UI-F`, `UI-22`–`UI-24`, `UI-25a` and `UI-25b`, then rerun all commands and manual checks in this section.
+The first round and full delivery share the commands and performance budgets below. The first round is based on waves 0–4b, `UI-26` and their dependencies, running each task's completion conditions one by one. After wave 5 merges, run the completion conditions of `UI-F`, `UI-22`–`UI-24` and `UI-25b`, then rerun all commands and manual checks in this section.
 
 | Acceptance item | First round | After wave 5 merges |
 |---|---|---|

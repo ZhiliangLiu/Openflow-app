@@ -2,7 +2,7 @@
 
 Openflow is a native desktop application for macOS, Windows, and Linux built with Rust and GPUI for AI-assisted visual storytelling.
 
-It combines semantic project modeling, an infinite node canvas, a rich-text script editor, 3D Pose Studio, Creative Studio workflows, and multi-provider AI orchestration in a local-first workspace.
+It combines semantic project modeling, an infinite node canvas, a rich-text script editor, Creative Studio workflows, and multi-provider AI orchestration in a local-first workspace.
 
 This branch (`rust`) is the native Rust rewrite. The previous TypeScript/Vue version lives on `master` and serves as the reference for legacy behavior and data formats.
 
