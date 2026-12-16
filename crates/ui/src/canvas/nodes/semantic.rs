@@ -38,8 +38,8 @@ use theme::{AppTheme, Category, SharedAppTheme, TypographyRole};
 
 use crate::canvas::candidate_strip::CandidateStrip;
 use crate::canvas::nodes::card_layout::{
-    CardContent, CardMetrics, CardPlan, CardRowKind, CardTier, detail_level, plan_card,
-    select_tier, text_width,
+    AUDIO_MEDIA_ASPECT, CardContent, CardMetrics, CardPlan, CardRowKind, CardTier, detail_level,
+    plan_card, select_tier, text_width,
 };
 use crate::canvas::perf::{CanvasPerf, HistoryKind, InteractionKind, ScopedTimer};
 use crate::canvas::run_bar::{RunBar, RunBarPhase};
@@ -84,6 +84,9 @@ const CARD_WIDTH_BUCKET_PX: f32 = 4.0;
 const CARD_DEFAULT_WIDTH_REMS: f32 = 16.0;
 const PREVIEW_CONTENT_HEIGHT_RATIO: f32 = 0.55;
 const EMPTY_CANVAS_VARIANT: EmptyStateVariant = EmptyStateVariant::Page;
+const MEDIA_WAVEFORM_PATTERN: [f32; 15] = [
+    0.30, 0.55, 0.85, 0.45, 0.95, 0.65, 0.40, 0.80, 0.60, 1.0, 0.70, 0.45, 0.75, 0.50, 0.35,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProjectionPurpose {
@@ -1285,6 +1288,16 @@ fn plain_image_aspect(card: &SemanticCard, cache: &ThumbnailCache) -> Option<f32
         })
 }
 
+fn card_thumbnail_aspect(card: &SemanticCard, cache: &ThumbnailCache) -> Option<f32> {
+    if card.card_type() == SemanticCardType::Media
+        && card.media_kind() == Some(MediaNodeKind::Audio)
+    {
+        Some(AUDIO_MEDIA_ASPECT)
+    } else {
+        plain_image_aspect(card, cache)
+    }
+}
+
 fn card_preview_media(card: &SemanticCard) -> Option<MediaItem> {
     if let Some(output) = card.output()
         && let Some(item) = canvas_media_item(Target::media(output).as_str())
@@ -1386,6 +1399,30 @@ fn media_kind_create_key(kind: MediaNodeKind) -> &'static str {
         MediaNodeKind::Video => "canvas.semantic.media.create_video",
         MediaNodeKind::Audio => "canvas.semantic.media.create_audio",
     }
+}
+
+fn media_upload_prompt_key(kind: MediaNodeKind) -> &'static str {
+    match kind {
+        MediaNodeKind::Image => "canvas.semantic.media.upload.image",
+        MediaNodeKind::Video => "canvas.semantic.media.upload.video",
+        MediaNodeKind::Audio => "canvas.semantic.media.upload.audio",
+    }
+}
+
+fn media_format_label(address: Option<&str>, kind: MediaNodeKind) -> String {
+    let extension = address
+        .and_then(|address| address.rsplit('/').next())
+        .and_then(|file| file.split(['#', '?']).next())
+        .and_then(|file| file.rsplit_once('.').map(|(_, extension)| extension))
+        .map(str::trim)
+        .filter(|extension| {
+            !extension.is_empty()
+                && extension
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric())
+        })
+        .map(str::to_ascii_uppercase);
+    extension.unwrap_or_else(|| t!(media_kind_label_key(kind)).into_owned())
 }
 
 fn media_file_name(path: &str) -> String {
@@ -2649,7 +2686,7 @@ impl SemanticCanvasPanel {
     fn card_size_signature(&self, card: &SemanticCard, cx: &App) -> u64 {
         let generating = self.active_generation(card, cx).is_some();
         let cache = self.thumbnail_cache.read(cx);
-        card_size_signature_with_aspect(card, plain_image_aspect(card, &cache), generating)
+        card_size_signature_with_aspect(card, card_thumbnail_aspect(card, &cache), generating)
     }
 
     fn remeasure_stale_nodes(&mut self, cx: &mut Context<Self>) {
@@ -6032,7 +6069,7 @@ impl SemanticCanvasPanel {
                     };
                     let thumbnail_aspect = {
                         let cache = panel.thumbnail_cache.read(cx);
-                        plain_image_aspect(&card, &cache)
+                        card_thumbnail_aspect(&card, &cache)
                     };
                     let content = card_content(&card, generating, &scaled, thumbnail_aspect);
                     let plan = plan_card(
@@ -6066,10 +6103,15 @@ impl SemanticCanvasPanel {
                 return div().into_any_element();
             };
             let thumbnail = if plan.shows_thumbnail() {
+                let corner_radius = (card.card_type() == SemanticCardType::Media).then(|| {
+                    let theme = cx.global::<AppTheme>();
+                    px(f32::from(theme.style.radius.md) * metrics.scale)
+                });
                 semantic_card_thumbnail(
                     &card,
                     active_generation.as_ref(),
                     plan.thumbnail_aspect,
+                    corner_radius,
                     &render_cache,
                     render_thumbnails.clone(),
                     render_perf.as_ref(),
@@ -6635,10 +6677,15 @@ fn media_from_path(path: &str) -> ReferenceMedia {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Card thumbnails receive the card, generation state, aspect, cache, measurements, perf and contexts."
+)]
 fn semantic_card_thumbnail(
     card: &SemanticCard,
     active_generation: Option<&ActiveGeneration>,
     aspect: f32,
+    corner_radius: Option<Pixels>,
     cache: &Entity<ThumbnailCache>,
     measured: CanvasThumbnails,
     perf: &CanvasPerf,
@@ -6660,6 +6707,7 @@ fn semantic_card_thumbnail(
             item,
             fit,
             aspect,
+            corner_radius,
             cache,
             measured,
             perf,
@@ -6809,11 +6857,16 @@ fn semantic_generation_frame(
         .into_any_element()
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Canvas thumbnails receive the node, media item, fit, aspect, radius, cache, measurements, perf and contexts."
+)]
 fn semantic_thumbnail(
     node: NodeId,
     item: MediaItem,
     fit: MediaFit,
     aspect: f32,
+    corner_radius: Option<Pixels>,
     cache: &Entity<ThumbnailCache>,
     measured: CanvasThumbnails,
     perf: &CanvasPerf,
@@ -6843,6 +6896,10 @@ fn semantic_thumbnail(
         .fit(fit)
         .fill_container()
         .when_some(presentation.clone(), MediaFrame::presentation);
+    let frame = match corner_radius {
+        Some(radius) => frame.corner_radius(radius),
+        None => frame,
+    };
     div()
         .relative()
         .w_full()
@@ -7052,10 +7109,16 @@ fn card_content(
             )
         );
     let plain_media = card.card_type() == SemanticCardType::Media;
+    let audio_media = plain_media && card.media_kind() == Some(MediaNodeKind::Audio);
+    let thumbnail_aspect = if audio_media {
+        Some(AUDIO_MEDIA_ASPECT)
+    } else {
+        thumbnail_aspect
+    };
     CardContent {
         thumbnail: card_has_thumbnail(card, generating),
         image: if plain_media {
-            card.media_kind() == Some(MediaNodeKind::Image) && !card.media_empty()
+            true
         } else {
             card.generation() == Some(SemanticGenerationCategory::Image)
                 || generating_media
@@ -7066,6 +7129,7 @@ fn card_content(
         status: card.generation().is_some(),
         tag_widths,
         thumbnail_aspect,
+        compact_strip: audio_media,
     }
 }
 
@@ -7171,28 +7235,177 @@ fn card_title_row(
         })
 }
 
+fn media_icon_badge(
+    icon: Concept,
+    color: Hsla,
+    tint: f32,
+    metrics: &CardMetrics,
+    theme: &AppTheme,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .size(px(28.0 * metrics.scale))
+        .rounded(theme.style.radius.full)
+        .bg(color.opacity(tint))
+        .child(
+            Icon::new(concept(icon))
+                .size(px(14.0 * metrics.scale))
+                .text_color(color),
+        )
+}
+
+fn media_upload_chip(
+    label: SharedString,
+    metrics: &CardMetrics,
+    theme: &AppTheme,
+    cx: &App,
+) -> Div {
+    let text_size = px(metrics.caption_em * 0.92);
+    let text_line = px(metrics.caption_line * 0.92);
+    let border_width = px(f32::from(theme.style.border.width) * metrics.scale.max(0.5));
+    let pad_x = px(f32::from(theme.style.space.control_gap) * 0.75 * metrics.scale);
+    let pad_y = px(f32::from(theme.style.space.field_detail_gap) * 0.5 * metrics.scale);
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .px(pad_x)
+        .py(pad_y)
+        .rounded(theme.style.radius.full)
+        .border(border_width)
+        .border_color(theme.colors.border.subtle)
+        .bg(theme.colors.surface.raised)
+        .child(
+            card_typography(
+                div().whitespace_nowrap(),
+                TypographyRole::Caption,
+                metrics,
+                cx,
+            )
+            .text_size(text_size)
+            .line_height(text_line)
+            .text_color(theme.colors.text.secondary)
+            .child(label),
+        )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Plain media cards receive their resolved plan, text metrics, measured width and canvas contexts."
+)]
 fn plain_media_thumbnail(
     card: &SemanticCard,
     panel: &WeakEntity<SemanticCanvasPanel>,
     image: Option<AnyElement>,
     aspect: f32,
+    tier: CardTier,
+    metrics: &CardMetrics,
+    width: f32,
     cx: &mut App,
 ) -> AnyElement {
     let theme = SharedAppTheme::get(cx);
     let kind = card.media_kind().unwrap_or(MediaNodeKind::Image);
     let color = theme.category(category_for_media_kind(kind));
+    let radius = px(f32::from(theme.style.radius.md) * metrics.scale);
+    let border_width = px(f32::from(theme.style.border.width) * metrics.scale.max(0.5));
+    let height = (width / aspect).max(0.0);
     if card.media_empty() {
         let drop_panel = panel.clone();
         let drop_node = card.id().clone();
         let upload_panel = panel.clone();
         let upload_node = card.id().clone();
+        let concise = matches!(tier, CardTier::Glyph | CardTier::Minimal);
+        let badge_tint = if kind == MediaNodeKind::Audio { 0.14 } else { 0.12 };
+        let upload_body = if concise {
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size_full()
+                .child(media_icon_badge(
+                    concept_for_media_kind(kind),
+                    color,
+                    badge_tint,
+                    metrics,
+                    &theme,
+                ))
+                .into_any_element()
+        } else if kind == MediaNodeKind::Audio {
+            h_flex()
+                .w_full()
+                .h_full()
+                .min_w_0()
+                .items_center()
+                .gap(px(metrics.gap))
+                .px(px(f32::from(theme.style.space.control_gap) * metrics.scale))
+                .child(media_icon_badge(
+                    concept_for_media_kind(kind),
+                    color,
+                    badge_tint,
+                    metrics,
+                    &theme,
+                ))
+                .child(
+                    card_typography(
+                        div().flex_1().min_w_0().truncate().text_center(),
+                        TypographyRole::Caption,
+                        metrics,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.secondary)
+                    .child(t!(media_upload_prompt_key(kind))),
+                )
+                .when(tier == CardTier::Full, |row| {
+                    row.child(media_upload_chip(
+                        t!("canvas.semantic.media.choose_file").into_owned().into(),
+                        metrics,
+                        &theme,
+                        cx,
+                    ))
+                })
+                .into_any_element()
+        } else {
+            v_flex()
+                .w_full()
+                .h_full()
+                .items_center()
+                .justify_center()
+                .gap(px(metrics.gap))
+                .px(px(f32::from(theme.style.space.control_gap) * metrics.scale))
+                .child(media_icon_badge(
+                    concept_for_media_kind(kind),
+                    color,
+                    badge_tint,
+                    metrics,
+                    &theme,
+                ))
+                .child(
+                    card_typography(
+                        div().w_full().min_w_0().truncate().text_center(),
+                        TypographyRole::Caption,
+                        metrics,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.secondary)
+                    .child(t!(media_upload_prompt_key(kind))),
+                )
+                .child(media_upload_chip(
+                    t!("canvas.semantic.media.choose_file").into_owned().into(),
+                    metrics,
+                    &theme,
+                    cx,
+                ))
+                .into_any_element()
+        };
         return DropZone::new(ElementId::Name(
             format!("semantic-media-drop-{}", card.id().as_str()).into(),
         ))
+        .frameless()
         .accepts(vec![asset_type_for_media_kind(kind)])
-        .label(SharedString::from(
-            t!("canvas.semantic.media.drop_prompt").into_owned(),
-        ))
         .on_drop_paths(move |paths, window, cx| {
             let Some(path) = paths.first().cloned() else {
                 return;
@@ -7211,57 +7424,204 @@ fn plain_media_thumbnail(
         .on_skipped_paths(move |_, window, cx| {
             Toast::error(t!("canvas.semantic.media.kind_mismatch").into_owned()).push(window, cx);
         })
+        .w_full()
+        .h(px(height))
+        .rounded(radius)
+        .border(border_width)
+        .border_dashed()
+        .border_color(theme.colors.border.subtle)
+        .bg(theme.colors.surface.sunken)
+        .overflow_hidden()
         .child(
-            div().flex().items_center().justify_center().child(
-                Icon::new(concept(concept_for_media_kind(kind)))
-                    .with_size(Size::Medium)
-                    .text_color(color),
-            ),
-        )
-        .child(
-            action_button(
-                ElementId::Name(format!("semantic-media-upload-{}", card.id().as_str()).into()),
-                true,
-                cx,
-            )
-            .small()
-            .label(t!("canvas.semantic.media.choose_file"))
-            .on_click(move |_, window, cx| {
-                if let Some(panel) = upload_panel.upgrade() {
-                    panel.update(cx, |panel, cx| {
-                        panel.pick_media_file_for_node(upload_node.clone(), kind, window, cx);
-                    });
-                }
-            }),
+            div()
+                .id(ElementId::Name(
+                    format!("semantic-media-upload-{}", card.id().as_str()).into(),
+                ))
+                .test_support()
+                .role(Role::Button)
+                .aria_label(t!(media_upload_prompt_key(kind)).into_owned())
+                .size_full()
+                .on_click(move |_, window, cx| {
+                    if let Some(panel) = upload_panel.upgrade() {
+                        panel.update(cx, |panel, cx| {
+                            panel.pick_media_file_for_node(upload_node.clone(), kind, window, cx);
+                        });
+                    }
+                })
+                .child(upload_body),
         )
         .into_any_element();
     }
-    if let Some(image) = image {
-        return image;
+    match kind {
+        MediaNodeKind::Image => match image {
+            Some(image) => div()
+                .relative()
+                .w_full()
+                .rounded(radius)
+                .overflow_hidden()
+                .child(image)
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(radius)
+                        .border(border_width)
+                        .border_color(theme.colors.border.subtle.opacity(0.5)),
+                )
+                .into_any_element(),
+            None => div()
+                .relative()
+                .w_full()
+                .h(px(height))
+                .rounded(radius)
+                .border(border_width)
+                .border_color(theme.colors.border.subtle)
+                .bg(theme.colors.surface.sunken)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(media_icon_badge(
+                    concept_for_media_kind(kind),
+                    color,
+                    0.14,
+                    metrics,
+                    &theme,
+                ))
+                .into_any_element(),
+        },
+        MediaNodeKind::Video => {
+            let format_label = media_format_label(card.address(), kind);
+            let play_badge = div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(36.0 * metrics.scale))
+                .rounded(theme.style.radius.full)
+                .bg(theme.colors.surface.node.opacity(0.84))
+                .border(border_width)
+                .border_color(theme.colors.border.default)
+                .child(
+                    Icon::new(concept(Concept::Run))
+                        .size(px(16.0 * metrics.scale))
+                        .text_color(theme.colors.text.primary),
+                );
+            let mut visual = div()
+                .relative()
+                .w_full()
+                .h(px(height))
+                .rounded(radius)
+                .overflow_hidden()
+                .border(border_width)
+                .border_color(theme.colors.border.subtle)
+                .bg(theme.colors.surface.sunken);
+            visual = if let Some(poster) = image {
+                visual.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(poster),
+                )
+            } else {
+                visual.child(div().absolute().inset_0().bg(color.opacity(0.08)))
+            };
+            visual = visual.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(play_badge),
+            );
+            if matches!(tier, CardTier::Full | CardTier::Compact) {
+                let format_radius = px(f32::from(theme.style.radius.sm) * metrics.scale);
+                visual = visual.child(
+                    div()
+                        .absolute()
+                        .bottom(px(6.0 * metrics.scale))
+                        .right(px(6.0 * metrics.scale))
+                        .px(px(
+                            f32::from(theme.style.space.control_gap) * 0.75 * metrics.scale,
+                        ))
+                        .py(px(
+                            f32::from(theme.style.space.field_detail_gap) * 0.5 * metrics.scale,
+                        ))
+                        .rounded(format_radius)
+                        .bg(theme.colors.surface.node.opacity(0.8))
+                        .child(
+                            card_typography(
+                                div().whitespace_nowrap(),
+                                TypographyRole::Caption,
+                                metrics,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.secondary)
+                            .child(format_label),
+                        ),
+                );
+            }
+            visual.into_any_element()
+        }
+        MediaNodeKind::Audio => {
+            let format_label = media_format_label(card.address(), kind);
+            let bar_width = px(2.0 * metrics.scale);
+            let bar_gap = px(2.0 * metrics.scale);
+            let waveform_height = 22.0 * metrics.scale;
+            let waveform = h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .justify_center()
+                .gap(bar_gap)
+                .h(px(waveform_height))
+                .overflow_hidden()
+                .children(
+                    MEDIA_WAVEFORM_PATTERN
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .map(|(index, amplitude)| {
+                            let opacity = if index % 2 == 0 { 0.45 } else { 0.75 };
+                            div()
+                                .flex_shrink_0()
+                                .w(bar_width)
+                                .h(px(waveform_height * amplitude))
+                                .rounded(theme.style.radius.full)
+                                .bg(color.opacity(opacity))
+                        }),
+                );
+            h_flex()
+                .w_full()
+                .h(px(height))
+                .min_w_0()
+                .items_center()
+                .gap(px(metrics.gap))
+                .px(px(f32::from(theme.style.space.control_gap) * metrics.scale))
+                .rounded(radius)
+                .border(border_width)
+                .border_color(theme.colors.border.subtle)
+                .bg(theme.colors.surface.sunken)
+                .overflow_hidden()
+                .child(media_icon_badge(Concept::Run, color, 0.16, metrics, &theme))
+                .child(waveform)
+                .when(matches!(tier, CardTier::Full | CardTier::Compact), |strip| {
+                    strip.child(
+                        card_typography(
+                            div().flex_shrink_0(),
+                            TypographyRole::Caption,
+                            metrics,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.muted)
+                        .child(format_label),
+                    )
+                })
+                .into_any_element()
+        }
     }
-    div()
-        .w_full()
-        .aspect_ratio(aspect)
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(theme.style.space.control_gap)
-        .rounded(theme.style.radius.md)
-        .border(theme.style.border.width)
-        .border_color(theme.colors.border.subtle)
-        .bg(theme.colors.surface.sunken)
-        .child(
-            Icon::new(concept(concept_for_media_kind(kind)))
-                .with_size(Size::Large)
-                .text_color(color),
-        )
-        .child(
-            typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
-                .text_color(theme.colors.text.secondary)
-                .child(t!(media_kind_label_key(kind))),
-        )
-        .into_any_element()
 }
 
 #[expect(
@@ -7314,6 +7674,9 @@ fn semantic_card_element(
                         &panel,
                         image,
                         plan.thumbnail_aspect,
+                        plan.tier,
+                        metrics,
+                        width,
                         cx,
                     ));
                 } else if let Some(thumbnail) = thumbnail.take() {
@@ -7348,6 +7711,9 @@ fn semantic_card_element(
                         &panel,
                         image,
                         plan.thumbnail_aspect,
+                        plan.tier,
+                        metrics,
+                        width,
                         cx,
                     ));
                 } else if let Some(thumbnail) = thumbnail.take() {
@@ -7389,6 +7755,9 @@ fn semantic_card_element(
                                 &panel,
                                 image,
                                 plan.thumbnail_aspect,
+                                plan.tier,
+                                metrics,
+                                width,
                                 cx,
                             ))
                         } else if let Some(thumbnail) = thumbnail.take() {
@@ -8545,10 +8914,11 @@ mod tests {
         edge_highlight_color,
         card_size_signature, card_size_signature_with_aspect, card_title_lines,
         coalesce_move_patches, generation_preview,
-        group_bounds, local_position, locate_card, media_asset_type, media_preview_path,
-        menu_anchor, preview_prompt_drop, projection_edge_label, projection_graph_edge,
-        selection_roots, stepped_zoom, world_positions,
+        group_bounds, local_position, locate_card, media_asset_type, media_format_label,
+        media_preview_path, menu_anchor, preview_prompt_drop, projection_edge_label,
+        projection_graph_edge, selection_roots, stepped_zoom, world_positions,
     };
+    use crate::canvas::nodes::card_layout::AUDIO_MEDIA_ASPECT;
     use crate::design::icons::Concept;
     use crate::design::media::cache::{DecodeTier, ThumbnailRequest};
     use crate::design::media::frame::{MediaFit, MediaItem, MediaSource, MediaState};
@@ -8562,6 +8932,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Bounds, Entity, TestAppContext, px};
     use project_model::EntityKind;
+    use rust_i18n::t;
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::path::PathBuf;
@@ -10982,13 +11353,43 @@ mod tests {
             assert_eq!(card_concept(&placeholder), concept);
             let content = card_content(&placeholder, false, &Default::default(), None);
             assert!(content.thumbnail);
-            assert!(!content.image);
+            assert!(content.image);
             assert!(!content.address);
+            assert_eq!(content.compact_strip, kind == MediaNodeKind::Audio);
+            assert_eq!(
+                content.thumbnail_aspect,
+                (kind == MediaNodeKind::Audio).then_some(AUDIO_MEDIA_ASPECT)
+            );
             let populated_content = card_content(&populated, false, &Default::default(), None);
             assert!(populated_content.thumbnail);
-            assert_eq!(populated_content.image, kind == MediaNodeKind::Image);
+            assert!(populated_content.image);
             assert!(!populated_content.address);
+            assert_eq!(populated_content.compact_strip, kind == MediaNodeKind::Audio);
         }
+        assert_eq!(
+            media_format_label(Some("media:imports/clip.mp4"), MediaNodeKind::Video),
+            "MP4"
+        );
+        assert_eq!(
+            media_format_label(Some("media:imports/voice.flac"), MediaNodeKind::Audio),
+            "FLAC"
+        );
+        assert_eq!(
+            media_format_label(Some("media:imports/clip.mov#t=2"), MediaNodeKind::Video),
+            "MOV"
+        );
+        assert_eq!(
+            media_format_label(None, MediaNodeKind::Video),
+            t!("canvas.semantic.media.kind.video").to_string()
+        );
+        assert_eq!(
+            media_format_label(Some("media:imports/clip"), MediaNodeKind::Audio),
+            t!("canvas.semantic.media.kind.audio").to_string()
+        );
+        assert_eq!(
+            media_format_label(Some("media:imports/clip.bad ext"), MediaNodeKind::Image),
+            t!("canvas.semantic.media.kind.image").to_string()
+        );
         assert_eq!(
             accepted_media_paths(&[
                 PathBuf::from("scene.png"),
@@ -11082,11 +11483,17 @@ mod tests {
                 "video-placeholder",
                 "audio-placeholder",
             ] {
+                let upload = format!("semantic-media-upload-{id}");
+                assert!(
+                    window.try_find(upload.clone()).is_some(),
+                    "missing upload action for {id}"
+                );
                 assert!(
                     window
-                        .try_find(format!("semantic-media-upload-{id}"))
+                        .within(format!("semantic-media-drop-{id}"))
+                        .try_find(upload)
                         .is_some(),
-                    "missing upload action for {id}"
+                    "missing drop target wrapping upload action for {id}"
                 );
             }
         });
