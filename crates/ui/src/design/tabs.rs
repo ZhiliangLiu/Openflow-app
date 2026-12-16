@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, ClickEvent, Context, ElementId, IntoElement,
     ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled, Window, div, px,
+    StyleRefinement, Styled, Window, div,
 };
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
@@ -189,15 +189,10 @@ struct TabsOverflowState {
     widths: Vec<(TabWidthKey, Pixels)>,
 }
 
-fn tab_strip_gap(variant: TabsVariant, size: Size) -> Pixels {
+fn tab_strip_gap(variant: TabsVariant, theme: &AppTheme) -> Pixels {
     match variant {
         TabsVariant::Solid => Pixels::ZERO,
-        TabsVariant::Underline => match size {
-            Size::XSmall => px(10.),
-            Size::Small => px(12.),
-            Size::Large => px(20.),
-            _ => px(16.),
-        },
+        TabsVariant::Underline => theme.style.space.section_gap,
     }
 }
 
@@ -278,7 +273,7 @@ impl RenderOnce for Tabs {
                 .collect::<Option<Vec<_>>>();
             (state.available, widths)
         };
-        let gap = tab_strip_gap(self.variant, size);
+        let gap = tab_strip_gap(self.variant, &theme);
         let visible_count = if menu {
             match (available, widths) {
                 (Some(available), Some(widths)) => fit_tab_count(&widths, available, gap),
@@ -712,18 +707,23 @@ mod tests {
     impl Render for OverflowHost {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().size_full().child(
-                div().w(px(260.)).child(
-                    Tabs::new("tabs-overflow")
-                        .selected_index(Some(0))
-                        .menu(true)
-                        .menu_label("All tabs")
-                        .item(TabItem::new("Files"))
-                        .item(TabItem::new("Outline"))
-                        .item(TabItem::new("Assets"))
-                        .item(TabItem::new("Skills"))
-                        .item(TabItem::new("Templates"))
-                        .item(TabItem::new("Library")),
-                ),
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(260.))
+                    .items_stretch()
+                    .child(
+                        Tabs::new("tabs-overflow")
+                            .selected_index(Some(0))
+                            .menu(true)
+                            .menu_label("All tabs")
+                            .item(TabItem::new("Files"))
+                            .item(TabItem::new("Outline"))
+                            .item(TabItem::new("Assets"))
+                            .item(TabItem::new("Skills"))
+                            .item(TabItem::new("Templates"))
+                            .item(TabItem::new("Library")),
+                    ),
             )
         }
     }
