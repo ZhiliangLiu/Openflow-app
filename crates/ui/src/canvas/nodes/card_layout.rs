@@ -48,6 +48,7 @@ pub struct CardContent {
     pub status: bool,
     pub tag_widths: Vec<f32>,
     pub thumbnail_aspect: Option<f32>,
+    pub compact_strip: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +116,8 @@ const TIER_HYSTERESIS_LINE_PX: f32 = 1.5;
 const THUMBNAIL_ASPECT: f32 = 16. / 9.;
 const MIN_THUMBNAIL_ASPECT: f32 = 3. / 4.;
 const MAX_THUMBNAIL_ASPECT: f32 = 16. / 9.;
+const MAX_COMPACT_STRIP_ASPECT: f32 = 4.0;
+pub const AUDIO_MEDIA_ASPECT: f32 = 3.2;
 const TITLE_MAX_LINES: usize = 2;
 
 pub fn detail_level(zoom: f32, text_scale: f32) -> DetailLevel {
@@ -188,11 +191,16 @@ pub fn plan_card(
 ) -> CardPlan {
     let title_lines = title_lines.clamp(1, TITLE_MAX_LINES);
     let title_height = title_lines as f32 * metrics.title_line;
+    let (max_aspect, default_aspect) = if content.compact_strip {
+        (MAX_COMPACT_STRIP_ASPECT, AUDIO_MEDIA_ASPECT)
+    } else {
+        (MAX_THUMBNAIL_ASPECT, THUMBNAIL_ASPECT)
+    };
     let thumbnail_aspect = content
         .thumbnail_aspect
         .filter(|aspect| aspect.is_finite() && *aspect > 0.0)
-        .map(|aspect| aspect.clamp(MIN_THUMBNAIL_ASPECT, MAX_THUMBNAIL_ASPECT))
-        .unwrap_or(THUMBNAIL_ASPECT);
+        .map(|aspect| aspect.clamp(MIN_THUMBNAIL_ASPECT, max_aspect))
+        .unwrap_or(default_aspect);
     let thumbnail_height = width.max(0.0) / thumbnail_aspect;
     let (tags_visible, tags_more) = match tier {
         CardTier::Full => (content.tag_widths.len(), 0),
@@ -428,6 +436,7 @@ mod tests {
             status: true,
             tag_widths: (0..tag_count).map(|_| 44.0).collect(),
             thumbnail_aspect: None,
+            compact_strip: false,
         }
     }
 
@@ -532,6 +541,38 @@ mod tests {
         assert!((height_for(Some(4.0)) - width * 9.0 / 16.0).abs() < 0.001);
         assert!((height_for(None) - width * 9.0 / 16.0).abs() < 0.001);
         assert!((height_for(Some(f32::NAN)) - width * 9.0 / 16.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn audio_compact_strip_is_shorter_than_landscape_media() {
+        let metrics = metrics();
+        let width = 200.0;
+        let height_for = |aspect: Option<f32>, compact_strip: bool| {
+            let mut content = card(0);
+            content.thumbnail = true;
+            content.image = true;
+            content.thumbnail_aspect = aspect;
+            content.compact_strip = compact_strip;
+            let plan = plan_card(CardTier::Full, 1, &content, width, None, &metrics);
+            (
+                plan.thumbnail_aspect,
+                plan.rows
+                    .iter()
+                    .find(|row| row.kind == CardRowKind::Thumbnail)
+                    .expect("thumbnail row")
+                    .height,
+            )
+        };
+        let (video_aspect, video_height) = height_for(None, false);
+        let (audio_aspect, audio_height) =
+            height_for(Some(super::AUDIO_MEDIA_ASPECT), true);
+        assert!((video_aspect - 16.0 / 9.0).abs() < 0.001);
+        assert!((audio_aspect - super::AUDIO_MEDIA_ASPECT).abs() < 0.001);
+        assert!((video_height - width * 9.0 / 16.0).abs() < 0.001);
+        assert!((audio_height - width / super::AUDIO_MEDIA_ASPECT).abs() < 0.001);
+        assert!(audio_height < video_height);
+        let (clamped_image, _) = height_for(Some(4.0), false);
+        assert!((clamped_image - 16.0 / 9.0).abs() < 0.001);
     }
 
     #[test]

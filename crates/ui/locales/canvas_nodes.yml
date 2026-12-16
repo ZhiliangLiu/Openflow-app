@@ -465,6 +465,15 @@ canvas.semantic.media.kind.video:
 canvas.semantic.media.kind.audio:
   en: 'Audio'
   zh-CN: '音频'
+canvas.semantic.media.upload.image:
+  en: 'Drop or click to add image'
+  zh-CN: '拖入或点击上传图像'
+canvas.semantic.media.upload.video:
+  en: 'Drop or click to add video'
+  zh-CN: '拖入或点击上传视频'
+canvas.semantic.media.upload.audio:
+  en: 'Drop or click to add audio'
+  zh-CN: '拖入或点击上传音频'
 canvas.semantic.media.drop_prompt:
   en: 'Drop file or click to upload'
   zh-CN: '拖入文件或点击上传'
