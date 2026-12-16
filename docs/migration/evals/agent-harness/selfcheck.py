@@ -12,190 +12,129 @@ sys.path.insert(0, str(ROOT))
 import analyze  # noqa: E402
 
 
-def find(runs, variant, task, status=None, model=None):
-    matching = [
-        run for run in runs
-        if run["variant"] == variant
-        and run["task"] == task
-        and (status is None or run["status"] == status)
-        and (model is None or run["model"] == model)
-    ]
-    assert len(matching) == 1, (variant, task, status, model, len(matching))
-    return matching[0]
+def find(tasks, variant, task):
+    matches = [t for t in tasks if t["variant"] == variant and t["task"] == task]
+    assert len(matches) == 1, (variant, task, len(matches))
+    return matches[0]
 
 
 def main() -> None:
-    report = analyze.analyze(ROOT / "fixtures")
-    runs = report["runs"]
-    assert len(runs) == 12, len(runs)
-
     cases = json.loads((ROOT / "cases.json").read_text(encoding="utf-8"))
-    assert {case["id"] for case in cases} <= {run["task"] for run in runs}
-    targets = {case["id"]: case["mutationTargets"] for case in cases}
-    assert targets["insert-prefix-13"] == 13
-    assert targets["rename-22"] == 22
-
-    baseline = find(runs, "baseline", "known-file")
-    metrics = baseline["metrics"]
-    assert metrics["ttfm_ms"] == 900
-    assert metrics["calls_before_first_commit"] == 3
-    assert metrics["model_rounds"] == 5
-    assert metrics["total_time_ms"] == 1000
-    assert metrics["duplicate_reads"] == 1
-    assert metrics["tokens"] == {
-        "input": 500,
-        "output": 125,
-        "reasoning": 0,
-        "cacheRead": 250,
-        "cacheWrite": 0,
+    assert {c["id"] for c in cases} == {
+        "known-file", "single-target", "insert-prefix-13", "rename-22", "ambiguous", "concurrent",
     }
-    assert baseline["correct"] is True
-    assert metrics["approval_wait_ms"] == {"measured_calls": 1, "total_ms": 120, "max_ms": 120}
-    assert metrics["actual_tool_ms"] == {"measured_calls": 1, "total_ms": 280, "max_ms": 280}
-    assert metrics["unobservable"] == []
+    prompts = {c["id"]: c["prompt"] for c in cases}
+    assert "nodes/*.xml" in prompts["insert-prefix-13"] and "<prompt>" in prompts["insert-prefix-13"]
+    assert "显示名" in prompts["rename-22"] and "保留变体 ID" in prompts["rename-22"]
+    assert all(".md" not in p and "fixture/" not in p for p in prompts.values())
+    assert {
+        "addCanvasNode", "updateCanvasNode", "deleteCanvasNodes",
+        "moveCanvasNodes", "setCanvasViewport",
+    } <= analyze.MUTATION_TOOLS
+    assert not any(name.startswith("canvas_") for name in analyze.MUTATION_TOOLS)
 
-    routing = find(runs, "routing", "known-file")
-    assert routing["metrics"]["ttfm_ms"] == 600
-    assert routing["metrics"]["calls_before_first_commit"] == 1
-    assert routing["metrics"]["approval_wait_ms"]["total_ms"] == 50
-    assert routing["metrics"]["actual_tool_ms"]["total_ms"] == 250
+    report = analyze.analyze(ROOT / "fixtures")
+    tasks = report["tasks"]
+    assert len(tasks) == 10, len(tasks)
 
-    optimized = find(runs, "baseline-optimized", "known-file")
-    assert optimized["metrics"]["ttfm_ms"] == 400
-    assert optimized["metrics"]["calls_before_first_commit"] == 0
-    assert optimized["metrics"]["approval_wait_ms"] == {
-        "measured_calls": 1,
-        "total_ms": 0,
-        "max_ms": 0,
+    baseline = find(tasks, "baseline", "known-file")
+    assert (
+        baseline["ttfm_ms"], baseline["ttfm_state"], baseline["observable_ttfm_ms"],
+        baseline["calls_before_first_commit"], baseline["model_rounds"], baseline["total_time_ms"],
+        baseline["duplicate_reads"], baseline["calls_total"], baseline["calls_without_result"],
+    ) == (900, "measured", 900, 6, 11, 1200, 1, 11, 1)
+    assert baseline["tokens"] == {
+        "input": 1100, "output": 275, "reasoning": 0, "cacheRead": 550, "cacheWrite": 0,
     }
-    assert optimized["metrics"]["actual_tool_ms"]["total_ms"] == 300
+    assert (
+        baseline["correct"], baseline["transactional_commits"], baseline["non_transactional_writes"],
+        baseline["unknown_write_evidence"], baseline["failed_writes"], baseline["unchanged_writes"],
+        baseline["missing_write_results"], baseline["shell_calls"], baseline["shell_write_risk_calls"],
+    ) == (True, 1, 1, 1, 1, 1, 1, 1, 1)
+    assert baseline["failure_codes"] == {"project_model.invalid_manifest": 1}
+    assert baseline["approval_wait_ms"] == {"measured_calls": 1, "total_ms": 120}
+    assert baseline["tool_elapsed_ms"] == {"measured_calls": 1, "total_ms": 400}
+    assert baseline["actual_tool_ms"] == {"measured_calls": 1, "total_ms": 280}
+    assert {"commit_evidence", "missing_result"} <= set(baseline["unobservable"])
 
-    combined = find(runs, "combined", "known-file", "completed", "fixture-model")
-    assert combined["metrics"]["ttfm_ms"] == 500
-    mismatched = find(runs, "combined", "known-file", "completed", "fixture-model-b")
-    assert mismatched["metrics"]["ttfm_ms"] == 500
-    unchanged = find(runs, "combined", "known-file", "unchanged")
-    assert unchanged["metrics"]["ttfm_ms"] is None
-    assert unchanged["metrics"]["ttfm_excluded"] == "unchanged"
-    read_only = find(runs, "combined", "read-only", "completed")
-    assert read_only["metrics"]["ttfm_ms"] is None
-    assert read_only["metrics"]["ttfm_excluded"] == "non_modification"
-    assert read_only["correct"] is True
-
-    ambiguous = find(runs, "baseline", "ambiguous")
-    assert ambiguous["metrics"]["ttfm_ms"] is None
-    assert ambiguous["metrics"]["ttfm_excluded"] == "failed"
-    assert ambiguous["metrics"]["read_required"] == 1
-    assert ambiguous["metrics"]["missing_results"] == 1
-    assert ambiguous["correct"] is False
-
-    single = find(runs, "baseline", "single-target")
-    assert single["metrics"]["ttfm_ms"] == 700
-    assert single["metrics"]["calls_before_first_commit"] == 1
-
-    insert = find(runs, "routing", "insert-prefix-13")
-    assert insert["metrics"]["ttfm_ms"] == 400
-    assert insert["metrics"]["calls_before_first_commit"] == 3
-    assert insert["metrics"]["read_required"] == 1
-    assert insert["metrics"]["calls_total"] == 16
-    assert insert["metrics"]["model_rounds"] == 5
-    assert insert["metrics"]["shell_write_calls"] == 1
-    assert insert["metrics"]["non_transactional_writes"] == 1
-    assert {"approval_wait", "tool_elapsed", "actual_tool_time"} <= set(
-        insert["metrics"]["unobservable"]
-    )
-
-    rename = find(runs, "baseline-optimized", "rename-22")
-    metrics = rename["metrics"]
-    assert metrics["ttfm_ms"] == 200
-    assert metrics["calls_total"] == 25
-    assert metrics["duplicate_copies"] == 1
-    assert metrics["duplicate_reads"] == 1
-    assert metrics["model_rounds"] == 6
-    assert metrics["tokens"] == {
-        "input": 450,
-        "output": 45,
-        "reasoning": 0,
-        "cacheRead": 0,
-        "cacheWrite": 0,
+    routing = find(tasks, "routing", "known-file")
+    assert (
+        routing["ttfm_ms"], routing["calls_before_first_commit"], routing["model_rounds"],
+        routing["approval_wait_ms"]["total_ms"], routing["actual_tool_ms"]["total_ms"],
+    ) == (700, 1, 3, 50, 250)
+    assert routing["tokens"] == {
+        "input": 300, "output": 75, "reasoning": 0, "cacheRead": 150, "cacheWrite": 0,
     }
-    assert metrics["approval_wait_ms"] == {"measured_calls": 2, "total_ms": 70, "max_ms": 50}
-    assert metrics["actual_tool_ms"] == {"measured_calls": 2, "total_ms": 130, "max_ms": 80}
-    assert len(metrics["branches"]) == 2
-    root_branch = metrics["branches"][0]
-    assert root_branch["calls"] == 23
-    assert root_branch["ttfm_ms"] == 200
-    assert root_branch["calls_before_first_commit"] == 1
-    fork = metrics["branches"][1]
-    assert fork["fork_of"] == "b1"
-    assert fork["calls"] == 2
-    assert fork["model_rounds"] == 3
-    assert fork["ttfm_ms"] == 200
-    assert fork["calls_before_first_commit"] == 1
-    assert fork["new_user_messages"] == 1
-    assert fork["follow_up_calls"] == 2
 
-    concurrent = find(runs, "combined", "concurrent")
-    metrics = concurrent["metrics"]
-    assert metrics["ttfm_ms"] == 500
-    assert metrics["model_rounds"] == 1
-    assert metrics["invalid_command"] == 1
-    assert metrics["failure_codes"]["project_model.revision_conflict"] == 1
-    assert metrics["non_transactional_writes"] == 1
-    assert metrics["rereads_unknown_revision"] == 1
-    assert metrics["duplicate_reads"] == 0
-    assert metrics["tool_elapsed_ms"]["measured_calls"] == 5
-    assert metrics["actual_tool_ms"]["measured_calls"] == 0
-    assert "approval_wait" in metrics["unobservable"]
-    assert "read_revision" in metrics["unobservable"]
-    assert concurrent["correct"] is False
+    optimized = find(tasks, "baseline-optimized", "known-file")
+    assert (
+        optimized["ttfm_ms"], optimized["calls_before_first_commit"], optimized["model_rounds"],
+        optimized["approval_wait_ms"]["total_ms"], optimized["actual_tool_ms"]["total_ms"],
+    ) == (400, 0, 2, 0, 300)
+    combined = find(tasks, "combined", "known-file")
+    assert (
+        combined["ttfm_ms"], combined["calls_before_first_commit"], combined["transactional_commits"],
+    ) == (500, 0, 1)
 
-    assert set(report["variants"]) == {
-        "baseline",
-        "routing",
-        "baseline-optimized",
-        "combined",
-    }
-    comparisons = [
-        row for row in report["comparisons"]
-        if row["task"] == "known-file"
-    ]
-    assert {row["variant"] for row in comparisons} == {
-        "routing",
-        "baseline-optimized",
-        "combined",
-    }
-    assert all(row["model"] == "fixture-model" for row in comparisons)
-    assert all(row["baseline"] == "baseline" for row in comparisons)
-    mismatch = report["configuration_mismatches"]
-    assert any(
-        item["task"] == "known-file" and "combined" in item["variants"]
-        for item in mismatch
-    )
+    unchanged = find(tasks, "combined", "unchanged")
+    assert (
+        unchanged["status"], unchanged["ttfm_ms"], unchanged["ttfm_state"], unchanged["ttfm_reason"],
+        unchanged["transactional_commits"], unchanged["unchanged_writes"],
+        unchanged["non_transactional_writes"], unchanged["shell_write_risk_calls"],
+    ) == ("unchanged", None, "excluded", "unchanged", 0, 1, 0, 0)
 
-    markdown = analyze.render_markdown(report)
+    secret_run = [t for t in tasks if t["variant"] == "unknown" and t["status"] == "completed"]
+    assert len(secret_run) == 1 and secret_run[0]["task"].startswith("task-")
+    assert secret_run[0]["ttfm_ms"] == 500
+
+    statusless = find(tasks, "unknown-status", "statusless")
+    assert (
+        statusless["status"], statusless["ttfm_ms"], statusless["ttfm_state"],
+        statusless["ttfm_reason"], statusless["observable_ttfm_ms"], statusless["correct"],
+    ) == ("unknown", None, "unverified", "unknown_status", 500, None)
+
+    u1, u2, u3 = (analyze.task_label("sess-root", uid) for uid in ("u1", "u2", "u3"))
+    task1 = find(tasks, "unknown", u1)
+    assert (
+        task1["status"], task1["ttfm_ms"], task1["ttfm_state"], task1["ttfm_reason"],
+        task1["observable_ttfm_ms"], task1["calls_before_first_commit"], task1["calls_total"],
+        task1["model_rounds"], task1["duplicate_reads"], task1["duplicate_copies"],
+        task1["transactional_commits"], task1["calls_without_result"], task1["correct"],
+        task1["total_time_ms"], task1["approval_wait_ms"]["total_ms"], task1["actual_tool_ms"]["total_ms"],
+    ) == ("unknown", None, "unverified", "no_scorer", 2000, 2, 3, 3, 1, 2, 1, 0, None, 2000, 100, 300)
+    assert task1["tokens"]["input"] == 300 and task1["tokens"]["output"] == 60
+
+    task2 = find(tasks, "unknown", u2)
+    assert (
+        task2["observable_ttfm_ms"], task2["calls_before_first_commit"], task2["calls_total"],
+        task2["model_rounds"], task2["duplicate_reads"], task2["duplicate_copies"],
+        task2["tokens"]["input"], task2["tokens"]["output"], task2["total_time_ms"],
+    ) == (2000, 1, 2, 2, 0, 0, 200, 40, 2000)
+
+    task3 = find(tasks, "unknown", u3)
+    assert (
+        task3["observable_ttfm_ms"], task3["calls_before_first_commit"], task3["calls_total"],
+        task3["model_rounds"], task3["duplicate_reads"], task3["duplicate_copies"],
+        task3["tokens"]["input"], task3["tokens"]["output"], task3["total_time_ms"],
+    ) == (2000, 1, 2, 2, 0, 0, 140, 30, 2000)
+
+    comparisons = [row for row in report["comparisons"] if row["task"] == "known-file"]
+    assert {row["variant"] for row in comparisons} == {"routing", "baseline-optimized", "combined"}
+    assert all(row["model"] == "fixture-model" and row["baseline"] == "baseline" for row in comparisons)
+    assert report["configuration_mismatches"] == []
+
+    markdown = analyze.render(report)
     serialized = json.dumps(report, ensure_ascii=False)
     forbidden = [
-        "fixture/",
-        "/fixture/",
-        "sess_",
-        "sess-",
-        "sed -i",
-        "echo x",
-        "fixture old",
-        "fixture new",
-        "fixture prompt",
-        "fixture follow-up",
-        "fixture line",
-        "fixture output",
-        "fixture done",
-        "oldString",
-        "newString",
+        "fixture/", "fixtures", "USER_PROMPT_SECRET", "ERROR_BODY_SECRET", "BODY_SECRET",
+        "secret patch", "secret-sessions-folder", "secret-dir-name", "sess-", "secret-user",
+        "secret-asst", "fixture output", "fixture body", "fixture done", "fixture edited",
+        "sed -i", "oldString", "newString",
     ]
     for needle in forbidden:
         assert needle not in markdown, needle
         assert needle not in serialized, needle
-    assert markdown == analyze.render_markdown(analyze.analyze(ROOT / "fixtures"))
+    assert markdown == analyze.render(analyze.analyze(ROOT / "fixtures"))
     assert serialized == json.dumps(analyze.analyze(ROOT / "fixtures"), ensure_ascii=False)
     print("agent-harness selfcheck passed")
 

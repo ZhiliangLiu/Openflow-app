@@ -5,36 +5,23 @@ import argparse
 import hashlib
 import json
 import math
-import posixpath
 import re
 import statistics
 from collections import Counter
-from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
 
 
-MUTATION_TOOLS = frozenset({
-    "edit",
-    "write",
-    "apply_patch",
-    "semantic_rename",
-    "canvas_add_node",
-    "canvas_update_node",
-    "canvas_delete_nodes",
-    "canvas_move_nodes",
-    "canvas_set_viewport",
-})
-NON_TRANSACTIONAL_MUTATIONS = frozenset({"apply_patch"})
-READ_TOOLS = frozenset({"read", "read_file"})
-SHELL_TOOLS = frozenset({"bash", "sh", "shell", "exec_command", "write_stdin", "run_command"})
-FAILED_STATUSES = frozenset({"failed", "aborted", "error"})
-UNCHANGED_STATUSES = frozenset({"unchanged"})
-CODE_RE = re.compile(
-    r"\b((?:agent|app|canvas|project_model|semantic_edit|workspace|providers)\.[a-z][a-z0-9_]*)\b"
-)
-SHELL_WRITE_PATTERNS = (
+MUTATION_TOOLS = {
+    "edit", "write", "semantic_rename", "apply_patch",
+    "addCanvasNode", "updateCanvasNode", "deleteCanvasNodes",
+    "moveCanvasNodes", "setCanvasViewport",
+}
+READ_TOOLS = {"read"}
+SHELL_TOOLS = {"exec_command", "write_stdin"}
+FAILED_STATUSES = {"failed", "aborted", "error", "conflict"}
+CODE_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")
+SHELL_WRITE = (
     re.compile(r"(?<![0-9&])>{1,2}\s*(?!/dev/null\b|&\d)"),
     re.compile(r"\bsed\b[^|;&]*\s-i(?:\b|\.)"),
     re.compile(r"\bperl\b[^|;&]*\s-[a-z]*i\b"),
@@ -45,49 +32,15 @@ SHELL_WRITE_PATTERNS = (
 )
 
 
-@dataclass
-class Call:
-    call_id: str
-    name: str
-    args: dict[str, Any] | None
-    order: int
-    start_ms: int | None = None
-    result_ms: int | None = None
-    result_present: bool = False
-    is_error: bool = False
-    details: dict[str, Any] = field(default_factory=dict)
-    error_code: str | None = None
-    revision: str | None = None
-    tool_elapsed_ms: int | None = None
-    approval_wait_ms: int | None = None
-    branch_index: int = 0
-
-
-@dataclass
-class ParsedLog:
-    source_key: str
-    session_id: str | None = None
-    parent_session_id: str | None = None
-    first_ms: int | None = None
-    last_ms: int | None = None
-    calls: list[Call] = field(default_factory=list)
-    assistant_messages: list[tuple[str, int | None, dict[str, int] | None]] = field(default_factory=list)
-    tokens: list[tuple[str, dict[str, int]]] = field(default_factory=list)
-    user_messages: list[tuple[str, int | None]] = field(default_factory=list)
-    invalid_lines: int = 0
-
-
-def parse_time(value: Any) -> int | None:
+def parse_time(value):
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        if not math.isfinite(value):
-            return None
-        return int(round(value))
+        return int(round(value)) if math.isfinite(value) else None
     if not isinstance(value, str) or not value.strip():
         return None
     text = value.strip()
-    if text.endswith("Z"):
+    if text.endswith(("Z", "z")):
         text = text[:-1] + "+00:00"
     try:
         moment = datetime.fromisoformat(text)
@@ -98,139 +51,97 @@ def parse_time(value: Any) -> int | None:
     return int(round(moment.timestamp() * 1000))
 
 
-def nonneg_int(value: Any) -> int | None:
+def nonneg(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    if not math.isfinite(value) or value < 0 or int(value) != value:
-        return None
-    return int(value)
+    return int(value) if math.isfinite(value) and value >= 0 and int(value) == value else None
 
 
-def first_nonneg_int(*values: Any) -> int | None:
-    for value in values:
-        number = nonneg_int(value)
-        if number is not None:
-            return number
-    return None
+def first_nonneg(*values):
+    return next((number for value in values if (number := nonneg(value)) is not None), None)
 
 
-def first_str(*values: Any) -> str | None:
-    for value in values:
-        if isinstance(value, str) and value:
-            return value
-    return None
+def first_str(*values):
+    return next((value for value in values if isinstance(value, str) and value), None)
 
 
-def as_dict(value: Any) -> dict[str, Any]:
+def as_dict(value):
     return value if isinstance(value, dict) else {}
 
 
-def parse_args(value: Any) -> dict[str, Any] | None:
+def parse_args(value):
     if isinstance(value, dict):
         return value
     if isinstance(value, str):
         try:
-            parsed = json.loads(value)
+            value = json.loads(value)
         except json.JSONDecodeError:
             return None
-        return parsed if isinstance(parsed, dict) else None
+        return value if isinstance(value, dict) else None
     return None
 
 
-def token_values(value: Any) -> dict[str, int] | None:
+def token_values(value):
     if not isinstance(value, dict):
         return None
     if not any(key in value for key in ("input", "output", "reasoning", "cache", "cacheRead", "cacheWrite")):
         return None
     cache = as_dict(value.get("cache"))
-
-    def number(*keys: str) -> int:
-        for key in keys:
-            number = nonneg_int(value.get(key))
-            if number is not None:
-                return number
-        return 0
-
-    cache_read = nonneg_int(value.get("cacheRead"))
-    if cache_read is None:
-        cache_read = nonneg_int(cache.get("read")) or 0
-    cache_write = nonneg_int(value.get("cacheWrite"))
-    if cache_write is None:
-        cache_write = nonneg_int(cache.get("write")) or 0
+    read = nonneg(value.get("cacheRead"))
+    write = nonneg(value.get("cacheWrite"))
     return {
-        "input": number("input"),
-        "output": number("output"),
-        "reasoning": number("reasoning"),
-        "cacheRead": cache_read,
-        "cacheWrite": cache_write,
+        "input": nonneg(value.get("input")) or 0,
+        "output": nonneg(value.get("output")) or 0,
+        "reasoning": nonneg(value.get("reasoning")) or 0,
+        "cacheRead": read if read is not None else (nonneg(cache.get("read")) or 0),
+        "cacheWrite": write if write is not None else (nonneg(cache.get("write")) or 0),
     }
 
 
-def extract_code(details: dict[str, Any], texts: list[Any]) -> str | None:
-    code = details.get("code")
-    if isinstance(code, str):
-        match = CODE_RE.search(code)
-        if match:
-            return match.group(1)
-    for text in texts:
-        if isinstance(text, str):
-            match = CODE_RE.search(text)
-            if match:
-                return match.group(1)
-    return None
+def safe_details(raw):
+    if not isinstance(raw, dict):
+        return None
+    safe = {}
+    for key in ("status", "transaction", "revision", "path", "code"):
+        if isinstance(raw.get(key), str) and raw[key]:
+            safe[key] = raw[key]
+    for key, target in (("files", "filesCount"), ("published", "publishedCount")):
+        if isinstance(raw.get(key), list):
+            safe[target] = len(raw[key])
+    return safe
 
 
-def content_texts(content: Any) -> list[str]:
-    if isinstance(content, str):
-        return [content]
-    if not isinstance(content, list):
-        return []
-    texts = []
-    for part in content:
-        if isinstance(part, dict):
-            text = part.get("text")
-            if isinstance(text, str):
-                texts.append(text)
-    return texts
-
-
-def file_key(path: str | None) -> str | None:
+def file_key(path):
     if not path:
         return None
     normalized = path.replace("\\", "/")
     while normalized.startswith("./"):
         normalized = normalized[2:]
-    normalized = posixpath.normpath(normalized)
+    while "//" in normalized:
+        normalized = normalized.replace("//", "/")
+    if normalized.endswith("/") and len(normalized) > 1:
+        normalized = normalized[:-1]
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:12]
 
 
-def get_path(args: dict[str, Any] | None) -> str | None:
-    if not args:
-        return None
-    for key in ("path", "filePath", "file_path", "file"):
-        value = args.get(key)
-        if isinstance(value, str) and value:
-            return value
-    return None
-
-
-def read_scope(args: dict[str, Any] | None) -> tuple[int | None, int | None] | None:
+def normalize_scope(args):
     if args is None:
         return None
+    offset = args.get("offset")
+    if offset is None:
+        offset = 1
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 1:
+        return None
+    limit = args.get("limit")
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
+        return None
+    return offset, limit
 
-    def value(key: str) -> int | None:
-        number = args.get(key)
-        if isinstance(number, bool) or not isinstance(number, int):
-            return None
-        return number
 
-    return value("offset"), value("limit")
-
-
-def shell_command(args: dict[str, Any] | None) -> str | None:
+def shell_command(args):
     if not args:
         return None
-    for key in ("command", "cmd", "input", "chars", "stdin", "data", "script"):
+    for key in ("cmd", "command", "chars", "input"):
         value = args.get(key)
         if isinstance(value, str):
             return value
@@ -239,252 +150,416 @@ def shell_command(args: dict[str, Any] | None) -> str | None:
     return None
 
 
-def touch(log: ParsedLog, moment: int | None) -> None:
-    if moment is None:
-        return
-    if log.first_ms is None or moment < log.first_ms:
-        log.first_ms = moment
-    if log.last_ms is None or moment > log.last_ms:
-        log.last_ms = moment
+def task_label(*parts):
+    digest = hashlib.sha256("|".join(str(part) for part in parts).encode()).hexdigest()
+    return "task-" + digest[:8]
 
 
-def add_user(log: ParsedLog, message_id: str | None, moment: int | None) -> None:
-    if not message_id or any(existing == message_id for existing, _ in log.user_messages):
-        return
-    log.user_messages.append((message_id, moment))
-
-
-def apply_result(call: Call, result: dict[str, Any]) -> None:
-    if call.name == "unknown" and isinstance(result.get("name"), str) and result["name"]:
-        call.name = result["name"]
-    call.result_present = True
-    call.result_ms = result.get("ts")
-    call.is_error = bool(result.get("is_error"))
-    call.details = result.get("details") or {}
-    call.error_code = result.get("code")
-    call.revision = result.get("revision")
-    call.tool_elapsed_ms = result.get("elapsed")
-    call.approval_wait_ms = result.get("approval")
-    if call.start_ms is None and call.result_ms is not None and call.tool_elapsed_ms is not None:
-        call.start_ms = call.result_ms - call.tool_elapsed_ms
-
-
-def parse_native(objects: list[dict[str, Any]], source_key: str, log: ParsedLog) -> ParsedLog:
-    calls: dict[str, Call] = {}
-    order: list[Call] = []
-    results: dict[str, dict[str, Any]] = {}
-    for index, obj in enumerate(objects):
-        if obj.get("format") == "openflow-session":
-            session_id = obj.get("id")
-            if isinstance(session_id, str):
-                log.session_id = session_id
-            parent = first_str(
-                obj.get("parentSession"),
-                obj.get("parent_session"),
-                obj.get("forkedFrom"),
-            )
-            if parent:
-                log.parent_session_id = parent
-            continue
-        moment = parse_time(obj.get("timestamp"))
-        touch(log, moment)
-        custom = obj.get("customType")
-        if custom == "forked_from":
-            data = as_dict(obj.get("data"))
-            parent = first_str(data.get("session"), data.get("parentSession"))
-            if parent:
-                log.parent_session_id = parent
-        elif custom == "openflowUserMessage":
-            data = as_dict(obj.get("data"))
-            add_user(log, first_str(data.get("messageId"), obj.get("id")), moment)
-        item = obj.get("item")
-        if not isinstance(item, dict):
-            continue
-        role = item.get("role")
-        if role == "user":
-            add_user(log, first_str(item.get("id"), obj.get("id")), moment)
-        elif role == "assistant":
-            message_id = first_str(obj.get("id"), item.get("id")) or f"{source_key}-assistant-{index}"
-            log.assistant_messages.append((message_id, moment, token_values(item.get("usage"))))
-            content = item.get("content")
-            if isinstance(content, list):
-                for part in content:
-                    if not isinstance(part, dict) or part.get("type") != "toolCall":
-                        continue
-                    call_id = first_str(part.get("id")) or f"{source_key}-call-{index}-{len(order)}"
-                    name = first_str(part.get("name")) or "unknown"
-                    if call_id in calls:
-                        continue
-                    call = Call(
-                        call_id=call_id,
-                        name=name,
-                        args=parse_args(part.get("arguments")),
-                        order=len(order),
-                        start_ms=moment,
-                    )
-                    calls[call_id] = call
-                    order.append(call)
-        elif role == "toolResult":
-            call_id = first_str(
-                item.get("toolCallId"),
-                item.get("tool_call_id"),
-                item.get("toolCallID"),
-            )
-            if not call_id:
-                continue
-            details = as_dict(item.get("details"))
-            is_error = item.get("isError") is True or details.get("openflowInterrupted") is True
-            if isinstance(details.get("status"), str) and details["status"] in ("failed", "conflict"):
-                is_error = True
-            texts = [item.get("errorMessage"), *content_texts(item.get("content"))]
-            code = extract_code(details, texts if is_error else [])
-            revision = first_str(details.get("revision"), item.get("revision"))
-            results[call_id] = {
-                "name": first_str(item.get("toolName")),
-                "ts": moment,
-                "is_error": is_error,
-                "details": details,
-                "code": code,
-                "revision": revision,
-                "elapsed": first_nonneg_int(
-                    item.get("toolElapsedMs"),
-                    obj.get("toolElapsedMs"),
-                    details.get("toolElapsedMs"),
-                ),
-                "approval": first_nonneg_int(
-                    item.get("approvalWaitMs"),
-                    obj.get("approvalWaitMs"),
-                    details.get("approvalWaitMs"),
-                ),
-            }
-    for call_id, result in results.items():
-        call = calls.get(call_id)
-        if call is None:
-            call = Call(
-                call_id=call_id,
-                name=result.get("name") or "unknown",
-                args=None,
-                order=len(order),
-                start_ms=None,
-            )
-            calls[call_id] = call
-            order.append(call)
-        apply_result(call, result)
-    log.calls = order
-    return log
-
-
-def add_round(log: ParsedLog, message_id: str, moment: int | None, seen: set[str]) -> None:
-    if message_id not in seen:
-        seen.add(message_id)
-        log.assistant_messages.append((message_id, moment, None))
-
-
-def parse_opencode(objects: list[dict[str, Any]], source_key: str, log: ParsedLog) -> ParsedLog:
-    rounds: set[str] = set()
-    for index, obj in enumerate(objects):
-        moment = parse_time(obj.get("timestamp"))
-        touch(log, moment)
-        event_type = obj.get("type")
-        part = as_dict(obj.get("part"))
-        if event_type in ("text", "step_start", "reasoning", "step_finish"):
-            message_id = first_str(part.get("messageID"), part.get("messageId"), obj.get("messageID"))
-            if message_id:
-                add_round(log, message_id, moment, rounds)
-            elif event_type == "step_finish":
-                add_round(log, f"{source_key}-step-round-{index}", moment, rounds)
-            if event_type == "step_finish":
-                usage = token_values(part.get("tokens"))
-                if usage is not None:
-                    token_key = first_str(
-                        part.get("id"),
-                        message_id,
-                    ) or f"{source_key}-step-{index}"
-                    log.tokens.append((token_key, usage))
-        elif event_type == "tool_use":
-            message_id = first_str(part.get("messageID"), part.get("messageId"), obj.get("messageID"))
-            if message_id:
-                add_round(log, message_id, moment, rounds)
-            else:
-                add_round(log, f"{source_key}-tool-round-{index}", moment, rounds)
-            state = as_dict(part.get("state"))
-            input_value = state.get("input") if "input" in state else part.get("input")
-            args = parse_args(input_value)
-            time_value = as_dict(state.get("time"))
-            start = parse_time(time_value.get("start"))
-            end = parse_time(time_value.get("end"))
-            touch(log, start)
-            touch(log, end)
-            status = state.get("status")
-            is_error = status in ("error", "failed") or state.get("isError") is True
-            has_result = status in ("completed", "error", "failed") or end is not None or "output" in state
-            result_moment = end if end is not None else (moment if has_result else None)
-            if start is None and "time" not in state and has_result:
-                start = moment
-            metadata = as_dict(state.get("metadata"))
-            details = {**metadata, **as_dict(state.get("details"))}
-            texts = [state.get("error"), state.get("output"), *content_texts(metadata.get("content"))]
-            code = extract_code(details, texts if is_error else [])
-            elapsed = first_nonneg_int(
-                state.get("toolElapsedMs"),
-                part.get("toolElapsedMs"),
-                obj.get("toolElapsedMs"),
-            )
-            if elapsed is None and start is not None and end is not None and end >= start:
-                elapsed = end - start
-            approval = first_nonneg_int(
-                state.get("approvalWaitMs"),
-                part.get("approvalWaitMs"),
-                obj.get("approvalWaitMs"),
-                metadata.get("approvalWaitMs"),
-            )
-            call = Call(
-                call_id=first_str(part.get("id"), part.get("callID"), part.get("toolCallId"))
-                or f"{source_key}-call-{index}",
-                name=first_str(part.get("tool"), part.get("name")) or "unknown",
-                args=args,
-                order=index,
-                start_ms=start,
-                result_ms=result_moment,
-                result_present=has_result,
-                is_error=is_error,
-                details=details,
-                error_code=code,
-                revision=first_str(details.get("revision"), state.get("revision"), metadata.get("revision")),
-                tool_elapsed_ms=elapsed,
-                approval_wait_ms=approval,
-            )
-            log.calls.append(call)
-    return log
-
-
-def parse_log(path: Path, source_key: str) -> ParsedLog:
-    log = ParsedLog(source_key=source_key)
+def parse_native(path, file_id):
+    parsed = {
+        "file_id": file_id, "native": False, "session": None, "parent": None,
+        "invalid": 0, "users": [], "calls": [], "assistants": [],
+    }
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        log.invalid_lines += 1
-        return log
-    objects: list[dict[str, Any]] = []
+        parsed["invalid"] += 1
+        return parsed
+    objects = []
     for line in lines:
         if not line.strip():
             continue
         try:
             value = json.loads(line)
         except json.JSONDecodeError:
-            log.invalid_lines += 1
+            parsed["invalid"] += 1
             continue
         if isinstance(value, dict):
             objects.append(value)
         else:
-            log.invalid_lines += 1
-    native = any(obj.get("format") == "openflow-session" for obj in objects)
-    if native:
-        return parse_native(objects, source_key, log)
-    return parse_opencode(objects, source_key, log)
+            parsed["invalid"] += 1
+    if not any(obj.get("format") == "openflow-session" for obj in objects):
+        return parsed
+    parsed["native"] = True
+    calls, order, results, users = {}, [], [], set()
+    current_user = None
+
+    def add_user(message_id, moment):
+        nonlocal current_user
+        if not message_id:
+            return
+        current_user = message_id
+        if message_id not in users:
+            users.add(message_id)
+            parsed["users"].append((message_id, moment))
+
+    for index, obj in enumerate(objects):
+        if obj.get("format") == "openflow-session":
+            parsed["session"] = first_str(obj.get("id"))
+            parsed["parent"] = first_str(obj.get("parentSession"), obj.get("parent_session"), obj.get("forkedFrom"))
+            continue
+        moment = parse_time(obj.get("timestamp"))
+        custom = obj.get("customType")
+        if custom == "forked_from":
+            data = as_dict(obj.get("data"))
+            parsed["parent"] = first_str(data.get("session"), data.get("parentSession")) or parsed["parent"]
+        elif custom == "openflowUserMessage":
+            add_user(first_str(as_dict(obj.get("data")).get("messageId"), obj.get("id")), moment)
+        item = obj.get("item")
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        if role == "user":
+            add_user(first_str(obj.get("id"), item.get("id")), moment)
+        elif role == "assistant":
+            entry_id = first_str(obj.get("id"), item.get("id")) or f"{file_id}-a-{index}"
+            parsed["assistants"].append((entry_id, moment, token_values(item.get("usage")), current_user, index))
+            content = item.get("content")
+            for part in content if isinstance(content, list) else []:
+                if not isinstance(part, dict) or part.get("type") != "toolCall":
+                    continue
+                call_id = first_str(part.get("id")) or f"{file_id}-c-{index}-{len(order)}"
+                if call_id in calls:
+                    continue
+                call = {
+                    "id": call_id, "name": first_str(part.get("name")) or "unknown",
+                    "args": parse_args(part.get("arguments")), "start": moment, "user": current_user,
+                    "seq": len(order), "file_order": 0, "result_ms": None, "result_ok": False,
+                    "error": False, "details": None, "revision": None, "elapsed": None, "approval": None,
+                }
+                calls[call_id] = call
+                order.append(call)
+        elif role == "toolResult":
+            call_id = first_str(item.get("toolCallId"), item.get("tool_call_id"), item.get("toolCallID"))
+            if not call_id:
+                continue
+            details = safe_details(item.get("details"))
+            status = details.get("status") if details else None
+            results.append((call_id, {
+                "name": first_str(item.get("toolName")), "ts": moment,
+                "error": item.get("isError") is True or status in ("failed", "conflict"),
+                "details": details,
+                "revision": first_str(details.get("revision") if details else None, item.get("revision")),
+                "elapsed": first_nonneg(item.get("toolElapsedMs"), obj.get("toolElapsedMs")),
+                "approval": first_nonneg(item.get("approvalWaitMs"), obj.get("approvalWaitMs")),
+                "user": current_user, "seq": index,
+            }))
+    for call_id, result in results:
+        call = calls.get(call_id)
+        if call is None:
+            call = {
+                "id": call_id, "name": result["name"] or "unknown", "args": None, "start": None,
+                "user": result["user"], "seq": len(order), "file_order": 0, "result_ms": None,
+                "result_ok": False, "error": False, "details": None, "revision": None,
+                "elapsed": None, "approval": None,
+            }
+            calls[call_id] = call
+            order.append(call)
+        if call["name"] == "unknown" and result["name"]:
+            call["name"] = result["name"]
+        if call["result_ok"]:
+            old = call["details"] or {}
+            new = result["details"] or {}
+            old_rank = (
+                len(old),
+                first_nonneg(old.get("filesCount"), old.get("publishedCount")) is not None,
+                int(call["elapsed"] is not None) + int(call["approval"] is not None),
+                int(call["result_ms"] is not None),
+            )
+            new_rank = (
+                len(new),
+                first_nonneg(new.get("filesCount"), new.get("publishedCount")) is not None,
+                int(result["elapsed"] is not None) + int(result["approval"] is not None),
+                int(result["ts"] is not None),
+            )
+            if (new_rank, -(result["ts"] or 0)) <= (old_rank, -(call["result_ms"] or 0)):
+                continue
+        call.update({
+            "result_ms": result["ts"], "result_ok": True, "error": result["error"],
+            "details": result["details"], "revision": result["revision"],
+            "elapsed": result["elapsed"], "approval": result["approval"],
+        })
+    parsed["calls"] = order
+    return parsed
 
 
-def load_manifest(directory: Path) -> dict[str, Any]:
+def parse_sessions(paths):
+    files = []
+    for index, path in enumerate(sorted(paths, key=lambda item: item.as_posix())):
+        parsed = parse_native(path, file_key(path.as_posix()) or f"file-{index}")
+        if parsed["native"]:
+            files.append(parsed)
+    return files
+
+
+def conversation_groups(files):
+    by_session = {pf["session"]: pf for pf in files if pf["session"]}
+    roots = {}
+    cache = {}
+
+    def root_of(pf):
+        key = pf["session"] or pf["file_id"]
+        if key in cache:
+            return cache[key]
+        seen, current = {key}, pf
+        while current["parent"] and current["parent"] in by_session and current["parent"] not in seen:
+            seen.add(current["parent"])
+            current = by_session[current["parent"]]
+        root = current["session"] or current["file_id"]
+        cache.update({item: root for item in seen})
+        return root
+
+    for pf in files:
+        roots.setdefault(root_of(pf), []).append(pf)
+    return roots
+
+
+def merge_files(files):
+    occurrences, assistant_occ, users = {}, {}, {}
+    for file_order, pf in enumerate(sorted(files, key=lambda item: (item["session"] or item["file_id"], item["file_id"]))):
+        for call in pf["calls"]:
+            call["file_order"] = file_order
+            occurrences.setdefault(call["id"], []).append(call)
+        for assistant in pf["assistants"]:
+            assistant_occ.setdefault(assistant[0], []).append((*assistant, file_order))
+        for message_id, moment in pf["users"]:
+            if moment is not None and (users.get(message_id) is None or moment < users[message_id]):
+                users[message_id] = moment
+            else:
+                users.setdefault(message_id, moment)
+
+    def call_rank(call):
+        details = call["details"] or {}
+        richness = len(details)
+        moment = call["result_ms"] if call["result_ms"] is not None else -1
+        return (int(call["result_ok"]), richness, int(call["result_ms"] is not None), -moment, -call["file_order"], -call["seq"])
+
+    calls, duplicates = [], {}
+    for call_id, items in occurrences.items():
+        calls.append(max(items, key=call_rank))
+        duplicates[call_id] = len(items) - 1
+    assistants = []
+    for entry_id, items in assistant_occ.items():
+        chosen = max(items, key=lambda item: (int(item[2] is not None), int(item[1] is not None), -item[5], -item[4]))
+        assistants.append((entry_id, chosen[1], chosen[2], chosen[3]))
+    calls.sort(key=lambda call: (call["start"] is None, call["start"] or 0, call["file_order"], call["seq"]))
+    assistants.sort(key=lambda item: (item[1] is None, item[1] or 0, item[0]))
+    return {"calls": calls, "assistants": assistants, "users": users, "duplicates": duplicates}
+
+
+def write_kind(call):
+    if call["name"] not in MUTATION_TOOLS:
+        return None
+    if not call["result_ok"]:
+        return "missing_result"
+    details = call["details"]
+    status = details.get("status") if details else None
+    if status in ("failed", "conflict"):
+        return status
+    if status == "unchanged":
+        return "unchanged"
+    if call["error"] and status is None:
+        return "failed"
+    transaction = details.get("transaction") if details else None
+    files, published = (details.get("filesCount"), details.get("publishedCount")) if details else (None, None)
+    changes = (isinstance(files, int) and files > 0) or (isinstance(published, int) and published > 0)
+    empty = (files == 0 and published in (None, 0)) or (published == 0 and files in (None, 0))
+    if status == "committed":
+        return "committed" if transaction and changes else ("unchanged" if empty else "unknown")
+    if status is None:
+        if call["name"] == "apply_patch" and isinstance(files, int):
+            return "unmanaged" if files > 0 else "unchanged"
+        return "unknown"
+    return "failed" if status in FAILED_STATUSES else "unknown"
+
+
+def build_task(**kw):
+    calls, assistants = kw["calls"], kw["assistants"]
+    unobservable = list(kw.get("extra_unobservable") or [])
+    kinds = {call["id"]: write_kind(call) for call in calls}
+    commits = [call for call in calls if kinds.get(call["id"]) == "committed"]
+    timed = [call for call in commits if call["result_ms"] is not None]
+    first_commit = min(timed, key=lambda c: (c["result_ms"], c["file_order"], c["seq"]), default=None)
+    start = kw["start"]
+    observable = None
+    if first_commit and start is not None and first_commit["result_ms"] >= start:
+        observable = first_commit["result_ms"] - start
+    before = None
+    if first_commit:
+        completed = sorted(
+            [c for c in calls if c["result_ms"] is not None],
+            key=lambda c: (c["result_ms"], c["file_order"], c["seq"]),
+        )
+        before = next(i for i, c in enumerate(completed) if c is first_commit)
+
+    ttfm, state, reason = None, "unverified", None
+    status, changed, modifies = kw["status"], kw["changed"], kw["modifies"]
+    if not kw["official"]:
+        reason = "no_scorer" if commits else "no_commit"
+    elif status in ("failed", "aborted", "error"):
+        state, reason = "excluded", "failed"
+    elif modifies is False:
+        state, reason = "excluded", "non_modification"
+    elif status == "unchanged" or changed is False:
+        state, reason = "excluded", "unchanged"
+    elif status != "completed":
+        reason = "unknown_status"
+    elif changed is not True:
+        reason = "unknown_changed"
+    elif not commits:
+        state, reason = "excluded", "no_transactional_commit"
+    elif start is None:
+        reason = "start_time_unobservable"
+    elif first_commit is None:
+        reason = "first_commit_time_unobservable"
+    elif first_commit["result_ms"] < start:
+        reason = "clock_skew"
+    else:
+        ttfm, state = first_commit["result_ms"] - start, "measured"
+
+    codes = Counter()
+    for call in calls:
+        code = call["details"].get("code") if call["details"] else None
+        if isinstance(code, str) and code:
+            codes[code if CODE_RE.match(code) else "unclassified"] += 1
+
+    known_reads, unknown_reads = set(), set()
+    duplicate_reads = rereads_unknown = 0
+    read_unknown = reads_no_path = reads_no_scope = False
+    for call in calls:
+        if call["name"] not in READ_TOOLS or not call["result_ok"] or call["error"]:
+            continue
+        args = call["args"]
+        if args is None:
+            reads_no_scope = True
+            continue
+        path = first_str(args.get("path"), (call["details"] or {}).get("path"))
+        fingerprint = file_key(path)
+        if fingerprint is None:
+            reads_no_path = True
+            continue
+        scope = normalize_scope(args)
+        if scope is None:
+            reads_no_scope = True
+            continue
+        if call["revision"] is None:
+            read_unknown = True
+            key = (fingerprint, scope)
+            if key in unknown_reads:
+                rereads_unknown += 1
+            else:
+                unknown_reads.add(key)
+        else:
+            key = (fingerprint, call["revision"], scope)
+            if key in known_reads:
+                duplicate_reads += 1
+            else:
+                known_reads.add(key)
+
+    shell_calls = shell_risk = shell_unknown = 0
+    for call in calls:
+        if call["name"] not in SHELL_TOOLS:
+            continue
+        shell_calls += 1
+        command = shell_command(call["args"])
+        if command is None:
+            shell_unknown += 1
+        elif any(pattern.search(command) for pattern in SHELL_WRITE):
+            shell_risk += 1
+
+    approval = [c["approval"] for c in calls if c["approval"] is not None]
+    elapsed = [c["elapsed"] for c in calls if c["elapsed"] is not None]
+    actual = [
+        c["elapsed"] - c["approval"] for c in calls
+        if c["elapsed"] is not None and c["approval"] is not None and c["elapsed"] >= c["approval"]
+    ]
+    token_totals = {"input": 0, "output": 0, "reasoning": 0, "cacheRead": 0, "cacheWrite": 0}
+    token_records = 0
+    for _, _, usage, _ in assistants:
+        if usage is not None:
+            token_records += 1
+            for key in token_totals:
+                token_totals[key] += usage[key]
+    tokens = token_totals if token_records else None
+    activity = [
+        moment for call in calls for moment in (call["start"], call["result_ms"]) if moment is not None
+    ] + [moment for _, moment, _, _ in assistants if moment is not None]
+    end = kw["end"] if kw["end"] is not None else (max(activity) if activity else None)
+    total = end - start if end is not None and start is not None and end >= start else None
+
+    if not approval:
+        unobservable.append("approval_wait")
+    if not elapsed:
+        unobservable.append("tool_elapsed")
+    if not actual:
+        unobservable.append("actual_tool_time")
+    if read_unknown:
+        unobservable.append("read_revision")
+    if any(not c["result_ok"] for c in calls):
+        unobservable.append("missing_result")
+    if commits and first_commit is None:
+        unobservable.append("first_commit_time")
+    if total is None:
+        unobservable.append("total_time")
+    if start is None:
+        unobservable.append("start_time")
+    if tokens is None:
+        unobservable.append("tokens")
+    if kw["correct"] is None:
+        unobservable.append("correctness")
+    if shell_unknown:
+        unobservable.append("shell_command")
+    if any(kind == "unknown" for kind in kinds.values()):
+        unobservable.append("commit_evidence")
+    if reads_no_path:
+        unobservable.append("read_path")
+    if reads_no_scope:
+        unobservable.append("read_scope")
+    if kw["invalid"]:
+        unobservable.append("invalid_log_lines")
+    if state == "unverified":
+        unobservable.append("official_ttfm")
+
+    def timing(values):
+        return {"measured_calls": len(values), "total_ms": sum(values) if values else None}
+
+    return {
+        "task": kw["task"], "variant": kw["variant"], "model": kw["model"],
+        "permissions": kw["permissions"], "history": kw["history"],
+        "status": status, "changed": changed, "correct": kw["correct"],
+        "ttfm_ms": ttfm, "ttfm_state": state, "ttfm_reason": reason,
+        "observable_ttfm_ms": observable, "calls_before_first_commit": before,
+        "calls_total": len(calls), "calls_without_result": sum(not c["result_ok"] for c in calls),
+        "model_rounds": len(assistants), "total_time_ms": total,
+        "failure_codes": dict(sorted(codes.items())),
+        "read_required": sum(n for code, n in codes.items() if code.endswith(".read_required")),
+        "invalid_command": sum(n for code, n in codes.items() if code.endswith(".invalid_command")),
+        "duplicate_reads": duplicate_reads, "rereads_unknown_revision": rereads_unknown,
+        "duplicate_copies": kw["duplicates"], "tokens": tokens, "token_records": token_records,
+        "transactional_commits": len(commits),
+        "non_transactional_writes": sum(kind == "unmanaged" for kind in kinds.values()),
+        "unknown_write_evidence": sum(kind == "unknown" for kind in kinds.values()),
+        "failed_writes": sum(kind in ("failed", "conflict") for kind in kinds.values()),
+        "unchanged_writes": sum(kind == "unchanged" for kind in kinds.values()),
+        "missing_write_results": sum(kind == "missing_result" for kind in kinds.values()),
+        "shell_calls": shell_calls, "shell_write_risk_calls": shell_risk,
+        "approval_wait_ms": timing(approval), "tool_elapsed_ms": timing(elapsed),
+        "actual_tool_ms": timing(actual), "invalid_lines": kw["invalid"],
+        "unobservable": sorted(set(unobservable)),
+    }
+
+
+def manifest_bool(manifest, key):
+    value = manifest.get(key)
+    return value if isinstance(value, bool) else None
+
+
+def manifest_time(manifest, camel, snake):
+    value = manifest.get(camel)
+    return parse_time(manifest.get(snake) if value is None else value)
+
+
+def load_manifest(directory):
     path = directory / "run.json"
     if not path.exists():
         return {}
@@ -495,779 +570,295 @@ def load_manifest(directory: Path) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def order_branches(logs: list[ParsedLog]) -> list[ParsedLog]:
-    keys = {}
-    for index, log in enumerate(logs):
-        keys[id(log)] = log.session_id or log.source_key or f"branch-{index}"
-    parent_key = {}
-    for log in logs:
-        parent_key[id(log)] = log.parent_session_id if log.parent_session_id in keys.values() else None
-    ordered: list[ParsedLog] = []
-    remaining = sorted(
-        logs,
-        key=lambda log: (
-            log.first_ms is None,
-            log.first_ms or 0,
-            log.source_key,
-        ),
-    )
-    placed: set[str] = set()
-    while remaining:
-        progressed = False
-        for log in list(remaining):
-            parent = parent_key[id(log)]
-            if parent is None or parent in placed:
-                ordered.append(log)
-                placed.add(keys[id(log)])
-                remaining.remove(log)
-                progressed = True
-        if not progressed:
-            ordered.extend(remaining)
-            break
-    return ordered
-
-
-def is_commit(call: Call) -> bool:
-    if call.name not in MUTATION_TOOLS:
-        return False
-    if not call.result_present or call.is_error:
-        return False
-    status = call.details.get("status")
-    if isinstance(status, str) and status not in ("committed", "ok", "success"):
-        return False
-    if isinstance(call.details.get("published"), list) and not call.details["published"]:
-        return False
-    return True
-
-
-def commit_time(call: Call) -> int | None:
-    if call.result_ms is not None:
-        return call.result_ms
-    if call.start_ms is not None and call.tool_elapsed_ms is not None:
-        return call.start_ms + call.tool_elapsed_ms
-    return None
-
-
-def empty_tokens() -> dict[str, int]:
-    return {"input": 0, "output": 0, "reasoning": 0, "cacheRead": 0, "cacheWrite": 0}
-
-
-def earliest_commit(calls: list[Call]) -> tuple[Call | None, int | None]:
-    best = None
-    best_ms = None
-    for call in calls:
-        if not is_commit(call):
-            continue
-        moment = commit_time(call)
-        if moment is None:
-            continue
-        if best is None or (moment, call.branch_index, call.order) < (
-            best_ms,
-            best.branch_index,
-            best.order,
-        ):
-            best = call
-            best_ms = moment
-    return best, best_ms
-
-
-def ttfm_decision(
-    calls: list[Call],
-    status: str,
-    modifies: bool | None,
-    changed: bool | None,
-    start_ms: int | None,
-) -> tuple[int | None, str | None, Call | None, bool]:
-    commits = [call for call in calls if is_commit(call)]
-    best, best_ms = earliest_commit(commits)
-    if status in FAILED_STATUSES:
-        return None, "failed", best, bool(commits)
-    if modifies is False:
-        return None, "non_modification", best, bool(commits)
-    if status in UNCHANGED_STATUSES or changed is False:
-        return None, "unchanged", best, bool(commits)
-    if status != "completed":
-        return None, "run_status_unobservable", best, bool(commits)
-    if not commits:
-        return None, "no_transactional_commit", best, False
-    if start_ms is None:
-        return None, "start_time_unobservable", best, True
-    if best_ms is None:
-        return None, "first_commit_time_unobservable", best, True
-    if best_ms < start_ms:
-        return None, "clock_skew", best, True
-    return best_ms - start_ms, None, best, True
-
-
-def analyze_run(directory: Path) -> dict[str, Any]:
-    manifest = load_manifest(directory)
-    files = sorted(directory.rglob("*.jsonl"))
-    logs = [parse_log(path, file_key(path.as_posix()) or path.name) for path in files]
-    ordered = order_branches(logs)
-
-    task = first_str(manifest.get("task")) or directory.name
-    variant = first_str(manifest.get("variant")) or directory.parent.name
-    model = first_str(manifest.get("model")) or "unknown"
-    permissions = first_str(manifest.get("permissions")) or "unknown"
-    history = first_str(manifest.get("history")) or "unknown"
-    status = first_str(manifest.get("status")) or "unreported"
-    changed = manifest.get("changed") if isinstance(manifest.get("changed"), bool) else None
-    correct = manifest.get("correct") if isinstance(manifest.get("correct"), bool) else None
-    modifies = manifest.get("modifies") if isinstance(manifest.get("modifies"), bool) else None
-    started_value = manifest.get("startedAt")
-    if started_value is None:
-        started_value = manifest.get("started_at")
-    finished_value = manifest.get("finishedAt")
-    if finished_value is None:
-        finished_value = manifest.get("finished_at")
-    manifest_start = parse_time(started_value)
-    manifest_end = parse_time(finished_value)
-
-    seen_calls: dict[str, Call] = {}
-    calls: list[Call] = []
-    duplicate_copies = 0
-    earlier_users: set[str] = set()
-    branches = []
-    seen_rounds: set[str] = set()
-    seen_tokens: set[str] = set()
-    rounds: list[str] = []
-    token_totals = empty_tokens()
-    token_records = 0
-    branch_new_rounds: dict[int, int] = {}
-    branch_assigned_calls: dict[int, list[Call]] = {}
-
-    for index, log in enumerate(ordered):
-        label = f"b{index + 1}"
-        for call in log.calls:
-            if call.call_id in seen_calls:
-                duplicate_copies += 1
-                continue
-            call.branch_index = index
-            seen_calls[call.call_id] = call
-            calls.append(call)
-            branch_assigned_calls.setdefault(index, []).append(call)
-        for message_id, _, usage in log.assistant_messages:
-            if message_id in seen_rounds:
-                continue
-            seen_rounds.add(message_id)
-            rounds.append(message_id)
-            branch_new_rounds[index] = branch_new_rounds.get(index, 0) + 1
-            if usage is not None:
-                log.tokens.append((message_id, usage))
-        for token_key, usage in log.tokens:
-            if token_key in seen_tokens:
-                continue
-            seen_tokens.add(token_key)
-            token_records += 1
-            for key in token_totals:
-                token_totals[key] += usage.get(key, 0)
-        branch_users = []
-        new_users = []
-        for message_id, moment in log.user_messages:
-            branch_users.append((message_id, moment))
-            if message_id not in earlier_users:
-                new_users.append((message_id, moment))
-        parent_label = None
-        if log.parent_session_id:
-            for other_index, other in enumerate(ordered[:index]):
-                if other.session_id == log.parent_session_id:
-                    parent_label = f"b{other_index + 1}"
-                    break
-        follow_up_ts = min(
-            (moment for _, moment in new_users if moment is not None),
-            default=None,
-        )
-        assigned = branch_assigned_calls.get(index, [])
-        follow_up_calls = None
-        if index > 0:
-            if new_users:
-                follow_up_calls = sum(
-                    1
-                    for call in assigned
-                    if follow_up_ts is not None
-                    and call.start_ms is not None
-                    and call.start_ms >= follow_up_ts
-                )
-            else:
-                follow_up_calls = 0
-        branch_start = min(
-            (moment for _, moment in new_users if moment is not None),
-            default=None,
-        )
-        if branch_start is None and index == 0:
-            branch_start = manifest_start
-        branch_ttfm, branch_exclusion, branch_commit, _ = ttfm_decision(
-            assigned, status, modifies, changed, branch_start
-        )
-        assigned_sorted = sorted(
-            assigned,
-            key=lambda call: (call.start_ms is None, call.start_ms or 0, call.order),
-        )
-        branch_calls_before = None
-        if branch_commit is not None:
-            branch_calls_before = next(
-                position for position, call in enumerate(assigned_sorted) if call is branch_commit
-            )
-        branches.append({
-            "branch": label,
-            "fork_of": parent_label,
-            "calls": len(assigned),
-            "model_rounds": branch_new_rounds.get(index, 0),
-            "user_messages": len(branch_users),
-            "new_user_messages": len(new_users),
-            "follow_up_calls": follow_up_calls,
-            "ttfm_ms": branch_ttfm,
-            "ttfm_excluded": branch_exclusion,
-            "calls_before_first_commit": branch_calls_before,
-        })
-        earlier_users.update(message_id for message_id, _ in new_users)
-
-    calls.sort(key=lambda call: (
-        call.start_ms is None,
-        call.start_ms or 0,
-        call.branch_index,
-        call.order,
-    ))
-    all_timestamps = []
-    for log in ordered:
-        all_timestamps.extend(moment for moment in (log.first_ms, log.last_ms) if moment is not None)
-
-    user_times = [
-        moment
-        for log in ordered
-        for _, moment in log.user_messages
-        if moment is not None
-    ]
-    start_ms = min(user_times) if user_times else manifest_start
-    if start_ms is None and all_timestamps:
-        start_ms = min(all_timestamps)
-    end_ms = manifest_end if manifest_end is not None else (max(all_timestamps) if all_timestamps else None)
-    total_time_ms = end_ms - start_ms if end_ms is not None and start_ms is not None and end_ms >= start_ms else None
-
-    failure_codes = Counter(call.error_code for call in calls if call.error_code)
-    missing_results = sum(1 for call in calls if not call.result_present)
-
-    ttfm_ms, ttfm_excluded, first_commit, has_commit = ttfm_decision(
-        calls, status, modifies, changed, start_ms
-    )
-    first_commit_time_unobservable = has_commit and first_commit is None
-    calls_before_first_commit = None
-    if first_commit is not None:
-        calls_before_first_commit = next(
-            index for index, call in enumerate(calls) if call is first_commit
-        )
-
-    seen_known_reads: set[tuple[str, str, tuple[int | None, int | None]]] = set()
-    seen_unknown_reads: set[tuple[str, tuple[int | None, int | None]]] = set()
-    duplicate_reads = 0
-    rereads_unknown_revision = 0
-    read_revision_unknown = False
-    reads_without_path = 0
-    reads_without_scope = 0
-    for call in calls:
-        if call.name not in READ_TOOLS:
-            continue
-        if not call.result_present or call.is_error:
-            continue
-        if call.args is None:
-            reads_without_scope += 1
-            continue
-        path = get_path(call.args) or first_str(call.details.get("path"))
-        if not path:
-            reads_without_path += 1
-            continue
-        fingerprint = file_key(path)
-        if fingerprint is None:
-            reads_without_path += 1
-            continue
-        scope = read_scope(call.args)
-        if scope is None:
-            reads_without_scope += 1
-            continue
-        revision = call.revision
-        if revision is None:
-            read_revision_unknown = True
-            unknown_key = (fingerprint, scope)
-            if unknown_key in seen_unknown_reads:
-                rereads_unknown_revision += 1
-            else:
-                seen_unknown_reads.add(unknown_key)
-        else:
-            known_key = (fingerprint, revision, scope)
-            if known_key in seen_known_reads:
-                duplicate_reads += 1
-            else:
-                seen_known_reads.add(known_key)
-
-    shell_calls = 0
-    shell_write_calls = 0
-    shell_command_unobservable = 0
-    for call in calls:
-        if call.name not in SHELL_TOOLS:
-            continue
-        shell_calls += 1
-        command = shell_command(call.args)
-        if command is None:
-            shell_command_unobservable += 1
-            continue
-        if any(pattern.search(command) for pattern in SHELL_WRITE_PATTERNS):
-            shell_write_calls += 1
-    non_transactional_writes = shell_write_calls + sum(
-        1 for call in calls if call.name in NON_TRANSACTIONAL_MUTATIONS
-    )
-
-    measured_approval = [call.approval_wait_ms for call in calls if call.approval_wait_ms is not None]
-    measured_elapsed = [call.tool_elapsed_ms for call in calls if call.tool_elapsed_ms is not None]
-    actual_tool = [
-        call.tool_elapsed_ms - call.approval_wait_ms
-        for call in calls
-        if call.tool_elapsed_ms is not None
-        and call.approval_wait_ms is not None
-        and call.tool_elapsed_ms >= call.approval_wait_ms
-    ]
-
-    unobservable = []
-    if measured_approval:
-        approval_summary = {
-            "measured_calls": len(measured_approval),
-            "total_ms": sum(measured_approval),
-            "max_ms": max(measured_approval),
-        }
-    else:
-        approval_summary = {"measured_calls": 0, "total_ms": None, "max_ms": None}
-        unobservable.append("approval_wait")
-    if measured_elapsed:
-        elapsed_summary = {
-            "measured_calls": len(measured_elapsed),
-            "total_ms": sum(measured_elapsed),
-            "max_ms": max(measured_elapsed),
-        }
-    else:
-        elapsed_summary = {"measured_calls": 0, "total_ms": None, "max_ms": None}
-        unobservable.append("tool_elapsed")
-    if actual_tool:
-        actual_summary = {
-            "measured_calls": len(actual_tool),
-            "total_ms": sum(actual_tool),
-            "max_ms": max(actual_tool),
-        }
-    else:
-        actual_summary = {"measured_calls": 0, "total_ms": None, "max_ms": None}
-        unobservable.append("actual_tool_time")
-    if read_revision_unknown:
-        unobservable.append("read_revision")
-    if missing_results:
-        unobservable.append("missing_tool_result")
-    if first_commit_time_unobservable:
-        unobservable.append("first_commit_time")
-    if total_time_ms is None:
-        unobservable.append("total_time")
-    if token_records == 0:
-        unobservable.append("tokens")
-    if correct is None:
-        unobservable.append("correctness")
-    if shell_command_unobservable:
-        unobservable.append("shell_command")
-    if status == "unreported":
-        unobservable.append("run_status")
-    if reads_without_path:
-        unobservable.append("read_path")
-    if reads_without_scope:
-        unobservable.append("read_scope")
-    invalid_line_count = sum(log.invalid_lines for log in logs)
-    if invalid_line_count:
-        unobservable.append("invalid_log_lines")
-
-    return {
-        "task": task,
-        "variant": variant,
-        "model": model,
-        "permissions": permissions,
-        "history": history,
-        "status": status,
-        "changed": changed,
-        "correct": correct,
-        "metrics": {
-            "ttfm_ms": ttfm_ms,
-            "ttfm_excluded": ttfm_excluded,
-            "calls_before_first_commit": calls_before_first_commit,
-            "calls_total": len(calls),
-            "model_rounds": len(rounds),
-            "total_time_ms": total_time_ms,
-            "failure_codes": dict(sorted(failure_codes.items())),
-            "read_required": sum(
-                count for code, count in failure_codes.items()
-                if code.endswith(".read_required")
-            ),
-            "invalid_command": sum(
-                count for code, count in failure_codes.items()
-                if code.endswith(".invalid_command")
-            ),
-            "duplicate_reads": duplicate_reads,
-            "rereads_unknown_revision": rereads_unknown_revision,
-            "tokens": token_totals if token_records else None,
-            "token_records": token_records,
-            "correct": correct,
-            "non_transactional_writes": non_transactional_writes,
-            "shell_calls": shell_calls,
-            "shell_write_calls": shell_write_calls,
-            "missing_results": missing_results,
-            "duplicate_copies": duplicate_copies,
-            "approval_wait_ms": approval_summary,
-            "tool_elapsed_ms": elapsed_summary,
-            "actual_tool_ms": actual_summary,
-            "invalid_lines": invalid_line_count,
-            "branches": branches,
-            "unobservable": sorted(set(unobservable)),
-        },
+def split_tasks(root, merged, manifest=None, invalid=0):
+    users = sorted(merged["users"].items(), key=lambda item: (item[1] is None, item[1] or 0, item[0]))
+    metadata = manifest or {}
+    variant = first_str(metadata.get("variant")) or "unknown"
+    base = {
+        "variant": variant, "model": first_str(metadata.get("model")) or "unknown",
+        "permissions": first_str(metadata.get("permissions")) or "unknown",
+        "history": first_str(metadata.get("history")) or "unknown", "invalid": invalid,
     }
+    tasks = []
+    if not users:
+        if not merged["calls"] and not merged["assistants"]:
+            return []
+        starts = [c["start"] for c in merged["calls"] if c["start"] is not None]
+        starts += [a[1] for a in merged["assistants"] if a[1] is not None]
+        tasks.append(build_task(
+            **base, task=first_str(metadata.get("task")) or task_label(root, "unassigned"),
+            status="unknown", changed=None, correct=None, modifies=None, official=False,
+            start=min(starts) if starts else None, end=None, calls=merged["calls"],
+            assistants=merged["assistants"],
+            duplicates=sum(merged["duplicates"].values()), extra_unobservable=["user_boundary"],
+        ))
+        return tasks
+    for uid, start in users:
+        calls = [c for c in merged["calls"] if c["user"] == uid]
+        assistants = [a for a in merged["assistants"] if a[3] == uid]
+        single = manifest is not None and len(users) == 1
+        label = (first_str(metadata.get("task")) or task_label(root, uid)) if single else task_label(root, uid)
+        tasks.append(build_task(
+            **base, task=label,
+            status=(first_str(metadata.get("status")) or "unknown") if single else "unknown",
+            changed=manifest_bool(metadata, "changed") if single else None,
+            correct=manifest_bool(metadata, "correct") if single else None,
+            modifies=manifest_bool(metadata, "modifies") if single else None,
+            official=single, start=start,
+            end=manifest_time(metadata, "finishedAt", "finished_at") if single else None,
+            calls=calls, assistants=assistants,
+            duplicates=sum(merged["duplicates"].get(c["id"], 0) for c in calls),
+            extra_unobservable=[] if calls or assistants else ["empty_task"],
+        ))
+    unassigned_calls = [c for c in merged["calls"] if c["user"] not in merged["users"]]
+    unassigned_assistants = [a for a in merged["assistants"] if a[3] not in merged["users"]]
+    if unassigned_calls or unassigned_assistants:
+        starts = [c["start"] for c in unassigned_calls if c["start"] is not None]
+        starts += [a[1] for a in unassigned_assistants if a[1] is not None]
+        tasks.append(build_task(
+            **base, task=task_label(root, "unassigned"), status="unknown",
+            changed=None, correct=None, modifies=None, official=False,
+            start=min(starts) if starts else None, end=None,
+            calls=unassigned_calls, assistants=unassigned_assistants,
+            duplicates=sum(merged["duplicates"].get(c["id"], 0) for c in unassigned_calls),
+            extra_unobservable=["user_boundary"],
+        ))
+    return tasks
 
 
-def median_or_none(values: list[int | float]) -> float | None:
+def analyze_run_dir(paths, manifest):
+    files = parse_sessions(paths)
+    if not files:
+        return []
+    start = manifest_time(manifest, "startedAt", "started_at")
+    end = manifest_time(manifest, "finishedAt", "finished_at")
+    tasks = []
+    for root, group in sorted(conversation_groups(files).items()):
+        merged = merge_files(group)
+        invalid = sum(pf["invalid"] for pf in group)
+        if start is None:
+            tasks.extend(split_tasks(root, merged, manifest, invalid))
+            continue
+        calls = []
+        for call in merged["calls"]:
+            moment = call["start"] if call["start"] is not None else call["result_ms"]
+            if moment is None or moment < start or (end is not None and moment > end):
+                continue
+            if end is not None and call["result_ms"] is not None and call["result_ms"] > end:
+                continue
+            calls.append(call)
+        assistants = [
+            a for a in merged["assistants"]
+            if a[1] is not None and a[1] >= start and (end is None or a[1] <= end)
+        ]
+        tasks.append(build_task(
+            task=first_str(manifest.get("task")) or task_label(root, start),
+            variant=first_str(manifest.get("variant")) or "unknown",
+            model=first_str(manifest.get("model")) or "unknown",
+            permissions=first_str(manifest.get("permissions")) or "unknown",
+            history=first_str(manifest.get("history")) or "unknown",
+            status=first_str(manifest.get("status")) or "unknown",
+            changed=manifest_bool(manifest, "changed"),
+            correct=manifest_bool(manifest, "correct"),
+            modifies=manifest_bool(manifest, "modifies"),
+            official=True, start=start, end=end, calls=calls, assistants=assistants,
+            duplicates=sum(merged["duplicates"].get(call["id"], 0) for call in calls),
+            invalid=invalid,
+        ))
+    return tasks
+
+
+def analyze(root):
+    if root.is_file():
+        session_files, run_dirs = [root], []
+    else:
+        session_files = sorted(root.rglob("*.jsonl"))
+        run_dirs = sorted(
+            {path.parent for path in root.rglob("run.json")},
+            key=lambda path: len(path.parts), reverse=True,
+        )
+    run_files, loose = {}, []
+    for path in session_files:
+        owner = next((directory for directory in run_dirs if path.is_relative_to(directory)), None)
+        if owner is None:
+            loose.append(path)
+        else:
+            run_files.setdefault(owner, []).append(path)
+    tasks = []
+    for directory, paths in sorted(run_files.items()):
+        tasks.extend(analyze_run_dir(paths, load_manifest(directory)))
+    if loose:
+        files = parse_sessions(loose)
+        for root, group in sorted(conversation_groups(files).items()):
+            tasks.extend(split_tasks(
+                root, merge_files(group), None, sum(pf["invalid"] for pf in group),
+            ))
+
+    tasks.sort(key=lambda task: (task["variant"], task["task"], task["status"]))
+    comparisons, mismatches = [], []
+    by_task = {}
+    for task in tasks:
+        by_task.setdefault(task["task"], []).append(task)
+    for name in sorted(by_task):
+        group = by_task[name]
+        configs, variant_configs = {}, {}
+        for task in group:
+            config = (task["model"], task["permissions"], task["history"])
+            configs.setdefault(config, []).append(task)
+            variant_configs.setdefault(task["variant"], set()).add(config)
+        if len(variant_configs) > 1 and len({tuple(sorted(keys)) for keys in variant_configs.values()}) > 1:
+            mismatches.append({
+                "task": name,
+                "variants": {
+                    variant: [list(config) for config in sorted(keys)]
+                    for variant, keys in sorted(variant_configs.items())
+                },
+            })
+        for config, items in sorted(configs.items()):
+            variants = {}
+            for task in items:
+                variants.setdefault(task["variant"], []).append(task)
+            if len(variants) < 2:
+                continue
+            baseline = "baseline" if "baseline" in variants else sorted(variants)[0]
+            for other in sorted(variants):
+                if other == baseline:
+                    continue
+                left, right = variants[baseline], variants[other]
+                comparisons.append({
+                    "task": name, "model": config[0], "permissions": config[1], "history": config[2],
+                    "baseline": baseline, "variant": other,
+                    "baseline_ttfm_ms": median_tasks(left, "ttfm_ms"),
+                    "variant_ttfm_ms": median_tasks(right, "ttfm_ms"),
+                    "baseline_observable_ttfm_ms": median_tasks(left, "observable_ttfm_ms"),
+                    "variant_observable_ttfm_ms": median_tasks(right, "observable_ttfm_ms"),
+                    "baseline_calls": median_tasks(left, "calls_before_first_commit"),
+                    "variant_calls": median_tasks(right, "calls_before_first_commit"),
+                    "baseline_tokens": total_tokens(left), "variant_tokens": total_tokens(right),
+                    "baseline_accuracy": accuracy(left), "variant_accuracy": accuracy(right),
+                })
+    return {"tasks": tasks, "comparisons": comparisons, "configuration_mismatches": mismatches}
+
+
+def median_tasks(tasks, key):
+    values = [task[key] for task in tasks if task[key] is not None]
     return float(statistics.median(values)) if values else None
 
 
-def summarize_variant(runs: list[dict[str, Any]]) -> dict[str, Any]:
-    eligible = [run for run in runs if run["metrics"]["ttfm_ms"] is not None]
-    correct_known = [run for run in runs if run["correct"] is not None]
-    token_runs = [run for run in runs if run["metrics"]["tokens"] is not None]
-    tokens = empty_tokens()
-    for run in token_runs:
-        for key in tokens:
-            tokens[key] += run["metrics"]["tokens"][key]
+def total_tokens(tasks):
+    totals, records = {"input": 0, "output": 0, "reasoning": 0, "cacheRead": 0, "cacheWrite": 0}, 0
+    for task in tasks:
+        if task["tokens"] is None:
+            continue
+        records += 1
+        for key in totals:
+            totals[key] += task["tokens"][key]
+    return totals if records else None
+
+
+def accuracy(tasks):
+    known = [task for task in tasks if task["correct"] is not None]
     return {
-        "runs": len(runs),
-        "tasks": sorted({run["task"] for run in runs}),
-        "ttfm_ms": median_or_none([run["metrics"]["ttfm_ms"] for run in eligible]),
-        "ttfm_eligible": len(eligible),
-        "calls_before_first_commit": median_or_none([
-            run["metrics"]["calls_before_first_commit"]
-            for run in runs
-            if run["metrics"]["calls_before_first_commit"] is not None
-        ]),
-        "model_rounds": median_or_none([run["metrics"]["model_rounds"] for run in runs]),
-        "total_time_ms": median_or_none([
-            run["metrics"]["total_time_ms"]
-            for run in runs
-            if run["metrics"]["total_time_ms"] is not None
-        ]),
-        "tokens": tokens if token_runs else None,
-        "accuracy": {
-            "correct": sum(1 for run in correct_known if run["correct"] is True),
-            "known": len(correct_known),
-            "unknown": len(runs) - len(correct_known),
-        },
-        "ttfm_excluded": dict(sorted(Counter(
-            run["metrics"]["ttfm_excluded"]
-            for run in runs
-            if run["metrics"]["ttfm_excluded"]
-        ).items())),
-        "failure_codes": dict(sorted(sum(
-            (Counter(run["metrics"]["failure_codes"]) for run in runs),
-            Counter(),
-        ).items())),
-        "duplicate_reads": sum(run["metrics"]["duplicate_reads"] for run in runs),
-        "rereads_unknown_revision": sum(run["metrics"]["rereads_unknown_revision"] for run in runs),
-        "missing_results": sum(run["metrics"]["missing_results"] for run in runs),
-        "duplicate_copies": sum(run["metrics"]["duplicate_copies"] for run in runs),
-        "non_transactional_writes": sum(run["metrics"]["non_transactional_writes"] for run in runs),
-        "shell_write_calls": sum(run["metrics"]["shell_write_calls"] for run in runs),
-        "approval_measured_calls": sum(run["metrics"]["approval_wait_ms"]["measured_calls"] for run in runs),
-        "actual_tool_measured_calls": sum(run["metrics"]["actual_tool_ms"]["measured_calls"] for run in runs),
-        "unobservable": dict(sorted(Counter(
-            item for run in runs for item in run["metrics"]["unobservable"]
-        ).items())),
+        "correct": sum(task["correct"] is True for task in known),
+        "known": len(known), "unknown": len(tasks) - len(known),
     }
 
 
-def format_number(value: float | int | None) -> str:
+def fmt(value):
     if value is None:
         return "n/a"
-    if isinstance(value, float):
-        return f"{value:.1f}"
-    return str(value)
+    return f"{value:.1f}" if isinstance(value, float) else str(value)
 
 
-def format_tokens(tokens: dict[str, int] | None) -> str:
+def fmt_tokens(tokens):
     if tokens is None:
         return "n/a"
-    return (
-        f"{tokens['input']}/{tokens['output']}/{tokens['reasoning']}/"
-        f"{tokens['cacheRead']}/{tokens['cacheWrite']}"
+    return f"{tokens['input']}/{tokens['output']}/{tokens['reasoning']}/{tokens['cacheRead']}/{tokens['cacheWrite']}"
+
+
+def fmt_accuracy(value):
+    if value["known"] == 0:
+        return f"n/a ({value['unknown']} unknown)"
+    return f"{value['correct']}/{value['known']}" + (
+        f" ({value['unknown']} unknown)" if value["unknown"] else ""
     )
 
 
-def format_accuracy(accuracy: dict[str, int]) -> str:
-    if accuracy["known"] == 0:
-        return f"n/a ({accuracy['unknown']} unknown)"
-    text = f"{accuracy['correct']}/{accuracy['known']}"
-    if accuracy["unknown"]:
-        text += f" ({accuracy['unknown']} unknown)"
-    return text
-
-
-def build_comparisons(runs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    comparisons = []
-    mismatches = []
-    tasks: dict[str, list[dict[str, Any]]] = {}
-    for run in runs:
-        tasks.setdefault(run["task"], []).append(run)
-    for task in sorted(tasks):
-        task_runs = tasks[task]
-        configs: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
-        variant_configs: dict[str, set[tuple[str, str, str]]] = {}
-        for run in task_runs:
-            config = (run["model"], run["permissions"], run["history"])
-            configs.setdefault(config, []).append(run)
-            variant_configs.setdefault(run["variant"], set()).add(config)
-        if len(variant_configs) > 1 and len({tuple(sorted(value)) for value in variant_configs.values()}) > 1:
-            mismatches.append({
-                "task": task,
-                "variants": {
-                    variant: [list(config) for config in sorted(values)]
-                    for variant, values in sorted(variant_configs.items())
-                },
-            })
-        for config, group in sorted(configs.items()):
-            variants: dict[str, list[dict[str, Any]]] = {}
-            for run in group:
-                variants.setdefault(run["variant"], []).append(run)
-            if len(variants) < 2:
-                continue
-            baseline_name = "baseline" if "baseline" in variants else sorted(variants)[0]
-            baseline = summarize_variant(variants[baseline_name])
-            for other_name in sorted(variants):
-                if other_name == baseline_name:
-                    continue
-                other = summarize_variant(variants[other_name])
-                comparisons.append({
-                    "task": task,
-                    "model": config[0],
-                    "permissions": config[1],
-                    "history": config[2],
-                    "baseline": baseline_name,
-                    "variant": other_name,
-                    "baseline_ttfm_ms": baseline["ttfm_ms"],
-                    "variant_ttfm_ms": other["ttfm_ms"],
-                    "baseline_calls": baseline["calls_before_first_commit"],
-                    "variant_calls": other["calls_before_first_commit"],
-                    "baseline_tokens": baseline["tokens"],
-                    "variant_tokens": other["tokens"],
-                    "baseline_accuracy": baseline["accuracy"],
-                    "variant_accuracy": other["accuracy"],
-                })
-    return comparisons, mismatches
-
-
-def analyze(root: Path) -> dict[str, Any]:
-    task_dirs = sorted({path.parent for path in root.rglob("run.json")})
-    if not task_dirs:
-        task_dirs = sorted({path.parent for path in root.rglob("*.jsonl")})
-    runs = [analyze_run(directory) for directory in task_dirs]
-    runs.sort(key=lambda run: (run["variant"], run["task"], run["status"]))
-    variants: dict[str, list[dict[str, Any]]] = {}
-    for run in runs:
-        variants.setdefault(run["variant"], []).append(run)
-    comparisons, mismatches = build_comparisons(runs)
-    return {
-        "runs": runs,
-        "variants": {
-            name: summarize_variant(group)
-            for name, group in sorted(variants.items())
-        },
-        "comparisons": comparisons,
-        "configuration_mismatches": mismatches,
-    }
-
-
-def render_markdown(report: dict[str, Any]) -> str:
+def render(report):
     lines = [
-        "# Agent harness evaluation analysis",
-        "",
-        "Raw commands, file bodies, error messages and paths are not reported. "
-        "File paths are compared only through SHA-256 fingerprints.",
-        "",
-        "## Runs",
-        "",
-        "| Variant | Task | Status | TTFM ms | Calls before first commit | Rounds | Total ms | read_required | invalid_command | Duplicate reads | Missing results | Tokens in/out/reason/cacheR/cacheW | Correct | Non-transactional writes | Approval ms (n) | Actual tool ms (n) |",
-        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---|---|",
+        "# Agent harness evaluation analysis", "",
+        "Reports omit prompts, commands, file bodies, error messages, raw paths, session IDs and directory names.", "",
+        "## Tasks", "",
+        "| Variant | Task | Status | TTFM ms | Observable first commit ms | Calls before | Rounds | Total ms | read_required | invalid_command | Duplicate reads | Tokens in/out/reason/cacheR/cacheW | Correct | Commits | Unmanaged writes | Shell write risk | Unknown writes | Approval ms (n) | Actual tool ms (n) |",
+        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---|---:|---:|---:|---:|---|---|",
     ]
-    for run in report["runs"]:
-        metrics = run["metrics"]
-        approval = metrics["approval_wait_ms"]
-        actual = metrics["actual_tool_ms"]
-        ttfm = metrics["ttfm_ms"]
-        ttfm_text = format_number(ttfm)
-        if ttfm is None and metrics["ttfm_excluded"]:
-            ttfm_text = f"n/a ({metrics['ttfm_excluded']})"
-        lines.append(
-            "| "
-            + " | ".join([
-                run["variant"],
-                run["task"],
-                run["status"],
-                ttfm_text,
-                format_number(metrics["calls_before_first_commit"]),
-                format_number(metrics["model_rounds"]),
-                format_number(metrics["total_time_ms"]),
-                str(metrics["read_required"]),
-                str(metrics["invalid_command"]),
-                str(metrics["duplicate_reads"])
-                + (
-                    f" (+{metrics['rereads_unknown_revision']} unknown revision)"
-                    if metrics["rereads_unknown_revision"]
-                    else ""
-                ),
-                str(metrics["missing_results"]),
-                format_tokens(metrics["tokens"]),
-                "n/a" if run["correct"] is None else str(run["correct"]).lower(),
-                str(metrics["non_transactional_writes"]),
-                f"{format_number(approval['total_ms'])} ({approval['measured_calls']})",
-                f"{format_number(actual['total_ms'])} ({actual['measured_calls']})",
-            ])
-            + " |"
+    for task in report["tasks"]:
+        duplicate = str(task["duplicate_reads"])
+        if task["rereads_unknown_revision"]:
+            duplicate += f" (+{task['rereads_unknown_revision']} unknown revision)"
+        ttfm = str(task["ttfm_ms"]) if task["ttfm_ms"] is not None else (
+            f"n/a ({task['ttfm_reason'] or task['ttfm_state']})"
         )
-    lines.extend([
-        "",
-        "## Fork branches",
-        "",
-        "| Variant | Task | Branch | Fork of | Calls | Model rounds | TTFM ms | Calls before first commit | User messages | New user messages | Follow-up calls |",
-        "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|",
-    ])
-    for run in report["runs"]:
-        for branch in run["metrics"]["branches"]:
-            branch_ttfm = branch["ttfm_ms"]
-            branch_ttfm_text = format_number(branch_ttfm)
-            if branch_ttfm is None and branch["ttfm_excluded"]:
-                branch_ttfm_text = f"n/a ({branch['ttfm_excluded']})"
-            lines.append(
-                "| "
-                + " | ".join([
-                    run["variant"],
-                    run["task"],
-                    branch["branch"],
-                    branch["fork_of"] or "none",
-                    str(branch["calls"]),
-                    str(branch["model_rounds"]),
-                    branch_ttfm_text,
-                    format_number(branch["calls_before_first_commit"]),
-                    str(branch["user_messages"]),
-                    str(branch["new_user_messages"]),
-                    "n/a" if branch["follow_up_calls"] is None else str(branch["follow_up_calls"]),
-                ])
-                + " |"
-            )
-    lines.extend([
-        "",
-        "## Variant summaries",
-        "",
-        "| Variant | Runs | Tasks | TTFM ms | TTFM eligible | Calls before | Rounds | Total ms | Tokens in/out/reason/cacheR/cacheW | Accuracy | Duplicate reads | Non-transactional writes |",
-        "|---|---:|---|---:|---:|---:|---:|---:|---|---|---:|---:|",
-    ])
-    for name, summary in report["variants"].items():
-        lines.append(
-            "| "
-            + " | ".join([
-                name,
-                str(summary["runs"]),
-                ", ".join(summary["tasks"]),
-                format_number(summary["ttfm_ms"]),
-                str(summary["ttfm_eligible"]),
-                format_number(summary["calls_before_first_commit"]),
-                format_number(summary["model_rounds"]),
-                format_number(summary["total_time_ms"]),
-                format_tokens(summary["tokens"]),
-                format_accuracy(summary["accuracy"]),
-                str(summary["duplicate_reads"]),
-                str(summary["non_transactional_writes"]),
-            ])
-            + " |"
-        )
-    lines.extend([
-        "",
-        "## Comparisons",
-        "",
-        "Only runs with the same task, model, permissions and history are compared.",
-        "",
-        "| Task | Baseline | Variant | Model | Permissions | History | TTFM ms baseline -> variant | Calls baseline -> variant | Tokens baseline -> variant | Accuracy baseline -> variant |",
-        "|---|---|---|---|---|---|---|---|---|---|",
-    ])
+        lines.append("| " + " | ".join([
+            task["variant"], task["task"], task["status"], ttfm,
+            fmt(task["observable_ttfm_ms"]), fmt(task["calls_before_first_commit"]),
+            str(task["model_rounds"]), fmt(task["total_time_ms"]),
+            str(task["read_required"]), str(task["invalid_command"]), duplicate,
+            fmt_tokens(task["tokens"]),
+            "n/a" if task["correct"] is None else str(task["correct"]).lower(),
+            str(task["transactional_commits"]), str(task["non_transactional_writes"]),
+            str(task["shell_write_risk_calls"]), str(task["unknown_write_evidence"]),
+            f"{fmt(task['approval_wait_ms']['total_ms'])} ({task['approval_wait_ms']['measured_calls']})",
+            f"{fmt(task['actual_tool_ms']['total_ms'])} ({task['actual_tool_ms']['measured_calls']})",
+        ]) + " |")
+    lines += [
+        "", "## Comparisons", "",
+        "Only tasks with the same task label, model, permissions and history are compared.", "",
+        "| Task | Baseline | Variant | TTFM baseline -> variant | Observable ms baseline -> variant | Calls baseline -> variant | Tokens baseline -> variant | Accuracy baseline -> variant |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
     if not report["comparisons"]:
-        lines.append("| n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |")
+        lines.append("| n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a |")
     for row in report["comparisons"]:
-        lines.append(
-            "| "
-            + " | ".join([
-                row["task"],
-                row["baseline"],
-                row["variant"],
-                row["model"],
-                row["permissions"],
-                row["history"],
-                f"{format_number(row['baseline_ttfm_ms'])} -> {format_number(row['variant_ttfm_ms'])}",
-                f"{format_number(row['baseline_calls'])} -> {format_number(row['variant_calls'])}",
-                f"{format_tokens(row['baseline_tokens'])} -> {format_tokens(row['variant_tokens'])}",
-                f"{format_accuracy(row['baseline_accuracy'])} -> {format_accuracy(row['variant_accuracy'])}",
-            ])
-            + " |"
-        )
+        lines.append("| " + " | ".join([
+            row["task"], row["baseline"], row["variant"],
+            f"{fmt(row['baseline_ttfm_ms'])} -> {fmt(row['variant_ttfm_ms'])}",
+            f"{fmt(row['baseline_observable_ttfm_ms'])} -> {fmt(row['variant_observable_ttfm_ms'])}",
+            f"{fmt(row['baseline_calls'])} -> {fmt(row['variant_calls'])}",
+            f"{fmt_tokens(row['baseline_tokens'])} -> {fmt_tokens(row['variant_tokens'])}",
+            f"{fmt_accuracy(row['baseline_accuracy'])} -> {fmt_accuracy(row['variant_accuracy'])}",
+        ]) + " |")
     if report["configuration_mismatches"]:
-        lines.extend([
-            "",
-            "## Not compared: configuration differs",
-            "",
-            "| Task | Variants and configurations (model, permissions, history) |",
-            "|---|---|",
-        ])
+        lines += ["", "## Not compared: configuration differs", "", "| Task | Variants and configurations |", "|---|---|"]
         for mismatch in report["configuration_mismatches"]:
             details = "; ".join(
-                f"{variant}: " + ", ".join(
-                    "(" + ", ".join(config) + ")" for config in configs
-                )
+                f"{variant}: " + ", ".join("(" + ", ".join(config) + ")" for config in configs)
                 for variant, configs in mismatch["variants"].items()
             )
             lines.append(f"| {mismatch['task']} | {details} |")
-    lines.extend([
-        "",
-        "## Failure codes",
-        "",
-        "| Variant | Codes |",
-        "|---|---|",
-    ])
-    for name, summary in report["variants"].items():
-        codes = ", ".join(f"`{code}`: {count}" for code, count in summary["failure_codes"].items()) or "none"
-        lines.append(f"| {name} | {codes} |")
-    lines.extend([
-        "",
-        "## Unobservable items",
-        "",
-        "| Variant | Item | Runs |",
-        "|---|---|---:|",
-    ])
-    for name, summary in report["variants"].items():
-        if not summary["unobservable"]:
-            lines.append(f"| {name} | none | 0 |")
-        for item, count in summary["unobservable"].items():
-            lines.append(f"| {name} | {item} | {count} |")
+    lines += ["", "## Failure codes", "", "| Variant | Task | Codes |", "|---|---|---|"]
+    rows = [
+        f"| {t['variant']} | {t['task']} | " + ", ".join(f"`{code}`: {n}" for code, n in t["failure_codes"].items()) + " |"
+        for t in report["tasks"] if t["failure_codes"]
+    ]
+    lines += rows or ["| n/a | n/a | none |"]
+    lines += ["", "## Unobservable items", "", "| Item | Tasks |", "|---|---:|"]
+    counts = Counter(item for task in report["tasks"] for item in task["unobservable"])
+    lines += [f"| {item} | {count} |" for item, count in sorted(counts.items())] or ["| none | 0 |"]
     lines.append("")
     return "\n".join(lines)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Analyze privacy-preserving agent harness evaluation logs."
-    )
-    parser.add_argument("runs", help="Directory containing per-task run.json and JSONL logs")
-    parser.add_argument("--json", action="store_true", help="Print the analysis as JSON")
+def main():
+    parser = argparse.ArgumentParser(description="Analyze privacy-preserving Openflow native agent harness logs.")
+    parser.add_argument("path", help="Run directory tree or native session folder")
+    parser.add_argument("--json", action="store_true", help="Print JSON")
     args = parser.parse_args()
-    root = Path(args.runs)
-    if not root.is_dir():
-        raise SystemExit("runs path is not a directory")
+    root = Path(args.path)
+    if not root.exists():
+        raise SystemExit("input path does not exist")
     report = analyze(root)
-    if args.json:
-        print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
-    else:
-        print(render_markdown(report))
+    print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) if args.json else render(report))
 
 
 if __name__ == "__main__":
