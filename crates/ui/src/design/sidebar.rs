@@ -1,8 +1,6 @@
-use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::sidebar::{Sidebar, SidebarItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Collapsible, Disableable, Icon, Selectable, Sizable, Size, v_flex};
@@ -12,11 +10,11 @@ use gpui_kit::{
     ParentElement as _, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, TestSupportExt as _, Window, div, px,
 };
-use theme::{AppTheme, Interaction, TypographyRole};
+use theme::{AppTheme, TypographyRole};
 
 use crate::design::count_badge::CountBadge;
 use crate::design::status::{StatusDot, StatusTone};
-use crate::motion::{MotionChannel, MotionDuration, MotionEasing, MotionSpring};
+use crate::motion::{MotionChannel, MotionDuration, MotionEasing};
 
 use super::row::{Row, navigation_profile, styled_text};
 
@@ -123,65 +121,7 @@ impl NavSection {
         if !self.is_visible(collapsed) {
             return v_flex().id(id).into_any_element();
         }
-        let profile = navigation_profile(&theme, collapsed, true);
-        let selected = self
-            .items
-            .iter()
-            .position(|item| item.selected && !item.disabled);
-        let indicator_id = ElementId::from((id.clone(), "nav-indicator"));
-        let position = window.use_keyed_state(
-            (indicator_id.clone(), SharedString::from("position")),
-            cx,
-            |_, _| Cell::new(Pixels::ZERO),
-        );
-        let active = window.is_window_active();
-        let offset = if let Some(index) = selected {
-            let target = (profile.height + theme.style.space.control_gap) * index as f32;
-            if active && !cx.reduce_motion() {
-                px(crate::motion::spring(
-                    (indicator_id.clone(), SharedString::from("slide")),
-                    target.as_f32(),
-                    MotionSpring::Move,
-                    window,
-                    cx,
-                ))
-            } else {
-                target
-            }
-        } else {
-            position.read(cx).get()
-        };
-        let opacity = crate::motion::transition(
-            (indicator_id.clone(), SharedString::from("opacity")),
-            if selected.is_some() { 1. } else { 0. },
-            if active {
-                MotionDuration::Fast
-            } else {
-                MotionDuration::Instant
-            },
-            if selected.is_some() {
-                MotionEasing::Enter
-            } else {
-                MotionEasing::Exit
-            },
-            MotionChannel::Opacity,
-            window,
-            cx,
-        );
-        let indicator = (opacity > 0.).then(|| {
-            div()
-                .id(indicator_id)
-                .test_support()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(offset)
-                .h(profile.height)
-                .rounded(profile.radius)
-                .bg(theme.state_layer(theme.colors.surface.panel, Interaction::Selected))
-                .opacity(opacity)
-                .on_prepaint(move |_, _, cx| position.read(cx).set(offset))
-        });
+        let profile = navigation_profile(&theme, collapsed);
         let mut focus_targets: Vec<(FocusHandle, bool)> = Vec::new();
         let mut rows = Vec::new();
         for item in self.items {
@@ -197,7 +137,7 @@ impl NavSection {
             if navigable {
                 focus_targets.push((handle.clone(), true));
             }
-            rows.push(item.render_nav(handle, collapsed, region_focused, true, window, cx));
+            rows.push(item.render_nav(handle, collapsed, region_focused, window, cx));
         }
         let title = self.title;
         let title_id = ElementId::from((id.clone(), "title"));
@@ -249,9 +189,7 @@ impl NavSection {
             })
             .child(
                 v_flex()
-                    .relative()
                     .gap(theme.style.space.control_gap)
-                    .children(indicator)
                     .children(rows),
             )
             .into_any_element()
@@ -364,7 +302,6 @@ impl NavItem {
         handle: FocusHandle,
         rail: bool,
         region_focused: bool,
-        section_indicator: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
@@ -401,11 +338,7 @@ impl NavItem {
         let row = row.when_some(on_click, |row, handler| {
             row.on_click(move |event, window, cx| (handler.as_ref())(event, window, cx))
         });
-        let rendered = row.render_profile(
-            navigation_profile(&theme, rail, section_indicator),
-            window,
-            cx,
-        );
+        let rendered = row.render_profile(navigation_profile(&theme, rail), window, cx);
         if rail {
             div()
                 .id(ElementId::Name(format!("{}-rail", self.id).into()))
@@ -447,7 +380,7 @@ impl RenderOnce for NavItem {
             )
             .read(cx)
             .clone();
-        self.render_nav(handle, false, false, false, window, cx)
+        self.render_nav(handle, false, false, window, cx)
     }
 }
 
@@ -524,7 +457,7 @@ mod tests {
     extern crate gpui_kit as gpui;
 
     use gpui_kit::assets::IconName;
-    use gpui_kit::base::{ReduceMotionPreference, h_flex, set_reduce_motion_preference};
+    use gpui_kit::base::h_flex;
     use gpui_kit::component::Selectable as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
@@ -784,24 +717,19 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn nav_section_indicator_skips_slide_when_entering_from_other_section(cx: &mut TestAppContext) {
-        let theme = theme();
-        let half_fade = theme.style.motion.fast / 2;
+    fn nav_selection_switches_within_section_without_indicator(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
-            theme::install(theme, cx);
-            set_reduce_motion_preference(ReduceMotionPreference::Allow, cx);
+            theme::install(theme(), cx);
         });
         let (sidebar, window) = cx.add_window_view(|_, _| SidebarHost {
             selected: "home",
-            collapsed: true,
+            collapsed: false,
         });
-        let main_indicator = ElementId::from((ElementId::from("main"), "nav-indicator"));
-        let other_indicator = ElementId::from((ElementId::from("other"), "nav-indicator"));
-        window.update(|window, _| window.activate_window());
-        window.run_until_parked();
         window.update(|window, cx| {
             window.render_frame(cx);
+            assert_eq!(window.find("home").selected(), Some(true));
+            assert_eq!(window.find("projects").selected(), Some(false));
         });
         window.update(|window, cx| {
             sidebar.update(cx, |sidebar, cx| {
@@ -809,62 +737,37 @@ mod tests {
                 cx.notify();
             });
             window.render_frame(cx);
-            let indicator = window.find(main_indicator).bounds();
-            assert_eq!(indicator.origin.y, window.find("home").bounds().origin.y);
+            let indicator = ElementId::from((ElementId::from("main"), "nav-indicator"));
+            assert!(window.try_find(indicator).is_none());
+            assert_eq!(window.find("projects").selected(), Some(true));
+            assert_eq!(window.find("home").selected(), Some(false));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn nav_selection_switches_across_sections_without_indicator(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(theme(), cx);
+        });
+        let (sidebar, window) = cx.add_window_view(|_, _| SidebarHost {
+            selected: "home",
+            collapsed: true,
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
             sidebar.update(cx, |sidebar, cx| {
                 sidebar.selected = "settings";
                 cx.notify();
             });
             window.render_frame(cx);
-        });
-        window.cx.background_executor.advance_clock(half_fade);
-        window.update(|window, cx| {
-            window.render_frame(cx);
-            let indicator = window.find(other_indicator).bounds();
-            assert_eq!(
-                indicator.origin.y,
-                window.find("settings").bounds().origin.y
-            );
-        });
-    }
-
-    #[gpui_kit::test]
-    fn nav_section_indicator_settles_on_the_target_row_within_a_section(cx: &mut TestAppContext) {
-        const SETTLE_STEPS: usize = 6;
-        let theme = theme();
-        let settle_step = theme.style.motion.slow;
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            theme::install(theme, cx);
-            set_reduce_motion_preference(ReduceMotionPreference::Allow, cx);
-        });
-        let (sidebar, window) = cx.add_window_view(|_, _| SidebarHost {
-            selected: "home",
-            collapsed: true,
-        });
-        let main_indicator = ElementId::from((ElementId::from("main"), "nav-indicator"));
-        window.update(|window, _| window.activate_window());
-        window.run_until_parked();
-        window.update(|window, cx| {
-            window.render_frame(cx);
-        });
-        window.update(|window, cx| {
-            sidebar.update(cx, |sidebar, cx| {
-                sidebar.selected = "projects";
-                cx.notify();
-            });
-            window.render_frame(cx);
-        });
-        for _ in 0..SETTLE_STEPS {
-            window.cx.background_executor.advance_clock(settle_step);
-            window.run_until_parked();
-            window.update(|window, cx| window.render_frame(cx));
-        }
-        window.update(|window, _| {
-            assert_eq!(
-                window.find(main_indicator).bounds().origin.y,
-                window.find("projects").bounds().origin.y
-            );
+            for section in ["main", "other"] {
+                let indicator = ElementId::from((ElementId::from(section), "nav-indicator"));
+                assert!(window.try_find(indicator).is_none());
+            }
+            assert_eq!(window.find("settings").selected(), Some(true));
+            assert_eq!(window.find("home").selected(), Some(false));
+            assert_eq!(window.find("projects").selected(), Some(false));
         });
     }
 }

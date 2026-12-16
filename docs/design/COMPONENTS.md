@@ -423,7 +423,7 @@ Replaces: the text segmented control and accent color text buttons in `settings/
 | API | `AppSidebar::new(id).collapsed(bool).header(…).footer(…).section(NavSection)`; `NavSection::new(id).title(…).item(…).hide_when_collapsed(bool)`; `NavItem::new(id, icon, label).count(usize).status(StatusTone).selected(bool).on_click(…)` |
 | Caption | A section title is `Caption` in `text.muted`, aligned to the leading icon at the row’s horizontal padding. No extra gap precedes the first group; each later titled group has `space.section_gap` above it. The caption is hidden on the 52 rail, while `hide_when_collapsed` still controls the section itself. Captions do not restyle or re-indent rows. |
 | Implementation | Based on Kit `Sidebar` (`collapsible`, `collapsed`, `gpui-component-0.12.0/src/sidebar/mod.rs:276,282`), width tokens `layout.sidebar_width` / `rail_width` |
-| Motion | The selected background slides vertically with `MotionSpring::Move` between equal-height rows of the same `NavSection`. Between sections each indicator fades at its own row position. The icon rail uses the same indicator. Reduced Motion snaps the position and caps fades at `motion.fast`. Document tabs switch instantly. |
+| Motion | Navigation selection switches immediately through `Row` with no sliding indicator. Document tabs switch instantly. |
 | Replaces | `shell/root.rs:1087` sidebar assembly, `settings/shell_and_general.rs:1770-1802` hand-written settings sidebar |
 
 #### SimpleTable

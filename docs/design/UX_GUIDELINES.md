@@ -142,7 +142,7 @@ A screen has only one solid primary button: when several cards on a settings pag
 ### Global Sidebar
 
 - Structure: brand row (Logo + name + collapse button) → search entry (opens the command palette) → main navigation → `最近打开` (Recently opened) group → bottom workspace row. Settings pages use the **same** sidebar component, with main navigation replaced by settings sections and a "返回" (Back) row at the top.
-- Group captions and spacing: group titles use muted `Caption` text aligned with the row labels through the shared `RowProfile::label_inset` (`padding_x + icon_size + gap`), not with the row icon. A titled group that follows another visible group gets `space.section_gap` above its caption; the first group, untitled groups and the icon rail add no extra gap, and no divider is drawn. The caption stays `space.control_gap` above its rows, outside the selection indicator, and uses the Caption line height rather than a full navigation row so the group header stays compact.
+- Group captions and spacing: group titles use muted `Caption` text aligned with the row labels through the shared `RowProfile::label_inset` (`padding_x + icon_size + gap`), not with the row icon. A titled group that follows another visible group gets `space.section_gap` above its caption; the first group, untitled groups and the icon rail add no extra gap, and no divider is drawn. The caption stays `space.control_gap` above its rows and uses the Caption line height rather than a full navigation row so the group header stays compact.
 - Nav item NavItem: height 30 (Precision) / 34 (Tactile), icon 16 + text `Navigation` 13/20, left/right padding 10, radius `radius.md`. Selected: `state.selected` background + `accent.text` text and icon + weight 500; hover `state.hover`; keyboard focus a 2 px inset focus ring (the sidebar clips outer rings).
 - Nav items and "Recently opened" items share the same left edge: icon column 16 wide, status dot centered within the icon column.
 - Counts (project count) use `Metadata`, right-aligned.
@@ -185,7 +185,7 @@ Rules:
 
 ## Interaction States
 
-State priority: disabled > pressed > hover > default; selected is a persistent state that stacks with the previous four; keyboard focus is drawn independently and visible together with hover and selection. Hover and pressed overlays are immediate discrete styles; changes to selection, switch, and enabled states transition per `motion.normal` (see [Design Language · Feasibility Boundaries](DESIGN_LANGUAGE.md#gpui-feasibility-boundaries)). Cursor rules are in [Design Language · Cursors](DESIGN_LANGUAGE.md#cursors).
+State priority: disabled > pressed > hover > default; selected is a persistent state that stacks with the previous four; keyboard focus is drawn independently and visible together with hover and selection. Hover and pressed overlays are immediate discrete styles; changes to selection, switch, and enabled states transition per `motion.normal` (see [Design Language · Feasibility Boundaries](DESIGN_LANGUAGE.md#gpui-feasibility-boundaries)), except sidebar navigation selection, which switches immediately. Cursor rules are in [Design Language · Cursors](DESIGN_LANGUAGE.md#cursors).
 
 | Component family | Hover | Pressed | Keyboard focus | Selected / Open | Disabled | Loading |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -240,8 +240,8 @@ Motion is limited to the placements below and the [expressiveness tier](DESIGN_L
 | Pattern | Where used | Tier ceiling | Reduced Motion |
 | --- | --- | --- | --- |
 | Overlay enter/exit | Dialog and AlertDialog (FadeSlide) | E0 | Show and hide immediately |
-| Status color transition | Navigation and list selection, switch tracks, primary buttons becoming enabled, save status dot | E1 | Show the final color immediately |
-| Sliding indicator | SegmentedControl (grid / list, all / needs attention, ratio, duration, language, Files / Outline / Assets / Skills), Settings Underline Tabs, and the active row in an equal-height `AppSidebar` group | E0 | Position switches immediately |
+| Status color transition | List selection, switch tracks, primary buttons becoming enabled, save status dot | E1 | Show the final color immediately |
+| Sliding indicator | SegmentedControl (grid / list, all / needs attention, ratio, duration, language, Files / Outline / Assets / Skills), Settings Underline Tabs | E0 | Position switches immediately |
 | Content swap | Provider configuration dialog changing from configuring to configured, and asset preview switching between image and video | E0 dialog, E2 preview | `motion.fast` cross-fade, height and position immediate |
 | Route Content Swap | Main content only for Home, Projects, Assets and Plugins, and for entering or leaving Workspace or Settings. Also applies to Settings model list ↔ detail and Workspace canvas ↔ document split. Sidebars and top bar stay fixed. | E0 Settings, E1 shell and split | Fade capped at `motion.fast`, no offset |
 | Expand / collapse | Log row details, Agent tool call cards and form Advanced group. In the file tree only the folder chevron rotates. Child rows are shown and hidden immediately. | E0 logs and forms, E1 tool calls and file tree | Rotation and height immediate. Any fade is capped at `motion.fast`. |

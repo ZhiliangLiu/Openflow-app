@@ -2489,7 +2489,7 @@ impl ComponentGalleryView {
             }
             StoryId::Sidebar => {
                 let collapsed = p.sidebar_collapsed;
-                let profile = navigation_profile(theme, collapsed, false);
+                let profile = navigation_profile(theme, collapsed);
                 let header = h_flex()
                     .h(profile.height)
                     .w_full()
