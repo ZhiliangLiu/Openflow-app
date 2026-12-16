@@ -1417,15 +1417,15 @@ mod tests {
     fn protected_agent_edits_are_checked_after_path_normalization() {
         let temp = tempfile::tempdir().expect("temp");
         let root = temp.path().join("project");
-        std::fs::create_dir_all(root.join("canvases")).expect("canvases");
-        std::fs::write(root.join("canvases/main.json"), "{}").expect("canvas");
+        std::fs::create_dir_all(root.join("canvases/main")).expect("canvases");
+        std::fs::write(root.join("canvases/main/canvas.json"), "{}").expect("canvas");
         let root = std::fs::canonicalize(&root).expect("canonical root");
-        let protected_canvases = HashSet::from(["canvases/main.json".to_owned()]);
-        let absolute = root.join("canvases/main.json");
+        let protected_canvases = HashSet::from(["canvases/main/canvas.json".to_owned()]);
+        let absolute = root.join("canvases/main/canvas.json");
         let manifest = root.join("openflow.toml");
         for path in [
-            "canvases/main.json",
-            "./canvases/main.json",
+            "canvases/main/canvas.json",
+            "./canvases/main/canvas.json",
             absolute.to_str().expect("path"),
             "openflow.toml",
             "./openflow.toml",
@@ -1714,7 +1714,7 @@ mod tests {
             "LEGACY/notes.txt",
             "results/cover.xml",
             "openflow.toml",
-            "canvases/main.json",
+            "canvases/main/canvas.json",
         ] {
             let error = host
                 .check_managed_paths(

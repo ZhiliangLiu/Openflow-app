@@ -1025,7 +1025,7 @@ fn generation_prompt_reads_the_prompt_body() {
     seed(&handle, &runtime);
 
     let snapshot = snapshot(&handle);
-    let row = snapshot.row("shot").expect("generation row");
+    let row = snapshot.resolve_row("shot").expect("generation row");
     assert_eq!(
         generation_prompt(&snapshot, row).as_deref(),
         Some("@{linxiao} 缓缓转身，@{linxiao} 停住。")
@@ -1057,7 +1057,7 @@ fn prompt_drop_appends_through_one_text_patch() {
     let text = String::from_utf8_lossy(&bytes);
     assert!(text.contains("停住。 @{inn}</prompt>"));
     let snapshot = snapshot(&handle);
-    let row = snapshot.row("shot").expect("generation row");
+    let row = snapshot.resolve_row("shot").expect("generation row");
     assert_eq!(existing_input_roles(&snapshot, row), ["first-frame"]);
 
     runtime.block_on(harness.shutdown()).expect("test shutdown");

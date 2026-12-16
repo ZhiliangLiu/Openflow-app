@@ -1381,7 +1381,7 @@ fn entity_draft(snapshot: &SemanticSnapshot, target: &Target) -> Option<EntityDr
     let TargetAddress::Symbol { root, .. } = target.address() else {
         return None;
     };
-    let root_row = snapshot.row(root.as_str())?;
+    let root_row = snapshot.resolve_row(root.as_str())?;
     if root_row.category() != SymbolCategory::Entity {
         return None;
     }
@@ -1447,7 +1447,7 @@ fn variant_choices(snapshot: &SemanticSnapshot, draft: &EntityDraft) -> Vec<Refe
             candidate.variant = variant.clone();
             candidate.media = draft.media.clone().filter(|media| {
                 snapshot
-                    .row(&format!("{}/{}/{}", draft.root, variant, media))
+                    .resolve_row(&format!("{}/{}/{}", draft.root, variant, media))
                     .is_some_and(|row| row.category() == SymbolCategory::Media)
             });
             let (value, _) = resolved_entity(snapshot, &candidate)?;

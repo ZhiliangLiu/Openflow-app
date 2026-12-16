@@ -454,6 +454,18 @@ impl SemanticSnapshot {
         self.core.row(address)
     }
 
+    pub fn resolve_row(&self, address: &str) -> Option<&project_model::SymbolRow> {
+        self.core.resolve_row(address)
+    }
+
+    pub fn resolve_row_in_scope(
+        &self,
+        scope: &project_model::SymbolScope,
+        address: &str,
+    ) -> Option<&project_model::SymbolRow> {
+        self.core.resolve_row_in_scope(scope, address)
+    }
+
     pub fn text(&self, path: &str) -> Option<&str> {
         self.core.text(path)
     }
@@ -470,8 +482,16 @@ impl SemanticSnapshot {
     }
 
     pub fn resolve_reference(&self, source: &str) -> Result<ResolvedTarget, Diagnostic> {
+        self.resolve_reference_in_scope(&project_model::SymbolScope::Global, source)
+    }
+
+    pub fn resolve_reference_in_scope(
+        &self,
+        scope: &project_model::SymbolScope,
+        source: &str,
+    ) -> Result<ResolvedTarget, Diagnostic> {
         let target = Target::parse(source)?;
-        project_model::resolve(&self.core, &target)
+        project_model::resolve_in_scope(&self.core, scope, &target)
     }
 
     pub fn freshness(&self, node: &SymbolId) -> Option<Freshness> {

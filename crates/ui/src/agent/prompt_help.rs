@@ -368,7 +368,7 @@ pub(crate) fn proposal_node_name(
     node: &SymbolId,
 ) -> Option<String> {
     snapshot
-        .and_then(|snapshot| snapshot.row(node.as_str()))
+        .and_then(|snapshot| snapshot.resolve_row(node.as_str()))
         .map(|row| row.display_name().to_owned())
 }
 
@@ -382,7 +382,7 @@ pub(crate) fn live_prompt_for_node(
         .map(str::to_owned)
         .or_else(|| {
             snapshot
-                .and_then(|snapshot| snapshot.row(node.as_str()))
+                .and_then(|snapshot| snapshot.resolve_row(node.as_str()))
                 .and_then(|row| row.generation_prompt())
                 .map(str::to_owned)
         })
@@ -394,7 +394,7 @@ pub(crate) fn node_locked(app_state: &AppState, node: &SymbolId) -> bool {
         .semantic_snapshot()
         .and_then(|snapshot| {
             snapshot
-                .row(node.as_str())
+                .resolve_row(node.as_str())
                 .map(|row| row.generation_locked())
         })
         .unwrap_or(false)
@@ -403,7 +403,7 @@ pub(crate) fn node_locked(app_state: &AppState, node: &SymbolId) -> bool {
 pub(crate) fn node_missing(app_state: &AppState, node: &SymbolId) -> bool {
     app_state
         .semantic_snapshot()
-        .is_some_and(|snapshot| snapshot.row(node.as_str()).is_none())
+        .is_some_and(|snapshot| snapshot.resolve_row(node.as_str()).is_none())
 }
 
 pub(crate) fn composer_models(

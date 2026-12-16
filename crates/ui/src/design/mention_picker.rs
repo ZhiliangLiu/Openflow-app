@@ -191,7 +191,7 @@ fn ancestor_display_label(snapshot: &SemanticSnapshot, address: &str) -> Option<
         }
         prefix.push_str(segment);
         let label = snapshot
-            .row(&prefix)
+            .resolve_row(&prefix)
             .map(|row| row.display_name().to_owned())
             .unwrap_or_else(|| (*segment).to_owned());
         labels.push(label);
@@ -215,7 +215,7 @@ fn display_path_names(snapshot: &SemanticSnapshot, address: &str) -> Option<Stri
         }
         prefix.push_str(segment);
         let label = snapshot
-            .row(&prefix)
+            .resolve_row(&prefix)
             .map(|row| row.display_name().to_owned())
             .unwrap_or_else(|| segment.to_owned());
         labels.push(label);
@@ -389,7 +389,7 @@ impl MentionCandidate {
         {
             return None;
         }
-        let row = snapshot.row(candidate.address())?;
+        let row = snapshot.resolve_row(candidate.address())?;
         if !matches!(
             row.category(),
             SymbolCategory::Entity | SymbolCategory::Variant
@@ -1365,7 +1365,7 @@ fn resolved_display_with_canvas(
             let name = if resolved.category() == SymbolCategory::Variant {
                 resolved
                     .source_symbol()
-                    .and_then(|root| snapshot.row(root.as_str()))
+                    .and_then(|root| snapshot.resolve_row(root.as_str()))
                     .map(|row| row.display_name().to_owned())
                     .unwrap_or_else(|| resolved.display_name().to_owned())
             } else {

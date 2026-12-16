@@ -950,7 +950,7 @@ impl CandidateStrip {
             cx.notify();
             return;
         };
-        let Some(entity_row) = snapshot.row(target_spec.entity.as_str()) else {
+        let Some(entity_row) = snapshot.resolve_row(target_spec.entity.as_str()) else {
             self.error = Some(t!("node.candidate.project_unavailable").into_owned().into());
             cx.notify();
             return;
@@ -1490,7 +1490,7 @@ impl Render for CandidateStrip {
             .ok()
             .and_then(|snapshot| {
                 snapshot
-                    .row(self.node.as_str())
+                    .resolve_row(self.node.as_str())
                     .and_then(|row| row.generation_kind())
             })
             == Some(app::GenerationKind::Image);
@@ -1842,7 +1842,7 @@ fn resolve_recommended_entity_target(
     node: &app::SymbolId,
     hint: Option<&(app::SymbolId, app::SymbolId)>,
 ) -> Option<RecommendedEntityTarget> {
-    let row = snapshot.row(node.as_str())?;
+    let row = snapshot.resolve_row(node.as_str())?;
     if row.generation_kind() != Some(app::GenerationKind::Image) {
         return None;
     }
@@ -1857,7 +1857,7 @@ fn resolve_recommended_entity_target(
     {
         return None;
     }
-    let entity_row = snapshot.row(entity.as_str())?;
+    let entity_row = snapshot.resolve_row(entity.as_str())?;
     if entity_row.category() != app::SymbolCategory::Entity
         || entity_row.entity_kind() == Some(app::EntityKind::Voice)
     {
@@ -1868,7 +1868,7 @@ fn resolve_recommended_entity_target(
     } else {
         let variant_address = format!("{}/{}", entity.as_str(), variant.as_str());
         let variant_name = snapshot
-            .row(&variant_address)
+            .resolve_row(&variant_address)
             .map(project_model::SymbolRow::display_name)
             .unwrap_or_else(|| variant.as_str());
         format!("{} · {variant_name}", entity_row.display_name())
@@ -1907,7 +1907,7 @@ fn extract_desc_entity_targets(
             let mut parts = base.split('/');
             if let Some(root_str) = parts.next()
                 && let Ok(entity_id) = app::SymbolId::parse(root_str)
-                && let Some(entity_row) = snapshot.row(entity_id.as_str())
+                && let Some(entity_row) = snapshot.resolve_row(entity_id.as_str())
                 && entity_row.category() == app::SymbolCategory::Entity
                 && entity_row.entity_kind() != Some(app::EntityKind::Voice)
             {

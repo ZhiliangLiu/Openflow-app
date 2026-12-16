@@ -1975,7 +1975,7 @@ impl CreativeStudioPanel {
             .app_state
             .read(cx)
             .semantic_snapshot()
-            .and_then(|snapshot| snapshot.row(&target_node))
+            .and_then(|snapshot| snapshot.resolve_row(&target_node))
             .map(|row| row.display_name().trim().to_owned())
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| target_node.clone());
@@ -2491,7 +2491,7 @@ impl CreativeStudioPanel {
                                         .app_state
                                         .read(cx)
                                         .semantic_snapshot()
-                                        .and_then(|snapshot| snapshot.row(speaker.as_str()))
+                                        .and_then(|snapshot| snapshot.resolve_row(speaker.as_str()))
                                         .map(|row| row.display_name().to_owned())
                                         .filter(|name| !name.trim().is_empty())
                                         .unwrap_or_else(|| humanize_identifier(speaker));
@@ -3168,7 +3168,7 @@ impl CreativeStudioPanel {
                         snapshot
                             .core()
                             .row_in_scope(node.scope(), node.id().as_str())
-                            .or_else(|| snapshot.core().row(node.id().as_str()))
+                            .or_else(|| snapshot.resolve_row(node.id().as_str()))
                     })
                     .map(|row| {
                         let name = row.display_name().trim();

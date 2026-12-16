@@ -1052,7 +1052,7 @@ impl SemanticInspector {
         let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
             return;
         };
-        let Some(row) = snapshot.row(node.as_str()) else {
+        let Some(row) = snapshot.resolve_row(node.as_str()) else {
             return;
         };
         if row.generation_locked() {
@@ -1507,9 +1507,9 @@ impl SemanticInspector {
                 .as_deref()
                 .filter(|variant| *variant != "default")
                 .map(|variant| format!("{entity}/{variant}"))
-                .filter(|address| snapshot.row(address).is_some())
+                .filter(|address| snapshot.resolve_row(address).is_some())
                 .unwrap_or_else(|| entity.clone());
-            if snapshot.row(&target).is_some() {
+            if snapshot.resolve_row(&target).is_some() {
                 return Some(SemanticInspectorTarget::Address(target));
             }
         }
@@ -1525,13 +1525,13 @@ impl SemanticInspector {
             match resolved.category() {
                 app::SymbolCategory::Entity | app::SymbolCategory::Variant => {
                     let address = resolved.address();
-                    if snapshot.row(address).is_some() {
+                    if snapshot.resolve_row(address).is_some() {
                         return Some(SemanticInspectorTarget::Address(address.to_owned()));
                     }
                     if let Some(root) = resolved
                         .source_symbol()
                         .map(|symbol| symbol.as_str())
-                        .filter(|root| snapshot.row(root).is_some())
+                        .filter(|root| snapshot.resolve_row(root).is_some())
                     {
                         return Some(SemanticInspectorTarget::Address(root.to_owned()));
                     }
@@ -2055,7 +2055,7 @@ impl SemanticInspector {
         let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
             return;
         };
-        let Some(row) = snapshot.row(&address) else {
+        let Some(row) = snapshot.resolve_row(&address) else {
             return;
         };
         let bindings = generation_input_bindings(&snapshot, row);
@@ -2118,7 +2118,7 @@ impl SemanticInspector {
         let Some(selected) = self.selected.clone() else {
             return;
         };
-        let Some(row) = snapshot.row(&selected) else {
+        let Some(row) = snapshot.resolve_row(&selected) else {
             return;
         };
         if row.category() != app::SymbolCategory::Entity
@@ -2228,7 +2228,7 @@ impl SemanticInspector {
         if snapshot.core().output_media_in(&node_key).is_none() {
             return;
         }
-        let Some(entity_row) = snapshot.row(entity_id.as_str()) else {
+        let Some(entity_row) = snapshot.resolve_row(entity_id.as_str()) else {
             return;
         };
         let entity_file = entity_row.file().to_owned();
@@ -2467,7 +2467,7 @@ impl SemanticInspector {
     pub fn selected_drag(&self, cx: &App) -> Option<SemanticLibraryDrag> {
         let address = self.selected.as_deref()?;
         let snapshot = self.app_state.read(cx).semantic_snapshot()?;
-        let row = snapshot.row(address)?;
+        let row = snapshot.resolve_row(address)?;
         let group = match row.category() {
             app::SymbolCategory::Entity => LibraryEntryGroup::Entity,
             app::SymbolCategory::GenerationNode => LibraryEntryGroup::GenerationNode,
@@ -2766,7 +2766,7 @@ impl SemanticInspector {
         let Some(variant) = self.selected_media_variant(&snapshot, &address) else {
             return;
         };
-        let Some(row) = snapshot.row(&address) else {
+        let Some(row) = snapshot.resolve_row(&address) else {
             return;
         };
         let Some(source) = snapshot.text(row.file()).map(str::to_owned) else {
@@ -3303,7 +3303,7 @@ impl SemanticInspector {
         let Some(snapshot) = snapshot else {
             return;
         };
-        let Some(row) = snapshot.row(&address) else {
+        let Some(row) = snapshot.resolve_row(&address) else {
             return;
         };
         let name = row.display_name().to_owned();
@@ -3368,7 +3368,7 @@ impl SemanticInspector {
             .and_then(|variant| variant_description(snapshot, address, variant))
             .unwrap_or_default();
         let source_text = snapshot
-            .row(address)
+            .resolve_row(address)
             .and_then(|row| snapshot.text(row.file()))
             .map(str::to_owned);
         let variant_focused = self
@@ -3415,7 +3415,7 @@ impl SemanticInspector {
         self.app_state
             .read(cx)
             .semantic_snapshot()
-            .and_then(|snapshot| snapshot.row(address).cloned())
+            .and_then(|snapshot| snapshot.resolve_row(address).cloned())
     }
 
     fn selected_media_variant(
@@ -3456,11 +3456,11 @@ impl SemanticInspector {
     fn media_reference_for_media(&self, media: &MediaEntry, cx: &App) -> Option<String> {
         let address = self.selected.as_deref()?;
         let snapshot = self.app_state.read(cx).semantic_snapshot()?;
-        let row = snapshot.row(address)?;
+        let row = snapshot.resolve_row(address)?;
         let variant = self.selected_media_variant(snapshot, address)?;
         let media_address = format!("{}/{}/{}", row.root().as_str(), variant, media.id);
         if snapshot
-            .row(&media_address)
+            .resolve_row(&media_address)
             .is_none_or(|row| row.category() != app::SymbolCategory::Media)
         {
             return None;
@@ -3560,7 +3560,7 @@ impl SemanticInspector {
             cx.notify();
             return;
         };
-        let Some(row) = snapshot.row(&address) else {
+        let Some(row) = snapshot.resolve_row(&address) else {
             self.media_rename = None;
             cx.notify();
             return;
@@ -4318,7 +4318,7 @@ impl SemanticInspector {
             cx.notify();
             return;
         };
-        let Some(row) = snapshot.row(&address).cloned() else {
+        let Some(row) = snapshot.resolve_row(&address).cloned() else {
             self.error = Some(t!("workspace.inspector.diagnostic_project_unavailable").into());
             cx.notify();
             return;
@@ -4339,7 +4339,7 @@ impl SemanticInspector {
         }
         let entity_kind = row
             .entity_kind()
-            .or_else(|| snapshot.row(row.root().as_str()).and_then(|root| root.entity_kind()));
+            .or_else(|| snapshot.resolve_row(row.root().as_str()).and_then(|root| root.entity_kind()));
         let current_variant = self
             .selected_variant
             .clone()
@@ -4967,7 +4967,9 @@ fn generation_status_label(
     if row.generation_locked() {
         return (StatusTone::Warning, "canvas.semantic.status.locked");
     }
-    let status = SemanticCardStatus::from_freshness(snapshot.freshness(row.root()));
+    let key = app::NodeKey::new(row.scope().clone(), row.root().clone());
+    let status =
+        SemanticCardStatus::from_freshness(snapshot.core().freshness_in(&key));
     (status.tone(), status.label_key())
 }
 
@@ -5008,7 +5010,7 @@ fn default_variant(snapshot: &app::SemanticSnapshot, address: &str) -> Option<St
 }
 
 fn variant_selection(snapshot: &app::SemanticSnapshot, address: &str) -> Option<String> {
-    match snapshot.row(address) {
+    match snapshot.resolve_row(address) {
         Some(row) if row.category() == app::SymbolCategory::Variant => row
             .members()
             .first()
@@ -5024,7 +5026,7 @@ fn variant_exists(snapshot: &app::SemanticSnapshot, address: &str, variant: &str
 }
 
 fn variants(snapshot: &app::SemanticSnapshot, address: &str) -> Vec<(String, String)> {
-    let Some(root) = snapshot.row(address) else {
+    let Some(root) = snapshot.resolve_row(address) else {
         return Vec::new();
     };
     let mut variants = snapshot
@@ -5057,7 +5059,7 @@ fn variant_description(
     address: &str,
     variant: &str,
 ) -> Option<String> {
-    let root = snapshot.row(address)?;
+    let root = snapshot.resolve_row(address)?;
     snapshot
         .core()
         .symbols()
@@ -5083,7 +5085,7 @@ struct MediaEntry {
 }
 
 fn media_rows(snapshot: &app::SemanticSnapshot, address: &str, variant: &str) -> Vec<MediaEntry> {
-    let Some(root) = snapshot.row(address) else {
+    let Some(root) = snapshot.resolve_row(address) else {
         return Vec::new();
     };
     let mut rows = snapshot
@@ -5354,7 +5356,7 @@ fn preview_slot_source_details(
         }
         SlotSource::TextOutput { node } => {
             let display = snapshot
-                .and_then(|snapshot| snapshot.row(node.as_str()))
+                .and_then(|snapshot| snapshot.resolve_row(node.as_str()))
                 .map(|row| row.display_name().to_owned())
                 .unwrap_or_else(|| node.as_str().to_owned());
             (display, Some(format!("@{{{}}}", node.as_str())), None)
@@ -5476,7 +5478,7 @@ fn input_target_display_name(
         return resolved.display_name().to_owned();
     }
     let base = target_base_address(target);
-    if let Some(row) = snapshot.row(&base) {
+    if let Some(row) = snapshot.resolve_row(&base) {
         return row.display_name().to_owned();
     }
     base.rsplit('/').next().unwrap_or(base.as_str()).to_owned()
@@ -5793,7 +5795,7 @@ fn entity_allows_role(snapshot: &app::SemanticSnapshot, row: &app::SymbolRow, ro
     }
     let is_voice = row.entity_kind().or_else(|| {
         snapshot
-            .row(row.root().as_str())
+            .resolve_row(row.root().as_str())
             .and_then(|root| root.entity_kind())
     }) == Some(app::EntityKind::Voice);
     if matches!(
@@ -5950,7 +5952,7 @@ fn candidate_entity_kind_label(
 ) -> String {
     let kind = symbol.entity_kind().or_else(|| {
         snapshot
-            .row(symbol.root().as_str())
+            .resolve_row(symbol.root().as_str())
             .and_then(|row| row.entity_kind())
     });
     EntityCategory::from_kind(kind.map(|kind| kind.as_str()))
@@ -6184,7 +6186,7 @@ fn add_input_menu_entries_for_roles(
                 }
                 app::SymbolCategory::Variant => {
                     let entity_name = snapshot
-                        .row(symbol.root().as_str())
+                        .resolve_row(symbol.root().as_str())
                         .map(|row| row.display_name())
                         .unwrap_or_default();
                     if entity_name.is_empty() || entity_name == display_name {
@@ -6198,7 +6200,7 @@ fn add_input_menu_entries_for_roles(
             let thumbnail_path = input_primary_image_path(snapshot, &target);
             let aliases = symbol.aliases().join(" ");
             let root_name = snapshot
-                .row(symbol.root().as_str())
+                .resolve_row(symbol.root().as_str())
                 .map(|row| row.display_name())
                 .unwrap_or_default();
             let search_text = candidate_search_text(&[
@@ -7067,7 +7069,8 @@ fn generation_source_for_media(
         .strip_prefix("media/")
         .unwrap_or(path.as_str());
     for row in snapshot.core().generation_nodes() {
-        let Some((output, _)) = snapshot.core().output_media(row.root()) else {
+        let key = app::NodeKey::new(row.scope().clone(), row.root().clone());
+        let Some((output, _)) = snapshot.core().output_media_in(&key) else {
             continue;
         };
         let output = output.strip_prefix("media/").unwrap_or(output);
@@ -7125,7 +7128,7 @@ impl Render for SemanticInspector {
         let Some(address) = self.selected.clone() else {
             return no_selection(cx);
         };
-        let Some(row) = snapshot.row(&address).cloned() else {
+        let Some(row) = snapshot.resolve_row(&address).cloned() else {
             return v_flex()
                 .id("semantic-inspector")
                 .test_support()
@@ -7913,7 +7916,7 @@ impl Render for SemanticInspector {
         } else {
             None
         };
-        let generation_output = snapshot.core().output_media(row.root()).is_some();
+        let generation_output = snapshot.core().output_media_in(&app::NodeKey::new(row.scope().clone(), row.root().clone())).is_some();
         let header_actions = h_flex()
             .items_center()
             .gap_1()
@@ -8312,7 +8315,7 @@ impl Render for SemanticInspector {
                     .as_deref()
                     .is_some_and(|variant| variant != "default");
                 let default_has_primary = snapshot
-                    .row(&format!("{}/default", row.root().as_str()))
+                    .resolve_row(&format!("{}/default", row.root().as_str()))
                     .and_then(|default_row| default_row.media_source())
                     .is_some();
                 Some((label, is_non_default && default_has_primary))
@@ -8865,7 +8868,7 @@ impl SemanticInspector {
             return;
         };
         let bindings = snapshot
-            .row(node.as_str())
+            .resolve_row(node.as_str())
             .map(|row| generation_input_bindings(&snapshot, row))
             .unwrap_or_default();
         let Some(binding) = bindings.iter().find(|binding| {
@@ -9074,7 +9077,7 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(row) = snapshot.row(address) else {
+        let Some(row) = snapshot.resolve_row(address) else {
             return;
         };
         if row.category() != app::SymbolCategory::GenerationNode {
@@ -11424,7 +11427,7 @@ impl SemanticInspector {
         let Some(address) = self.selected.clone() else {
             return;
         };
-        let Some(row) = snapshot.row(&address).cloned() else {
+        let Some(row) = snapshot.resolve_row(&address).cloned() else {
             return;
         };
         let handle = self.app_state.read(cx).handle().clone();
@@ -11599,7 +11602,8 @@ impl SemanticInspector {
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
-        let status = SemanticCardStatus::from_freshness(snapshot.freshness(row.root()));
+        let key = app::NodeKey::new(row.scope().clone(), row.root().clone());
+        let status = SemanticCardStatus::from_freshness(snapshot.core().freshness_in(&key));
         let state_stale = matches!(status, SemanticCardStatus::Stale);
         let running_banner = self
             .active_generation_status(cx)
@@ -13504,7 +13508,7 @@ fn target_exists_in_snapshot(
 ) -> bool {
     match target {
         SemanticInspectorTarget::Address(address) => {
-            snapshot.is_some_and(|snapshot| snapshot.row(address).is_some())
+            snapshot.is_some_and(|snapshot| snapshot.resolve_row(address).is_some())
         }
         SemanticInspectorTarget::Media { .. } | SemanticInspectorTarget::Scene { .. } => true,
     }
@@ -13534,7 +13538,7 @@ fn target_display_name(
             })
             .or_else(|| {
                 snapshot
-                    .and_then(|snapshot| snapshot.row(address))
+                    .and_then(|snapshot| snapshot.resolve_row(address))
                     .map(|row| row.display_name().to_owned())
             })
             .unwrap_or_else(|| address.clone()),
@@ -13545,11 +13549,11 @@ fn target_display_name(
 }
 
 fn target_entity_name(address: &str, snapshot: &app::SemanticSnapshot) -> String {
-    let Some(row) = snapshot.row(address) else {
+    let Some(row) = snapshot.resolve_row(address) else {
         return address.to_owned();
     };
     let row = if row.category() == app::SymbolCategory::Variant {
-        snapshot.row(row.root().as_str()).unwrap_or(row)
+        snapshot.resolve_row(row.root().as_str()).unwrap_or(row)
     } else {
         row
     };
@@ -16503,7 +16507,7 @@ summary: First episode
                 .semantic_snapshot()
                 .cloned()
                 .expect("snapshot");
-            let choice = snapshot.row("choice").expect("choice row");
+            let choice = snapshot.resolve_row("choice").expect("choice row");
             let target = inspector.read_with(&*cx, |inspector, cx| {
                 inspector.generation_source_target(choice, &snapshot, cx)
             });
@@ -16511,7 +16515,7 @@ summary: First episode
                 target,
                 Some(SemanticInspectorTarget::Address("other".to_owned()))
             );
-            let variant_choice = snapshot.row("variant-choice").expect("variant row");
+            let variant_choice = snapshot.resolve_row("variant-choice").expect("variant row");
             let target = inspector.read_with(&*cx, |inspector, cx| {
                 inspector.generation_source_target(variant_choice, &snapshot, cx)
             });
@@ -16519,7 +16523,7 @@ summary: First episode
                 target,
                 Some(SemanticInspectorTarget::Address("other/alt".to_owned()))
             );
-            let plain = snapshot.row("plain").expect("plain row");
+            let plain = snapshot.resolve_row("plain").expect("plain row");
             let target = inspector.read_with(&*cx, |inspector, cx| {
                 inspector.generation_source_target(plain, &snapshot, cx)
             });
@@ -16542,7 +16546,7 @@ summary: First episode
                 .semantic_snapshot()
                 .cloned()
                 .expect("snapshot");
-            let choice = snapshot.row("choice").expect("choice row");
+            let choice = snapshot.resolve_row("choice").expect("choice row");
             let target = inspector.read_with(&*cx, |inspector, cx| {
                 inspector.generation_source_target(choice, &snapshot, cx)
             });
@@ -17257,7 +17261,7 @@ summary: First episode
                 project_model::MediaType::Video,
             ),
         ];
-        let shot = snapshot.row("shot").expect("shot row");
+        let shot = snapshot.resolve_row("shot").expect("shot row");
         let entries = add_input_menu_entries(&snapshot, shot, None, &canvas_media);
         let candidates = &entries
             .iter()
@@ -17361,7 +17365,7 @@ summary: First episode
             "raw.mp4",
             project_model::MediaType::Video,
         )];
-        let clip = snapshot.row("clip").expect("clip row");
+        let clip = snapshot.resolve_row("clip").expect("clip row");
         let entries = add_input_menu_entries(&snapshot, clip, None, &canvas_media);
         let candidates = &entries
             .iter()
@@ -17458,7 +17462,7 @@ summary: First episode
                 .cloned()
                 .expect("snapshot")
         });
-        let shot = snapshot.row("shot").expect("shot row");
+        let shot = snapshot.resolve_row("shot").expect("shot row");
         let canvas_media = (0..15)
             .map(|index| {
                 CanvasMediaNode::for_test(
@@ -17508,7 +17512,7 @@ summary: First episode
                 .cloned()
                 .expect("snapshot")
         });
-        let shot = snapshot.row("shot").expect("shot row");
+        let shot = snapshot.resolve_row("shot").expect("shot row");
         let canvas_media = vec![CanvasMediaNode::for_test(
             "cover-node",
             "media:imports/cover.png",

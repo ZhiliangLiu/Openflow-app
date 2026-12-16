@@ -2840,10 +2840,10 @@ fn generation_freshness_has_output(freshness: Option<Freshness>) -> bool {
 }
 
 fn snapshot_has_generation_output(snapshot: &SemanticSnapshot) -> bool {
-    snapshot
-        .core()
-        .generation_nodes()
-        .any(|row| generation_freshness_has_output(snapshot.freshness(row.root())))
+    snapshot.core().generation_nodes().any(|row| {
+        let key = app::NodeKey::new(row.scope().clone(), row.root().clone());
+        generation_freshness_has_output(snapshot.core().freshness_in(&key))
+    })
 }
 
 fn task_marks_generation_milestone(task_type: TaskType, state: &TaskState) -> bool {

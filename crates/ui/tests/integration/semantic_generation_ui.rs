@@ -267,10 +267,10 @@ fn a_mounted_generation_node_reports_its_card_state_from_the_snapshot(cx: &mut T
         ])
         .expect("nodes");
     let projection = project_semantic_canvas(&document, &snapshot);
-    let missing = SymbolId::parse("shot01").expect("node");
-    let locked = SymbolId::parse("shot02").expect("node");
+    let missing = canvas_node("shot01");
+    let locked = canvas_node("shot02");
     assert_eq!(
-        SemanticCardStatus::from_freshness(snapshot.freshness(&missing)),
+        SemanticCardStatus::from_freshness(snapshot.core().freshness_in(&missing)),
         SemanticCardStatus::Missing
     );
     assert!(
@@ -287,7 +287,8 @@ fn a_mounted_generation_node_reports_its_card_state_from_the_snapshot(cx: &mut T
     );
     assert!(
         !snapshot
-            .freshness(&locked)
+            .core()
+            .freshness_in(&locked)
             .is_some_and(|freshness| { matches!(freshness, app::Freshness::Invalid) })
     );
     runtime.block_on(harness.shutdown()).expect("test shutdown");

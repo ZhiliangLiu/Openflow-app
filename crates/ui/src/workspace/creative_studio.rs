@@ -6,7 +6,7 @@ use app::{
 };
 use project_model::{
     AdoptedDigestRecord, AnnotationCategory, BudgetStatus, CanvasSelectionPrompt, ContinuityReport,
-    EntityContactSheet, LightboxTake, MatrixAxis, MatrixModelOption, MatrixShootSpec,
+    EntityContactSheet, LightboxTake, MatrixAxis, MatrixModelOption, MatrixShootSpec, NodeKey,
     NormalizedRect, ProjectBudgetLedger, RoughCutTimeline, ScriptCanvasLinkIndex, SemanticSnapshot,
     ShotMediaOverlay, StalenessExplanation, SubgraphRecipe, SymbolCategory, SymbolId,
     TakeAnnotation, TakeDecision, TakeLightboxSession, TriageCommand,
@@ -577,22 +577,26 @@ pub fn continuity_context_for_node(
     snapshot: &SemanticSnapshot,
     node: &SymbolId,
 ) -> ContinuityContext {
-    let reference_media_path = snapshot.output_media(node).map(|(path, _)| path.to_owned());
-    let expected_aspect_ratio = snapshot
-        .row(node.as_str())
+    let row = snapshot.resolve_row(node.as_str());
+    let key = row.map(|row| NodeKey::new(row.scope().clone(), row.root().clone()));
+    let reference_media_path =
+        key.as_ref().and_then(|key| snapshot.output_media_in(key)).map(|(path, _)| path.to_owned());
+    let expected_aspect_ratio = row
         .and_then(|row| row.generation_params())
         .and_then(|params| params.get("aspect-ratio"))
         .and_then(parse_aspect_ratio)
         .or_else(|| parse_aspect_ratio(snapshot.creative_defaults().aspect_ratio()));
-    let reference_entity = snapshot
-        .dependencies(node)
+    let reference_entity = key
+        .as_ref()
+        .map(|key| snapshot.dependencies_in(key))
+        .unwrap_or_default()
         .into_iter()
         .find(|dependency| {
             snapshot
-                .row(dependency.as_str())
+                .resolve_row(dependency.id().as_str())
                 .is_some_and(|row| row.category() == SymbolCategory::Entity)
         })
-        .map(|dependency| dependency.as_str().to_owned());
+        .map(|dependency| dependency.id().as_str().to_owned());
     ContinuityContext {
         reference_media_path,
         expected_aspect_ratio,
@@ -604,7 +608,7 @@ pub fn default_matrix_spec(
     snapshot: &SemanticSnapshot,
     node: &SymbolId,
 ) -> Option<MatrixShootSpec> {
-    let row = snapshot.row(node.as_str())?;
+    let row = snapshot.resolve_row(node.as_str())?;
     if row.category() != SymbolCategory::GenerationNode {
         return None;
     }

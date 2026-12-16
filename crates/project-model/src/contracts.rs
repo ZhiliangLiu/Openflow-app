@@ -2311,6 +2311,27 @@ impl SemanticSnapshot {
         self.rows.get(&scope.qualified_address(address))
     }
 
+    pub fn resolve_row(&self, address: &str) -> Option<&SymbolRow> {
+        if let Some(row) = self.row(address) {
+            return Some(row);
+        }
+        let parsed = Target::parse(address).ok()?;
+        let text = parsed.address_text();
+        self.rows
+            .values()
+            .find(|row| row.address() == address || row.address() == text)
+    }
+
+    pub fn resolve_row_in_scope(&self, scope: &SymbolScope, address: &str) -> Option<&SymbolRow> {
+        if let Some(row) = self.row_in_scope(scope, address) {
+            return Some(row);
+        }
+        if let Some(row) = self.row(address) {
+            return Some(row);
+        }
+        self.resolve_row(address)
+    }
+
     pub(crate) fn row_by_key(&self, node: &NodeKey) -> Option<&SymbolRow> {
         self.rows.get(&node.qualified_address())
     }

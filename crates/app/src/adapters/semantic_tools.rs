@@ -3495,13 +3495,14 @@ mod tests {
             .as_str()
             .to_owned();
         let mut update = SemanticUpdate::new();
-        update = update.with_file(parse_source(
+        update = update.with_file(parse_source_in_scope(
             SourceFile::new(
                 "entities/hero.xml".to_owned(),
                 revision.clone(),
                 Arc::from(source.as_bytes()),
             ),
             None,
+            SymbolScope::Global,
         ));
         let snapshot = update_snapshot(None, update);
         let variant_target = parse_target("hero/lit#desc").expect("variant target");

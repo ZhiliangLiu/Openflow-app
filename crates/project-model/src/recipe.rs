@@ -1280,15 +1280,15 @@ mod tests {
                 "Use @{script/s01}.",
             ),
             node_delta(
-                "nodes/shot_02.xml",
+                "canvases/main/nodes/shot_02.xml",
                 "shot_02",
                 "Later @{script/s02} and @{script}.",
             ),
         ]);
         let index = ScriptCanvasLinkIndex::build(&snapshot);
         let canvas = SymbolScope::Canvas(SymbolId::parse("main").expect("canvas id"));
-        let shot_01 = NodeKey::new(canvas, SymbolId::parse("shot_01").expect("node id"));
-        let shot_02 = NodeKey::global(SymbolId::parse("shot_02").expect("node id"));
+        let shot_01 = NodeKey::new(canvas.clone(), SymbolId::parse("shot_01").expect("node id"));
+        let shot_02 = NodeKey::new(canvas, SymbolId::parse("shot_02").expect("node id"));
         let text = snapshot.text("docs/ep01.md").expect("script text");
 
         let shot_one = text.find("# Shot 1").expect("first heading");
@@ -1363,7 +1363,7 @@ mod tests {
                 "Use @{script/s01}.",
             ),
             node_delta(
-                "nodes/shot_02.xml",
+                "canvases/main/nodes/shot_02.xml",
                 "shot_02",
                 "Later @{script/s02}.",
             ),
@@ -1387,7 +1387,7 @@ mod tests {
                     "rev-2",
                 ))
                 .with_file(node_delta_rev(
-                    "nodes/shot_03.xml",
+                    "canvases/main/nodes/shot_03.xml",
                     "shot_03",
                     "New @{script/s03}.",
                     "rev-2",
@@ -1399,7 +1399,7 @@ mod tests {
         let third = update_snapshot(
             Some(&second),
             SemanticUpdate::new()
-                .with_file(FileDelta::remove("nodes/shot_02.xml".to_owned()))
+                .with_file(FileDelta::remove("canvases/main/nodes/shot_02.xml".to_owned()))
                 .with_file(FileDelta::remove("docs/ep02.md".to_owned())),
         );
         assert!(incremental.update_snapshot(&third));
@@ -1480,7 +1480,7 @@ mod tests {
                 "@{shot} opens the scene.\n\n# Shot 1 {#s01}\nBody.\n",
             ),
             node_delta(
-                "nodes/shot.xml",
+                "canvases/main/nodes/shot.xml",
                 "shot",
                 "",
             ),
@@ -1495,7 +1495,7 @@ mod tests {
         .expect("reverse link plan");
         assert_eq!(files.len(), 2);
         assert_eq!(files[1].edits()[0].replacement(), "@{script}");
-        let node = snapshot.text("nodes/shot.xml").expect("node text");
+        let node = snapshot.text("canvases/main/nodes/shot.xml").expect("node text");
         assert_eq!(
             files[1].edits()[0].range().start,
             node.find("<prompt>").expect("prompt open") + "<prompt>".len()

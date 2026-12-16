@@ -825,7 +825,7 @@ impl PluginCoordinator {
         let Ok(scope) = handle.capture_semantic_scope() else {
             return Ok(Vec::new());
         };
-        let Some(row) = scope.snapshot().row(node.as_str()) else {
+        let Some(row) = scope.snapshot().resolve_row(node.as_str()) else {
             return Ok(Vec::new());
         };
         if row.category() != SymbolCategory::GenerationNode {
@@ -3581,7 +3581,7 @@ impl PluginCoordinator {
         }
         let row = scope
             .snapshot()
-            .row(request.node().as_str())
+            .resolve_row(request.node().as_str())
             .ok_or_else(|| plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle))?;
         if row.category() != SymbolCategory::GenerationNode {
             return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());

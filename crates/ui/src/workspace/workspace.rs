@@ -570,7 +570,7 @@ impl WorkspaceShell {
                         .semantic_snapshot()
                         .ok()
                         .is_some_and(|snapshot| {
-                            snapshot.row(address).is_some_and(|row| {
+                            snapshot.resolve_row(address).is_some_and(|row| {
                                 row.category() == app::SymbolCategory::GenerationNode
                             })
                         });
@@ -2376,7 +2376,12 @@ impl WorkspaceShell {
         let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
             return Ok(());
         };
-        let resolved = snapshot.resolve_reference(source)?;
+        let scope = self
+            .canvas_path
+            .as_ref()
+            .and_then(|path| crate::state::app_state::canvas_scope_for_path(path))
+            .unwrap_or(app::SymbolScope::Global);
+        let resolved = snapshot.resolve_reference_in_scope(&scope, source)?;
         match resolved.category() {
             app::SymbolCategory::Entity | app::SymbolCategory::Variant => {
                 self.open_inspector(resolved.address(), window, cx);
@@ -4181,10 +4186,17 @@ impl WorkspaceShell {
                 let generation = self.creative_studio_generation;
                 let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();
+                let adopt_node_id = app::SymbolId::parse(&node_id)
+                    .ok()
+                    .map(|symbol| self.app_state.read(cx).node_key(&symbol))
+                    .map(|key| key.qualified_address())
+                    .unwrap_or_else(|| node_id.clone());
                 let node_id = node_id.clone();
                 let take_id = take_id.clone();
                 cx.spawn(async move |this, cx| {
-                    let result = handle.adopt_semantic_take_by_id(&node_id, &take_id).await;
+                    let result = handle
+                        .adopt_semantic_take_by_id(&adopt_node_id, &take_id)
+                        .await;
                     if let Err(update_error) = this.update(cx, |workspace, cx| {
                         if workspace.creative_studio_generation != generation
                             || workspace.active_project_key != expected_project
@@ -4775,7 +4787,7 @@ impl WorkspaceShell {
         snapshot: &app::SemanticSnapshot,
     ) -> Vec<app::SymbolId> {
         let is_visual = |symbol: &app::SymbolId| {
-            snapshot.core().row(symbol.as_str()).is_some_and(|row| {
+            snapshot.resolve_row(symbol.as_str()).is_some_and(|row| {
                 matches!(
                     row.generation_kind(),
                     Some(project_model::GenerationKind::Image)
@@ -4868,7 +4880,7 @@ impl WorkspaceShell {
         selected
             .iter()
             .find(|symbol| {
-                snapshot.core().row(symbol.as_str()).is_some_and(|row| {
+                snapshot.resolve_row(symbol.as_str()).is_some_and(|row| {
                     matches!(
                         row.generation_kind(),
                         Some(project_model::GenerationKind::Image)
@@ -4928,7 +4940,7 @@ impl WorkspaceShell {
                 let node = selected
                     .iter()
                     .find(|symbol| {
-                        snapshot.core().row(symbol.as_str()).is_some_and(|row| {
+                        snapshot.resolve_row(symbol.as_str()).is_some_and(|row| {
                             row.category() == project_model::SymbolCategory::GenerationNode
                         })
                     })
@@ -5048,7 +5060,7 @@ impl WorkspaceShell {
                 let entity = selected
                     .iter()
                     .find(|symbol| {
-                        snapshot.core().row(symbol.as_str()).is_some_and(|row| {
+                        snapshot.resolve_row(symbol.as_str()).is_some_and(|row| {
                             row.category() == project_model::SymbolCategory::Entity
                         })
                     })
@@ -5060,7 +5072,7 @@ impl WorkspaceShell {
                                 .dependencies(node)
                                 .into_iter()
                                 .find(|dependency| {
-                                    snapshot.core().row(dependency.as_str()).is_some_and(|row| {
+                                    snapshot.resolve_row(dependency.as_str()).is_some_and(|row| {
                                         row.category() == project_model::SymbolCategory::Entity
                                     })
                                 })
@@ -5083,7 +5095,8 @@ impl WorkspaceShell {
                 };
                 let mut adopted_media = BTreeMap::new();
                 for row in snapshot.core().generation_nodes() {
-                    if let Some((path, _)) = snapshot.core().output_media(row.root()) {
+                    let key = app::NodeKey::new(row.scope().clone(), row.root().clone());
+                    if let Some((path, _)) = snapshot.core().output_media_in(&key) {
                         adopted_media.insert(row.root().as_str().to_owned(), path.to_owned());
                     }
                 }

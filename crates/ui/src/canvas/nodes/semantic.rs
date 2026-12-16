@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use app::{
     AppError, AppHandle, ArrangeScope, CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasPatch,
-    CanvasSessionV2, ErrorCode, Freshness, MediaNodeKind, NodeId, NodeLayoutHint, Point,
+    CanvasSessionV2, ErrorCode, Freshness, MediaNodeKind, NodeId, NodeKey, NodeLayoutHint, Point,
     ProjectPatch, ProjectTransaction, ReferenceView, SemanticNodeRole, SemanticSnapshot,
-    SymbolCategory, SymbolId, SymbolRow, Target, ViewPatch, WorkspacePath,
+    SymbolCategory, SymbolId, SymbolRow, SymbolScope, Target, ViewPatch, WorkspacePath,
 };
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Disableable as _;
@@ -656,19 +656,26 @@ pub fn rail_node_id(address: &str) -> String {
     format!("{RAIL_NODE_PREFIX}{}", address.replace('/', "~"))
 }
 
+fn document_scope(document: &CanvasDocumentV2) -> SymbolScope {
+    SymbolId::parse(document.id())
+        .map(SymbolScope::Canvas)
+        .unwrap_or(SymbolScope::Global)
+}
+
 pub fn project_semantic_canvas(
     document: &CanvasDocumentV2,
     snapshot: &SemanticSnapshot,
 ) -> SemanticProjection {
+    let scope = document_scope(document);
     let mut stored_cards = Vec::with_capacity(document.nodes().len());
     let mut mounts = Vec::new();
     for node in document.nodes() {
-        let card = card_for_node(node, snapshot, node.position());
+        let card = card_for_node(node, snapshot, &scope, node.position());
         match node.data() {
             CanvasNodeData::Reference(view) => {
                 let target = Target::parse(view.target()).ok();
                 let root = target.as_ref().and_then(|target| target.root().cloned());
-                let row = snapshot.row(view.target());
+                let row = snapshot.resolve_row_in_scope(&scope, view.target());
                 mounts.push(MountedReference {
                     node: node.id().clone(),
                     address: view.target().to_owned(),
@@ -697,9 +704,11 @@ pub fn project_semantic_canvas(
         }
         stored_cards.push(card);
     }
-    let rail_cards = derive_rail_cards(snapshot, &stored_cards);
+    let rail_cards = derive_rail_cards(snapshot, &scope, &stored_cards);
     for card in &rail_cards {
-        let row = card.address().and_then(|address| snapshot.row(address));
+        let row = card
+            .address()
+            .and_then(|address| snapshot.resolve_row_in_scope(&scope, address));
         mounts.push(MountedReference {
             node: card.id().clone(),
             address: card.address().map(str::to_owned).unwrap_or_default(),
@@ -719,7 +728,7 @@ pub fn project_semantic_canvas(
             .or_insert(projection.cards.len());
         projection.cards.push(card);
     }
-    projection.lines = project_lines(&mounts, snapshot);
+    projection.lines = project_lines(&mounts, &scope, snapshot);
     projection.unresolved = mounts
         .iter()
         .filter(|mount| mount.category.is_none() && mount.media_path.is_none())
@@ -730,6 +739,7 @@ pub fn project_semantic_canvas(
 
 fn derive_rail_cards(
     snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
     stored_cards: &[SemanticCard],
 ) -> Vec<SemanticCard> {
     let Some(anchor) = stored_cards.first() else {
@@ -758,7 +768,7 @@ fn derive_rail_cards(
         let Some(address) = consumer.address() else {
             continue;
         };
-        let Some(row) = snapshot.row(address) else {
+        let Some(row) = snapshot.resolve_row_in_scope(scope, address) else {
             continue;
         };
         if row.category() != SymbolCategory::GenerationNode {
@@ -777,7 +787,7 @@ fn derive_rail_cards(
             if stored_addresses.contains(address.as_str()) || entries.contains_key(&address) {
                 continue;
             }
-            let Some(row) = snapshot.row(&address) else {
+            let Some(row) = snapshot.resolve_row_in_scope(scope, &address) else {
                 continue;
             };
             let Some(card) = rail_card(snapshot, &address, row, anchor.position()) else {
@@ -926,21 +936,29 @@ fn card_size(node: &CanvasNode) -> Option<node_graph::Size> {
         .map(|size| node_graph::Size::new(size.width() as f32, size.height() as f32))
 }
 
-fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point) -> SemanticCard {
+fn card_for_node(
+    node: &CanvasNode,
+    snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
+    position: Point,
+) -> SemanticCard {
     match node.data() {
         CanvasNodeData::Reference(view) => {
-            let row = snapshot.row(view.target());
+            let row = snapshot.resolve_row_in_scope(scope, view.target());
             let generation = row.and_then(|row| generation_category(snapshot, row));
+            let key = row.map(|row| NodeKey::new(row.scope().clone(), row.root().clone()));
             let status = if generation.is_some() {
-                row.and_then(|row| snapshot.freshness(row.root()))
+                key.as_ref()
+                    .and_then(|key| snapshot.core().freshness_in(key))
                     .map_or(SemanticCardStatus::Neutral, |freshness| {
                         SemanticCardStatus::from_freshness(Some(freshness))
                     })
             } else {
                 SemanticCardStatus::Neutral
             };
-            let output = row
-                .and_then(|row| snapshot.core().output_media(row.root()))
+            let output = key
+                .as_ref()
+                .and_then(|key| snapshot.core().output_media_in(key))
                 .map(|(path, _)| path.to_owned());
             SemanticCard {
                 id: node.id().clone(),
@@ -1102,7 +1120,11 @@ pub fn connection_target(
     })
 }
 
-fn project_lines(mounts: &[MountedReference], snapshot: &SemanticSnapshot) -> Vec<ProjectionLine> {
+fn project_lines(
+    mounts: &[MountedReference],
+    scope: &SymbolScope,
+    snapshot: &SemanticSnapshot,
+) -> Vec<ProjectionLine> {
     let consumers: HashMap<&str, &MountedReference> = mounts
         .iter()
         .filter(|mount| mount.category == Some(SymbolCategory::GenerationNode))
@@ -1138,7 +1160,7 @@ fn project_lines(mounts: &[MountedReference], snapshot: &SemanticSnapshot) -> Ve
         BTreeMap::new();
     let mut seen_usages = BTreeSet::new();
     for target in &targets {
-        for usage in snapshot.references(target) {
+        for usage in snapshot.core().references_in(scope, target) {
             let Some(consumer) = consumers.get(usage.path()).copied() else {
                 continue;
             };
@@ -1328,7 +1350,7 @@ fn semantic_card_role(
             }
             match snapshot
                 .zip(card.address())
-                .and_then(|(snapshot, address)| snapshot.row(address))
+                .and_then(|(snapshot, address)| snapshot.resolve_row(address))
                 .map(SymbolRow::category)
             {
                 Some(SymbolCategory::Document)
@@ -4024,7 +4046,7 @@ impl SemanticCanvasPanel {
         let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
             return;
         };
-        let category = snapshot.row(&address).map(SymbolRow::category);
+        let category = snapshot.resolve_row(&address).map(SymbolRow::category);
         let entity = matches!(
             category,
             Some(SymbolCategory::Entity) | Some(SymbolCategory::Variant)
@@ -4057,7 +4079,7 @@ impl SemanticCanvasPanel {
         let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
             return;
         };
-        let Some(row) = snapshot.row(&address) else {
+        let Some(row) = snapshot.resolve_row(&address) else {
             return;
         };
         let kind_label = match kind {
@@ -5370,7 +5392,7 @@ impl SemanticCanvasPanel {
         let Ok(snapshot) = handle.semantic_snapshot() else {
             return;
         };
-        let Some(row) = snapshot.row(&entity_address) else {
+        let Some(row) = snapshot.resolve_row(&entity_address) else {
             return;
         };
         let (entity_id, variant_id, display_name) = match row.category() {
@@ -5389,7 +5411,7 @@ impl SemanticCanvasPanel {
             }
             app::SymbolCategory::Variant => {
                 if snapshot
-                    .row(row.root().as_str())
+                    .resolve_row(row.root().as_str())
                     .and_then(|parent| parent.entity_kind())
                     == Some(app::EntityKind::Voice)
                 {
@@ -5473,7 +5495,7 @@ impl SemanticCanvasPanel {
         let Some(target) = card.address() else {
             return;
         };
-        let Some(row) = snapshot.row(target) else {
+        let Some(row) = snapshot.resolve_row(target) else {
             return;
         };
         let prompt = generation_prompt(&snapshot, row).unwrap_or_default();
@@ -5513,10 +5535,10 @@ impl SemanticCanvasPanel {
         let Some(target) = card.address() else {
             return;
         };
-        let Some(row) = snapshot.row(target) else {
+        let Some(row) = snapshot.resolve_row(target) else {
             return;
         };
-        let source = snapshot.row(&address).map_or_else(
+        let source = snapshot.resolve_row(&address).map_or_else(
             || reference_media_for_address(&address).unwrap_or(ReferenceMedia::Image),
             |row| source_media(&snapshot, row),
         );
@@ -8624,17 +8646,17 @@ fn entity_generation_action(
     cx: &App,
 ) -> Option<(String, bool)> {
     let snapshot = app_state.read(cx).handle().semantic_snapshot().ok()?;
-    let row = snapshot.row(address)?;
+    let row = snapshot.resolve_row(address)?;
     let (kind, is_non_default, default_has_primary) = match row.category() {
         app::SymbolCategory::Entity => (row.entity_kind()?, false, false),
         app::SymbolCategory::Variant => {
-            let parent = snapshot.row(row.root().as_str())?;
+            let parent = snapshot.resolve_row(row.root().as_str())?;
             let non_default = row
                 .members()
                 .first()
                 .is_some_and(|member| member.as_str() != "default");
             let default_primary = snapshot
-                .row(&format!("{}/default", row.root().as_str()))
+                .resolve_row(&format!("{}/default", row.root().as_str()))
                 .and_then(|default_row| default_row.media_source())
                 .is_some();
             (parent.entity_kind()?, non_default, default_primary)
@@ -8672,7 +8694,7 @@ fn deletable_symbol_for_card(
     }
     let symbol = SymbolId::parse(card.address()?).ok()?;
     let snapshot = app_state.read(cx).handle().semantic_snapshot().ok()?;
-    let row = snapshot.row(symbol.as_str())?;
+    let row = snapshot.resolve_row(symbol.as_str())?;
     if row.root() != &symbol || !row.members().is_empty() {
         return None;
     }

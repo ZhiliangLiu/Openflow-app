@@ -3117,12 +3117,12 @@ mod tests {
         cx.update(|cx| {
             let state = project.state.read(cx);
             let snapshot = state.semantic_snapshot().expect("snapshot");
-            let default_row = snapshot.row("cover-default").expect("default entity");
+            let default_row = snapshot.resolve_row("cover-default").expect("default entity");
             assert_eq!(
                 primary_media_source(snapshot, default_row),
                 Some("media/imports/hero.png".to_owned())
             );
-            let fallback_row = snapshot.row("cover-fallback").expect("fallback entity");
+            let fallback_row = snapshot.resolve_row("cover-fallback").expect("fallback entity");
             assert_eq!(
                 primary_media_source(snapshot, fallback_row),
                 Some("media/imports/first-alt.png".to_owned())
