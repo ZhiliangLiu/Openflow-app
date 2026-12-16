@@ -47,12 +47,12 @@ use crate::design::media::preview::{MediaPreview, preview_dialog_size, preview_d
 
 use crate::design::toast::Toast;
 use crate::design::{
-    AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, Disclosure,
-    EmptyState, EmptyStateVariant, Field, HoldToConfirmButton, IconButton, InlineAlert,
-    InputField, MentionAcceptance, MentionPicker, MentionState, ReferenceAnchor,
-    ReferenceDetails, ReferenceDetailsEvent, ScrollRegion, SearchField, SegmentedControl,
-    SegmentedItem, SelectField, SelectTrigger, StatusBadge, StatusDot, StatusTone, Surface,
-    SurfaceVariant, SwitchField, TabItem, Tabs, TabsVariant, TextareaField, action_button,
+    AppDialog, AppMenu, AppMenuItem, CheckboxField, DialogActions, DialogSize, DialogVariant,
+    Disclosure, EmptyState, EmptyStateVariant, Field, FilterChip, HoldToConfirmButton,
+    IconButton, InlineAlert, InputField, MentionAcceptance, MentionPicker, MentionState,
+    ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent, ScrollRegion, SearchField,
+    SegmentedControl, SegmentedItem, SelectField, SelectTrigger, StatusBadge, StatusDot,
+    StatusTone, Surface, SurfaceVariant, SwitchField, TextareaField, action_button,
     action_button_sized, apply_mention, apply_reference_edit, check_menu_item, completion_with_recency,
     format_diagnostic, format_diagnostic_error, link_button,
     mention_page_size, mention_refinement_marker, recent_mentions, record_recent_mention,
@@ -393,9 +393,12 @@ struct ConflictState {
 
 struct AddVariantState {
     input: Entity<InputState>,
+    entity_kind: Option<app::EntityKind>,
+    has_current_description: bool,
     error: Option<SharedString>,
     rejection_generation: u64,
     submitting: bool,
+    copy_current_description: bool,
     _input_subscription: Subscription,
 }
 
@@ -420,6 +423,41 @@ fn set_add_variant_error(state: &Entity<AddVariantState>, key: &'static str, cx:
         state.rejection_generation = state.rejection_generation.saturating_add(1);
         cx.notify();
     });
+}
+
+fn variant_suggestions(kind: Option<app::EntityKind>) -> &'static [&'static str] {
+    match kind {
+        Some(app::EntityKind::Character) => &[
+            "workspace.inspector.variant_suggestion.casual",
+            "workspace.inspector.variant_suggestion.battle_worn",
+            "workspace.inspector.variant_suggestion.formal",
+            "workspace.inspector.variant_suggestion.young",
+        ],
+        Some(app::EntityKind::Location) => &[
+            "workspace.inspector.variant_suggestion.day",
+            "workspace.inspector.variant_suggestion.night",
+            "workspace.inspector.variant_suggestion.rainy",
+            "workspace.inspector.variant_suggestion.ruined",
+        ],
+        Some(app::EntityKind::Prop) => &[
+            "workspace.inspector.variant_suggestion.intact",
+            "workspace.inspector.variant_suggestion.damaged",
+            "workspace.inspector.variant_suggestion.close_up",
+        ],
+        Some(app::EntityKind::Style) | Some(app::EntityKind::Other) => &[
+            "workspace.inspector.variant_suggestion.alternate",
+            "workspace.inspector.variant_suggestion.refined",
+        ],
+        _ => &[],
+    }
+}
+
+fn variant_description_for_copy(copy_current: bool, current: Option<&str>) -> String {
+    if copy_current {
+        current.unwrap_or_default().to_owned()
+    } else {
+        String::new()
+    }
 }
 
 enum DiffLine {
@@ -4174,29 +4212,70 @@ impl SemanticInspector {
             cx.notify();
             return;
         }
+        let entity_kind = row
+            .entity_kind()
+            .or_else(|| snapshot.row(row.root().as_str()).and_then(|root| root.entity_kind()));
+        let current_variant = self
+            .selected_variant
+            .clone()
+            .filter(|variant| variant_exists(&snapshot, &address, variant))
+            .or_else(|| default_variant(&snapshot, &address));
+        let has_current_description = current_variant
+            .as_deref()
+            .and_then(|variant| variant_description(&snapshot, &address, variant))
+            .is_some_and(|description| !description.trim().is_empty());
+        let inspector = cx.weak_entity();
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(t!("workspace.inspector.variant_name").into_owned())
         });
-        let input_subscription = cx.subscribe_in(&input, window, |_, _, event, window, cx| {
-            if let InputEvent::Change = event {
-                window.refresh();
-                cx.notify();
+        let submit_inspector = inspector.clone();
+        let state = cx.new(|cx| {
+            let input_subscription = cx.subscribe_in(
+                &input,
+                window,
+                move |state, _, event, window, cx| match event {
+                    InputEvent::PressEnter { .. } => {
+                        if state.submitting {
+                            return;
+                        }
+                        let name = state.input.read(cx).value().trim().to_owned();
+                        if name.is_empty() {
+                            return;
+                        }
+                        let Some(inspector) = submit_inspector.upgrade() else {
+                            return;
+                        };
+                        let dialog_state = cx.entity();
+                        window.defer(cx, move |window, cx| {
+                            inspector.update(cx, |inspector, cx| {
+                                inspector.add_variant(name, dialog_state, window, cx);
+                            });
+                        });
+                    }
+                    InputEvent::Change => {
+                        window.refresh();
+                        cx.notify();
+                    }
+                    _ => {}
+                },
+            );
+            AddVariantState {
+                input,
+                entity_kind,
+                has_current_description,
+                error: None,
+                rejection_generation: 0,
+                submitting: false,
+                copy_current_description: has_current_description,
+                _input_subscription: input_subscription,
             }
-        });
-        let state = cx.new(|_| AddVariantState {
-            input,
-            error: None,
-            rejection_generation: 0,
-            submitting: false,
-            _input_subscription: input_subscription,
         });
         let focus = state.clone();
         window.on_next_frame(move |window, cx| {
             let input = focus.read(cx).input.read(cx).focus_handle(cx);
             window.focus(&input, cx);
         });
-        let inspector = cx.entity().downgrade();
         let dialog_state = state.clone();
         window.open_app_dialog(cx, move |_, cx| {
             let (submitting, empty) = {
@@ -4290,7 +4369,21 @@ impl SemanticInspector {
             .map(|(id, _)| id.clone())
             .collect::<BTreeSet<_>>();
         let variant = unique_id(&slugify(&name), "variant", &taken);
-        let Some((range, replacement)) = variant_insertion(&source, &variant, &name) else {
+        let current_variant = self
+            .selected_variant
+            .clone()
+            .filter(|variant| variant_exists(&snapshot, &address, variant))
+            .or_else(|| default_variant(&snapshot, &address));
+        let current_description = current_variant
+            .as_deref()
+            .and_then(|variant| variant_description(&snapshot, &address, variant));
+        let description = variant_description_for_copy(
+            state.read(cx).copy_current_description,
+            current_description.as_deref(),
+        );
+        let Some((range, replacement)) =
+            variant_insertion(&source, &variant, &name, &description)
+        else {
             set_add_variant_error(&state, "workspace.inspector.variant_unavailable", cx);
             return;
         };
@@ -5690,6 +5783,31 @@ fn reference_count(snapshot: &app::SemanticSnapshot, address: &str) -> usize {
 impl Render for AddVariantState {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
+        let suggestions = variant_suggestions(self.entity_kind);
+        let state = cx.weak_entity();
+        let copy_state = state.clone();
+        let copy_checkbox = CheckboxField::new(
+            "semantic-inspector-add-variant-copy-description",
+            self.copy_current_description,
+        )
+        .with_size(Size::Small)
+        .label(t!("workspace.inspector.variant_copy_description").into_owned())
+        .disabled(self.submitting || !self.has_current_description)
+        .on_change(move |checked, _, cx| {
+            if let Some(state) = copy_state.upgrade() {
+                state.update(cx, |state, cx| {
+                    state.copy_current_description = *checked;
+                    cx.notify();
+                });
+            }
+        });
+        let copy_checkbox = if self.has_current_description {
+            copy_checkbox
+        } else {
+            copy_checkbox.tooltip(
+                t!("workspace.inspector.variant_copy_description_unavailable").into_owned(),
+            )
+        };
         v_flex()
             .w_full()
             .min_w_0()
@@ -5707,6 +5825,57 @@ impl Render for AddVariantState {
                             .w_full(),
                     ),
             )
+            .when(!suggestions.is_empty(), |form| {
+                form.child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_1()
+                        .child(
+                            typography(div(), TypographyRole::Caption, Size::Small, cx)
+                                .text_color(theme.colors.text.muted)
+                                .child(t!("workspace.inspector.variant_suggestions")),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_1()
+                                .children(suggestions.iter().map(|key| {
+                                    let key = *key;
+                                    let label = t!(key).into_owned();
+                                    let value = label.clone();
+                                    let state = state.clone();
+                                    let short = key.rsplit('.').next().unwrap_or(key);
+                                    FilterChip::new(
+                                        SharedString::from(format!(
+                                            "semantic-inspector-add-variant-suggestion-{short}"
+                                        )),
+                                        SharedString::from(label),
+                                    )
+                                    .with_size(Size::Small)
+                                    .disabled(self.submitting)
+                                    .on_click(move |_, window, cx| {
+                                        if let Some(state) = state.upgrade() {
+                                            state.update(cx, |state, cx| {
+                                                state.error = None;
+                                                state.input.update(cx, |input, cx| {
+                                                    input.set_value(value.clone(), window, cx);
+                                                });
+                                                cx.notify();
+                                            });
+                                            let focus =
+                                                state.read(cx).input.read(cx).focus_handle(cx);
+                                            window.focus(&focus, cx);
+                                        }
+                                    })
+                                })),
+                        ),
+                )
+            })
+            .child(copy_checkbox)
     }
 }
 
@@ -5847,34 +6016,47 @@ impl Render for SemanticInspector {
                     .into_any_element()
             })
             .collect::<Vec<_>>();
-        let variant_tabs = {
-            let selected_index = selected_variant
-                .as_deref()
-                .and_then(|selected| variants.iter().position(|(id, _)| id == selected))
-                .unwrap_or_default();
-            let variants_for_click = variants.clone();
-            variants
-                .iter()
-                .fold(
-                    Tabs::new("semantic-inspector-variants")
-                        .variant(TabsVariant::Underline)
-                        .menu(true)
-                        .selected_index(Some(selected_index)),
-                    |tabs, (id, name)| {
-                        let label = if id == "default" {
-                            t!("workspace.inspector.base_variant", name = name).into_owned()
-                        } else {
-                            name.clone()
-                        };
-                        tabs.item(TabItem::new(label))
-                    },
+        let variant_strip = {
+            let mut strip = h_flex()
+                .w_full()
+                .min_w_0()
+                .flex_wrap()
+                .items_center()
+                .gap_1();
+            for (id, name) in &variants {
+                let label = if id == "default" {
+                    t!("workspace.inspector.base_variant", name = name).into_owned()
+                } else {
+                    name.clone()
+                };
+                let selected = selected_variant.as_deref() == Some(id.as_str());
+                let select_id = id.clone();
+                strip = strip.child(
+                    FilterChip::new(
+                        SharedString::from(format!("semantic-inspector-variant-{id}")),
+                        SharedString::from(label),
+                    )
+                    .with_size(Size::Small)
+                    .selected(selected)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_variant(select_id.clone(), window, cx);
+                    })),
+                );
+            }
+            strip.child(
+                action_button_sized(
+                    "semantic-inspector-add-variant",
+                    !self.saving,
+                    Size::Small,
+                    cx,
                 )
-                .on_select(cx.processor(move |this, index: usize, window, cx| {
-                    if let Some((id, _)) = variants_for_click.get(index) {
-                        this.select_variant(id.clone(), window, cx);
-                    }
-                }))
-                .into_any_element()
+                .ghost()
+                .icon(Icon::new(concept(Concept::Add)))
+                .label(t!("workspace.inspector.add_variant"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_add_variant(window, cx);
+                })),
+            )
         };
         let is_generation = row.category() == app::SymbolCategory::GenerationNode;
         let is_entity = row.category() == app::SymbolCategory::Entity;
@@ -6873,40 +7055,38 @@ impl Render for SemanticInspector {
                     .child(delete_action),
             );
         let variant_header = has_variant.then(|| {
-            h_flex()
+            v_flex()
                 .w_full()
-                .items_center()
-                .justify_between()
-                .gap_2()
+                .min_w_0()
+                .gap(theme.style.space.control_gap)
                 .child(
                     h_flex()
+                        .w_full()
                         .min_w_0()
                         .items_center()
-                        .gap_1()
-                        .child(variant_tabs)
+                        .justify_between()
+                        .gap(theme.style.space.control_gap)
                         .child(
-                            IconButton::new(
-                                "semantic-inspector-add-variant",
-                                Icon::new(concept(Concept::Add)),
-                                t!("workspace.inspector.add_variant"),
+                            typography(div(), TypographyRole::Caption, size, cx)
+                                .flex_shrink_0()
+                                .text_color(theme.colors.text.muted)
+                                .child(t!("workspace.inspector.variants_label")),
+                        )
+                        .child(
+                            typography(
+                                div().min_w_0().truncate(),
+                                TypographyRole::Caption,
+                                size,
+                                cx,
                             )
-                            .disabled(self.saving)
-                            .with_size(Size::Small)
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.open_add_variant(window, cx);
-                                },
+                            .text_color(theme.colors.text.muted)
+                            .child(t!(
+                                "workspace.inspector.variant_id",
+                                id = selected_variant_value.clone()
                             )),
                         ),
                 )
-                .child(
-                    typography(div().truncate(), TypographyRole::Caption, size, cx)
-                        .text_color(theme.colors.text.muted)
-                        .child(t!(
-                            "workspace.inspector.variant_id",
-                            id = selected_variant_value.clone()
-                        )),
-                )
+                .child(variant_strip)
         });
         let entity_generate = has_variant
             .then(|| {
@@ -12189,15 +12369,25 @@ fn variant_element_range(source: &str, variant: &str) -> Option<Range<usize>> {
     Some(start..end)
 }
 
-fn variant_insertion(source: &str, variant: &str, name: &str) -> Option<(Range<usize>, String)> {
+fn variant_insertion(
+    source: &str,
+    variant: &str,
+    name: &str,
+    description: &str,
+) -> Option<(Range<usize>, String)> {
     let close_start = source.find("</entity>")?;
     let close_indent = line_indent(source, close_start).unwrap_or_default();
     let variant_indent =
         element_line_indent(source, "<variant").unwrap_or_else(|| format!("{close_indent}  "));
     let desc_indent =
         element_line_indent(source, "<desc").unwrap_or_else(|| format!("{variant_indent}  "));
+    let desc = if description.is_empty() {
+        "<desc />".to_owned()
+    } else {
+        format!("<desc>{}</desc>", escape_xml_text(description))
+    };
     let element = format!(
-        "<variant id=\"{}\" name=\"{}\">\n{desc_indent}<desc />\n{variant_indent}</variant>",
+        "<variant id=\"{}\" name=\"{}\">\n{desc_indent}{desc}\n{variant_indent}</variant>",
         escape_xml_attribute(variant),
         escape_xml_attribute(name)
     );
@@ -13614,8 +13804,9 @@ mod tests {
         media_display_name, media_element, media_filename, media_info_rows, media_insertion,
         media_path, media_reference, media_reorder_replacement, media_rows, media_warning,
         normalized_media_key, parameter_control, parse_parameter_lines, pending_replacement,
-        resolve_media_label, select_options_changed, slugify, unique_id, variant_element_range,
-        variant_insertion, variant_name_attribute, variant_name_error, workspace_media_path,
+        resolve_media_label, select_options_changed, slugify, unique_id,
+        variant_description_for_copy, variant_element_range, variant_insertion,
+        variant_name_attribute, variant_name_error, variant_suggestions, workspace_media_path,
     };
     use crate::canvas::nodes::semantic::CanvasMediaNode;
     use crate::canvas::nodes::semantic::SemanticInspectorTarget;
@@ -13911,7 +14102,7 @@ mod tests {
     fn variant_insertion_keeps_indentation_and_lands_before_the_close_tag() {
         let source = "<entity id=\"a\" kind=\"character\" name=\"A\">\n  <variant id=\"default\" name=\"Base\">\n    <desc />\n  </variant>\n</entity>\n";
         let (range, replacement) =
-            variant_insertion(source, "alt", "Alt \"Two\"").expect("insertion");
+            variant_insertion(source, "alt", "Alt \"Two\"", "").expect("insertion");
         assert_eq!(range.start, source.find("</entity>").expect("close tag"));
         assert_eq!(&source[range.clone()], "");
         assert_eq!(
@@ -13926,6 +14117,64 @@ mod tests {
         );
         assert!(updated.contains("  </variant>\n  <variant id=\"alt\""));
         assert!(updated.ends_with("  </variant>\n</entity>\n"));
+    }
+
+    #[test]
+    fn variant_insertion_copies_and_escapes_the_current_description_when_requested() {
+        let source = "<entity id=\"a\" kind=\"character\" name=\"A\">\n  <variant id=\"default\" name=\"Base\">\n    <desc />\n  </variant>\n</entity>\n";
+        let current = "Rain & <wind> \"strong\"";
+        let copied = variant_description_for_copy(true, Some(current));
+        let (_, replacement) =
+            variant_insertion(source, "alt", "Alt", &copied).expect("insertion");
+        assert!(
+            replacement.contains(
+                "    <desc>Rain &amp; &lt;wind&gt; \"strong\"</desc>\n  </variant>"
+            ),
+            "{replacement}"
+        );
+        let not_copied = variant_description_for_copy(false, Some(current));
+        assert!(not_copied.is_empty());
+        let (_, replacement) =
+            variant_insertion(source, "alt", "Alt", &not_copied).expect("insertion");
+        assert!(replacement.contains("    <desc />\n  </variant>"));
+        assert!(variant_description_for_copy(true, None).is_empty());
+    }
+
+    #[test]
+    fn variant_suggestions_follow_the_entity_kind() {
+        let character = variant_suggestions(Some(app::EntityKind::Character));
+        let location = variant_suggestions(Some(app::EntityKind::Location));
+        let prop = variant_suggestions(Some(app::EntityKind::Prop));
+        assert_eq!(
+            character,
+            &[
+                "workspace.inspector.variant_suggestion.casual",
+                "workspace.inspector.variant_suggestion.battle_worn",
+                "workspace.inspector.variant_suggestion.formal",
+                "workspace.inspector.variant_suggestion.young",
+            ]
+        );
+        assert_eq!(
+            location,
+            &[
+                "workspace.inspector.variant_suggestion.day",
+                "workspace.inspector.variant_suggestion.night",
+                "workspace.inspector.variant_suggestion.rainy",
+                "workspace.inspector.variant_suggestion.ruined",
+            ]
+        );
+        assert_eq!(
+            prop,
+            &[
+                "workspace.inspector.variant_suggestion.intact",
+                "workspace.inspector.variant_suggestion.damaged",
+                "workspace.inspector.variant_suggestion.close_up",
+            ]
+        );
+        assert!(!variant_suggestions(Some(app::EntityKind::Style)).is_empty());
+        assert!(!variant_suggestions(Some(app::EntityKind::Other)).is_empty());
+        assert!(variant_suggestions(Some(app::EntityKind::Voice)).is_empty());
+        assert!(variant_suggestions(None).is_empty());
     }
 
     #[test]

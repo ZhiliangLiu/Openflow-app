@@ -515,6 +515,57 @@ workspace.inspector.variant_name_hint:
 workspace.inspector.add_variant:
   en: 'Add variant'
   zh-CN: '添加变体'
+workspace.inspector.variants_label:
+  en: 'Variants'
+  zh-CN: '变体'
+workspace.inspector.variant_copy_description:
+  en: 'Copy description from current variant'
+  zh-CN: '复制当前变体的描述作为起点'
+workspace.inspector.variant_copy_description_unavailable:
+  en: 'The current variant has no description to copy.'
+  zh-CN: '当前变体没有可复制的描述。'
+workspace.inspector.variant_suggestions:
+  en: 'Suggestions'
+  zh-CN: '建议'
+workspace.inspector.variant_suggestion.casual:
+  en: 'Casual'
+  zh-CN: '常服'
+workspace.inspector.variant_suggestion.battle_worn:
+  en: 'Battle-worn'
+  zh-CN: '战损'
+workspace.inspector.variant_suggestion.formal:
+  en: 'Formal'
+  zh-CN: '礼服'
+workspace.inspector.variant_suggestion.young:
+  en: 'Young'
+  zh-CN: '少年'
+workspace.inspector.variant_suggestion.day:
+  en: 'Day'
+  zh-CN: '白天'
+workspace.inspector.variant_suggestion.night:
+  en: 'Night'
+  zh-CN: '夜晚'
+workspace.inspector.variant_suggestion.rainy:
+  en: 'Rainy'
+  zh-CN: '雨天'
+workspace.inspector.variant_suggestion.ruined:
+  en: 'Ruined'
+  zh-CN: '破败'
+workspace.inspector.variant_suggestion.intact:
+  en: 'Intact'
+  zh-CN: '完好'
+workspace.inspector.variant_suggestion.damaged:
+  en: 'Damaged'
+  zh-CN: '破损'
+workspace.inspector.variant_suggestion.close_up:
+  en: 'Close-up'
+  zh-CN: '特写'
+workspace.inspector.variant_suggestion.alternate:
+  en: 'Alternate'
+  zh-CN: '备选'
+workspace.inspector.variant_suggestion.refined:
+  en: 'Refined'
+  zh-CN: '精修'
 workspace.inspector.variant_name_required:
   en: 'Enter a variant name.'
   zh-CN: '请输入变体名称。'
