@@ -1026,3 +1026,71 @@ async fn include_tool_results_false_keeps_tool_events_but_empties_the_result_lis
     assert_eq!(completed.0, "done");
     assert!(completed.1.is_empty());
 }
+
+fn request_text(request: &providers::TextRequest) -> String {
+    request
+        .messages
+        .iter()
+        .flat_map(|message| message.blocks.iter())
+        .filter_map(|block| match block {
+            providers::MessageBlock::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
+async fn compaction_summarizes_older_turns_and_keeps_the_current_prompt() {
+    let huge = format!("HUGE_MARKER {}", "x".repeat(320_000));
+    let model = Arc::new(ScriptedModel::new(vec![
+        text_turn("first answer"),
+        text_turn("summary text"),
+        text_turn("second answer"),
+    ]));
+    let runtime = AgentRuntime::new(dependencies(model.clone(), Vec::new()).0).expect("runtime");
+    let handle = runtime
+        .create_temporary(
+            TemporaryOptions::new().with_workspace(WorkspaceId::parse("/tmp/temporary").unwrap()),
+        )
+        .await
+        .expect("temporary session");
+    let (first, mut events) = runtime
+        .run_temporary(
+            &handle,
+            TemporaryRun::new(huge.clone(), "provider", "model"),
+        )
+        .await
+        .expect("temporary run");
+    first.start().expect("start");
+    loop {
+        match next_event(&mut events).await {
+            TemporaryEvent::Completed { .. } => break,
+            TemporaryEvent::Error { error } => panic!("unexpected error {}", code(&error)),
+            _ => {}
+        }
+    }
+    let (run, mut events) = runtime
+        .run_temporary(
+            &handle,
+            TemporaryRun::new("second", "provider", "model").with_compaction(true),
+        )
+        .await
+        .expect("temporary run");
+    run.start().expect("start");
+    let text = loop {
+        match next_event(&mut events).await {
+            TemporaryEvent::Completed { text, .. } => break text,
+            TemporaryEvent::Error { error } => panic!("unexpected error {}", code(&error)),
+            _ => {}
+        }
+    };
+    assert_eq!(text, "second answer");
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(request_text(&requests[1]).contains("HUGE_MARKER"));
+    let second = request_text(&requests[2]);
+    assert!(second.contains("summary text"));
+    assert!(second.contains("second"));
+    assert!(!second.contains("HUGE_MARKER"));
+}

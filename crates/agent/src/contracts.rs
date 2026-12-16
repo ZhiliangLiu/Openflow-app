@@ -808,6 +808,70 @@ impl ModelSelection {
     }
 }
 
+/// Token budget derived from one model selection.
+///
+/// `context_window` is the model window, `max_output_tokens` is the output cap
+/// actually sent to the provider, and `input_budget` is what remains for the
+/// request. Pruning and compaction are driven by the two thresholds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ContextBudget {
+    pub context_window: u64,
+    pub max_output_tokens: u64,
+    pub input_budget: u64,
+    pub compact_at: u64,
+    pub prune_at: u64,
+}
+
+impl ContextBudget {
+    pub fn new(context_window: u64, max_output_tokens: u64) -> Self {
+        if context_window == 0 {
+            return Self {
+                context_window: 0,
+                max_output_tokens: 0,
+                input_budget: 0,
+                compact_at: 0,
+                prune_at: 0,
+            };
+        }
+        let output = max_output_tokens.min(context_window / 4).max(1);
+        let base = (context_window * 15 / 100).max(if context_window >= 32_000 {
+            16_000
+        } else {
+            0
+        });
+        let reserve = output.max(base).min(context_window - 1);
+        let input_budget = context_window - reserve;
+        Self {
+            context_window,
+            max_output_tokens: output,
+            input_budget,
+            compact_at: input_budget * 90 / 100,
+            prune_at: input_budget * 60 / 100,
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.context_window > 0 && self.input_budget > 0
+    }
+
+    /// Tokens kept verbatim after a compaction: about 15% of the window, but
+    /// never more than half of the current transcript.
+    pub fn tail_tokens(&self, transcript_tokens: u64) -> u64 {
+        (self.context_window * 15 / 100)
+            .max(4_096)
+            .min(transcript_tokens / 2)
+    }
+
+    pub fn protect_tokens(&self, transcript_tokens: u64) -> u64 {
+        (self.tail_tokens(transcript_tokens) / 2).clamp(2_048, 40_000)
+    }
+
+    pub fn min_reclaim_tokens(&self) -> u64 {
+        (self.input_budget * 5 / 100).clamp(2_048, 20_000)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunOptions {
     pub delivery: Option<DeliveryMode>,
@@ -1849,6 +1913,7 @@ pub struct AgentStats {
 pub struct ContextUsage {
     pub tokens: u64,
     pub context_window: u64,
+    pub input_budget: u64,
     pub percent: f64,
 }
 

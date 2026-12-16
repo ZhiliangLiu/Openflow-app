@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use providers::*;
 
 #[test]
-fn model_limits_follow_table_then_config_then_catalog() {
+fn model_limits_follow_config_then_table_then_catalog() {
     let model = ModelConfig::new("deepseek-v4-flash", "DeepSeek");
     let limits = model_limits("deepseek", &model);
     assert_eq!(limits, ModelLimits::new(1_048_576, 393_216));
@@ -11,13 +11,26 @@ fn model_limits_follow_table_then_config_then_catalog() {
     let configured = ModelConfig::new("deepseek-v4-flash", "DeepSeek")
         .with_output_limits(Some(64_000), Some(8_000));
     let limits = model_limits("deepseek", &configured);
-    assert_eq!(limits.context_window, 1_048_576);
-    assert_eq!(limits.max_output_tokens, 393_216);
+    assert_eq!(limits.context_window, 64_000);
+    assert_eq!(limits.max_output_tokens, 8_000);
 
     let partial =
         ModelConfig::new("deepseek-v4-flash", "DeepSeek").with_output_limits(Some(64_000), None);
     let limits = model_limits("deepseek", &partial);
+    assert_eq!(limits.context_window, 64_000);
+    assert_eq!(limits.max_output_tokens, 64_000);
+
+    let partial =
+        ModelConfig::new("deepseek-v4-flash", "DeepSeek").with_output_limits(None, Some(8_000));
+    let limits = model_limits("deepseek", &partial);
     assert_eq!(limits.context_window, 1_048_576);
+    assert_eq!(limits.max_output_tokens, 8_000);
+
+    let capped = ModelConfig::new("deepseek-v4-flash", "DeepSeek")
+        .with_output_limits(Some(8_000), Some(16_000));
+    let limits = model_limits("deepseek", &capped);
+    assert_eq!(limits.context_window, 8_000);
+    assert_eq!(limits.max_output_tokens, 8_000);
 
     let configured =
         ModelConfig::new("local-model", "Local").with_output_limits(Some(64_000), Some(8_000));
@@ -28,6 +41,33 @@ fn model_limits_follow_table_then_config_then_catalog() {
     let unknown = ModelConfig::new("local-model", "Local");
     let limits = model_limits("local", &unknown);
     assert_eq!(limits, ModelLimits::new(262_144, 32_768));
+
+    let zero = ModelConfig::new("local-model", "Local").with_output_limits(Some(0), None);
+    assert_eq!(model_limits("local", &zero), ModelLimits::new(0, 0));
+
+    // The curated table still precedes per-provider catalog values, so models
+    // that already have curated limits keep the window they had before.
+    let shared = ModelConfig::new("gpt-5.4", "GPT");
+    for provider in ["openai", "cloudflare-ai-gateway", "github-copilot", "opencode"] {
+        assert_eq!(
+            model_limits(provider, &shared),
+            ModelLimits::new(1_050_000, 128_000),
+            "{provider}"
+        );
+    }
+    let shared = ModelConfig::new("gpt-5.5", "GPT");
+    for provider in ["openai", "opencode"] {
+        assert_eq!(
+            model_limits(provider, &shared).context_window,
+            1_050_000,
+            "{provider}"
+        );
+    }
+    let glm = ModelConfig::new("glm-5", "GLM");
+    assert_eq!(
+        model_limits("zai", &glm),
+        ModelLimits::new(200_000, 128_000)
+    );
 }
 
 #[test]
@@ -39,6 +79,29 @@ fn model_limits_match_dates_aliases_and_reject_distilled_names() {
     let distilled = ModelConfig::new("distill-gpt-5.4", "Distill");
     let limits = model_limits("openai", &distilled);
     assert_eq!(limits.context_window, 262_144);
+}
+
+#[test]
+fn model_limits_use_the_provider_catalog_for_models_outside_the_table() {
+    let model = ModelConfig::new("claude-opus-4.7", "Claude");
+    assert_eq!(
+        model_limits("cloudflare-ai-gateway", &model),
+        ModelLimits::new(1_000_000, 128_000)
+    );
+    assert_eq!(
+        model_limits("github-copilot", &model),
+        ModelLimits::new(1_000_000, 32_000)
+    );
+    assert_eq!(
+        model_limits("minimax", &model),
+        ModelLimits::new(1_000_000, 32_768)
+    );
+
+    let dated = ModelConfig::new("claude-opus-4.7-2026-01-01", "Claude");
+    assert_eq!(
+        model_limits("cloudflare-ai-gateway", &dated),
+        ModelLimits::new(1_000_000, 128_000)
+    );
 }
 
 #[test]

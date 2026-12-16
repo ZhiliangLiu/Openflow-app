@@ -185,6 +185,9 @@ agent.composer.jump_latest:
 agent.context.label:
   en: 'Context %{percent} of %{used}/%{limit} tokens'
   zh-CN: '上下文 %{percent}，已用 %{used}/%{limit}'
+agent.context.input_budget:
+  en: 'Input budget'
+  zh-CN: '输入预算'
 agent.context.window:
   en: 'Context window'
   zh-CN: '上下文窗口'

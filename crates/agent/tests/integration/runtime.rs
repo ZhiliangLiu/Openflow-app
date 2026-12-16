@@ -2043,6 +2043,53 @@ async fn frozen_context_is_reused_after_compaction() {
 }
 
 #[tokio::test]
+async fn context_usage_uses_provider_prompt_tokens_and_the_input_budget() {
+    let model = Arc::new(RecordingModel::new(vec![vec![
+        providers::TextEvent::TextDelta {
+            block_id: "t1".to_owned(),
+            text: "hello".to_owned(),
+        },
+        providers::TextEvent::Usage(providers::TokenUsage::new(40_000, 1_000, 0, 0)),
+        providers::TextEvent::Finished {
+            reason: providers::FinishReason::Stop,
+        },
+    ]]));
+    let runtime = AgentRuntime::new(dependencies(model, Vec::new())).expect("runtime");
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let (_, mut events) = runtime.subscribe(&session).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("hi"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let events = collect_events(&mut events).await;
+    let usage = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            AgentEvent::Stats {
+                context: Some(usage),
+                ..
+            } => Some(usage),
+            _ => None,
+        })
+        .expect("context usage");
+    assert_eq!(usage.context_window, 100_000);
+    assert_eq!(usage.input_budget, 84_000);
+    assert!(usage.tokens >= 41_000, "tokens: {}", usage.tokens);
+    assert!((usage.percent - usage.tokens as f64 / 84_000.0 * 100.0).abs() < 1e-9);
+}
+
+#[tokio::test]
 async fn reply_diagnostics_are_persisted_with_raw_text() {
     let model = Arc::new(ScriptedModel::new(vec![vec![
         providers::TextEvent::TextDelta {

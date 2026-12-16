@@ -27,6 +27,134 @@ const MAX_PROJECT_INSTRUCTIONS_BYTES: usize = 16 * 1024;
 const MAX_MEMORY_DOCUMENT_BYTES: usize = 8 * 1024;
 const MISSING_TOOL_RESULT_TEXT: &str =
     "工具调用没有保存结果：执行结果未知（可能已中断）。请不要假设该调用成功，也不要自动重试。";
+const IMAGE_TOKEN_ESTIMATE: u64 = 1_600;
+const VIDEO_TOKEN_ESTIMATE: u64 = 4_000;
+const DOCUMENT_TOKEN_ESTIMATE: u64 = 2_000;
+const PRUNE_PREVIEW_CHARS: usize = 200;
+
+/// CJK characters count as four quarter-tokens, everything else as one.
+pub(crate) fn text_units(text: &str) -> u64 {
+    text.chars()
+        .map(|character| if is_cjk(character) { 4 } else { 1 })
+        .sum()
+}
+
+fn is_cjk(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF
+    )
+}
+
+/// Heuristic size of the full request, including system prompt, tool schemas
+/// and every message block. Images use a fixed estimate because their bytes are
+/// bounded separately by the image budget.
+pub(crate) fn estimate_request_tokens(request: &providers::TextRequest) -> u64 {
+    let mut units = request
+        .system
+        .as_deref()
+        .map(text_units)
+        .unwrap_or_default();
+    let mut tokens = 0u64;
+    for tool in &request.tools {
+        units += text_units(&tool.name) + text_units(&tool.description);
+        units += text_units(&tool.parameters.to_string());
+        tokens += 8;
+    }
+    for message in &request.messages {
+        tokens += 4;
+        for block in &message.blocks {
+            match block {
+                providers::MessageBlock::Text(text)
+                | providers::MessageBlock::Thinking { text, .. } => units += text_units(text),
+                providers::MessageBlock::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                } => {
+                    units += text_units(id) + text_units(name) + text_units(&arguments.to_string());
+                }
+                providers::MessageBlock::ToolResult {
+                    id,
+                    text,
+                    images,
+                    ..
+                } => {
+                    units += text_units(id) + text_units(text);
+                    tokens += images.len() as u64 * IMAGE_TOKEN_ESTIMATE;
+                }
+                providers::MessageBlock::Image { .. } => tokens += IMAGE_TOKEN_ESTIMATE,
+                providers::MessageBlock::Video { .. } => tokens += VIDEO_TOKEN_ESTIMATE,
+                providers::MessageBlock::Document { .. } => tokens += DOCUMENT_TOKEN_ESTIMATE,
+                _ => {}
+            }
+        }
+    }
+    units / 4 + tokens
+}
+
+/// Replacement text for a pruned tool result. The original JSONL entry is left
+/// untouched; only the provider projection shrinks.
+pub(crate) fn pruned_tool_result_text(entry: &SessionEntry) -> String {
+    let message = entry.message();
+    let name = message
+        .and_then(|message| message.get("toolName"))
+        .and_then(Value::as_str)
+        .unwrap_or("tool");
+    let failed = message
+        .and_then(|message| message.get("isError"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let original = entry.text_content();
+    let length = original.chars().count();
+    let first_line = original
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    let preview = first_line
+        .chars()
+        .take(PRUNE_PREVIEW_CHARS)
+        .collect::<String>();
+    let mut text =
+        format!("[工具输出已裁剪] {name}：原始输出 {length} 字符，完整内容保存在会话记录中。");
+    if failed {
+        text.push_str(" 该调用失败。");
+    }
+    if !preview.is_empty() {
+        text.push_str(" 摘要：");
+        text.push_str(&preview);
+    }
+    text
+}
+
+/// Entry ids covered by `openflowToolPrune` markers, wherever they appear in
+/// the branch. Shared by the provider projection and the budget accounting so
+/// both always agree.
+pub(crate) fn pruned_entry_ids<'a>(
+    entries: impl IntoIterator<Item = &'a SessionEntry>,
+) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    for entry in entries {
+        if entry.custom_type() != Some("openflowToolPrune") {
+            continue;
+        }
+        let Some(items) = entry
+            .data()
+            .and_then(|data| data.get("entryIds"))
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        ids.extend(
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        );
+    }
+    ids
+}
 
 pub(crate) const PROMPT_HELP_INSTRUCTIONS: &str = "## Prompt help mode
 You are helping edit one generation node's prompt. Only the target generation node is in scope. Never call write or edit; file mutation tools are unavailable. Always call propose_prompt exactly once per turn with the complete proposed prompt and a short summary when useful. The current prompt in the prompt help context is the base by default: make the minimal edit that fulfills the instruction unless the intent is write_fully or the prompt has no prose outside @{...} references. Keep every @{...} reference as a reference; never inline entity or variant descriptions into plain text. Follow the image-prompting skill and write the proposed prompt in the project content language from the context pack. If propose_prompt returns diagnostics, repair the prompt and call propose_prompt again in the same turn.";
@@ -248,14 +376,20 @@ impl RuntimeInner {
                 .await?;
             let total_image_bytes: u64 = built.active_images.iter().map(|image| image.bytes).sum();
             if total_image_bytes <= budget {
-                return Ok(
+                let context_budget =
+                    crate::contracts::ContextBudget::new(
+                        selection.context_window,
+                        selection.max_output_tokens,
+                    );
+                let request =
                     providers::TextRequest::new(selection.model_id.clone(), built.messages)
                         .with_system(system)
                         .with_tools(tool_definitions)
                         .with_thinking_level(selection.thinking_level)
-                        .with_max_output_tokens(selection.max_output_tokens)
-                        .with_session_id(state.handle.session_id().as_str()),
-                );
+                        .with_max_output_tokens(context_budget.max_output_tokens)
+                        .with_session_id(state.handle.session_id().as_str());
+                state.store_context_tokens(estimate_request_tokens(&request));
+                return Ok(request);
             }
             if rebuild == MAX_IMAGE_OFFLOAD_REBUILDS {
                 return Err(AgentError::ContextOverflow);
@@ -442,6 +576,7 @@ impl RuntimeInner {
             offloaded_images,
             offloaded_thinking,
             project_contexts,
+            pruned_tool_results,
         ) = {
             let loaded = state
                 .document
@@ -480,6 +615,7 @@ impl RuntimeInner {
                 state.handle.session_id().as_str(),
                 state.project_epoch().as_deref(),
             );
+            let pruned_tool_results = pruned_entry_ids(&branch);
             (
                 branch,
                 metadata,
@@ -488,6 +624,7 @@ impl RuntimeInner {
                 offloaded_images,
                 offloaded_thinking,
                 project_contexts,
+                pruned_tool_results,
             )
         };
         let compaction = branch
@@ -665,6 +802,18 @@ impl RuntimeInner {
                     .and_then(|message| message.get("isError"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                if pruned_tool_results.contains(&entry.id) {
+                    messages.push(providers::Message::new(
+                        providers::MessageRole::Tool,
+                        vec![providers::MessageBlock::tool_result(
+                            tool_call_id,
+                            pruned_tool_result_text(entry),
+                            Vec::new(),
+                            failed,
+                        )],
+                    ));
+                    continue;
+                }
                 let mut text = entry.text_content();
                 let (image_parts, entry_images) = self
                     .image_blocks(

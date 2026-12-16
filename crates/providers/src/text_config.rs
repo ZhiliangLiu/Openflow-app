@@ -133,6 +133,13 @@ struct CompiledLimit {
 static LIMITS: LazyLock<Vec<LimitEntry>> =
     LazyLock::new(|| serde_json::from_str(include_str!("model_limits.json")).unwrap_or_default());
 
+static NORMALIZED_CATALOG: LazyLock<Vec<(String, &'static CatalogEntry)>> = LazyLock::new(|| {
+    CATALOG
+        .iter()
+        .map(|entry| (normalize_model_id(&entry.id), entry))
+        .collect()
+});
+
 static COMPILED_LIMITS: LazyLock<Vec<CompiledLimit>> = LazyLock::new(|| {
     let mut compiled = LIMITS
         .iter()
@@ -168,36 +175,90 @@ static DATE_IN_NAME: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"-(20\d{2})-(\d{2})-(\d{2})($|-)").ok());
 
 pub(crate) fn model_limits(provider_id: &str, model: &ModelConfig) -> ModelLimits {
-    if let Some(limits) = find_model_context_limits(&model.id) {
-        return limits;
+    // An explicit field wins, then the curated table, then the catalog.
+    let (table_window, table_output) = find_model_context_limits(&model.id)
+        .map(|limits| (Some(limits.context_window), Some(limits.max_output_tokens)))
+        .unwrap_or((None, None));
+    let need_catalog = (model.context_window.is_none() && table_window.is_none())
+        || (model.max_output_tokens.is_none() && table_output.is_none());
+    let (catalog_window, catalog_output) = if need_catalog {
+        catalog_limits(provider_id, &model.id)
+    } else {
+        (None, None)
+    };
+    let context_window = model
+        .context_window
+        .or(table_window)
+        .or(catalog_window)
+        .unwrap_or(FALLBACK_CONTEXT_WINDOW);
+    let max_output_tokens = if context_window == 0 {
+        0
+    } else {
+        model
+            .max_output_tokens
+            .or(table_output)
+            .or(catalog_output)
+            .unwrap_or(FALLBACK_MAX_OUTPUT_TOKENS)
+            .min(context_window)
+            .max(1)
+    };
+    ModelLimits {
+        context_window,
+        max_output_tokens,
     }
-    if let (Some(context_window), Some(max_output_tokens)) =
-        (model.context_window, model.max_output_tokens)
-    {
-        return ModelLimits {
-            context_window,
-            max_output_tokens,
-        };
-    }
-    let matches = catalog_matches(&model.id);
+}
+
+fn catalog_limits(provider_id: &str, id: &str) -> (Option<u64>, Option<u64>) {
+    let Some(matches) = catalog_matches_normalized(id) else {
+        return (None, None);
+    };
     let exact = matches
         .iter()
         .find(|entry| entry.provider.eq_ignore_ascii_case(provider_id));
     let candidates = exact
-        .map(|entry| vec![entry])
-        .unwrap_or_else(|| matches.iter().collect::<Vec<_>>());
-    let context_window = common_value(candidates.iter().map(|entry| entry.context_window));
-    let max_output_tokens = common_value(candidates.iter().map(|entry| entry.max_tokens));
-    ModelLimits {
-        context_window: model
-            .context_window
-            .or(context_window)
-            .unwrap_or(FALLBACK_CONTEXT_WINDOW),
-        max_output_tokens: model
-            .max_output_tokens
-            .or(max_output_tokens)
-            .unwrap_or(FALLBACK_MAX_OUTPUT_TOKENS),
+        .map(|entry| vec![*entry])
+        .unwrap_or_else(|| matches.to_vec());
+    (
+        common_value(candidates.iter().map(|entry| entry.context_window)),
+        common_value(candidates.iter().map(|entry| entry.max_tokens)),
+    )
+}
+
+fn catalog_matches_normalized(id: &str) -> Option<Vec<&'static CatalogEntry>> {
+    let mut name = normalize_model_id(id);
+    if DISTILLED
+        .as_ref()
+        .is_some_and(|pattern| pattern.is_match(&name))
+    {
+        return None;
     }
+    loop {
+        let matches = NORMALIZED_CATALOG
+            .iter()
+            .filter(|(candidate, _)| *candidate == name)
+            .map(|(_, entry)| *entry)
+            .collect::<Vec<_>>();
+        if !matches.is_empty() {
+            return Some(matches);
+        }
+        let stripped = replace_pattern(&SUFFIX, &name, "");
+        if stripped == name {
+            break;
+        }
+        name = stripped;
+    }
+    let alias = replace_pattern(&DATE_ALIAS, &name, "");
+    if alias != name {
+        let matches = NORMALIZED_CATALOG
+            .iter()
+            .filter(|(candidate, _)| *candidate == alias)
+            .map(|(_, entry)| *entry)
+            .collect::<Vec<_>>();
+        if !matches.is_empty() {
+            return Some(matches);
+        }
+    }
+    None
 }
 
 pub(crate) fn model_reasoning(

@@ -1697,3 +1697,254 @@ async fn unmarked_error_and_aborted_thinking_only_assistant_messages_are_exclude
         "failed and aborted thinking-only assistant messages must not be replayed into the next request"
     );
 }
+
+#[tokio::test]
+async fn pruned_tool_results_reach_the_model_as_skeletons() {
+    let model = Arc::new(ScriptedModel::new(vec![Ok(vec![
+        providers::TextEvent::TextDelta {
+            block_id: "b3".to_owned(),
+            text: "ok".to_owned(),
+        },
+        providers::TextEvent::Finished {
+            reason: providers::FinishReason::Stop,
+        },
+    ])]));
+    let selection = default_selection(providers::Protocol::OpenAiCompletions);
+    let sessions = Arc::new(MemorySessions::new());
+    let runtime = build_runtime(
+        model.clone(),
+        Arc::new(FixedResolver {
+            selection: selection.clone(),
+        }),
+        sessions.clone(),
+        Arc::new(RecordingAttachments::default()),
+        Arc::new(MemoryWorkspaceFiles::default()),
+        Vec::new(),
+        None,
+    );
+    let seeded_file = SessionFile::parse("session-pruned-tool-result.jsonl").unwrap();
+    let tool_id = "44444444-4444-4444-8444-444444444444";
+    let jsonl = [
+        json!({
+            "format": "openflow-session",
+            "version": 1,
+            "id": "11111111-1111-4111-8111-111111111111",
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "cwd": test_workspace().as_str()
+        })
+        .to_string(),
+        json!({
+            "id": "22222222-2222-4222-8222-222222222222",
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "item": {"role": "user", "content": "inspect"}
+        })
+        .to_string(),
+        json!({
+            "id": "33333333-3333-4333-8333-333333333333",
+            "timestamp": "2026-01-01T00:00:02.000Z",
+            "item": {
+                "role": "assistant",
+                "content": [{"type": "toolCall", "id": "call-1", "name": "exec_command", "arguments": {}}]
+            }
+        })
+        .to_string(),
+        json!({
+            "id": tool_id,
+            "timestamp": "2026-01-01T00:00:03.000Z",
+            "item": {
+                "role": "toolResult",
+                "toolCallId": "call-1",
+                "toolName": "exec_command",
+                "content": [{"type": "text", "text": "exec_command completed\nSECRET_OUTPUT"}]
+            }
+        })
+        .to_string(),
+        json!({
+            "id": "55555555-5555-4555-8555-555555555555",
+            "timestamp": "2026-01-01T00:00:04.000Z",
+            "customType": "openflowToolPrune",
+            "data": {"entryIds": [tool_id], "tokens": 900}
+        })
+        .to_string(),
+    ]
+    .join("\n")
+        + "\n";
+    sessions.files.lock().unwrap().insert(
+        (
+            test_workspace().as_str().to_owned(),
+            seeded_file.as_str().to_owned(),
+        ),
+        (jsonl.into_bytes(), "rev-seeded".to_owned()),
+    );
+    let reloaded = runtime
+        .open_session(test_workspace(), Some(seeded_file))
+        .await
+        .unwrap();
+    let SendOutcome::Prepared(run) = runtime
+        .send(
+            &reloaded,
+            UserMessage::new("continue"),
+            RunOptions::new(selection),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run.start().unwrap();
+    assert_eq!(run.completion().await, RunOutcome::Completed);
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    let dump = format!("{:?}", requests[0].messages);
+    assert!(!dump.contains("SECRET_OUTPUT"), "{dump}");
+    assert!(dump.contains("continue"));
+    let tool = requests[0]
+        .messages
+        .iter()
+        .find(|message| message.role == providers::MessageRole::Tool)
+        .expect("tool result message");
+    match tool.blocks.as_slice() {
+        [providers::MessageBlock::ToolResult {
+            id,
+            text,
+            images,
+            failed,
+        }] => {
+            assert_eq!(id, "call-1");
+            assert!(!failed);
+            assert!(images.is_empty());
+            assert!(text.contains("工具输出已裁剪"));
+            assert!(text.contains("exec_command completed"));
+            assert!(text.contains("完整内容保存在会话记录中"));
+        }
+        other => panic!("unexpected tool blocks: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn old_tool_outputs_are_pruned_before_compaction() {
+    let model = Arc::new(ScriptedModel::new(vec![Ok(vec![
+        providers::TextEvent::TextDelta {
+            block_id: "b4".to_owned(),
+            text: "ok".to_owned(),
+        },
+        providers::TextEvent::Finished {
+            reason: providers::FinishReason::Stop,
+        },
+    ])]));
+    let selection = default_selection(providers::Protocol::OpenAiCompletions);
+    let sessions = Arc::new(MemorySessions::new());
+    let runtime = build_runtime(
+        model.clone(),
+        Arc::new(FixedResolver {
+            selection: selection.clone(),
+        }),
+        sessions.clone(),
+        Arc::new(RecordingAttachments::default()),
+        Arc::new(MemoryWorkspaceFiles::default()),
+        Vec::new(),
+        None,
+    );
+    let seeded_file = SessionFile::parse("session-prune-on-budget.jsonl").unwrap();
+    let tool_id = "66666666-6666-4666-8666-666666666666";
+    let huge = format!("huge output\nOLD_TOOL_SECRET {}", "x".repeat(400_000));
+    let jsonl = [
+        json!({
+            "format": "openflow-session",
+            "version": 1,
+            "id": "11111111-1111-4111-8111-111111111111",
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "cwd": test_workspace().as_str()
+        })
+        .to_string(),
+        json!({
+            "id": "22222222-2222-4222-8222-222222222222",
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "item": {"role": "user", "content": "first task"}
+        })
+        .to_string(),
+        json!({
+            "id": "33333333-3333-4333-8333-333333333333",
+            "timestamp": "2026-01-01T00:00:02.000Z",
+            "item": {
+                "role": "assistant",
+                "content": [{"type": "toolCall", "id": "call-old", "name": "exec_command", "arguments": {}}]
+            }
+        })
+        .to_string(),
+        json!({
+            "id": tool_id,
+            "timestamp": "2026-01-01T00:00:03.000Z",
+            "item": {
+                "role": "toolResult",
+                "toolCallId": "call-old",
+                "toolName": "exec_command",
+                "content": [{"type": "text", "text": huge}]
+            }
+        })
+        .to_string(),
+        json!({
+            "id": "44444444-4444-4444-8444-444444444444",
+            "timestamp": "2026-01-01T00:00:04.000Z",
+            "item": {"role": "assistant", "content": [{"type": "text", "text": "done"}]}
+        })
+        .to_string(),
+        json!({
+            "id": "55555555-5555-4555-8555-555555555555",
+            "timestamp": "2026-01-01T00:00:05.000Z",
+            "item": {"role": "user", "content": "second task"}
+        })
+        .to_string(),
+        json!({
+            "id": "77777777-7777-4777-8777-777777777777",
+            "timestamp": "2026-01-01T00:00:06.000Z",
+            "item": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}
+        })
+        .to_string(),
+        json!({
+            "id": "88888888-8888-4888-8888-888888888888",
+            "timestamp": "2026-01-01T00:00:07.000Z",
+            "item": {"role": "user", "content": "third task"}
+        })
+        .to_string(),
+    ]
+    .join("\n")
+        + "\n";
+    sessions.files.lock().unwrap().insert(
+        (
+            test_workspace().as_str().to_owned(),
+            seeded_file.as_str().to_owned(),
+        ),
+        (jsonl.into_bytes(), "rev-seeded".to_owned()),
+    );
+    let reloaded = runtime
+        .open_session(test_workspace(), Some(seeded_file.clone()))
+        .await
+        .unwrap();
+    let SendOutcome::Prepared(run) = runtime
+        .send(
+            &reloaded,
+            UserMessage::new("continue"),
+            RunOptions::new(selection),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run.start().unwrap();
+    assert_eq!(run.completion().await, RunOutcome::Completed);
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1, "pruning must replace compaction here");
+    let dump = format!("{:?}", requests[0].messages);
+    assert!(!dump.contains("OLD_TOOL_SECRET"), "request kept the old output");
+    assert!(dump.contains("工具输出已裁剪"));
+    assert!(dump.contains("exec_command"));
+
+    let stored = String::from_utf8(sessions.bytes(&test_workspace(), &seeded_file)).unwrap();
+    assert!(stored.contains("OLD_TOOL_SECRET"), "original JSONL must stay intact");
+    assert!(stored.contains("openflowToolPrune"));
+    assert!(stored.contains(tool_id));
+}

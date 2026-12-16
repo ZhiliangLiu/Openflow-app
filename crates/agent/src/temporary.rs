@@ -6,7 +6,8 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::contracts::{
-    AgentError, ClientToolResult, ExecutionMode, ModelResolveRequest, ModelSelection, RunOutcome,
+    AgentError, ClientToolResult, ContextBudget, ExecutionMode, ModelResolveRequest,
+    ModelSelection, RunOutcome,
     SessionFile, SessionHandle, TemporaryControl, TemporaryEvent, TemporaryEvents, TemporaryHandle,
     TemporaryOptions, TemporaryRun as TemporaryRunRequest, TemporaryStatus, TemporaryToolResult,
     ToolContent, ToolContext, ToolDefinition, ToolError, ToolInvocation, ToolOutput, ToolRequest,
@@ -20,7 +21,7 @@ const MAX_CLIENT_TOOL_PARAMETERS: usize = 100 * 1024;
 const MAX_TEMPORARY_IMAGES: usize = 16;
 const MAX_TEMPORARY_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_TEMPORARY_TOTAL_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
-const COMPACTION_RATIO: u64 = 5;
+const COMPACTION_COOLDOWN_ROUNDS: u32 = 3;
 
 const DEFAULT_SYSTEM_PROMPT: &str = "请根据用户要求完成当前任务，按需使用提供的工具。";
 const COMPACTION_INSTRUCTIONS: &str =
@@ -570,6 +571,8 @@ async fn run_loop(inner: &Arc<RuntimeInner>, input: &TemporaryRunInput) -> Tempo
     input.run.set_status(TemporaryStatus::Running);
     append_user(&input.session, &input.prompt, &input.images);
     let mut tool_results = Vec::new();
+    let mut rounds = 0u32;
+    let mut compaction_cooldown: Option<(u64, u32)> = None;
     loop {
         if let Err(error) = input.run.pause_boundary().await {
             return TemporaryOutcome::failed(error);
@@ -577,13 +580,31 @@ async fn run_loop(inner: &Arc<RuntimeInner>, input: &TemporaryRunInput) -> Tempo
         if input.run.cancel.is_cancelled() {
             return TemporaryOutcome::failed(AgentError::Cancelled);
         }
-        if input.compaction && input.selection.context_window > 0 {
-            maybe_compact(inner, input).await;
+        let mut request = build_request(&input.session, &input.selection, &input.tools);
+        let budget = ContextBudget::new(
+            input.selection.context_window,
+            input.selection.max_output_tokens,
+        );
+        if input.compaction && budget.is_enabled() {
+            let estimated = crate::context::estimate_request_tokens(&request);
+            let cooling = compaction_cooldown.is_some_and(|(tokens, round)| {
+                rounds < round.saturating_add(COMPACTION_COOLDOWN_ROUNDS)
+                    && estimated < tokens.saturating_mul(110) / 100
+            });
+            if estimated >= budget.compact_at && !cooling {
+                if maybe_compact(inner, input, &budget, estimated).await {
+                    request = build_request(&input.session, &input.selection, &input.tools);
+                    compaction_cooldown =
+                        Some((crate::context::estimate_request_tokens(&request), rounds));
+                } else {
+                    compaction_cooldown = Some((estimated, rounds));
+                }
+            }
         }
         if input.run.cancel.is_cancelled() {
             return TemporaryOutcome::failed(AgentError::Cancelled);
         }
-        let request = build_request(&input.session, &input.selection, &input.tools);
+        rounds = rounds.saturating_add(1);
         let turn = match model_turn(inner, input, request).await {
             Ok(turn) => turn,
             Err(error) => return TemporaryOutcome::failed(error),
@@ -722,11 +743,12 @@ fn build_request(
             definition.parameters.clone(),
         ));
     }
+    let budget = ContextBudget::new(selection.context_window, selection.max_output_tokens);
     providers::TextRequest::new(selection.model_id.clone(), messages)
         .with_system(sections.join("\n\n"))
         .with_tools(definitions)
         .with_thinking_level(selection.thinking_level)
-        .with_max_output_tokens(selection.max_output_tokens)
+        .with_max_output_tokens(budget.max_output_tokens)
         .with_session_id(session.handle.session_id().as_str())
 }
 
@@ -1287,7 +1309,12 @@ fn finish_tool(
     }
 }
 
-async fn maybe_compact(inner: &Arc<RuntimeInner>, input: &TemporaryRunInput) {
+async fn maybe_compact(
+    inner: &Arc<RuntimeInner>,
+    input: &TemporaryRunInput,
+    budget: &ContextBudget,
+    estimated: u64,
+) -> bool {
     let messages = input
         .session
         .history
@@ -1304,16 +1331,18 @@ async fn maybe_compact(inner: &Arc<RuntimeInner>, input: &TemporaryRunInput) {
             .rposition(|message| message.role == providers::MessageRole::Assistant)
         {
             Some(position) if position > 0 => position,
-            _ => return,
+            _ => return false,
         },
     };
-    let tokens = messages
-        .iter()
-        .take(split)
-        .map(estimate_message_tokens)
-        .sum::<u64>();
-    if tokens < input.selection.context_window.saturating_mul(4) / COMPACTION_RATIO {
-        return;
+    // Compaction only replaces messages before the retained suffix. If that
+    // part is already a short summary, compacting again would only spend a
+    // request.
+    let older = providers::TextRequest::new(
+        input.selection.model_id.clone(),
+        messages[..split].to_vec(),
+    );
+    if crate::context::estimate_request_tokens(&older) < budget.min_reclaim_tokens() {
+        return false;
     }
     let transcript = messages
         .iter()
@@ -1322,7 +1351,7 @@ async fn maybe_compact(inner: &Arc<RuntimeInner>, input: &TemporaryRunInput) {
         .collect::<Vec<_>>()
         .join("\n");
     if transcript.trim().is_empty() {
-        return;
+        return false;
     }
     let request = providers::TextRequest::new(
         input.selection.model_id.clone(),
@@ -1333,10 +1362,10 @@ async fn maybe_compact(inner: &Arc<RuntimeInner>, input: &TemporaryRunInput) {
             ))],
         )],
     )
-    .with_max_output_tokens(input.selection.max_output_tokens.min(8_000))
+    .with_max_output_tokens(budget.max_output_tokens.min(8_000).max(1))
     .with_session_id(input.session.handle.session_id().as_str());
     let stream = tokio::select! {
-        _ = input.run.cancel.cancelled() => return,
+        _ = input.run.cancel.cancelled() => { return false; }
         stream = inner
             .dependencies
             .model
@@ -1344,12 +1373,12 @@ async fn maybe_compact(inner: &Arc<RuntimeInner>, input: &TemporaryRunInput) {
     };
     let Ok(mut stream) = stream else {
         logging::warn!("agent.temporary_compaction_request_failed");
-        return;
+        return false;
     };
     let mut summary = String::new();
     loop {
         let item = tokio::select! {
-            _ = input.run.cancel.cancelled() => return,
+            _ = input.run.cancel.cancelled() => { return false; }
             item = stream.next() => item,
         };
         let Some(item) = item else {
@@ -1364,12 +1393,12 @@ async fn maybe_compact(inner: &Arc<RuntimeInner>, input: &TemporaryRunInput) {
                     error.code = error.code(),
                     "agent.temporary_compaction_failed"
                 );
-                return;
+                return false;
             }
         }
     }
     if summary.trim().is_empty() || input.run.cancel.is_cancelled() {
-        return;
+        return false;
     }
     let summary_block = providers::MessageBlock::text(format!("## 上下文摘要\n{}", summary.trim()));
     let mut tail: Vec<providers::Message> = messages.into_iter().skip(split).collect();
@@ -1394,38 +1423,8 @@ async fn maybe_compact(inner: &Arc<RuntimeInner>, input: &TemporaryRunInput) {
         .history
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = compacted;
-    logging::info!(tokens, "agent.temporary_session_compacted");
-}
-
-fn estimate_message_tokens(message: &providers::Message) -> u64 {
-    let mut units = 0u64;
-    for block in &message.blocks {
-        match block {
-            providers::MessageBlock::Text(text)
-            | providers::MessageBlock::Thinking { text, .. } => {
-                units += text.chars().count() as u64;
-            }
-            providers::MessageBlock::ToolResult { text, .. } => {
-                units += text.chars().count() as u64;
-            }
-            providers::MessageBlock::ToolCall { arguments, .. } => {
-                units += serde_json::to_string(arguments)
-                    .map(|value| value.len() as u64)
-                    .unwrap_or(0);
-            }
-            providers::MessageBlock::Image { input }
-            | providers::MessageBlock::Video { input }
-            | providers::MessageBlock::Document { input } => {
-                units += match &input.source {
-                    providers::MediaInputSource::Bytes(bytes) => bytes.len() as u64 / 4,
-                    providers::MediaInputSource::Base64(text) => text.len() as u64 / 4,
-                    _ => 0,
-                };
-            }
-            _ => {}
-        }
-    }
-    units / 4
+    logging::info!(tokens = estimated, "agent.temporary_session_compacted");
+    true
 }
 
 fn message_transcript(message: &providers::Message) -> String {

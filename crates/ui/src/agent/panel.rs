@@ -1880,7 +1880,8 @@ impl AgentPanel {
                 Some(ContextUsage {
                     tokens: 18_240,
                     context_window: 200_000,
-                    percent: 9.12,
+                    input_budget: 170_000,
+                    percent: 10.73,
                 }),
                 cx,
             );
@@ -1915,7 +1916,8 @@ impl AgentPanel {
                 Some(ContextUsage {
                     tokens: 24_680,
                     context_window: 200_000,
-                    percent: 12.34,
+                    input_budget: 170_000,
+                    percent: 14.52,
                 }),
                 cx,
             );
@@ -2042,7 +2044,8 @@ impl AgentPanel {
                 Some(ContextUsage {
                     tokens: 21_400,
                     context_window: 200_000,
-                    percent: 10.7,
+                    input_budget: 170_000,
+                    percent: 12.59,
                 }),
                 cx,
             );

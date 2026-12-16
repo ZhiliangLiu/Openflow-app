@@ -19,9 +19,9 @@ use crate::codex_tools::{
 };
 use crate::contracts::{
     AgentApprovalPolicy, AgentCommand, AgentDependencies, AgentError, AgentEvent, AgentQueue,
-    AgentStats, AppError, Attachment, ClientToolResult, CommandStream, ContextUsage, DeliveryMode,
-    ExecutionMode, ForkPoint, ForkedSession, FrozenProjectContext, InternalRun, MessagePart,
-    ModelSelection, PatchPhase, QueueCommand, QueueOutcome, QueuedMessage, ReportView,
+    AgentStats, AppError, Attachment, ClientToolResult, CommandStream, ContextBudget, ContextUsage,
+    DeliveryMode, ExecutionMode, ForkPoint, ForkedSession, FrozenProjectContext, InternalRun,
+    MessagePart, ModelSelection, PatchPhase, QueueCommand, QueueOutcome, QueuedMessage, ReportView,
     RunCompletion, RunOptions, RunOutcome, RunSource, SessionDelivery, SessionHandle,
     SessionMessage, SessionMessageRole, SessionSnapshot, SessionSummary, SubAgentStatus,
     SubAgentView, TemporaryControl, TemporaryEvents, TemporaryHandle, TemporaryOptions,
@@ -42,6 +42,14 @@ use crate::session::{
 const MAX_TURNS_PER_RUN: usize = 64;
 const MAX_REPEATED_TOOL_FAILURES: u8 = 3;
 const MAX_COMPACTION_TRANSCRIPT_CHARS: usize = 120_000;
+const COMPACTION_COOLDOWN_TURNS: usize = 3;
+const PROTECTED_TOOL_RESULTS: &[&str] = &[
+    "exit_plan_mode",
+    "requestInput",
+    "update_plan",
+    "getGoal",
+    "updateGoal",
+];
 const SESSION_TITLE_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const SESSION_TITLE_MAX_OUTPUT_TOKENS: u64 = 64;
 const SESSION_TITLE_INPUT_LIMIT_CHARS: usize = 1_000;
@@ -275,6 +283,9 @@ pub(crate) struct SessionState {
     pub(crate) events: broadcast::Sender<SessionDelivery>,
     sequence: AtomicU64,
     context_window: AtomicU64,
+    max_output_tokens: AtomicU64,
+    context_tokens: AtomicU64,
+    protocol: Mutex<Option<providers::Protocol>>,
     pub(crate) active: Mutex<Option<ActiveRun>>,
     queue: Mutex<QueueState>,
     pub(crate) queue_notify: Notify,
@@ -299,6 +310,9 @@ impl SessionState {
             events,
             sequence: AtomicU64::new(0),
             context_window: AtomicU64::new(0),
+            max_output_tokens: AtomicU64::new(0),
+            context_tokens: AtomicU64::new(0),
+            protocol: Mutex::new(None),
             active: Mutex::new(None),
             queue: Mutex::new(QueueState::default()),
             queue_notify: Notify::new(),
@@ -334,6 +348,38 @@ impl SessionState {
 
     fn current_sequence(&self) -> u64 {
         self.sequence.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn set_context_selection(&self, selection: &ModelSelection) {
+        if self.context_window.load(Ordering::SeqCst) != selection.context_window
+            || self.max_output_tokens.load(Ordering::SeqCst) != selection.max_output_tokens
+        {
+            // The cached request size belongs to the previous selection.
+            self.context_tokens.store(0, Ordering::SeqCst);
+        }
+        self.context_window
+            .store(selection.context_window, Ordering::SeqCst);
+        self.max_output_tokens
+            .store(selection.max_output_tokens, Ordering::SeqCst);
+        *self
+            .protocol
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(selection.protocol);
+    }
+
+    pub(crate) fn context_protocol(&self) -> Option<providers::Protocol> {
+        *self
+            .protocol
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn cached_context_tokens(&self) -> u64 {
+        self.context_tokens.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn store_context_tokens(&self, tokens: u64) {
+        self.context_tokens.store(tokens, Ordering::SeqCst);
     }
 
     fn claim_completion(&self, run_id: &types::RunId) -> bool {
@@ -1598,6 +1644,8 @@ impl AgentRuntime {
                         document.apply_delete(&entry_ids, reply_to.as_deref(), &timestamp)
                     })
                     .await?;
+                // The cached request size belongs to the deleted messages.
+                state.store_context_tokens(0);
                 Ok(CommandOutcome::SessionChanged(build_snapshot(&state)))
             }
             AgentCommand::Compact {
@@ -2241,7 +2289,16 @@ impl RuntimeInner {
             .as_ref()
             .map(|selection| selection.context_window)
             .unwrap_or(0);
-        state.context_window.store(context_window, Ordering::SeqCst);
+        if let Some(selection) = options.selection.as_ref() {
+            state.set_context_selection(selection);
+        } else {
+            state.context_window.store(0, Ordering::SeqCst);
+            state.max_output_tokens.store(0, Ordering::SeqCst);
+            *state
+                .protocol
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        }
         *active = Some(ActiveRun {
             run_id: run_id.clone(),
             control: control.clone(),
@@ -2655,6 +2712,8 @@ impl RuntimeInner {
             if let Err(error) = committed {
                 return run_failure(error);
             }
+            // The cached request size belongs to the branch before the rewind.
+            state.store_context_tokens(0);
         } else {
             let committed = self
                 .commit(&state, |document| {
@@ -2823,6 +2882,7 @@ impl RuntimeInner {
         let mut length_compacted = false;
         let mut last_failed_signature: Option<String> = None;
         let mut repeated_failures: u8 = 0;
+        let mut compaction_cooldown: Option<(u64, usize)> = None;
         loop {
             if turn_index >= MAX_TURNS_PER_RUN {
                 logging::warn!(turns = turn_index, "agent.run_reached_maximum_turn_limit");
@@ -2845,13 +2905,77 @@ impl RuntimeInner {
                     Err(error) => return error_outcome(error),
                 }
             }
-            let request = match self
+            let mut request = match self
                 .build_request(state, selection, tools, logical.current(), cancel)
                 .await
             {
                 Ok(request) => request,
                 Err(error) => return error_outcome(error),
             };
+            let budget = ContextBudget::new(selection.context_window, selection.max_output_tokens);
+            if budget.is_enabled() {
+                let mut estimated = crate::context::estimate_request_tokens(&request);
+                if estimated >= budget.prune_at {
+                    match self.prune_tool_results(state, &budget, estimated).await {
+                        Ok(true) => {
+                            request = match self
+                                .build_request(
+                                    state,
+                                    selection,
+                                    tools,
+                                    logical.current(),
+                                    cancel,
+                                )
+                                .await
+                            {
+                                Ok(request) => request,
+                                Err(error) => return error_outcome(error),
+                            };
+                            estimated = crate::context::estimate_request_tokens(&request);
+                            self.publish_stats(state, selection);
+                        }
+                        Ok(false) => {}
+                        Err(AgentError::Cancelled) => return RunOutcome::Cancelled,
+                        Err(error) => return error_outcome(error),
+                    }
+                }
+                let cooling = compaction_cooldown.is_some_and(|(tokens, index)| {
+                    turn_index < index.saturating_add(COMPACTION_COOLDOWN_TURNS)
+                        && estimated < tokens.saturating_mul(110) / 100
+                });
+                if estimated >= budget.compact_at && !cooling {
+                    match self.compact_run(state, selection, None, cancel).await {
+                        Ok(true) => {
+                            request = match self
+                                .build_request(
+                                    state,
+                                    selection,
+                                    tools,
+                                    logical.current(),
+                                    cancel,
+                                )
+                                .await
+                            {
+                                Ok(request) => request,
+                                Err(error) => return error_outcome(error),
+                            };
+                            // Do not compact again next turn unless the request
+                            // grew; a tail or tool schema that still exceeds the
+                            // threshold must not trigger a request every turn.
+                            compaction_cooldown = Some((
+                                crate::context::estimate_request_tokens(&request),
+                                turn_index,
+                            ));
+                            self.publish_stats(state, selection);
+                        }
+                        Ok(false) => {
+                            compaction_cooldown = Some((estimated, turn_index));
+                        }
+                        Err(AgentError::Cancelled) => return RunOutcome::Cancelled,
+                        Err(error) => return error_outcome(error),
+                    }
+                }
+            }
             let turn = match self
                 .model_turn(
                     state, run_id, selection, tools, request, cancel, turn_index, logical,
@@ -2912,9 +3036,6 @@ impl RuntimeInner {
                         } else {
                             last_failed_signature = None;
                             repeated_failures = 0;
-                        }
-                        if let Some(limit) = self.maybe_compact(state, selection, cancel).await {
-                            return limit;
                         }
                         continue;
                     }
@@ -4148,34 +4269,71 @@ fn type_matches(kind: &str, value: &Value) -> bool {
 }
 
 impl RuntimeInner {
-    async fn maybe_compact(
+    async fn prune_tool_results(
         &self,
         state: &Arc<SessionState>,
-        selection: &ModelSelection,
-        cancel: &types::CancellationToken,
-    ) -> Option<RunOutcome> {
-        let tokens = {
+        budget: &ContextBudget,
+        estimated: u64,
+    ) -> Result<bool, AgentError> {
+        let target = estimated
+            .saturating_sub(budget.prune_at)
+            .saturating_add(budget.min_reclaim_tokens());
+        let (ids, reclaimed) = {
             let loaded = state
                 .document
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let branch = loaded.document.branch();
-            active_branch_slice(&branch)
-                .iter()
-                .copied()
-                .map(estimate_entry_tokens)
-                .sum::<u64>()
+            let active = active_branch_slice(&branch);
+            let pruned = pruned_entry_ids(&branch);
+            let protect_from = protected_tail_start(active, &pruned, budget);
+            let mut ids = Vec::new();
+            let mut reclaimed = 0u64;
+            for entry in active.iter().take(protect_from) {
+                if entry.role() != Some("toolResult") || pruned.contains(&entry.id) {
+                    continue;
+                }
+                let protected = entry
+                    .message()
+                    .and_then(|message| message.get("toolName"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| PROTECTED_TOOL_RESULTS.contains(&name));
+                if protected {
+                    continue;
+                }
+                let saving = estimate_entry_tokens(entry)
+                    .saturating_sub(projected_entry_tokens(entry));
+                if saving < 64 {
+                    continue;
+                }
+                reclaimed = reclaimed.saturating_add(saving);
+                ids.push(entry.id.clone());
+                if reclaimed >= target {
+                    break;
+                }
+            }
+            (ids, reclaimed)
         };
-        if selection.context_window == 0 || tokens < selection.context_window.saturating_mul(4) / 5
-        {
-            return None;
+        if ids.is_empty() || reclaimed < budget.min_reclaim_tokens() {
+            return Ok(false);
         }
-        match self.compact_run(state, selection, None, cancel).await {
-            Ok(true) => None,
-            Ok(false) => None,
-            Err(AgentError::Cancelled) => Some(RunOutcome::Cancelled),
-            Err(error) => Some(RunOutcome::Failed(error)),
-        }
+        let count = ids.len();
+        let timestamp = now_iso(self.dependencies.clock.as_ref());
+        self.commit(state, |document| {
+            document.append_custom(
+                "openflowToolPrune",
+                serde_json::json!({"entryIds": ids, "tokens": reclaimed}),
+                &timestamp,
+            )?;
+            Ok(())
+        })
+        .await?;
+        logging::info!(
+            entries = count,
+            tokens = reclaimed,
+            "agent.context_tool_prune"
+        );
+        Ok(true)
     }
 
     pub(crate) async fn compact_run(
@@ -4205,6 +4363,7 @@ impl RuntimeInner {
         if cancel.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
+        let budget = ContextBudget::new(selection.context_window, selection.max_output_tokens);
         let (transcript, first_kept, first_kept_is_first, tokens_before) = {
             let loaded = state
                 .document
@@ -4212,6 +4371,7 @@ impl RuntimeInner {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let branch = loaded.document.branch();
             let active = active_branch_slice(&branch);
+            let pruned = pruned_entry_ids(&branch);
             let transcript = active
                 .iter()
                 .map(|entry| {
@@ -4222,6 +4382,8 @@ impl RuntimeInner {
                             .and_then(Value::as_str)
                             .unwrap_or_default()
                             .to_owned()
+                    } else if pruned.contains(&entry.id) {
+                        crate::context::pruned_tool_result_text(entry)
                     } else {
                         entry.text_content()
                     };
@@ -4229,12 +4391,18 @@ impl RuntimeInner {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            let first_kept = select_first_kept_entry(active).unwrap_or_default();
+            let tokens = estimate_active_tokens(active, &pruned);
+            let first_kept =
+                select_first_kept_entry(active, &pruned, &budget, tokens).unwrap_or_default();
             let first_kept_is_first = active.first().is_some_and(|entry| entry.id == first_kept);
-            let tokens = active.iter().copied().map(estimate_entry_tokens).sum();
             (transcript, first_kept, first_kept_is_first, tokens)
         };
         if transcript.trim().is_empty() || first_kept.is_empty() || first_kept_is_first {
+            logging::warn!(
+                reason = "no_boundary",
+                tokens = tokens_before,
+                "agent.compaction_failed"
+            );
             return Ok(false);
         }
         state.publish(AgentEvent::Compaction { active: true });
@@ -4256,7 +4424,7 @@ impl RuntimeInner {
             )],
         )
         .with_system("你负责压缩上下文。".to_owned())
-        .with_max_output_tokens(selection.max_output_tokens.min(8_000))
+        .with_max_output_tokens(budget.max_output_tokens.min(8_000).max(1))
         .with_session_id(state.handle.session_id().as_str());
         let mut stream = match self
             .dependencies
@@ -4269,7 +4437,11 @@ impl RuntimeInner {
                 if cancel.is_cancelled() {
                     return Err(AgentError::Cancelled);
                 }
-                logging::warn!(error.code = error.code(), "agent.compaction_failed");
+                logging::warn!(
+                    reason = "request",
+                    error.code = error.code(),
+                    "agent.compaction_failed"
+                );
                 return Ok(false);
             }
         };
@@ -4294,7 +4466,11 @@ impl RuntimeInner {
                     if cancel.is_cancelled() {
                         return Err(AgentError::Cancelled);
                     }
-                    logging::warn!(error.code = error.code(), "agent.compaction_failed");
+                    logging::warn!(
+                        reason = "stream",
+                        error.code = error.code(),
+                        "agent.compaction_failed"
+                    );
                     return Ok(false);
                 }
             }
@@ -4303,6 +4479,7 @@ impl RuntimeInner {
             return Err(AgentError::Cancelled);
         }
         if summary.trim().is_empty() {
+            logging::warn!(reason = "empty_summary", "agent.compaction_failed");
             return Ok(false);
         }
         let timestamp = now_iso(self.dependencies.clock.as_ref());
@@ -4318,6 +4495,8 @@ impl RuntimeInner {
         })
         .await?;
         compaction_guard.finish();
+        // The cached request size belongs to the pre-compaction transcript.
+        state.store_context_tokens(0);
         self.publish_stats(state, selection);
         Ok(true)
     }
@@ -4328,7 +4507,15 @@ impl RuntimeInner {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let stats = compute_stats(&loaded.document);
-        let context = compute_context(&loaded.document, selection.context_window);
+        let budget = ContextBudget::new(selection.context_window, selection.max_output_tokens);
+        let context = compute_context(
+            &loaded.document,
+            budget,
+            Some(selection.protocol),
+            &selection.provider_id,
+            &selection.model_id,
+            state.cached_context_tokens(),
+        );
         drop(loaded);
         state.publish(AgentEvent::Stats { stats, context });
     }
@@ -4361,18 +4548,77 @@ fn estimate_entry_tokens(entry: &SessionEntry) -> u64 {
     } else {
         entry.text_content()
     };
-    let mut units = 0u64;
-    for character in text.chars() {
-        units += if is_cjk(character) { 4 } else { 1 };
-    }
-    units / 4 + entry.raw.len() as u64 / 8
+    crate::context::text_units(&text) / 4 + entry.raw.len() as u64 / 8
 }
 
-fn is_cjk(character: char) -> bool {
-    matches!(
-        character as u32,
-        0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF
-    )
+fn pruned_entry_ids(branch: &[&SessionEntry]) -> HashSet<String> {
+    crate::context::pruned_entry_ids(branch.iter().copied())
+}
+
+fn projected_entry_tokens(entry: &SessionEntry) -> u64 {
+    let text = crate::context::pruned_tool_result_text(entry);
+    crate::context::text_units(&text) / 4
+}
+
+fn estimate_entry_tokens_projected(entry: &SessionEntry, pruned: &HashSet<String>) -> u64 {
+    if !pruned.contains(&entry.id) {
+        return estimate_entry_tokens(entry);
+    }
+    projected_entry_tokens(entry)
+}
+
+fn estimate_active_tokens(branch: &[&SessionEntry], pruned: &HashSet<String>) -> u64 {
+    branch
+        .iter()
+        .map(|entry| estimate_entry_tokens_projected(entry, pruned))
+        .sum()
+}
+
+fn protected_tail_start(
+    branch: &[&SessionEntry],
+    pruned: &HashSet<String>,
+    budget: &ContextBudget,
+) -> usize {
+    let total = estimate_active_tokens(branch, pruned);
+    let protect = budget.protect_tokens(total);
+    let mut start = branch.len();
+    let mut tokens = 0u64;
+    while start > 0 && tokens < protect {
+        tokens = tokens.saturating_add(estimate_entry_tokens_projected(
+            branch[start - 1],
+            pruned,
+        ));
+        start -= 1;
+    }
+    let users = branch
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.role() == Some("user"))
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    let suffix = |index: usize| -> u64 {
+        branch[index..]
+            .iter()
+            .map(|entry| estimate_entry_tokens_projected(entry, pruned))
+            .sum()
+    };
+    if let Some(&last) = users.last() {
+        // Keep the last two user turns when they fit in half of the transcript;
+        // otherwise fall back to one turn and finally to the token tail so a
+        // single long turn can still reclaim space. The user boundary wins over
+        // the token tail: counting one huge entry as tail would protect an old
+        // tool output that is no longer part of the recent conversation.
+        let candidate = users
+            .get(users.len().saturating_sub(2))
+            .copied()
+            .unwrap_or(last);
+        if users.len() >= 2 && suffix(candidate) <= total / 2 {
+            start = candidate;
+        } else if suffix(last) <= total / 2 {
+            start = last;
+        }
+    }
+    start
 }
 
 fn compute_stats(document: &SessionDocument) -> AgentStats {
@@ -4424,21 +4670,112 @@ fn compute_stats(document: &SessionDocument) -> AgentStats {
     stats
 }
 
-fn compute_context(document: &SessionDocument, context_window: u64) -> Option<ContextUsage> {
-    if context_window == 0 {
+fn compute_context(
+    document: &SessionDocument,
+    budget: ContextBudget,
+    protocol: Option<providers::Protocol>,
+    provider_id: &str,
+    model_id: &str,
+    cached_request_tokens: u64,
+) -> Option<ContextUsage> {
+    if !budget.is_enabled() {
         return None;
     }
     let branch = document.branch();
-    let tokens: u64 = active_branch_slice(&branch)
-        .iter()
-        .copied()
-        .map(estimate_entry_tokens)
-        .sum();
+    let active = active_branch_slice(&branch);
+    let pruned = pruned_entry_ids(&branch);
+    let projected = estimate_active_tokens(active, &pruned);
+    // A usage record measures the request that produced it. Compaction,
+    // pruning, deletes and retries rewrite that request prefix, so usage from
+    // before the last such record is stale and would keep the gauge high after
+    // the transcript shrank. Rewind is a control record and is absent from the
+    // branch; callers reset the cached estimate when they rewind.
+    let stale_at = branch.iter().rposition(|entry| {
+        entry.entry_type == "compaction"
+            || matches!(
+                entry.custom_type(),
+                Some(
+                    "openflowToolPrune"
+                        | "openflowDeleted"
+                        | "openflowDeletedUser"
+                        | "openflowDeletedEntry"
+                        | "openflowRetriedMessage"
+                )
+            )
+    });
+    let active_start = active
+        .first()
+        .and_then(|first| branch.iter().position(|entry| entry.id == first.id))
+        .unwrap_or_default();
+    let mut measured = 0u64;
+    for (index, entry) in active.iter().enumerate().rev() {
+        if stale_at.is_some_and(|stale| active_start + index <= stale) {
+            continue;
+        }
+        if entry.role() != Some("assistant") {
+            continue;
+        }
+        let Some(message) = entry.message() else {
+            continue;
+        };
+        if message.get("stopReason").and_then(Value::as_str) == Some("error") {
+            continue;
+        }
+        let provider = message
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let model = message
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if provider != provider_id || model != model_id {
+            continue;
+        }
+        let Some(usage) = message.get("usage").and_then(usage_from_value) else {
+            continue;
+        };
+        let prompt = match protocol {
+            Some(protocol) => prompt_tokens(&usage, protocol),
+            None => fallback_prompt_tokens(&usage, provider),
+        };
+        if prompt == 0 && usage.output == 0 {
+            continue;
+        }
+        let after = estimate_active_tokens(&active[index + 1..], &pruned);
+        measured = prompt
+            .saturating_add(usage.output)
+            .saturating_add(after);
+        break;
+    }
+    let tokens = cached_request_tokens.max(measured).max(projected);
     Some(ContextUsage {
         tokens,
-        context_window,
-        percent: (tokens as f64 / context_window as f64) * 100.0,
+        context_window: budget.context_window,
+        input_budget: budget.input_budget,
+        percent: (tokens as f64 / budget.input_budget as f64) * 100.0,
     })
+}
+
+fn prompt_tokens(usage: &providers::TokenUsage, protocol: providers::Protocol) -> u64 {
+    match protocol {
+        providers::Protocol::AnthropicMessages => usage
+            .input
+            .saturating_add(usage.cache_read)
+            .saturating_add(usage.cache_write),
+        _ => usage.input,
+    }
+}
+
+fn fallback_prompt_tokens(usage: &providers::TokenUsage, provider_id: &str) -> u64 {
+    if provider_id.eq_ignore_ascii_case("anthropic") {
+        usage
+            .input
+            .saturating_add(usage.cache_read)
+            .saturating_add(usage.cache_write)
+    } else {
+        usage.input
+    }
 }
 
 pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
@@ -4468,6 +4805,7 @@ pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
     if let Some(streaming_message) = streaming.as_ref() {
         messages.push(partial_message(streaming_message));
     }
+    let max_output_tokens = state.max_output_tokens.load(Ordering::SeqCst);
     let (running, run_id, scheduled, context_window) = active
         .as_ref()
         .map(|active| {
@@ -4497,6 +4835,14 @@ pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
     } else {
         None
     };
+    let context_usage = compute_context(
+        document,
+        ContextBudget::new(context_window, max_output_tokens),
+        state.context_protocol(),
+        provider_id.as_deref().unwrap_or_default(),
+        model_id.as_deref().unwrap_or_default(),
+        state.cached_context_tokens(),
+    );
     SessionSnapshot {
         sequence,
         file: state.handle.file().clone(),
@@ -4515,7 +4861,7 @@ pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
         run_id,
         queue: queue.view(),
         stats: compute_stats(document),
-        context_usage: compute_context(document, context_window),
+        context_usage,
         checklist: document
             .branch()
             .into_iter()
@@ -5000,30 +5346,68 @@ fn turn_tool_signature(calls: &[TurnCall]) -> String {
         .join("|")
 }
 
-fn select_first_kept_entry(branch: &[&SessionEntry]) -> Option<String> {
-    if branch.is_empty() {
+fn select_first_kept_entry(
+    branch: &[&SessionEntry],
+    pruned: &HashSet<String>,
+    budget: &ContextBudget,
+    transcript_tokens: u64,
+) -> Option<String> {
+    if branch.len() < 2 || !budget.is_enabled() {
         return None;
     }
-    let start = branch.len().saturating_sub(4);
-    let mut index = start;
-    while index > 0 {
-        let role = branch[index].role();
-        if role == Some("user") {
+    let target = budget.tail_tokens(transcript_tokens).max(1);
+    let half = transcript_tokens / 2;
+    let mut suffix = Vec::with_capacity(branch.len() + 1);
+    suffix.push(0u64);
+    for entry in branch.iter().rev() {
+        let next = suffix.last().copied().unwrap_or_default()
+            + estimate_entry_tokens_projected(entry, pruned);
+        suffix.push(next);
+    }
+    suffix.reverse();
+    let valid_cut = |index: usize| match branch[index].role() {
+        Some("user") => true,
+        Some("assistant") => !entry_has_tool_calls(branch[index]),
+        _ => false,
+    };
+    let candidates = (1..branch.len()).filter(|&index| valid_cut(index)).collect::<Vec<_>>();
+    let within_half = candidates
+        .iter()
+        .copied()
+        .filter(|&index| suffix[index] <= half)
+        .collect::<Vec<_>>();
+    // A short transcript (manual compaction, or a first turn that starts large)
+    // has no cut inside half of its size; keep the smallest possible tail so
+    // compaction still makes progress instead of failing.
+    let mut index = if within_half.is_empty() {
+        *candidates.last()?
+    } else {
+        within_half
+            .iter()
+            .rev()
+            .find(|&&index| suffix[index] >= target)
+            .copied()
+            .unwrap_or(within_half[0])
+    };
+    let users = branch
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.role() == Some("user"))
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    if users.len() >= 2 {
+        let second_last = users[users.len() - 2];
+        if second_last >= 1 && suffix[second_last] <= half && valid_cut(second_last) {
+            index = index.min(second_last);
+        }
+    }
+    while index < branch.len() {
+        if valid_cut(index) && (suffix[index] <= half || within_half.is_empty()) {
             return Some(branch[index].id.clone());
         }
-        if role == Some("assistant") && !entry_has_tool_calls(branch[index]) {
-            return Some(branch[index].id.clone());
-        }
-        index -= 1;
+        index += 1;
     }
-    let mut fallback = start;
-    while fallback > 0 {
-        if branch[fallback].role() == Some("assistant") {
-            return Some(branch[fallback].id.clone());
-        }
-        fallback -= 1;
-    }
-    branch.first().map(|entry| entry.id.clone())
+    None
 }
 
 fn entry_has_tool_calls(entry: &SessionEntry) -> bool {
@@ -5153,17 +5537,212 @@ mod compaction_tests {
             "/tmp/workspace".to_owned(),
             "2026-01-01T00:00:00.000Z".to_owned(),
         );
-        let ids = append_path(&mut document);
+        append_path(&mut document);
         let branch = document.branch();
         assert_eq!(branch.len(), 8);
         assert!(entry_has_tool_calls(branch[4]));
-        let first_kept = select_first_kept_entry(&branch).expect("boundary");
-        assert_eq!(first_kept, ids[3]);
+        let tokens = branch
+            .iter()
+            .map(|entry| estimate_entry_tokens(entry))
+            .sum::<u64>();
+        let budget = ContextBudget::new(100_000, 4_096);
+        let first_kept = select_first_kept_entry(&branch, &HashSet::new(), &budget, tokens)
+            .expect("boundary");
         let kept_start = branch
             .iter()
             .position(|entry| entry.id == first_kept)
             .expect("kept start");
-        assert_ne!(branch[kept_start].role(), Some("toolResult"));
+        assert!(kept_start >= 3);
+        assert!(!entry_has_tool_calls(branch[kept_start]));
+        assert!(matches!(
+            branch[kept_start].role(),
+            Some("user") | Some("assistant")
+        ));
+        let kept = branch[kept_start..]
+            .iter()
+            .map(|entry| estimate_entry_tokens(entry))
+            .sum::<u64>();
+        assert!(kept <= tokens / 2);
+    }
+
+    #[test]
+    fn context_budget_thresholds_keep_output_inside_the_window() {
+        let small = ContextBudget::new(26_000, 10_000);
+        assert_eq!(small.max_output_tokens, 6_500);
+        assert_eq!(small.input_budget, 19_500);
+        assert_eq!(small.compact_at, 17_550);
+        assert_eq!(small.prune_at, 11_700);
+        assert_eq!(small.tail_tokens(100_000), 4_096);
+        assert_eq!(small.protect_tokens(100_000), 2_048);
+        assert_eq!(small.min_reclaim_tokens(), 2_048);
+
+        let large = ContextBudget::new(1_000_000, 128_000);
+        assert_eq!(large.max_output_tokens, 128_000);
+        assert_eq!(large.input_budget, 850_000);
+        assert_eq!(large.compact_at, 765_000);
+        assert_eq!(large.prune_at, 510_000);
+
+        let capped = ContextBudget::new(1_000_000, 393_216);
+        assert_eq!(capped.max_output_tokens, 250_000);
+        assert_eq!(capped.input_budget, 750_000);
+        assert_eq!(capped.compact_at, 675_000);
+        assert_eq!(ContextBudget::new(0, 4_096).input_budget, 0);
+    }
+
+    #[test]
+    fn prompt_tokens_follow_the_wire_protocol() {
+        let usage = providers::TokenUsage::new(1_000, 200, 300, 50);
+        assert_eq!(
+            prompt_tokens(&usage, providers::Protocol::AnthropicMessages),
+            1_350
+        );
+        assert_eq!(
+            prompt_tokens(&usage, providers::Protocol::OpenAiCompletions),
+            1_000
+        );
+        assert_eq!(
+            fallback_prompt_tokens(&usage, "Anthropic"),
+            1_350
+        );
+        assert_eq!(fallback_prompt_tokens(&usage, "custom"), 1_000);
+    }
+
+    #[test]
+    fn context_usage_ignores_usage_from_before_compaction_or_prune() {
+        let mut document = new_session_document(
+            "session".to_owned(),
+            "/tmp/workspace".to_owned(),
+            "2026-01-01T00:00:00.000Z".to_owned(),
+        );
+        let timestamp = "2026-01-01T00:00:00.000Z";
+        document
+            .append_message("user", Value::String("hello".to_owned()), timestamp)
+            .expect("user");
+        let anchor = document
+            .append_message_map(
+                json!({
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "hi"}],
+                    "provider": "provider",
+                    "model": "model",
+                    "usage": {"input": 80_000, "output": 1_000, "cacheRead": 0, "cacheWrite": 0},
+                    "stopReason": "stop"
+                })
+                .as_object()
+                .expect("assistant")
+                .clone(),
+                timestamp,
+            )
+            .expect("anchor");
+        let budget = ContextBudget::new(100_000, 4_096);
+        let usage = compute_context(
+            &document,
+            budget,
+            Some(providers::Protocol::OpenAiCompletions),
+            "provider",
+            "model",
+            0,
+        )
+        .expect("usage");
+        assert_eq!(usage.tokens, 81_000);
+
+        document
+            .append_compaction("summary", &anchor, 81_000, None, timestamp)
+            .expect("compaction");
+        let usage = compute_context(
+            &document,
+            budget,
+            Some(providers::Protocol::OpenAiCompletions),
+            "provider",
+            "model",
+            0,
+        )
+        .expect("usage");
+        assert!(usage.tokens < 10_000, "stale usage: {}", usage.tokens);
+
+        let mut document = new_session_document(
+            "session".to_owned(),
+            "/tmp/workspace".to_owned(),
+            "2026-01-01T00:00:00.000Z".to_owned(),
+        );
+        let tool = document
+            .append_message_map(
+                json!({
+                    "role": "toolResult",
+                    "toolCallId": "call-1",
+                    "toolName": "exec_command",
+                    "content": [{"type": "text", "text": "x".repeat(80_000)}]
+                })
+                .as_object()
+                .expect("tool")
+                .clone(),
+                timestamp,
+            )
+            .expect("tool");
+        document
+            .append_message_map(
+                json!({
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "done"}],
+                    "provider": "provider",
+                    "model": "model",
+                    "usage": {"input": 80_000, "output": 1_000, "cacheRead": 0, "cacheWrite": 0},
+                    "stopReason": "stop"
+                })
+                .as_object()
+                .expect("assistant")
+                .clone(),
+                timestamp,
+            )
+            .expect("anchor");
+        document
+            .append_custom(
+                "openflowToolPrune",
+                json!({"entryIds": [tool], "tokens": 20_000}),
+                timestamp,
+            )
+            .expect("prune");
+        let usage = compute_context(
+            &document,
+            budget,
+            Some(providers::Protocol::OpenAiCompletions),
+            "provider",
+            "model",
+            0,
+        )
+        .expect("usage");
+        assert!(usage.tokens < 10_000, "stale usage: {}", usage.tokens);
+    }
+
+    #[test]
+    fn pruned_tool_result_text_keeps_a_short_skeleton() {
+        let mut document = new_session_document(
+            "session".to_owned(),
+            "/tmp/workspace".to_owned(),
+            "2026-01-01T00:00:00.000Z".to_owned(),
+        );
+        document
+            .append_message_map(
+                json!({
+                    "role": "toolResult",
+                    "toolCallId": "call-1",
+                    "toolName": "exec_command",
+                    "isError": true,
+                    "content": [{"type": "text", "text": "first line\nsecond line"}],
+                })
+                .as_object()
+                .expect("tool")
+                .clone(),
+                "2026-01-01T00:00:00.000Z",
+            )
+            .expect("result");
+        let branch = document.branch();
+        let text = crate::context::pruned_tool_result_text(branch[0]);
+        assert!(text.contains("exec_command"));
+        assert!(text.contains("first line"));
+        assert!(!text.contains("second line"));
+        assert!(text.contains("失败"));
+        assert!(text.contains("会话记录"));
     }
 
     #[test]

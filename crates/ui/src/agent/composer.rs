@@ -2295,6 +2295,8 @@ impl Render for Composer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ContextUsageSummary {
     percent: SharedString,
+    budget_title: SharedString,
+    budget_value: SharedString,
     window_title: SharedString,
     window_value: SharedString,
     used_title: SharedString,
@@ -2307,13 +2309,18 @@ struct ContextUsageSummary {
 fn context_usage_summary(usage: &app::ContextUsage) -> ContextUsageSummary {
     let percent = format::percentage(usage.percent.clamp(0., 100.).round() as u32);
     let used = format::tokens(usage.tokens);
-    let limit = format::tokens(usage.context_window);
-    let remaining = format::tokens(usage.context_window.saturating_sub(usage.tokens));
+    let window = format::tokens(usage.context_window);
+    let budget = format::tokens(usage.input_budget);
+    let remaining = format::tokens(usage.input_budget.saturating_sub(usage.tokens));
     ContextUsageSummary {
         percent: SharedString::from(percent.clone()),
+        budget_title: SharedString::from(t!("agent.context.input_budget").into_owned()),
+        budget_value: SharedString::from(
+            t!("agent.context.window_value", tokens = budget.as_str()).into_owned(),
+        ),
         window_title: SharedString::from(t!("agent.context.window").into_owned()),
         window_value: SharedString::from(
-            t!("agent.context.window_value", tokens = limit.as_str()).into_owned(),
+            t!("agent.context.window_value", tokens = window.as_str()).into_owned(),
         ),
         used_title: SharedString::from(t!("agent.context.used").into_owned()),
         used_value: SharedString::from(
@@ -2333,7 +2340,7 @@ fn context_usage_summary(usage: &app::ContextUsage) -> ContextUsageSummary {
                 "agent.context.label",
                 percent = percent.as_str(),
                 used = used.as_str(),
-                limit = limit.as_str()
+                limit = budget.as_str()
             )
             .into_owned(),
         ),
@@ -2369,6 +2376,11 @@ fn context_tooltip_row(
 fn context_usage_tooltip(summary: ContextUsageSummary, cx: &App) -> impl IntoElement + use<> {
     v_flex()
         .gap_1()
+        .child(context_tooltip_row(
+            summary.budget_title,
+            summary.budget_value,
+            cx,
+        ))
         .child(context_tooltip_row(
             summary.window_title,
             summary.window_value,
@@ -2524,32 +2536,36 @@ mod tests {
     }
 
     #[test]
-    fn context_usage_summary_reports_window_used_and_remaining() {
+    fn context_usage_summary_reports_budget_used_and_remaining() {
         let usage = app::ContextUsage {
             tokens: 124_000,
             context_window: 1_000_000,
-            percent: 12.4,
+            input_budget: 850_000,
+            percent: 14.588,
         };
         let _english = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         let summary = context_usage_summary(&usage);
+        assert_eq!(summary.budget_title.as_ref(), "Input budget");
+        assert_eq!(summary.budget_value.as_ref(), "850k tokens");
         assert_eq!(summary.window_title.as_ref(), "Context window");
         assert_eq!(summary.window_value.as_ref(), "1M tokens");
         assert_eq!(summary.used_title.as_ref(), "Used");
-        assert_eq!(summary.used_value.as_ref(), "124k tokens (12%)");
+        assert_eq!(summary.used_value.as_ref(), "124k tokens (15%)");
         assert_eq!(summary.remaining_title.as_ref(), "Remaining");
-        assert_eq!(summary.remaining_value.as_ref(), "876k tokens");
+        assert_eq!(summary.remaining_value.as_ref(), "726k tokens");
         assert_eq!(
             summary.accessibility_label.as_ref(),
-            "Context 12% of 124k/1M tokens"
+            "Context 15% of 124k/850k tokens"
         );
         let _chinese = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
         let summary = context_usage_summary(&usage);
+        assert_eq!(summary.budget_title.as_ref(), "输入预算");
         assert_eq!(summary.window_title.as_ref(), "上下文窗口");
         assert_eq!(summary.used_title.as_ref(), "已使用");
         assert_eq!(summary.remaining_title.as_ref(), "剩余");
         assert_eq!(summary.window_value.as_ref(), "1M tokens");
-        assert_eq!(summary.used_value.as_ref(), "124k tokens（12%）");
-        assert_eq!(summary.remaining_value.as_ref(), "876k tokens");
+        assert_eq!(summary.used_value.as_ref(), "124k tokens（15%）");
+        assert_eq!(summary.remaining_value.as_ref(), "726k tokens");
     }
 
     #[test]
@@ -3486,6 +3502,7 @@ mod tests {
                 Some(app::ContextUsage {
                     tokens: 0,
                     context_window: 1_000_000,
+                    input_budget: 850_000,
                     percent: 0.,
                 }),
                 cx,
