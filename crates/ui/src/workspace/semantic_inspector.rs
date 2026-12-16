@@ -53,10 +53,11 @@ use crate::design::{
     ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent, ScrollRegion, SearchField,
     SegmentedControl, SegmentedItem, SelectField, SelectTrigger, StatusBadge, StatusDot,
     StatusTone, Surface, SurfaceVariant, SwitchField, TextareaField, action_button,
-    action_button_sized, apply_mention, apply_reference_edit, check_menu_item, completion_with_recency,
-    format_diagnostic, format_diagnostic_error, link_button,
-    mention_page_size, mention_refinement_marker, recent_mentions, record_recent_mention,
-    canvas_image_candidates, reference_addresses, reference_at_offset, reference_catalog_for,
+    action_button_sized, apply_mention, apply_reference_edit, check_menu_item,
+    completion_with_recency, contain_vertical_scroll, format_diagnostic,
+    format_diagnostic_error, link_button, mention_page_size, mention_refinement_marker,
+    persistent_scroll_handle, recent_mentions, record_recent_mention, canvas_image_candidates,
+    reference_addresses, reference_at_offset, reference_catalog_for,
     reopen_closed_chip_for_refinement, typography, with_description_only,
 };
 use crate::settings::{SettingsChoice, choice_select, is_select_confirm};
@@ -507,7 +508,10 @@ fn line_diff(before: &str, after: &str) -> Vec<DiffLine> {
 }
 
 const INPUT_THUMBNAIL_WIDTH: f32 = 44.0;
-const INPUT_PICKER_THUMBNAIL_WIDTH: f32 = 28.0;
+const INPUT_PICKER_THUMBNAIL_WIDTH: f32 = 160.0;
+const INPUT_PICKER_THUMBNAIL_ASPECT: f32 = 1.6;
+const INPUT_PICKER_THUMBNAIL_LIMIT: usize = 60;
+const INPUT_PICKER_THUMBNAIL_BUDGET: usize = 16_777_216;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FrameInputMode {
@@ -5632,6 +5636,178 @@ fn media_allows_role(media_type: Option<project_model::MediaType>, role: &str) -
     }
 }
 
+fn is_multi_select_role(role: &str, schema: Option<&app::SemanticModelSchema>) -> bool {
+    if let Some(schema) = schema
+        && let Some(spec) = schema
+            .input_roles()
+            .iter()
+            .find(|spec| spec.role.as_str() == role)
+    {
+        return spec.maximum > 1;
+    }
+    matches!(
+        role,
+        "reference-image"
+            | "style-reference"
+            | "reference-video"
+            | "audio-reference"
+            | "sequence"
+            | "system-context"
+            | "attachment"
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InputCandidateSource {
+    Entity,
+    CanvasMedia,
+    GenerationNode,
+    ProjectMedia,
+}
+
+const INPUT_PICKER_SOURCES: [InputCandidateSource; 4] = [
+    InputCandidateSource::Entity,
+    InputCandidateSource::CanvasMedia,
+    InputCandidateSource::GenerationNode,
+    InputCandidateSource::ProjectMedia,
+];
+
+fn input_candidate_source_key(source: InputCandidateSource) -> &'static str {
+    match source {
+        InputCandidateSource::Entity => "entity",
+        InputCandidateSource::CanvasMedia => "canvas",
+        InputCandidateSource::GenerationNode => "node",
+        InputCandidateSource::ProjectMedia => "media",
+    }
+}
+
+fn input_candidate_source_label(source: InputCandidateSource) -> String {
+    match source {
+        InputCandidateSource::Entity => {
+            t!("workspace.inspector.inputs.picker_filter_entities").into_owned()
+        }
+        InputCandidateSource::CanvasMedia => {
+            t!("workspace.inspector.inputs.picker_filter_canvas").into_owned()
+        }
+        InputCandidateSource::GenerationNode => {
+            t!("workspace.inspector.inputs.picker_filter_nodes").into_owned()
+        }
+        InputCandidateSource::ProjectMedia => {
+            t!("workspace.inspector.inputs.picker_filter_media").into_owned()
+        }
+    }
+}
+
+fn compact_candidate_title(title: &str) -> String {
+    let trimmed = title.trim();
+    let (stem, extension) = match trimmed.rsplit_once('.') {
+        Some((stem, extension))
+            if !extension.is_empty()
+                && extension.chars().count() <= 8
+                && extension
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric()) =>
+        {
+            (stem, Some(extension))
+        }
+        _ => (trimmed, None),
+    };
+    let hash_like = stem.chars().count() >= 24
+        && stem
+            .chars()
+            .all(|character| character.is_ascii_hexdigit() || character == '-' || character == '_');
+    if !hash_like {
+        return trimmed.to_owned();
+    }
+    let prefix = stem.chars().take(8).collect::<String>();
+    match extension {
+        Some(extension) => format!("{prefix}….{extension}"),
+        None => format!("{prefix}…"),
+    }
+}
+
+fn media_extension_label(
+    filename: &str,
+    media_type: Option<project_model::MediaType>,
+) -> String {
+    if let Some((_, extension)) = filename.rsplit_once('.')
+        && !extension.is_empty()
+        && extension.chars().count() <= 8
+        && extension
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric())
+    {
+        return extension.to_ascii_uppercase();
+    }
+    match media_type {
+        Some(project_model::MediaType::Image) => t!("media.type.image").into_owned(),
+        Some(project_model::MediaType::Video) => t!("media.type.video").into_owned(),
+        Some(project_model::MediaType::Audio) => t!("media.type.audio").into_owned(),
+        _ => t!("media.type.other").into_owned(),
+    }
+}
+
+fn media_candidate_concept(media_type: Option<project_model::MediaType>) -> Concept {
+    match media_type {
+        Some(project_model::MediaType::Image) => Concept::Image,
+        Some(project_model::MediaType::Video) => Concept::Video,
+        Some(project_model::MediaType::Audio) => Concept::Audio,
+        _ => Concept::Document,
+    }
+}
+
+fn generation_node_candidate_concept(kind: GenerationKind) -> Concept {
+    match kind {
+        GenerationKind::Image => Concept::Image,
+        GenerationKind::Video => Concept::Video,
+        GenerationKind::Audio => Concept::Audio,
+        GenerationKind::Text => Concept::Document,
+    }
+}
+
+fn candidate_entity_kind_label(
+    snapshot: &app::SemanticSnapshot,
+    symbol: &app::SymbolRow,
+) -> String {
+    let kind = symbol.entity_kind().or_else(|| {
+        snapshot
+            .row(symbol.root().as_str())
+            .and_then(|row| row.entity_kind())
+    });
+    EntityCategory::from_kind(kind.map(|kind| kind.as_str()))
+        .label()
+        .to_string()
+}
+
+fn candidate_search_text(parts: &[&str]) -> String {
+    parts
+        .iter()
+        .filter(|part| !part.trim().is_empty())
+        .map(|part| part.trim().to_lowercase())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn input_picker_thumbnail_id(candidate: &AddInputCandidate) -> String {
+    format!(
+        "semantic-input-picker-thumb-{}",
+        candidate
+            .thumbnail_id
+            .as_deref()
+            .unwrap_or(candidate.target.as_str())
+    )
+}
+
+fn input_picker_card_id(candidate: &AddInputCandidate) -> String {
+    format!(
+        "generation-input-picker-card-{}",
+        candidate
+            .thumbnail_id
+            .as_deref()
+            .unwrap_or(candidate.target.as_str())
+    )
+}
+
 #[derive(Clone, Debug)]
 struct AddInputCandidate {
     label: String,
@@ -5640,6 +5816,11 @@ struct AddInputCandidate {
     filename: Option<String>,
     thumbnail_path: Option<String>,
     thumbnail_id: Option<String>,
+    title: String,
+    subtitle: String,
+    search_text: String,
+    source: InputCandidateSource,
+    media_icon: Concept,
 }
 
 fn add_input_menu_entries(
@@ -5675,18 +5856,44 @@ fn add_input_menu_entries(
             if !node_kind_allows_role(node_kind, role) {
                 continue;
             }
-            let label = t!(
-                "workspace.inspector.inputs.from_node",
-                name = node.display_name()
-            )
-            .into_owned();
+            let target = node.address().to_owned();
+            if candidates.iter().any(|existing| existing.target == target) {
+                continue;
+            }
+            let display_name = node.display_name();
+            let title_source = if display_name.trim().is_empty() {
+                target.as_str()
+            } else {
+                display_name
+            };
+            let title = compact_candidate_title(title_source);
+            let subtitle = t!("workspace.inspector.inputs.picker_source_node").into_owned();
+            let thumbnail_path = input_primary_image_path(snapshot, &target);
+            let aliases = node.aliases().join(" ");
+            let search_text = candidate_search_text(&[
+                title.as_str(),
+                subtitle.as_str(),
+                target.as_str(),
+                display_name,
+                node.root().as_str(),
+                aliases.as_str(),
+            ]);
             candidates.push(AddInputCandidate {
-                label,
-                target: node.address().to_owned(),
+                label: t!(
+                    "workspace.inspector.inputs.from_node",
+                    name = node.display_name()
+                )
+                .into_owned(),
+                target,
                 name: None,
                 filename: None,
-                thumbnail_path: None,
+                thumbnail_path,
                 thumbnail_id: None,
+                title,
+                subtitle,
+                search_text,
+                source: InputCandidateSource::GenerationNode,
+                media_icon: generation_node_candidate_concept(node_kind),
             });
         }
         for node in canvas_media {
@@ -5703,19 +5910,46 @@ fn add_input_menu_entries(
                 continue;
             }
             let label = resolve_media_label(canvas_media, Some(snapshot), node.path().as_str());
-            let accessible = t!(
-                "workspace.inspector.inputs.from_media",
-                name = label.name
-            )
-            .into_owned();
+            let title_source = if label.name.trim().is_empty() {
+                label.filename.as_str()
+            } else {
+                label.name.as_str()
+            };
+            let title = compact_candidate_title(title_source);
+            let subtitle = format!(
+                "{} · {}",
+                t!("workspace.inspector.inputs.picker_source_canvas"),
+                media_extension_label(&label.filename, Some(node.media_type()))
+            );
+            let thumbnail_path = (node.media_type() == project_model::MediaType::Image)
+                .then(|| workspace_media_path(node.path().as_str()));
+            let search_text = candidate_search_text(&[
+                title.as_str(),
+                subtitle.as_str(),
+                target.as_str(),
+                label.filename.as_str(),
+                label.display.as_str(),
+                node.title(),
+                node.filename(),
+                node.path().as_str(),
+                node.node(),
+            ]);
             candidates.push(AddInputCandidate {
-                label: accessible,
+                label: t!(
+                    "workspace.inspector.inputs.from_media",
+                    name = label.name
+                )
+                .into_owned(),
                 target,
                 name: Some(label.name),
                 filename: Some(label.filename),
+                thumbnail_path,
                 thumbnail_id: Some(node.node().to_owned()),
-                thumbnail_path: (node.media_type() == project_model::MediaType::Image)
-                    .then(|| workspace_media_path(node.path().as_str())),
+                title,
+                subtitle,
+                search_text,
+                source: InputCandidateSource::CanvasMedia,
+                media_icon: media_candidate_concept(Some(node.media_type())),
             });
         }
         for symbol in snapshot.symbols() {
@@ -5730,18 +5964,70 @@ fn add_input_menu_entries(
             if candidates.iter().any(|existing| existing.target == target) {
                 continue;
             }
-            let label = t!(
-                "workspace.inspector.inputs.from_entity",
-                name = symbol.display_name()
-            )
-            .into_owned();
+            let display_name = symbol.display_name();
+            let title_source = if display_name.trim().is_empty() {
+                target.as_str()
+            } else {
+                display_name
+            };
+            let title = compact_candidate_title(title_source);
+            let kind_label = candidate_entity_kind_label(snapshot, symbol);
+            let subtitle = match symbol.category() {
+                app::SymbolCategory::Entity => {
+                    let default_variant = variants(snapshot, symbol.address())
+                        .into_iter()
+                        .next()
+                        .map(|(_, name)| name)
+                        .filter(|name| !name.is_empty() && name != display_name);
+                    match default_variant {
+                        Some(variant) => format!("{kind_label} · {variant}"),
+                        None => kind_label,
+                    }
+                }
+                app::SymbolCategory::Variant => {
+                    let entity_name = snapshot
+                        .row(symbol.root().as_str())
+                        .map(|row| row.display_name())
+                        .unwrap_or_default();
+                    if entity_name.is_empty() || entity_name == display_name {
+                        kind_label
+                    } else {
+                        format!("{kind_label} · {entity_name}")
+                    }
+                }
+                _ => kind_label,
+            };
+            let thumbnail_path = input_primary_image_path(snapshot, &target);
+            let aliases = symbol.aliases().join(" ");
+            let root_name = snapshot
+                .row(symbol.root().as_str())
+                .map(|row| row.display_name())
+                .unwrap_or_default();
+            let search_text = candidate_search_text(&[
+                title.as_str(),
+                subtitle.as_str(),
+                target.as_str(),
+                display_name,
+                aliases.as_str(),
+                root_name,
+                symbol.root().as_str(),
+            ]);
             candidates.push(AddInputCandidate {
-                label,
+                label: t!(
+                    "workspace.inspector.inputs.from_entity",
+                    name = symbol.display_name()
+                )
+                .into_owned(),
                 target,
                 name: None,
                 filename: None,
-                thumbnail_path: None,
+                thumbnail_path,
                 thumbnail_id: None,
+                title,
+                subtitle,
+                search_text,
+                source: InputCandidateSource::Entity,
+                media_icon: category_concept(symbol),
             });
         }
         for symbol in snapshot.symbols() {
@@ -5754,24 +6040,665 @@ fn add_input_menu_entries(
             if candidates.iter().any(|existing| existing.target == target) {
                 continue;
             }
-            let label = t!(
-                "workspace.inspector.inputs.from_media",
-                name = symbol.display_name()
-            )
-            .into_owned();
+            let source_path = symbol.media_source();
+            let filename = source_path.map(media_filename);
+            let display_name = symbol.display_name();
+            let title_source = if display_name.trim().is_empty() {
+                filename.as_deref().unwrap_or_default()
+            } else {
+                display_name
+            };
+            let title = compact_candidate_title(title_source);
+            let subtitle = format!(
+                "{} · {}",
+                t!("workspace.inspector.inputs.picker_source_media"),
+                media_extension_label(filename.as_deref().unwrap_or_default(), symbol.media_type())
+            );
+            let thumbnail_path = (symbol.media_type() == Some(project_model::MediaType::Image))
+                .then(|| source_path.map(workspace_media_path))
+                .flatten();
+            let aliases = symbol.aliases().join(" ");
+            let search_text = candidate_search_text(&[
+                title.as_str(),
+                subtitle.as_str(),
+                target.as_str(),
+                display_name,
+                filename.as_deref().unwrap_or_default(),
+                source_path.unwrap_or_default(),
+                aliases.as_str(),
+                symbol.root().as_str(),
+            ]);
             candidates.push(AddInputCandidate {
-                label,
+                label: t!(
+                    "workspace.inspector.inputs.from_media",
+                    name = symbol.display_name()
+                )
+                .into_owned(),
                 target,
-                name: None,
-                filename: None,
-                thumbnail_path: None,
+                name: Some(symbol.display_name().to_owned()),
+                filename,
+                thumbnail_path,
                 thumbnail_id: None,
+                title,
+                subtitle,
+                search_text,
+                source: InputCandidateSource::ProjectMedia,
+                media_icon: media_candidate_concept(symbol.media_type()),
             });
         }
-        candidates.truncate(12);
         entries.push((input_role_label(role), (*role).to_owned(), candidates));
     }
     entries
+}
+
+fn input_picker_filtered_candidates<'a>(
+    candidates: &'a [AddInputCandidate],
+    query: &str,
+    source: Option<InputCandidateSource>,
+) -> Vec<&'a AddInputCandidate> {
+    let query = query.trim().to_lowercase();
+    candidates
+        .iter()
+        .filter(|candidate| source.is_none_or(|source| candidate.source == source))
+        .filter(|candidate| query.is_empty() || candidate.search_text.contains(&query))
+        .collect()
+}
+
+fn input_picker_bound_targets(
+    snapshot: &app::SemanticSnapshot,
+    row: &app::SymbolRow,
+    role: &str,
+) -> BTreeSet<String> {
+    generation_input_bindings(snapshot, row)
+        .into_iter()
+        .filter(|binding| binding.role() == role)
+        .map(|binding| canonical_target(binding.target()))
+        .collect()
+}
+
+fn input_picker_placeholder(icon: Concept, aspect: f32, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    div()
+        .w_full()
+        .aspect_ratio(aspect)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme.style.radius.sm)
+        .bg(theme.colors.surface.sunken)
+        .child(
+            Icon::new(concept(icon))
+                .with_size(theme.style.size_metrics(Size::Medium).icon)
+                .text_color(theme.colors.text.muted),
+        )
+        .into_any_element()
+}
+
+struct InputPickerDialogState {
+    inspector: WeakEntity<SemanticInspector>,
+    snapshot: app::SemanticSnapshot,
+    row: app::SymbolRow,
+    schema: Option<app::SemanticModelSchema>,
+    role_entries: Vec<(String, String, Vec<AddInputCandidate>)>,
+    role: String,
+    bound_targets: BTreeSet<String>,
+    search: Entity<InputState>,
+    source_filter: Option<InputCandidateSource>,
+    selected_targets: Vec<String>,
+    thumbnails: Entity<ThumbnailCache>,
+    _search_subscription: Subscription,
+    _thumbnails_subscription: Subscription,
+}
+
+impl InputPickerDialogState {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Dialog state construction threads the picker snapshot, search subscription, isolated thumbnail cache and parent inspector."
+    )]
+    fn new(
+        inspector: WeakEntity<SemanticInspector>,
+        snapshot: app::SemanticSnapshot,
+        row: app::SymbolRow,
+        schema: Option<app::SemanticModelSchema>,
+        canvas_media: &[CanvasMediaNode],
+        role: String,
+        search: Entity<InputState>,
+        app_handle: app::AppHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let role_entries = add_input_menu_entries(&snapshot, &row, schema.as_ref(), canvas_media);
+        let role = if role_entries.iter().any(|(_, id, _)| id == &role) {
+            role
+        } else {
+            role_entries
+                .first()
+                .map(|(_, id, _)| id.clone())
+                .unwrap_or(role)
+        };
+        let bound_targets = input_picker_bound_targets(&snapshot, &row, &role);
+        let search_subscription = cx.subscribe_in(
+            &search,
+            window,
+            |state: &mut InputPickerDialogState, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    state.refresh_thumbnail_interest(window, cx);
+                    cx.notify();
+                }
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                InputEvent::PressEnter { .. } => {}
+                _ => {}
+            },
+        );
+        let thumbnails =
+            cx.new(|cx| ThumbnailCache::new(app_handle, INPUT_PICKER_THUMBNAIL_BUDGET, cx));
+        let thumbnails_subscription = cx.observe(&thumbnails, |_, _, cx| cx.notify());
+        Self {
+            inspector,
+            snapshot,
+            row,
+            schema,
+            role_entries,
+            role,
+            bound_targets,
+            search,
+            source_filter: None,
+            selected_targets: Vec::new(),
+            thumbnails,
+            _search_subscription: search_subscription,
+            _thumbnails_subscription: thumbnails_subscription,
+        }
+    }
+
+    fn current_role_label(&self) -> String {
+        self.role_entries
+            .iter()
+            .find(|(_, id, _)| id == &self.role)
+            .map(|(label, _, _)| label.clone())
+            .unwrap_or_else(|| input_role_label(&self.role))
+    }
+
+    fn current_candidates(&self) -> &[AddInputCandidate] {
+        self.role_entries
+            .iter()
+            .find(|(_, id, _)| id == &self.role)
+            .map(|(_, _, candidates)| candidates.as_slice())
+            .unwrap_or(&[])
+    }
+
+    fn switch_role(&mut self, role: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.role == role {
+            return;
+        }
+        self.role = role;
+        self.selected_targets.clear();
+        self.source_filter = None;
+        self.bound_targets = input_picker_bound_targets(&self.snapshot, &self.row, &self.role);
+        self.refresh_thumbnail_interest(window, cx);
+        cx.notify();
+    }
+
+    fn set_source_filter(
+        &mut self,
+        source: Option<InputCandidateSource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.source_filter == source {
+            return;
+        }
+        self.source_filter = source;
+        self.refresh_thumbnail_interest(window, cx);
+        cx.notify();
+    }
+
+    fn refresh_thumbnail_interest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let filtered = input_picker_filtered_candidates(
+            self.current_candidates(),
+            &query,
+            self.source_filter,
+        );
+        let mut requests = Vec::new();
+        for candidate in filtered {
+            if requests.len() >= INPUT_PICKER_THUMBNAIL_LIMIT {
+                break;
+            }
+            let Some(path) = candidate.thumbnail_path.as_deref() else {
+                continue;
+            };
+            let id = input_picker_thumbnail_id(candidate);
+            if let Some(request) = semantic_thumbnail_request(
+                &id,
+                &candidate.title,
+                path,
+                INPUT_PICKER_THUMBNAIL_WIDTH,
+                INPUT_PICKER_THUMBNAIL_ASPECT,
+                window,
+            ) {
+                requests.push(request);
+            }
+        }
+        self.thumbnails.update(cx, |cache, cx| {
+            cache.replace_interest(requests, Vec::new(), window, cx);
+        });
+    }
+
+    fn toggle_selected_target(&mut self, target: &str) {
+        let canonical = canonical_target(target);
+        if let Some(index) = self
+            .selected_targets
+            .iter()
+            .position(|selected| canonical_target(selected) == canonical)
+        {
+            self.selected_targets.remove(index);
+        } else {
+            self.selected_targets.push(canonical);
+        }
+    }
+
+    fn handle_candidate_click(
+        &mut self,
+        target: String,
+        double_click: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !is_multi_select_role(&self.role, self.schema.as_ref()) {
+            if let Some(inspector) = self.inspector.upgrade() {
+                let role = self.role.clone();
+                inspector.update(cx, |inspector, cx| {
+                    inspector.bind_generation_input(role, target, window, cx);
+                });
+            }
+            window.close_dialog(cx);
+            return;
+        }
+        if double_click {
+            let canonical = canonical_target(&target);
+            let mut targets = self.selected_targets.clone();
+            if !targets
+                .iter()
+                .any(|selected| canonical_target(selected) == canonical)
+            {
+                targets.push(target);
+            }
+            if let Some(inspector) = self.inspector.upgrade() {
+                let role = self.role.clone();
+                inspector.update(cx, |inspector, cx| {
+                    inspector.bind_generation_inputs(role, targets, window, cx);
+                });
+            }
+            window.close_dialog(cx);
+            return;
+        }
+        self.toggle_selected_target(&target);
+        cx.notify();
+    }
+}
+
+impl Render for InputPickerDialogState {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let role = self.role.clone();
+        let multi = is_multi_select_role(&role, self.schema.as_ref());
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let all_candidates = self.current_candidates().to_vec();
+        let filtered =
+            input_picker_filtered_candidates(&all_candidates, &query, self.source_filter);
+        let role_options = self
+            .role_entries
+            .iter()
+            .map(|(label, id, _)| (id.clone(), label.clone()))
+            .collect::<Vec<_>>();
+        let mut content = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap);
+        if role_options.len() > 1 {
+            content = content.child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(theme.style.space.control_gap)
+                    .children(role_options.into_iter().map(|(role_id, role_label)| {
+                        let selected = role_id == role;
+                        let role_for = role_id.clone();
+                        FilterChip::new(
+                            SharedString::from(format!("generation-input-picker-role-{role_id}")),
+                            SharedString::from(role_label),
+                        )
+                        .with_size(Size::Small)
+                        .selected(selected)
+                        .on_click(cx.listener(move |state, _, window, cx| {
+                            state.switch_role(role_for.clone(), window, cx);
+                        }))
+                        .into_any_element()
+                    })),
+            );
+        }
+        content = content.child(
+            InputField::new(&self.search)
+                .id("generation-input-picker-search")
+                .cleanable(true)
+                .aria_label(t!("workspace.inspector.inputs.picker_search").into_owned())
+                .prefix(
+                    Icon::new(concept(Concept::Search))
+                        .with_size(Size::Small)
+                        .text_color(theme.colors.text.muted),
+                )
+                .w_full(),
+        );
+        let mut counts = [0usize; 4];
+        for candidate in &all_candidates {
+            let index = match candidate.source {
+                InputCandidateSource::Entity => 0,
+                InputCandidateSource::CanvasMedia => 1,
+                InputCandidateSource::GenerationNode => 2,
+                InputCandidateSource::ProjectMedia => 3,
+            };
+            counts[index] += 1;
+        }
+        let mut source_chips = vec![
+            FilterChip::new(
+                "generation-input-picker-source-all",
+                SharedString::from(format!(
+                    "{} ({})",
+                    t!("workspace.inspector.inputs.picker_filter_all"),
+                    crate::format::integer(all_candidates.len() as i64)
+                )),
+            )
+            .with_size(Size::Small)
+            .selected(self.source_filter.is_none())
+            .on_click(cx.listener(|state, _, window, cx| {
+                state.set_source_filter(None, window, cx);
+            }))
+            .into_any_element(),
+        ];
+        for (index, source) in INPUT_PICKER_SOURCES.into_iter().enumerate() {
+            let count = counts[index];
+            if count == 0 {
+                continue;
+            }
+            source_chips.push(
+                FilterChip::new(
+                    SharedString::from(format!(
+                        "generation-input-picker-source-{}",
+                        input_candidate_source_key(source)
+                    )),
+                    SharedString::from(format!(
+                        "{} ({})",
+                        input_candidate_source_label(source),
+                        crate::format::integer(count as i64)
+                    )),
+                )
+                .with_size(Size::Small)
+                .selected(self.source_filter == Some(source))
+                .on_click(cx.listener(move |state, _, window, cx| {
+                    state.set_source_filter(Some(source), window, cx);
+                }))
+                .into_any_element(),
+            );
+        }
+        content = content.child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .flex_wrap()
+                .items_center()
+                .gap(theme.style.space.control_gap)
+                .children(source_chips),
+        );
+        if filtered.is_empty() {
+            content = content.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .py(theme.style.space.section_gap)
+                    .flex()
+                    .justify_center()
+                    .child(
+                        typography(div(), TypographyRole::Caption, Size::Small, cx)
+                            .text_color(theme.colors.text.muted)
+                            .child(t!("workspace.inspector.inputs.picker_empty")),
+                    ),
+            );
+        } else {
+            let mut cards = Vec::with_capacity(filtered.len());
+            for candidate in filtered {
+                let canonical = canonical_target(&candidate.target);
+                let selected = multi
+                    && self
+                        .selected_targets
+                        .iter()
+                        .any(|target| canonical_target(target) == canonical);
+                let already_added = self.bound_targets.contains(&canonical);
+                let thumbnail_id = input_picker_thumbnail_id(candidate);
+                let thumbnail = match candidate.thumbnail_path.as_deref() {
+                    Some(path) => {
+                        let request = semantic_thumbnail_request(
+                            &thumbnail_id,
+                            &candidate.title,
+                            path,
+                            INPUT_PICKER_THUMBNAIL_WIDTH,
+                            INPUT_PICKER_THUMBNAIL_ASPECT,
+                            window,
+                        );
+                        let presentation = request
+                            .as_ref()
+                            .map(|request| self.thumbnails.read(cx).presentation(request));
+                        match app::WorkspacePath::parse(path) {
+                            Ok(workspace_path) => MediaFrame::new(
+                                SharedString::from(thumbnail_id.clone()),
+                                MediaSource::ProjectFile(workspace_path),
+                            )
+                            .asset_type(image_asset_type(path))
+                            .fit(MediaFit::Cover)
+                            .aspect(Some(INPUT_PICKER_THUMBNAIL_ASPECT))
+                            .when_some(presentation, |frame, presentation| {
+                                frame.presentation(presentation)
+                            })
+                            .into_any_element(),
+                            Err(_) => input_picker_placeholder(
+                                candidate.media_icon,
+                                INPUT_PICKER_THUMBNAIL_ASPECT,
+                                cx,
+                            ),
+                        }
+                    }
+                    None => input_picker_placeholder(
+                        candidate.media_icon,
+                        INPUT_PICKER_THUMBNAIL_ASPECT,
+                        cx,
+                    ),
+                };
+                let badge = if selected {
+                    Some(
+                        div()
+                            .absolute()
+                            .top(theme.style.space.field_detail_gap)
+                            .right(theme.style.space.field_detail_gap)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.style.radius.full)
+                            .bg(theme.colors.accent.default)
+                            .p(theme.style.space.field_detail_gap)
+                            .child(
+                                Icon::new(concept(Concept::Copied))
+                                    .with_size(Size::Small)
+                                    .text_color(theme.colors.text.on_accent),
+                            )
+                            .into_any_element(),
+                    )
+                } else if already_added {
+                    Some(
+                        div()
+                            .absolute()
+                            .top(theme.style.space.field_detail_gap)
+                            .right(theme.style.space.field_detail_gap)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.style.radius.full)
+                            .bg(theme.colors.surface.raised)
+                            .border(theme.style.border.width)
+                            .border_color(theme.colors.border.default)
+                            .p(theme.style.space.field_detail_gap)
+                            .child(
+                                Icon::new(concept(Concept::Copied))
+                                    .with_size(Size::Small)
+                                    .text_color(theme.colors.text.secondary),
+                            )
+                            .into_any_element(),
+                    )
+                } else {
+                    None
+                };
+                let preview = div()
+                    .relative()
+                    .w_full()
+                    .min_w_0()
+                    .child(thumbnail)
+                    .when_some(badge, |preview, badge| preview.child(badge));
+                let target_for = candidate.target.clone();
+                let on_click = cx.listener(
+                    move |state: &mut InputPickerDialogState,
+                          event: &ClickEvent,
+                          window: &mut Window,
+                          cx: &mut Context<InputPickerDialogState>| {
+                        state.handle_candidate_click(
+                            target_for.clone(),
+                            event.click_count() >= 2,
+                            window,
+                            cx,
+                        );
+                    },
+                );
+                let card = Surface::new()
+                    .variant(SurfaceVariant::Card)
+                    .padding(theme.style.space.control_gap)
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .gap(theme.style.space.field_detail_gap)
+                    .interactive(SharedString::from(input_picker_card_id(candidate)))
+                    .selected(selected)
+                    .on_click(on_click)
+                    .child(preview)
+                    .child(
+                        typography(
+                            div().w_full().min_w_0().truncate(),
+                            TypographyRole::Control,
+                            Size::Small,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.primary)
+                        .child(SharedString::from(candidate.title.clone())),
+                    )
+                    .child(
+                        typography(
+                            div().w_full().min_w_0().truncate(),
+                            TypographyRole::Caption,
+                            Size::Small,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.muted)
+                        .child(SharedString::from(candidate.subtitle.clone())),
+                    );
+                let mut tooltip_lines = vec![candidate.title.clone()];
+                if let Some(name) = candidate.name.as_deref()
+                    && name != candidate.title
+                    && compact_candidate_title(name) == name
+                {
+                    tooltip_lines.push(name.to_owned());
+                }
+                if let Some(filename) = candidate.filename.as_deref()
+                    && filename != candidate.title
+                {
+                    tooltip_lines.push(filename.to_owned());
+                }
+                tooltip_lines.push(candidate.target.clone());
+                if already_added {
+                    tooltip_lines.push(t!("workspace.inspector.inputs.picker_added").into_owned());
+                }
+                let tooltip_text = tooltip_lines.join("\n");
+                let card_wrapper = div()
+                    .id(SharedString::from(format!(
+                        "generation-input-picker-card-wrap-{}",
+                        candidate
+                            .thumbnail_id
+                            .as_deref()
+                            .unwrap_or(candidate.target.as_str())
+                    )))
+                    .w_full()
+                    .min_w_0()
+                    .aria_label(SharedString::from(candidate.label.clone()))
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(SharedString::from(tooltip_text.clone())).build(window, cx)
+                    })
+                    .child(card)
+                    .into_any_element();
+                cards.push(card_wrapper);
+            }
+            let grid_max_height =
+                (window.viewport_size().height * 0.4).min(theme.style.layout.dialog_lg);
+            let scroll = persistent_scroll_handle(
+                ElementId::from(format!("generation-input-picker-grid-scroll-{role}")),
+                window,
+                cx,
+            );
+            content = content.child(
+                div()
+                    .id("generation-input-picker-grid-scroll")
+                    .w_full()
+                    .min_w_0()
+                    .max_h(grid_max_height)
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    .on_scroll({
+                        let scroll = scroll.clone();
+                        move |event, window, cx| {
+                            contain_vertical_scroll(&scroll, event, window, cx)
+                        }
+                    })
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .grid()
+                            .grid_cols(3)
+                            .gap(theme.style.space.control_gap)
+                            .children(cards),
+                    ),
+            );
+        }
+        if multi {
+            content = content.child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .justify_end()
+                    .child(
+                        typography(div(), TypographyRole::Caption, Size::Small, cx)
+                            .text_color(theme.colors.text.secondary)
+                            .child(SharedString::from(
+                                t!(
+                                    "workspace.inspector.inputs.picker_selected",
+                                    count = crate::format::integer(
+                                        self.selected_targets.len() as i64
+                                    )
+                                )
+                                .into_owned(),
+                            )),
+                    ),
+            );
+        }
+        content
+    }
 }
 
 fn reference_count(snapshot: &app::SemanticSnapshot, address: &str) -> usize {
@@ -7789,30 +8716,61 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.bind_generation_inputs(role, vec![target], window, cx);
+    }
+
+    fn bind_generation_inputs(
+        &mut self,
+        role: String,
+        targets: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(node) = self.generation_node_id() else {
             return;
         };
+        let mut unique_targets: Vec<String> = Vec::with_capacity(targets.len());
+        for target in targets {
+            let canonical = canonical_target(&target);
+            if !unique_targets.iter().any(|existing| existing == &canonical) {
+                unique_targets.push(canonical);
+            }
+        }
+        if unique_targets.is_empty() {
+            return;
+        }
         let handle = self.app_state.read(cx).handle().clone();
         self.saving = true;
         self.inputs_error = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let request = app::SemanticInputBindingRequest::new(node, role, target);
-            let result = handle
-                .bind_semantic_generation_input(request, Default::default())
-                .await;
+            let mut result: Result<(), app::AppError> = Ok(());
+            for target in unique_targets {
+                let request =
+                    app::SemanticInputBindingRequest::new(node.clone(), role.clone(), target);
+                match handle
+                    .bind_semantic_generation_input(request, Default::default())
+                    .await
+                {
+                    Ok(_) => {}
+                    Err(error) => {
+                        result = Err(error);
+                        break;
+                    }
+                }
+            }
             if let Err(error) = this.update_in(cx, |inspector, window, cx| {
                 inspector.saving = false;
                 match result {
-                    Ok(_) => {
+                    Ok(()) => {
                         inspector.inputs_error = None;
-                        inspector.sync_from_snapshot(window, cx);
-                        inspector.refresh_preview_if_needed(window, cx);
                     }
                     Err(error) => {
                         inspector.inputs_error = Some(generation_error_text(&error));
                     }
                 }
+                inspector.sync_from_snapshot(window, cx);
+                inspector.refresh_preview_if_needed(window, cx);
                 window.refresh();
                 cx.notify();
             }) {
@@ -9537,21 +10495,6 @@ impl SemanticInspector {
                 }
             }
         }
-        for node in &self.canvas_media {
-            if node.media_type() != project_model::MediaType::Image {
-                continue;
-            }
-            if let Some(request) = semantic_thumbnail_request(
-                &format!("semantic-input-picker-thumb-{}", node.node()),
-                node.title(),
-                node.path().as_str(),
-                INPUT_PICKER_THUMBNAIL_WIDTH,
-                1.0,
-                window,
-            ) {
-                requests.push(request);
-            }
-        }
         requests
     }
 
@@ -9913,147 +10856,143 @@ impl SemanticInspector {
                     .child(self.generation_input_row(row, snapshot, index, binding, window, cx));
             }
         }
-        let entries =
-            add_input_menu_entries(snapshot, row, self.generation_schema.as_ref(), &self.canvas_media);
+        let kind = row.generation_kind().unwrap_or(GenerationKind::Text);
+        let roles = input_roles_for_generation(kind)
+            .iter()
+            .copied()
+            .filter(|role| {
+                input_role_supported_by_schema(role, self.generation_schema.as_ref())
+            })
+            .map(|role| (input_role_label(role), role.to_owned()))
+            .collect::<Vec<_>>();
         let add_panel = cx.weak_entity();
-        let thumbnails = self.thumbnails.clone();
         let add_button = SelectTrigger::new("generation-add-input")
             .disabled(!enabled)
             .label(t!("workspace.inspector.inputs.add"))
             .dropdown_menu(move |menu, window, cx| {
                 let mut app_menu = AppMenu::new();
-                for (role_label, role_id, candidates) in &entries {
-                    let mut submenu = AppMenu::new();
-                    if candidates.is_empty() {
-                        submenu = submenu.item(
-                            AppMenuItem::new(t!("workspace.inspector.inputs.no_candidates"))
-                                .disabled(true),
-                        );
-                    }
-                    for candidate in candidates {
-                        let panel = add_panel.clone();
-                        let role_for = role_id.clone();
-                        let target_for = candidate.target.clone();
-                        let accessible = SharedString::from(candidate.label.clone());
-                        let mut item =
-                            AppMenuItem::new(accessible.clone()).accessibility_label(accessible);
-                        if let (Some(name), Some(filename), Some(thumbnail_id)) = (
-                            candidate.name.clone(),
-                            candidate.filename.clone(),
-                            candidate.thumbnail_id.clone(),
-                        ) {
-                            let cache = thumbnails.clone();
-                            let path = candidate.thumbnail_path.clone();
-                            let id = format!("semantic-input-picker-thumb-{thumbnail_id}");
-                            let label_for = candidate.label.clone();
-                            let media_icon = match media_asset_type(&filename) {
-                                app::AssetType::Image => Concept::Image,
-                                app::AssetType::Video => Concept::Video,
-                                app::AssetType::Audio => Concept::Audio,
-                                _ => Concept::Attachment,
-                            };
-                            item = item.content(move |window, cx| {
-                                let theme = cx.global::<AppTheme>();
-                                let frame = match path.as_deref() {
-                                    Some(path) => {
-                                        let request = semantic_thumbnail_request(
-                                            &id,
-                                            &label_for,
-                                            path,
-                                            INPUT_PICKER_THUMBNAIL_WIDTH,
-                                            1.0,
+                for (role_label, role_id) in &roles {
+                    let panel = add_panel.clone();
+                    let role_for = role_id.clone();
+                    let label = SharedString::from(role_label.clone());
+                    app_menu = app_menu.item(
+                        AppMenuItem::new(label.clone())
+                            .accessibility_label(label)
+                            .on_select(move |_, window, cx| {
+                                if let Some(panel) = panel.upgrade() {
+                                    panel.update(cx, |inspector, cx| {
+                                        inspector.open_input_picker_dialog(
+                                            role_for.clone(),
                                             window,
+                                            cx,
                                         );
-                                        let presentation = request
-                                            .map(|request| cache.read(cx).presentation(&request));
-                                        match app::WorkspacePath::parse(path) {
-                                            Ok(workspace_path) => div()
-                                                .w(px(INPUT_PICKER_THUMBNAIL_WIDTH))
-                                                .flex_shrink_0()
-                                                .child(
-                                                    MediaFrame::new(
-                                                        SharedString::from(id.clone()),
-                                                        MediaSource::ProjectFile(workspace_path),
-                                                    )
-                                                    .asset_type(image_asset_type(path))
-                                                    .fit(MediaFit::Cover)
-                                                    .aspect(Some(1.0))
-                                                    .when_some(
-                                                        presentation,
-                                                        |frame, presentation| {
-                                                            frame.presentation(presentation)
-                                                        },
-                                                    ),
-                                                )
-                                                .into_any_element(),
-                                            Err(_) => placeholder_thumbnail(
-                                                media_icon,
-                                                INPUT_PICKER_THUMBNAIL_WIDTH,
-                                                1.0,
-                                                cx,
-                                            ),
-                                        }
-                                    }
-                                    None => placeholder_thumbnail(
-                                        media_icon,
-                                        INPUT_PICKER_THUMBNAIL_WIDTH,
-                                        1.0,
-                                        cx,
-                                    ),
-                                };
-                                h_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(frame)
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap_1()
-                                            .child(
-                                                typography(
-                                                    div().truncate(),
-                                                    TypographyRole::Control,
-                                                    Size::Small,
-                                                    cx,
-                                                )
-                                                .child(SharedString::from(name.clone())),
-                                            )
-                                            .child(
-                                                typography(
-                                                    div().truncate(),
-                                                    TypographyRole::Caption,
-                                                    theme.style.default_size,
-                                                    cx,
-                                                )
-                                                .text_color(theme.colors.text.muted)
-                                                .child(SharedString::from(filename.clone())),
-                                            ),
-                                    )
-                                    .into_any_element()
-                            });
-                        }
-                        submenu = submenu.item(item.on_select(move |_, window, cx| {
-                            if let Some(panel) = panel.upgrade() {
-                                panel.update(cx, |inspector, cx| {
-                                    inspector.bind_generation_input(
-                                        role_for.clone(),
-                                        target_for.clone(),
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            }
-                        }));
-                    }
-                    app_menu = app_menu.submenu(SharedString::from(role_label.clone()), submenu);
+                                    });
+                                }
+                            }),
+                    );
                 }
                 app_menu.build_in(menu, window, cx)
             });
         panel = panel.child(h_flex().w_full().min_w_0().child(add_button));
         panel.into_any_element()
+    }
+
+    fn open_input_picker_dialog(
+        &mut self,
+        role_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            return;
+        };
+        let Some(address) = self.selected.clone() else {
+            return;
+        };
+        let Some(row) = snapshot.row(&address).cloned() else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let dialog_inspector = cx.weak_entity();
+        let confirm_inspector = dialog_inspector.clone();
+        let schema = self.generation_schema.clone();
+        let canvas_media = self.canvas_media.clone();
+        let search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("workspace.inspector.inputs.picker_search").into_owned())
+        });
+        let dialog = cx.new(|cx| {
+            InputPickerDialogState::new(
+                dialog_inspector,
+                snapshot,
+                row,
+                schema,
+                &canvas_media,
+                role_id,
+                search,
+                handle,
+                window,
+                cx,
+            )
+        });
+        dialog.update(cx, |state, cx| {
+            state.refresh_thumbnail_interest(window, cx);
+        });
+        let focus = dialog.clone();
+        window.on_next_frame(move |window, cx| {
+            let input = focus.read(cx).search.read(cx).focus_handle(cx);
+            window.focus(&input, cx);
+        });
+        let dialog_state = dialog.clone();
+        window.open_app_dialog(cx, move |_, cx| {
+            let (title, multi, selected_count) = {
+                let state = dialog_state.read(cx);
+                (
+                    t!(
+                        "workspace.inspector.inputs.picker_title",
+                        role = state.current_role_label()
+                    )
+                    .into_owned(),
+                    is_multi_select_role(&state.role, state.schema.as_ref()),
+                    state.selected_targets.len(),
+                )
+            };
+            let mut actions = DialogActions::new().cancel(t!("shell.action.cancel"));
+            if multi {
+                actions = actions
+                    .primary(SharedString::from(
+                        t!(
+                            "workspace.inspector.inputs.picker_add",
+                            count = crate::format::integer(selected_count as i64)
+                        )
+                        .into_owned(),
+                    ))
+                    .primary_disabled(selected_count == 0);
+            }
+            let confirm_state = dialog_state.clone();
+            let confirm_inspector = confirm_inspector.clone();
+            AppDialog::new("generation-input-picker")
+                .size(DialogSize::Large)
+                .title(title)
+                .actions(actions)
+                .child(dialog_state.clone())
+                .on_confirm(move |_, window, cx| {
+                    let Some(inspector) = confirm_inspector.upgrade() else {
+                        return true;
+                    };
+                    let (role, targets) = {
+                        let state = confirm_state.read(cx);
+                        (state.role.clone(), state.selected_targets.clone())
+                    };
+                    if targets.is_empty() {
+                        return true;
+                    }
+                    inspector.update(cx, |inspector, cx| {
+                        inspector.bind_generation_inputs(role, targets, window, cx);
+                    });
+                    true
+                })
+        });
     }
 
     fn generation_running_banner(
@@ -13794,17 +14733,17 @@ mod tests {
 
     use super::{
         AppState, CanvasCardSelection, DiffLine, GenerationModelChoice, GenerationPreview,
-        GenerationWarningKind, MediaCardSelection, ParameterControl, PendingEdit, compact_path,
-        ResolvedMediaLabel, SemanticInspector, SemanticInspectorEvent, ThumbnailRequest,
-        add_input_menu_entries, alias_replacement, canvas_image_candidates,
-        description_replacement, empty_state_variant, entity_name_value_range,
-        generation_model_options, generation_outcome_error, generation_provider_options,
-        generation_warning_kind, image_extension, input_primary_image_path,
-        input_target_display_name, line_diff,
-        media_display_name, media_element, media_filename, media_info_rows, media_insertion,
-        media_path, media_reference, media_reorder_replacement, media_rows, media_warning,
-        normalized_media_key, parameter_control, parse_parameter_lines, pending_replacement,
-        resolve_media_label, select_options_changed, slugify, unique_id,
+        GenerationWarningKind, InputCandidateSource, MediaCardSelection, ParameterControl,
+        PendingEdit, ResolvedMediaLabel, SemanticInspector, SemanticInspectorEvent,
+        ThumbnailRequest, add_input_menu_entries, alias_replacement, canvas_image_candidates,
+        compact_candidate_title, compact_path, description_replacement, empty_state_variant,
+        entity_name_value_range, generation_model_options, generation_outcome_error,
+        generation_provider_options, generation_warning_kind, image_extension,
+        input_picker_filtered_candidates, input_primary_image_path, input_target_display_name,
+        is_multi_select_role, line_diff, media_display_name, media_element, media_filename,
+        media_info_rows, media_insertion, media_path, media_reference, media_reorder_replacement,
+        media_rows, media_warning, normalized_media_key, parameter_control, parse_parameter_lines,
+        pending_replacement, resolve_media_label, select_options_changed, slugify, unique_id,
         variant_description_for_copy, variant_element_range, variant_insertion,
         variant_name_attribute, variant_name_error, variant_suggestions, workspace_media_path,
     };
@@ -15658,15 +16597,22 @@ summary: First episode
             Some("media/imports/cover.png")
         );
         assert_eq!(cover.thumbnail_id.as_deref(), Some("cover-node"));
-        assert!(
-            candidates
-                .iter()
-                .any(|candidate| candidate.target == "hero/default/portrait")
+        let portrait = candidates
+            .iter()
+            .find(|candidate| candidate.target == "hero/default/portrait")
+            .expect("project media candidate");
+        assert_eq!(portrait.source, InputCandidateSource::ProjectMedia);
+        assert_eq!(portrait.title, "Old Portrait");
+        assert_eq!(portrait.filename.as_deref(), Some("hero.png"));
+        assert_eq!(
+            portrait.thumbnail_path.as_deref(),
+            Some("media/imports/hero.png")
         );
         assert!(
-            !candidates
-                .iter()
-                .any(|candidate| candidate.filename.as_deref() == Some("hero.png"))
+            !candidates.iter().any(|candidate| {
+                candidate.source == InputCandidateSource::CanvasMedia
+                    && candidate.filename.as_deref() == Some("hero.png")
+            })
         );
         assert!(
             !candidates
@@ -15677,6 +16623,298 @@ summary: First episode
             .runtime
             .block_on(project.harness.shutdown())
             .expect("test shutdown");
+    }
+
+    fn add_input_picker_assets(project: &InspectorProject, cx: &mut gpui_kit::TestAppContext) {
+        let handle = project.harness.handle();
+        let entity_path = WorkspacePath::parse("entities/hero-media.xml").expect("entity path");
+        project
+            .runtime
+            .block_on(handle.write_project_file(
+                &entity_path,
+                "<entity id=\"hero-media\" kind=\"character\" name=\"Hero Media\">\n  <variant id=\"default\" name=\"Young\">\n    <desc>Old</desc>\n    <media id=\"portrait\" src=\"media/imports/hero.png\" name=\"Old Portrait\" />\n  </variant>\n</entity>\n",
+                None,
+            ))
+            .expect("entity written");
+        let node_path = WorkspacePath::parse("nodes/painting.xml").expect("node path");
+        project
+            .runtime
+            .block_on(handle.write_project_file(
+                &node_path,
+                "<image-gen id=\"painting\" name=\"Painting\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>paint a doorway</prompt>\n</image-gen>\n",
+                None,
+            ))
+            .expect("node written");
+        let result_path = WorkspacePath::parse("results/painting.json").expect("result path");
+        project
+            .runtime
+            .block_on(handle.write_project_file(
+                &result_path,
+                "{\"version\":2,\"node\":\"painting\",\"src\":\"media/outputs/painting.png\"}",
+                None,
+            ))
+            .expect("result written");
+        let hero_bytes = crate::bench_fixtures::generated_png(21, 160, 100);
+        write_media_fixture(project, "media/imports/hero.png", hero_bytes.as_ref());
+        let painting_bytes = crate::bench_fixtures::generated_png(22, 160, 100);
+        write_media_fixture(
+            project,
+            "media/outputs/painting.png",
+            painting_bytes.as_ref(),
+        );
+        let cover_bytes = crate::bench_fixtures::generated_png(23, 160, 100);
+        write_media_fixture(project, "media/imports/cover.png", cover_bytes.as_ref());
+        project
+            .runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| project.state.update(cx, |state, cx| state.resync(cx)));
+    }
+
+    #[gpui_kit::test]
+    fn add_input_entries_are_not_truncated_after_twelve_candidates(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let handle = project.harness.handle();
+        for index in 0..15 {
+            let path = WorkspacePath::parse(&format!("entities/extra-{index}.xml"))
+                .expect("extra entity path");
+            let source = format!(
+                "<entity id=\"extra-{index}\" kind=\"character\" name=\"Extra {index}\">\n  <variant id=\"default\" name=\"Default\">\n    <desc>extra</desc>\n  </variant>\n</entity>\n"
+            );
+            project
+                .runtime
+                .block_on(handle.write_project_file(&path, &source, None))
+                .expect("extra entity written");
+        }
+        project
+            .runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| project.state.update(cx, |state, cx| state.resync(cx)));
+        let snapshot = cx.update(|cx| {
+            project
+                .state
+                .read(cx)
+                .semantic_snapshot()
+                .cloned()
+                .expect("snapshot")
+        });
+        let shot = snapshot.row("shot").expect("shot row");
+        let canvas_media = (0..15)
+            .map(|index| {
+                CanvasMediaNode::for_test(
+                    &format!("extra-media-{index}"),
+                    &format!("media:imports/extra-media-{index}.png"),
+                    &format!("media/imports/extra-media-{index}.png"),
+                    &format!("Extra Media {index}"),
+                    &format!("extra-media-{index}.png"),
+                    project_model::MediaType::Image,
+                )
+            })
+            .collect::<Vec<_>>();
+        let entries = add_input_menu_entries(&snapshot, shot, None, &canvas_media);
+        let candidates = &entries
+            .iter()
+            .find(|(_, role, _)| role == "reference-image")
+            .expect("reference-image role")
+            .2;
+        assert!(candidates.len() > 12);
+        for index in 0..15 {
+            assert!(candidates.iter().any(|candidate| {
+                candidate.target == format!("extra-{index}")
+                    && candidate.source == InputCandidateSource::Entity
+            }));
+            assert!(candidates.iter().any(|candidate| {
+                candidate.target == format!("media:imports/extra-media-{index}.png")
+                    && candidate.source == InputCandidateSource::CanvasMedia
+            }));
+        }
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn add_input_catalog_populates_thumbnails_and_filters_by_search_and_source(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        add_input_picker_assets(&project, cx);
+        let snapshot = cx.update(|cx| {
+            project
+                .state
+                .read(cx)
+                .semantic_snapshot()
+                .cloned()
+                .expect("snapshot")
+        });
+        let shot = snapshot.row("shot").expect("shot row");
+        let canvas_media = vec![CanvasMediaNode::for_test(
+            "cover-node",
+            "media:imports/cover.png",
+            "media/imports/cover.png",
+            "封面图",
+            "cover.png",
+            project_model::MediaType::Image,
+        )];
+        let entries = add_input_menu_entries(&snapshot, shot, None, &canvas_media);
+        let candidates = &entries
+            .iter()
+            .find(|(_, role, _)| role == "reference-image")
+            .expect("reference-image role")
+            .2;
+        let entity = candidates
+            .iter()
+            .find(|candidate| candidate.target == "hero-media")
+            .expect("entity candidate");
+        assert_eq!(entity.source, InputCandidateSource::Entity);
+        assert_eq!(entity.title, "Hero Media");
+        assert!(entity.subtitle.contains("Young"));
+        assert_eq!(
+            entity.thumbnail_path.as_deref(),
+            Some("media/imports/hero.png")
+        );
+        let variant = candidates
+            .iter()
+            .find(|candidate| candidate.target == "hero-media/default")
+            .expect("variant candidate");
+        assert_eq!(variant.source, InputCandidateSource::Entity);
+        assert_eq!(variant.title, "Young");
+        assert!(variant.subtitle.contains("Hero Media"));
+        assert_eq!(
+            variant.thumbnail_path.as_deref(),
+            Some("media/imports/hero.png")
+        );
+        let node = candidates
+            .iter()
+            .find(|candidate| candidate.target == "painting")
+            .expect("generation node candidate");
+        assert_eq!(node.source, InputCandidateSource::GenerationNode);
+        assert_eq!(node.title, "Painting");
+        assert!(!node.subtitle.is_empty());
+        assert_eq!(
+            node.thumbnail_path.as_deref(),
+            Some("media/outputs/painting.png")
+        );
+        let project_media = candidates
+            .iter()
+            .find(|candidate| candidate.target == "hero-media/default/portrait")
+            .expect("project media candidate");
+        assert_eq!(project_media.source, InputCandidateSource::ProjectMedia);
+        assert_eq!(project_media.title, "Old Portrait");
+        assert_eq!(project_media.filename.as_deref(), Some("hero.png"));
+        assert!(project_media.subtitle.contains("PNG"));
+        assert_eq!(
+            project_media.thumbnail_path.as_deref(),
+            Some("media/imports/hero.png")
+        );
+        let canvas = candidates
+            .iter()
+            .find(|candidate| candidate.target == "media:imports/cover.png")
+            .expect("canvas media candidate");
+        assert_eq!(canvas.source, InputCandidateSource::CanvasMedia);
+        assert_eq!(canvas.title, "封面图");
+        assert!(canvas.subtitle.contains("PNG"));
+        assert_eq!(
+            canvas.thumbnail_path.as_deref(),
+            Some("media/imports/cover.png")
+        );
+        let filtered = input_picker_filtered_candidates(candidates, "封面", None);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].target, "media:imports/cover.png");
+        let filtered = input_picker_filtered_candidates(candidates, "PAINTING", None);
+        assert!(filtered.iter().any(|candidate| candidate.target == "painting"));
+        let filtered =
+            input_picker_filtered_candidates(candidates, "", Some(InputCandidateSource::Entity));
+        assert!(!filtered.is_empty());
+        assert!(
+            filtered
+                .iter()
+                .all(|candidate| candidate.source == InputCandidateSource::Entity)
+        );
+        assert!(filtered.iter().any(|candidate| candidate.target == "hero-media"));
+        let filtered = input_picker_filtered_candidates(
+            candidates,
+            "",
+            Some(InputCandidateSource::CanvasMedia),
+        );
+        assert!(
+            filtered
+                .iter()
+                .all(|candidate| candidate.source == InputCandidateSource::CanvasMedia)
+        );
+        assert!(
+            filtered
+                .iter()
+                .any(|candidate| candidate.target == "media:imports/cover.png")
+        );
+        let filtered = input_picker_filtered_candidates(
+            candidates,
+            "",
+            Some(InputCandidateSource::GenerationNode),
+        );
+        assert!(
+            filtered
+                .iter()
+                .all(|candidate| candidate.source == InputCandidateSource::GenerationNode)
+        );
+        assert!(filtered.iter().any(|candidate| candidate.target == "painting"));
+        let filtered = input_picker_filtered_candidates(
+            candidates,
+            "",
+            Some(InputCandidateSource::ProjectMedia),
+        );
+        assert!(
+            filtered
+                .iter()
+                .all(|candidate| candidate.source == InputCandidateSource::ProjectMedia)
+        );
+        assert!(
+            filtered
+                .iter()
+                .any(|candidate| candidate.target == "hero-media/default/portrait")
+        );
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[test]
+    fn input_roles_classify_multi_select_and_hash_titles_compact() {
+        for role in [
+            "first-frame",
+            "last-frame",
+            "inpaint-mask",
+            "control-depth",
+            "control-pose",
+            "voice-reference",
+            "background-audio",
+            "lip-sync-audio",
+        ] {
+            assert!(!is_multi_select_role(role, None), "{role}");
+        }
+        for role in [
+            "reference-image",
+            "style-reference",
+            "reference-video",
+            "audio-reference",
+            "sequence",
+            "system-context",
+            "attachment",
+        ] {
+            assert!(is_multi_select_role(role, None), "{role}");
+        }
+        let hash = "a".repeat(64);
+        assert_eq!(
+            compact_candidate_title(&format!("{hash}.webp")),
+            "aaaaaaaa….webp"
+        );
+        assert_eq!(compact_candidate_title("Hero"), "Hero");
+        assert_eq!(compact_candidate_title(&hash), "aaaaaaaa…");
     }
 
     #[gpui_kit::test]
