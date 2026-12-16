@@ -53,7 +53,7 @@ const ATTACHMENT_LIMIT_CODE: &str = "error.home.attachment_limit";
 const ACTIVITY_LIMIT: usize = 20;
 const MENU_COMMAND_LIMIT: usize = 10;
 const RECENT_LIMIT: usize = 4;
-const HOME_PROJECT_COVER_ASPECT: f32 = 2.0;
+const HOME_PROJECT_COVER_ASPECT: f32 = 2.4;
 const THUMBNAIL_BUDGET: usize = 16_777_216;
 
 type QuickStartTemplate = (

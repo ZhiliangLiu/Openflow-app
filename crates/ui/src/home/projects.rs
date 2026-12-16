@@ -1726,7 +1726,7 @@ impl Render for DeleteProjectOptions {
             )
             .child({
                 let full_path = self.directory.display().to_string();
-                let display_path = format::middle_ellipsis(&full_path, 44);
+                let display_path = format::middle_ellipsis(&full_path, 32);
                 let tooltip_path = full_path.clone();
                 let copy_path = full_path.clone();
                 Surface::new()

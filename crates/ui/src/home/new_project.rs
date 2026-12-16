@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::select::{SelectEvent, SelectState};
@@ -12,6 +11,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
+use crate::design::icons::status;
 use crate::design::dialog::{
     AppDialog, AppDialogWindowExt, DialogActions, DialogSize, DialogVariant,
 };
@@ -632,11 +632,7 @@ impl Render for MigrationResultContent {
         let size = style.default_size;
         let section_gap = style.space.control_gap;
         let item_gap = style.space.field_detail_gap;
-        let status_icon = if self.status_tone == StatusTone::Success {
-            IconName::CircleCheck
-        } else {
-            IconName::TriangleAlert
-        };
+        let status_icon = status(self.status_tone);
         let status_color = self.status_tone.color(&theme);
         let project_path = crate::format::middle_ellipsis(&self.directory, 46);
         let project_path_tooltip = self.directory.clone();
@@ -794,6 +790,7 @@ impl Render for MigrationResultContent {
                                 .gap(section_gap)
                                 .children(self.adoptions.iter().map(|adoption| {
                                     let source = adoption.source().to_owned();
+                                    let source_display = crate::format::middle_ellipsis(&source, 40);
                                     let source_tooltip = source.clone();
                                     div()
                                         .id(SharedString::from(format!(
@@ -856,7 +853,7 @@ impl Render for MigrationResultContent {
                                                                         cx,
                                                                     )
                                                                     .text_color(theme.colors.text.secondary)
-                                                                    .child(source),
+                                                                    .child(source_display),
                                                                 ),
                                                         ),
                                                 ),
