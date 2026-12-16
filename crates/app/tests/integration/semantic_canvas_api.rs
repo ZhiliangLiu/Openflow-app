@@ -634,7 +634,6 @@ async fn image_drop_as_media_nodes_is_one_undo_step() {
             CanvasNodeData::Media(media) => Some(media.src().to_owned()),
             CanvasNodeData::Reference(_)
             | CanvasNodeData::Note(_)
-            | CanvasNodeData::Group(_)
             | CanvasNodeData::Previz(_) => None,
             _ => None,
         })

@@ -18,7 +18,6 @@ const DUMMY_CARD_CLEARANCE: f64 = 32.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum SemanticNodeRole {
-    Group,
     Character,
     Location,
     Prop,
@@ -82,8 +81,6 @@ pub struct ArrangementInput {
 #[derive(Clone, Debug, Default)]
 pub struct Arrangement {
     positions: Vec<(NodeId, Point)>,
-    groups: Vec<NodeId>,
-    measured: HashMap<NodeId, Size>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -126,9 +123,7 @@ impl ProjectionLine {
 #[derive(Clone, Debug)]
 struct LayoutNode {
     id: NodeId,
-    parent: Option<String>,
     position: Option<Point>,
-    is_group: bool,
     fallback_role: SemanticNodeRole,
 }
 
@@ -148,7 +143,6 @@ struct LayoutInput {
     measured: HashMap<NodeId, Size>,
     available: Option<Size>,
     roots: Vec<NodeId>,
-    groups: Vec<NodeId>,
     hints: HashMap<NodeId, NodeLayoutHint>,
     snap_grid: Option<f64>,
 }
@@ -284,36 +278,14 @@ impl Arrangement {
     }
 
     pub fn into_patches(self, document: &CanvasDocumentV2) -> Result<Vec<ViewPatch>, CanvasError> {
-        let mut staged = document.clone();
-        for (id, position) in &self.positions {
-            let node = staged.node_mut(id).ok_or(CanvasError::InvalidCommand)?;
-            node.set_position(*position);
-        }
-        if !self.groups.is_empty() {
-            let groups: HashSet<NodeId> = self.groups.iter().cloned().collect();
-            fit_group_bounds_v2(&mut staged, &groups, &self.measured)?;
-        }
         let mut patches = Vec::new();
-        for node in staged.nodes() {
-            let original = document
-                .node(node.id())
-                .ok_or(CanvasError::InvalidCommand)?;
-            if original.position() != node.position() {
+        for (id, position) in &self.positions {
+            let original = document.node(id).ok_or(CanvasError::InvalidCommand)?;
+            if original.position() != *position {
                 patches.push(ViewPatch::MoveNode {
-                    node: node.id().clone(),
-                    position: node.position(),
+                    node: id.clone(),
+                    position: *position,
                 });
-            }
-            if original.size() != node.size() {
-                match node.size() {
-                    Some(size) => patches.push(ViewPatch::ResizeNode {
-                        node: node.id().clone(),
-                        size,
-                    }),
-                    None => patches.push(ViewPatch::ClearSize {
-                        node: node.id().clone(),
-                    }),
-                }
             }
         }
         Ok(patches)
@@ -338,9 +310,7 @@ impl CanvasDocumentV2 {
         for node in self.nodes() {
             nodes.push(LayoutNode {
                 id: node.id().clone(),
-                parent: node.parent().map(|parent| parent.as_str().to_owned()),
                 position: Some(node.position()),
-                is_group: node.node_type() == CanvasNodeType::Group,
                 fallback_role: role_for_node_type(node.node_type()),
             });
         }
@@ -365,17 +335,13 @@ impl CanvasDocumentV2 {
             })
             .collect();
         let roots = match &scope {
-            ArrangeScope::All => nodes
-                .iter()
-                .filter(|node| node.parent.is_none())
-                .map(|node| node.id.clone())
-                .collect(),
+            ArrangeScope::All => nodes.iter().map(|node| node.id.clone()).collect(),
             ArrangeScope::Horizontal(selection)
             | ArrangeScope::Vertical(selection)
             | ArrangeScope::Grid(selection)
-            | ArrangeScope::SmartSelection(selection) => selection_roots_v2(self, selection),
+            | ArrangeScope::SmartSelection(selection) => selection_roots_v2(selection),
         };
-        let mut input = LayoutInput {
+        let input = LayoutInput {
             scope,
             nodes,
             index,
@@ -383,52 +349,14 @@ impl CanvasDocumentV2 {
             measured: sizes,
             available,
             roots,
-            groups: Vec::new(),
             hints: HashMap::new(),
             snap_grid: None,
         };
-        if !matches!(&input.scope, ArrangeScope::All) && input.roots.len() >= 2 {
-            let mut groups = Vec::new();
-            let mut seen = HashSet::new();
-            for root in &input.roots {
-                let mut current =
-                    node_of(&input, root.as_str()).ok_or(CanvasError::InvalidCommand)?;
-                let mut visited = HashSet::new();
-                while let Some(parent) = current.parent.as_deref() {
-                    if !visited.insert(current.id.as_str()) {
-                        return Err(CanvasError::InvalidCommand);
-                    }
-                    if !seen.insert(parent) {
-                        break;
-                    }
-                    current = node_of(&input, parent).ok_or(CanvasError::InvalidCommand)?;
-                    if current.is_group {
-                        groups.push(current.id.clone());
-                    }
-                }
-            }
-            for group in &groups {
-                world_position_in(&input, group.as_str())?;
-                for child in input
-                    .nodes
-                    .iter()
-                    .filter(|node| node.parent.as_deref() == Some(group.as_str()))
-                {
-                    if !input.measured.contains_key(&child.id) {
-                        return Err(CanvasError::MissingDimensions);
-                    }
-                }
-            }
-            input.groups = groups;
-        }
         if input.roots.len() >= 2 || matches!(&input.scope, ArrangeScope::All) {
             for root in &input.roots {
-                let node = node_of(&input, root.as_str()).ok_or(CanvasError::InvalidCommand)?;
+                node_of(&input, root.as_str()).ok_or(CanvasError::InvalidCommand)?;
                 if !input.measured.contains_key(root) {
                     return Err(CanvasError::MissingDimensions);
-                }
-                if node.parent.is_some() {
-                    world_position_in(&input, root.as_str())?;
                 }
             }
         }
@@ -438,107 +366,11 @@ impl CanvasDocumentV2 {
 
 fn role_for_node_type(node_type: CanvasNodeType) -> SemanticNodeRole {
     match node_type {
-        CanvasNodeType::Group => SemanticNodeRole::Group,
         CanvasNodeType::Media => SemanticNodeRole::Media,
         CanvasNodeType::Previz => SemanticNodeRole::Previz,
         CanvasNodeType::Note => SemanticNodeRole::Note,
         CanvasNodeType::Reference => SemanticNodeRole::Other,
     }
-}
-
-fn fit_group_bounds_v2(
-    document: &mut CanvasDocumentV2,
-    groups: &HashSet<NodeId>,
-    measured: &HashMap<NodeId, Size>,
-) -> Result<(), CanvasError> {
-    if groups.is_empty() {
-        return Ok(());
-    }
-    let mut order = Vec::new();
-    for id in groups {
-        let Some(index) = document.node_index(id) else {
-            continue;
-        };
-        order.push((v2_depth(document, id), index, id.clone()));
-    }
-    order.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(&right.1)));
-    let mut computed_sizes: HashMap<NodeId, Size> = HashMap::new();
-    for (_, _, id) in order {
-        let children: Vec<NodeId> = document
-            .nodes()
-            .iter()
-            .filter(|node| node.parent() == Some(&id))
-            .map(|node| node.id().clone())
-            .collect();
-        if children.is_empty() {
-            continue;
-        }
-        let group_position = document
-            .node(&id)
-            .ok_or(CanvasError::InvalidCommand)?
-            .position();
-        let mut min_x = f64::INFINITY;
-        let mut min_y = f64::INFINITY;
-        let mut max_right = f64::NEG_INFINITY;
-        let mut max_bottom = f64::NEG_INFINITY;
-        let mut layouts = Vec::with_capacity(children.len());
-        for child_id in children {
-            let child_position = document
-                .node(&child_id)
-                .ok_or(CanvasError::InvalidCommand)?
-                .position();
-            let size = computed_sizes
-                .get(&child_id)
-                .copied()
-                .or_else(|| measured.get(&child_id).copied())
-                .ok_or(CanvasError::MissingDimensions)?;
-            min_x = min_x.min(child_position.x());
-            min_y = min_y.min(child_position.y());
-            max_right = max_right.max(child_position.x() + size.width());
-            max_bottom = max_bottom.max(child_position.y() + size.height());
-            layouts.push((child_id, child_position));
-        }
-        let left = min_x - 24.0;
-        let top = min_y - 40.0;
-        let size = Size::new(max_right - left + 24.0, max_bottom - top + 24.0)?;
-        if left != 0.0 || top != 0.0 {
-            let group_target = Point::new(group_position.x() + left, group_position.y() + top)?;
-            document
-                .node_mut(&id)
-                .ok_or(CanvasError::InvalidCommand)?
-                .set_position(group_target);
-            for (child_id, child_position) in layouts {
-                let child_target = Point::new(child_position.x() - left, child_position.y() - top)?;
-                document
-                    .node_mut(&child_id)
-                    .ok_or(CanvasError::InvalidCommand)?
-                    .set_position(child_target);
-            }
-        }
-        document
-            .node_mut(&id)
-            .ok_or(CanvasError::InvalidCommand)?
-            .set_size(Some(size));
-        computed_sizes.insert(id, size);
-    }
-    Ok(())
-}
-
-fn v2_depth(document: &CanvasDocumentV2, id: &NodeId) -> usize {
-    let mut depth = 0;
-    let mut visited = HashSet::new();
-    visited.insert(id.clone());
-    let mut current = document.node(id).and_then(|node| node.parent().cloned());
-    while let Some(parent) = current {
-        if !visited.insert(parent.clone()) {
-            break;
-        }
-        depth += 1;
-        current = document
-            .node(&parent)
-            .and_then(|node| node.parent().cloned());
-    }
-    depth
 }
 
 fn compute_selection(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
@@ -555,9 +387,8 @@ fn compute_selection(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
             .measured
             .get(root)
             .ok_or(CanvasError::MissingDimensions)?;
-        let position = world_position_in(input, root.as_str())?;
-        let parent = parent_world_position(input, root)?;
-        items.push((node, size, position, parent));
+        let position = node.position.ok_or(CanvasError::InvalidCommand)?;
+        items.push((node, size, position));
     }
     let horizontal = mode == SelectionMode::Horizontal;
     items.sort_by(|left, right| {
@@ -581,7 +412,7 @@ fn compute_selection(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
     let rows = items.len().div_ceil(columns);
     let mut column_widths = vec![0.0_f64; columns];
     let mut row_heights = vec![0.0_f64; rows];
-    for (index, (_, size, _, _)) in items.iter().enumerate() {
+    for (index, (_, size, _)) in items.iter().enumerate() {
         let column = index % columns;
         let row = index / columns;
         column_widths[column] = column_widths[column].max(size.width());
@@ -589,11 +420,11 @@ fn compute_selection(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
     }
     let origin_x = items
         .iter()
-        .map(|(_, _, position, _)| position.x())
+        .map(|(_, _, position)| position.x())
         .fold(f64::INFINITY, f64::min);
     let origin_y = items
         .iter()
-        .map(|(_, _, position, _)| position.y())
+        .map(|(_, _, position)| position.y())
         .fold(f64::INFINITY, f64::min);
     let mut column_positions = Vec::with_capacity(columns);
     let mut x = origin_x;
@@ -608,7 +439,7 @@ fn compute_selection(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
         y += height + 80.0;
     }
     let mut positions = Vec::with_capacity(items.len());
-    for (index, (node, size, _, parent)) in items.iter().enumerate() {
+    for (index, (node, size, _)) in items.iter().enumerate() {
         let column = index % columns;
         let row = index / columns;
         let world_x = column_positions[column]
@@ -625,14 +456,10 @@ fn compute_selection(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
             };
         let world_x = snap_coordinate(world_x, input.snap_grid);
         let world_y = snap_coordinate(world_y, input.snap_grid);
-        let position = Point::new(world_x - parent.x(), world_y - parent.y())?;
+        let position = Point::new(world_x, world_y)?;
         positions.push((node.id.clone(), position));
     }
-    Ok(Arrangement {
-        positions,
-        groups: input.groups.clone(),
-        measured: input.measured.clone(),
-    })
+    Ok(Arrangement { positions })
 }
 
 fn identify_hub_roots(
@@ -881,13 +708,12 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
     sorted_widths.sort_by(f64::total_cmp);
     let node_gap = (sorted_heights[sorted_heights.len() / 2] / 4.0).clamp(96.0, 160.0);
     let rank_gap = (sorted_widths[sorted_widths.len() / 2] / 2.0).clamp(160.0, 320.0);
-    let group_gap = node_gap.max(rank_gap) * 1.5;
+    let component_gap = node_gap.max(rank_gap) * 1.5;
 
     let mut roots_by_name = HashMap::with_capacity(input.roots.len());
     let mut roles = Vec::with_capacity(input.roots.len());
     let mut sort_keys = Vec::with_capacity(input.roots.len());
     let mut world = Vec::with_capacity(input.roots.len());
-    let mut parents = Vec::with_capacity(input.roots.len());
     for (index, root) in input.roots.iter().enumerate() {
         roots_by_name.insert(root.as_str().to_owned(), index);
         let node = node_of(input, root.as_str()).ok_or(CanvasError::InvalidCommand)?;
@@ -903,16 +729,15 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
                 .get(root)
                 .map_or_else(String::new, |hint| hint.sort_key().to_owned()),
         );
-        world.push(world_position_in(input, root.as_str())?);
-        parents.push(parent_world_position(input, root)?);
+        world.push(node.position.ok_or(CanvasError::InvalidCommand)?);
     }
 
     let mut lifted: HashMap<(usize, usize), LiftedEdge> = HashMap::new();
     for edge in &input.edges {
-        let Some(source) = lift_to_root(input, &roots_by_name, &edge.source) else {
+        let Some(source) = lift_to_root(&roots_by_name, &edge.source) else {
             continue;
         };
-        let Some(target) = lift_to_root(input, &roots_by_name, &edge.target) else {
+        let Some(target) = lift_to_root(&roots_by_name, &edge.target) else {
             continue;
         };
         if source == target {
@@ -1079,11 +904,11 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
         .unwrap_or(1.6);
     let flow_area: f64 = components
         .iter()
-        .map(|component| (component.width + group_gap) * (component.height + group_gap))
+        .map(|component| (component.width + component_gap) * (component.height + component_gap))
         .sum();
     let isolated_area: f64 = buckets
         .iter()
-        .map(|bucket| (bucket.width + group_gap) * (bucket.height + group_gap))
+        .map(|bucket| (bucket.width + component_gap) * (bucket.height + component_gap))
         .sum();
     let widest = components
         .iter()
@@ -1093,7 +918,7 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
         .fold(0.0_f64, f64::max);
     let flow_origin_x = global_hub_component
         .as_ref()
-        .map_or(0.0, |hub| hub.width + group_gap);
+        .map_or(0.0, |hub| hub.width + component_gap);
     let max_flow_width = components
         .iter()
         .map(|component| component.width)
@@ -1122,13 +947,13 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
     for component in &components {
         if x > flow_origin_x && x + component.width > row_width {
             x = flow_origin_x;
-            y += row_height + group_gap;
+            y += row_height + component_gap;
             row_height = 0.0;
         }
         for (root, node_x, node_y) in &component.nodes {
             layout.insert(*root, (x + node_x, y + node_y));
         }
-        x += component.width + group_gap;
+        x += component.width + component_gap;
         row_height = row_height.max(component.height);
     }
     let mut flow_bottom = if components.is_empty() {
@@ -1145,13 +970,13 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
     let mut isolated_y = if components.is_empty() && global_hub_component.is_none() {
         0.0
     } else {
-        flow_bottom + group_gap
+        flow_bottom + component_gap
     };
     let mut isolated_row_height = 0.0;
     for bucket in &buckets {
         if isolated_x > 0.0 && isolated_x + bucket.width > row_width {
             isolated_x = 0.0;
-            isolated_y += isolated_row_height + group_gap;
+            isolated_y += isolated_row_height + component_gap;
             isolated_row_height = 0.0;
         }
         for (root, node_x, node_y) in &bucket.nodes {
@@ -1169,22 +994,11 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
             .get(&index)
             .copied()
             .ok_or(CanvasError::InvalidCommand)?;
-        let parent = parents
-            .get(index)
-            .copied()
-            .ok_or(CanvasError::InvalidCommand)?;
         let world_x = snap_coordinate(origin_x + local_x, input.snap_grid);
         let world_y = snap_coordinate(origin_y + local_y, input.snap_grid);
-        positions.push((
-            root.clone(),
-            Point::new(world_x - parent.x(), world_y - parent.y())?,
-        ));
+        positions.push((root.clone(), Point::new(world_x, world_y)?));
     }
-    Ok(Arrangement {
-        positions,
-        groups: input.groups.clone(),
-        measured: input.measured.clone(),
-    })
+    Ok(Arrangement { positions })
 }
 
 fn build_flow_component(
@@ -2001,19 +1815,8 @@ fn grid_bucket(
     })
 }
 
-fn lift_to_root(input: &LayoutInput, roots: &HashMap<String, usize>, id: &NodeId) -> Option<usize> {
-    let mut current = id.as_str().to_owned();
-    let mut visited = HashSet::new();
-    loop {
-        if !visited.insert(current.clone()) {
-            return None;
-        }
-        if let Some(index) = roots.get(&current) {
-            return Some(*index);
-        }
-        let node = node_of(input, current.as_str())?;
-        current = node.parent.clone()?;
-    }
+fn lift_to_root(roots: &HashMap<String, usize>, id: &NodeId) -> Option<usize> {
+    roots.get(id.as_str()).copied()
 }
 
 fn average(values: &[f64]) -> Option<f64> {
@@ -2043,34 +1846,6 @@ fn node_of<'a>(input: &'a LayoutInput, id: &str) -> Option<&'a LayoutNode> {
         .index
         .get(id)
         .and_then(|position| input.nodes.get(*position))
-}
-
-fn world_position_in(input: &LayoutInput, id: &str) -> Result<Point, CanvasError> {
-    let mut current = id;
-    let mut visited = HashSet::new();
-    let mut x = 0.0;
-    let mut y = 0.0;
-    loop {
-        if !visited.insert(current) {
-            return Err(CanvasError::InvalidCommand);
-        }
-        let node = node_of(input, current).ok_or(CanvasError::InvalidCommand)?;
-        let position = node.position.ok_or(CanvasError::InvalidCommand)?;
-        x += position.x();
-        y += position.y();
-        match node.parent.as_deref() {
-            Some(parent) => current = parent,
-            None => return Point::new(x, y),
-        }
-    }
-}
-
-fn parent_world_position(input: &LayoutInput, id: &NodeId) -> Result<Point, CanvasError> {
-    let node = node_of(input, id.as_str()).ok_or(CanvasError::InvalidCommand)?;
-    match node.parent.as_deref() {
-        Some(parent) => world_position_in(input, parent),
-        None => Point::new(0.0, 0.0),
-    }
 }
 
 #[cfg(test)]
@@ -2127,7 +1902,6 @@ mod tests {
             measured: HashMap::new(),
             available: None,
             roots: vec![root_id],
-            groups: Vec::new(),
             hints: HashMap::new(),
             snap_grid: None,
         };

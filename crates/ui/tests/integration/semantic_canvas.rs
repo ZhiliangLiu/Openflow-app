@@ -7,7 +7,7 @@ use app::test_support::TestAppHarness;
 use app::{
     AppHandle, CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasPatch, CanvasSessionV2,
     CreativeDefaults, Freshness, MediaContent, NewSemanticProject, NodeId, Point, ReferenceView,
-    SemanticEntityRequest, SemanticSnapshot, SymbolId, Target, ViewPatch, WorkspacePath,
+    SemanticSnapshot, SymbolId, Target, ViewPatch, WorkspacePath,
 };
 use gpui_kit::base::h_flex;
 use gpui_kit::component::{Root, WindowExt as _};
@@ -701,45 +701,6 @@ fn canvas_actions_mount_and_unmount_through_the_project_transaction() {
 }
 
 #[test]
-fn create_on_canvas_writes_the_entity_and_the_reference() {
-    let runtime = start_runtime();
-    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
-    let handle = harness.handle();
-    let directory = tempfile::tempdir().expect("project directory");
-    create_project(&handle, &runtime, directory.path());
-    seed(&handle, &runtime);
-
-    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
-    let actions = SemanticCanvasActions::new(handle.clone(), path.clone());
-    let request = SemanticEntityRequest::new("林霄的师父", "character");
-    let mounted = runtime
-        .block_on(actions.create_entity_and_mount(request, Point::new(120.0, 80.0).expect("point")))
-        .expect("created and mounted");
-    let receipt = mounted.entity();
-    assert_eq!(mounted.canvas().node_ids().len(), 1);
-    assert_eq!(
-        receipt.path().as_str(),
-        format!("entities/{}.xml", receipt.id().as_str())
-    );
-
-    let entity_bytes = runtime
-        .block_on(handle.read_project_file(receipt.path()))
-        .expect("entity read");
-    assert!(String::from_utf8_lossy(&entity_bytes).contains("林霄的师父"));
-
-    let bytes = runtime
-        .block_on(handle.read_project_file(&path))
-        .expect("canvas read");
-    let document = CanvasDocumentV2::parse(&bytes).expect("canvas parsed");
-    assert!(document.nodes().iter().any(|node| matches!(
-        node.data(),
-        CanvasNodeData::Reference(view) if view.target() == receipt.id().as_str()
-    )));
-
-    runtime.block_on(harness.shutdown()).expect("test shutdown");
-}
-
-#[test]
 fn generation_prompt_reads_the_prompt_body() {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
@@ -871,15 +832,6 @@ fn dropping_images_on_the_empty_canvas_places_media_nodes(cx: &mut TestAppContex
     });
     window.simulate_event(FileDropEvent::Submit { position });
     window.run_until_parked();
-    assert!(
-        window.update(|_, cx| panel.read(cx).image_drop_pending()),
-        "the image drop menu did not open"
-    );
-    window.update(|_, cx| {
-        panel.update(cx, |panel, cx| {
-            panel.confirm_image_drop(app::SemanticImagePlacement::MediaNode, cx);
-        });
-    });
     let positions = wait_for_projection_cards(window, &runtime, &panel, 1);
     assert_eq!(positions.len(), 1);
     let graph_origin_x = f32::from(surface_bounds.origin.x);
@@ -942,98 +894,6 @@ fn dropping_unsupported_files_on_the_canvas_writes_nothing(cx: &mut TestAppConte
         .block_on(handle.read_project_file(&path))
         .expect("canvas read");
     assert_eq!(after, before);
-    runtime.block_on(harness.shutdown()).expect("test shutdown");
-}
-
-#[gpui_kit::test]
-fn escape_closes_the_image_drop_menu_without_writing(cx: &mut TestAppContext) {
-    let runtime = start_runtime();
-    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
-    ui::state::runtime::install(runtime.handle().clone());
-    let handle = harness.handle();
-    let directory = tempfile::tempdir().expect("project directory");
-    create_project(&handle, &runtime, directory.path());
-    install_test_theme(cx);
-    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
-    let before = runtime
-        .block_on(handle.read_project_file(&path))
-        .expect("canvas read");
-    let view = runtime
-        .block_on(handle.open_semantic_canvas(&path))
-        .expect("canvas view");
-    let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
-    let (panel, window) =
-        cx.add_window_view(|_, cx| SemanticCanvasPanel::from_view(state, view, cx));
-    window.update(|window, cx| window.draw(cx).clear(cx));
-    let source = directory.path().join("escape.png");
-    image::RgbaImage::from_pixel(4, 4, image::Rgba([80, 120, 160, 255]))
-        .save(&source)
-        .expect("image fixture");
-    window.update(|window, cx| {
-        panel.update(cx, |panel, cx| {
-            panel.begin_image_drop(
-                vec![source],
-                Point::new(60.0, 80.0).expect("point"),
-                window,
-                cx,
-            );
-        });
-    });
-    window.run_until_parked();
-    assert!(window.update(|_, cx| panel.read(cx).image_drop_pending()));
-    window.simulate_keystrokes("escape");
-    window.run_until_parked();
-    assert!(!window.update(|_, cx| panel.read(cx).image_drop_pending()));
-    let after = runtime
-        .block_on(handle.read_project_file(&path))
-        .expect("canvas read");
-    assert_eq!(after, before);
-    let imports = directory.path().join("media").join("imports");
-    if let Ok(entries) = std::fs::read_dir(&imports) {
-        assert_eq!(entries.count(), 0);
-    }
-    runtime.block_on(harness.shutdown()).expect("test shutdown");
-}
-
-#[gpui_kit::test]
-fn image_drop_menu_is_keyboard_operable(cx: &mut TestAppContext) {
-    let runtime = start_runtime();
-    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
-    ui::state::runtime::install(runtime.handle().clone());
-    let handle = harness.handle();
-    let directory = tempfile::tempdir().expect("project directory");
-    create_project(&handle, &runtime, directory.path());
-    install_test_theme(cx);
-    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
-    let view = runtime
-        .block_on(handle.open_semantic_canvas(&path))
-        .expect("canvas view");
-    let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
-    let (panel, window) =
-        cx.add_window_view(|_, cx| SemanticCanvasPanel::from_view(state, view, cx));
-    window.update(|window, cx| window.draw(cx).clear(cx));
-    let source = directory.path().join("keyboard.png");
-    image::RgbaImage::from_pixel(4, 4, image::Rgba([90, 140, 190, 255]))
-        .save(&source)
-        .expect("image fixture");
-    window.update(|window, cx| {
-        panel.update(cx, |panel, cx| {
-            panel.begin_image_drop(
-                vec![source],
-                Point::new(80.0, 90.0).expect("point"),
-                window,
-                cx,
-            );
-        });
-    });
-    window.run_until_parked();
-    assert!(window.update(|_, cx| panel.read(cx).image_drop_pending()));
-    window.simulate_keystrokes("down");
-    window.simulate_keystrokes("enter");
-    window.run_until_parked();
-    assert!(!window.update(|_, cx| panel.read(cx).image_drop_pending()));
-    let positions = wait_for_projection_cards(window, &runtime, &panel, 1);
-    assert_eq!(positions.len(), 1);
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 

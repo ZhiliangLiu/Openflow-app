@@ -3859,7 +3859,7 @@ mod tests {
         let nodes = vec![
             graph_node("a"),
             graph_node("b"),
-            graph_node("group"),
+            graph_node("wide"),
             graph_node("solo"),
         ];
         let mut painted = vec![

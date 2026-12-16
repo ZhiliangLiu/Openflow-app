@@ -68,7 +68,7 @@ my-project/
 ├── docs/               # 剧本、分镜表、设定与笔记（带 YAML Front Matter 的 Markdown）
 ├── canvases/           # 每张画布一个子目录，保存视图、生成节点与成果
 │   ├── main/
-│   │   ├── canvas.json   # 纯视图画布 JSON（只存节点排布、分组、笔记与视图状态）
+│   │   ├── canvas.json   # 纯视图画布 JSON（只存节点排布、笔记与视图状态）
 │   │   ├── nodes/        # 生成节点 XML（text-gen / image-gen / video-gen / audio-gen 配方）
 │   │   └── results/      # 该画布内生成节点采纳的成果记录
 │   └── <canvas>/...      # 其他画布使用相同的目录结构

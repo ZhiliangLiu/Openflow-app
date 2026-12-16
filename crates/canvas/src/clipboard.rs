@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use crate::document::{CanvasDocumentV2, CanvasNode, CanvasNodeType, NodeId, Point};
 use crate::error::CanvasError;
 use crate::session::ViewPatch;
-use crate::structure::{selection_tree_v2, world_position_v2};
+use crate::structure::selection_roots_v2;
 
 fn translated_coordinate(coordinate: f64, origin: f64, target: f64) -> f64 {
     let offset = coordinate - origin;
@@ -29,23 +29,16 @@ impl CanvasClipboard {
         if source_project.is_empty() {
             return Err(CanvasError::ClipboardInvalid);
         }
-        let tree = selection_tree_v2(document, selection);
+        let tree = selection_roots_v2(selection);
         if tree.is_empty() {
             return Err(CanvasError::ClipboardInvalid);
         }
-        let copied: HashSet<NodeId> = tree.iter().cloned().collect();
         let mut nodes = Vec::with_capacity(tree.len());
         for id in &tree {
             let node = document.node(id).ok_or(CanvasError::NodeNotFound)?;
             let mut copy = CanvasNode::new(node.id().clone(), node.data().clone(), node.position());
             if let Some(size) = node.size() {
                 copy = copy.with_size(size);
-            }
-            match node.parent().filter(|parent| copied.contains(*parent)) {
-                Some(parent) => copy = copy.with_parent(parent.clone()),
-                None => {
-                    copy = copy.with_position(world_position_v2(document, id)?);
-                }
             }
             nodes.push(copy);
         }
@@ -99,21 +92,6 @@ pub fn paste_canvas_nodes(
     if clipboard.source_project() != project_id {
         return Err(CanvasError::ClipboardInvalid);
     }
-    let parents: HashMap<&NodeId, Option<&NodeId>> = clipboard
-        .nodes()
-        .iter()
-        .map(|node| (node.id(), node.parent()))
-        .collect();
-    if parents.len() != clipboard.nodes().len() {
-        return Err(CanvasError::ClipboardInvalid);
-    }
-    for node in clipboard.nodes() {
-        if let Some(parent) = node.parent()
-            && !parents.contains_key(parent)
-        {
-            return Err(CanvasError::ClipboardInvalid);
-        }
-    }
     let mut existing = HashSet::new();
     let mut mapping = HashMap::new();
     for node in clipboard.nodes() {
@@ -126,22 +104,15 @@ pub fn paste_canvas_nodes(
         };
         mapping.insert(node.id().clone(), next);
     }
-    let mut roots = Vec::new();
-    for node in clipboard.nodes() {
-        if node.parent().is_none() {
-            roots.push(node.position());
-        }
-    }
-    if roots.is_empty() {
-        return Err(CanvasError::ClipboardInvalid);
-    }
-    let left = roots
+    let left = clipboard
+        .nodes()
         .iter()
-        .map(|point| point.x())
+        .map(|node| node.position().x())
         .fold(f64::INFINITY, f64::min);
-    let top = roots
+    let top = clipboard
+        .nodes()
         .iter()
-        .map(|point| point.y())
+        .map(|node| node.position().y())
         .fold(f64::INFINITY, f64::min);
     let mut patches = Vec::with_capacity(clipboard.nodes().len());
     let base = document.nodes().len();
@@ -149,21 +120,14 @@ pub fn paste_canvas_nodes(
         let target = mapping
             .get(node.id())
             .ok_or(CanvasError::ClipboardInvalid)?;
-        let position = match node.parent() {
-            Some(_) => node.position(),
-            None => Point::new(
-                translated_coordinate(node.position().x(), left, at.x()),
-                translated_coordinate(node.position().y(), top, at.y()),
-            )
-            .map_err(|_| CanvasError::ClipboardInvalid)?,
-        };
+        let position = Point::new(
+            translated_coordinate(node.position().x(), left, at.x()),
+            translated_coordinate(node.position().y(), top, at.y()),
+        )
+        .map_err(|_| CanvasError::ClipboardInvalid)?;
         let mut copy = CanvasNode::new(target.clone(), node.data().clone(), position);
         if let Some(size) = node.size() {
             copy = copy.with_size(size);
-        }
-        if let Some(parent) = node.parent() {
-            let next = mapping.get(parent).ok_or(CanvasError::ClipboardInvalid)?;
-            copy = copy.with_parent(next.clone());
         }
         patches.push(ViewPatch::AddNode {
             index: base + offset,

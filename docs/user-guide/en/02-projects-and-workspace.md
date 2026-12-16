@@ -66,7 +66,7 @@ my-project/
 ├── docs/             # Markdown documents (*.md): scripts, storyboards, lore, notes
 ├── canvases/         # Per-canvas folders for layout, generation nodes, and results
 │   ├── main/
-│   │   ├── canvas.json   # Pure-view canvas layout: node positions, groups, notes, viewport state
+│   │   ├── canvas.json   # Pure-view canvas layout: node positions, notes, viewport state
 │   │   ├── nodes/        # Generation node recipes (*.xml): text, image, video, and audio nodes
 │   │   └── results/      # Adopted outputs for nodes in this canvas
 │   └── <canvas>/...      # Additional canvases follow the same layout

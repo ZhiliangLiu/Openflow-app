@@ -1470,7 +1470,7 @@ impl AppHandle {
                     CanvasNodeData::Reference(_) | CanvasNodeData::Previz(_) => {
                         return Err(app_error("app.clipboard_project_mismatch"));
                     }
-                    CanvasNodeData::Note(_) | CanvasNodeData::Group(_) => node.data().clone(),
+                    CanvasNodeData::Note(_) => node.data().clone(),
                     CanvasNodeData::Media(media) if media.is_empty() => {
                         let mut media_content = MediaContent::placeholder(media.inferred_kind());
                         if let Some(label) = media.label() {
@@ -1511,9 +1511,6 @@ impl AppHandle {
                 let mut copy = CanvasNode::new(node.id().clone(), data, node.position());
                 if let Some(size) = node.size() {
                     copy = copy.with_size(size);
-                }
-                if let Some(parent) = node.parent() {
-                    copy = copy.with_parent(parent.clone());
                 }
                 nodes.push(copy);
             }
@@ -1727,7 +1724,6 @@ pub(crate) fn encode_canvas_patches(
             | ViewPatch::MoveNode { .. }
             | ViewPatch::ResizeNode { .. }
             | ViewPatch::ClearSize { .. }
-            | ViewPatch::SetParent { .. }
             | ViewPatch::SetData { .. }
             | ViewPatch::BringNodesToFront { .. } => None,
             _ => None,
@@ -1752,7 +1748,6 @@ pub(crate) fn validate_canvas_patches(
             | ViewPatch::MoveNode { .. }
             | ViewPatch::ResizeNode { .. }
             | ViewPatch::ClearSize { .. }
-            | ViewPatch::SetParent { .. }
             | ViewPatch::BringNodesToFront { .. } => None,
             _ => None,
         };

@@ -29,8 +29,8 @@ pub use agent::{
 };
 pub use canvas::{
     ArrangeScope, Arrangement, ArrangementInput, CanvasChange, CanvasDocumentV2, CanvasNode,
-    CanvasNodeData, CanvasNodeType, CanvasPatch, CanvasSessionV2, GroupContent, GroupStyle,
-    MediaContent, MediaNodeKind, NodeId, NodeLayoutHint, NoteContent, Point, PrevizContent,
+    CanvasNodeData, CanvasNodeType, CanvasPatch, CanvasSessionV2, MediaContent, MediaNodeKind,
+    NodeId, NodeLayoutHint, NoteContent, Point, PrevizContent,
     ProjectionLine as CanvasProjectionLine, ProjectionPurpose as CanvasProjectionPurpose,
     ReferenceView, SemanticNodeRole, Size, ViewPatch, Viewport,
 };

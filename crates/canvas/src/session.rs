@@ -64,10 +64,6 @@ pub enum ViewPatch {
     ClearSize {
         node: NodeId,
     },
-    SetParent {
-        node: NodeId,
-        parent: Option<NodeId>,
-    },
     SetData {
         node: NodeId,
         data: CanvasNodeData,
@@ -221,10 +217,6 @@ fn apply_view_patch(document: &mut CanvasDocumentV2, patch: ViewPatch) -> Result
             let target = document.node_mut(&node).ok_or(CanvasError::NodeNotFound)?;
             target.set_size(None);
         }
-        ViewPatch::SetParent { node, parent } => {
-            let target = document.node_mut(&node).ok_or(CanvasError::NodeNotFound)?;
-            target.set_parent(parent);
-        }
         ViewPatch::SetData { node, data } => {
             let target = document.node_mut(&node).ok_or(CanvasError::NodeNotFound)?;
             if target.node_type() != data.node_type() {
@@ -266,9 +258,7 @@ fn view_change(before: &CanvasDocumentV2, after: &CanvasDocumentV2) -> CanvasCha
 
 fn validate_view_patch_result(document: &CanvasDocumentV2) -> Result<(), CanvasError> {
     document.validate().map_err(|error| match error {
-        CanvasError::InvalidDocument("parent") | CanvasError::InvalidNodeId => {
-            CanvasError::InvalidCommand
-        }
+        CanvasError::InvalidNodeId => CanvasError::InvalidCommand,
         other => other,
     })
 }

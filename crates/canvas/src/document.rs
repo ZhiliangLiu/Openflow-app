@@ -144,7 +144,6 @@ pub enum CanvasNodeType {
     Reference,
     Media,
     Note,
-    Group,
     Previz,
 }
 
@@ -319,60 +318,6 @@ impl NoteContent {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub struct GroupStyle {
-    fields: Map<String, Value>,
-}
-
-impl GroupStyle {
-    pub fn new(fields: Map<String, Value>) -> Self {
-        Self { fields }
-    }
-
-    pub fn fields(&self) -> &Map<String, Value> {
-        &self.fields
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.fields.is_empty()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub struct GroupContent {
-    name: Option<String>,
-    style: Option<GroupStyle>,
-}
-
-impl GroupContent {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn with_name(mut self, name: String) -> Result<Self, CanvasError> {
-        if !valid_text(&name) {
-            return Err(CanvasError::InvalidDocument("data"));
-        }
-        self.name = Some(name);
-        Ok(self)
-    }
-
-    pub fn with_style(mut self, style: GroupStyle) -> Self {
-        self.style = if style.is_empty() { None } else { Some(style) };
-        self
-    }
-
-    pub fn name(&self) -> Option<&str> {
-        self.name.as_deref()
-    }
-
-    pub fn style(&self) -> Option<&GroupStyle> {
-        self.style.as_ref()
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PrevizContent {
@@ -411,7 +356,6 @@ pub enum CanvasNodeData {
     Reference(ReferenceView),
     Media(MediaContent),
     Note(NoteContent),
-    Group(GroupContent),
     Previz(PrevizContent),
 }
 
@@ -421,7 +365,6 @@ impl CanvasNodeData {
             Self::Reference(_) => CanvasNodeType::Reference,
             Self::Media(_) => CanvasNodeType::Media,
             Self::Note(_) => CanvasNodeType::Note,
-            Self::Group(_) => CanvasNodeType::Group,
             Self::Previz(_) => CanvasNodeType::Previz,
         }
     }
@@ -431,7 +374,6 @@ impl CanvasNodeData {
             Self::Reference(_) => "ref",
             Self::Media(_) => "media",
             Self::Note(_) => "note",
-            Self::Group(_) => "group",
             Self::Previz(_) => "previz",
         }
     }
@@ -466,16 +408,6 @@ impl CanvasNodeData {
             }
             Self::Note(note) => {
                 data.insert("text".to_owned(), Value::String(note.text().to_owned()));
-            }
-            Self::Group(group) => {
-                if let Some(name) = group.name() {
-                    data.insert("name".to_owned(), Value::String(name.to_owned()));
-                }
-                if let Some(style) = group.style()
-                    && !style.is_empty()
-                {
-                    data.insert("style".to_owned(), Value::Object(style.fields().clone()));
-                }
             }
             Self::Previz(scene) => {
                 data.insert("src".to_owned(), Value::String(scene.src().to_owned()));
@@ -535,19 +467,6 @@ impl CanvasNodeData {
                 let text = take_string(&mut data, "text")?;
                 CanvasNodeData::Note(NoteContent::new(text))
             }
-            "group" => {
-                let mut group = GroupContent::new();
-                if let Some(name) = take_optional_text(&mut data, "name")? {
-                    group = group.with_name(name)?;
-                }
-                if let Some(value) = data.shift_remove("style") {
-                    let Value::Object(fields) = value else {
-                        return Err(CanvasError::InvalidDocument("data"));
-                    };
-                    group = group.with_style(GroupStyle::new(fields));
-                }
-                CanvasNodeData::Group(group)
-            }
             "previz" => {
                 let src = take_text(&mut data, "src")?;
                 let mut scene = PrevizContent::new(src)?;
@@ -586,7 +505,6 @@ pub struct CanvasNode {
     id: NodeId,
     position: Point,
     size: Option<Size>,
-    parent: Option<NodeId>,
     data: CanvasNodeData,
 }
 
@@ -596,7 +514,6 @@ impl CanvasNode {
             id,
             position,
             size: None,
-            parent: None,
             data,
         }
     }
@@ -611,11 +528,6 @@ impl CanvasNode {
         self
     }
 
-    pub fn with_parent(mut self, parent: NodeId) -> Self {
-        self.parent = Some(parent);
-        self
-    }
-
     pub fn id(&self) -> &NodeId {
         &self.id
     }
@@ -626,10 +538,6 @@ impl CanvasNode {
 
     pub fn size(&self) -> Option<Size> {
         self.size
-    }
-
-    pub fn parent(&self) -> Option<&NodeId> {
-        self.parent.as_ref()
     }
 
     pub fn data(&self) -> &CanvasNodeData {
@@ -646,10 +554,6 @@ impl CanvasNode {
 
     pub(crate) fn set_size(&mut self, size: Option<Size>) {
         self.size = size;
-    }
-
-    pub(crate) fn set_parent(&mut self, parent: Option<NodeId>) {
-        self.parent = parent;
     }
 
     pub(crate) fn set_data(&mut self, data: CanvasNodeData) {
@@ -676,12 +580,6 @@ impl CanvasNode {
                 ])),
             );
         }
-        if let Some(parent) = &self.parent {
-            fields.insert(
-                "parentNode".to_owned(),
-                Value::String(parent.as_str().to_owned()),
-            );
-        }
         fields.insert("data".to_owned(), self.data.to_value());
         Value::Object(fields)
     }
@@ -700,11 +598,6 @@ impl CanvasNode {
             Some(value) => Some(parse_size_value(value)?),
             None => None,
         };
-        let parent = match fields.shift_remove("parentNode") {
-            Some(Value::String(parent)) => Some(NodeId::parse(&parent)?),
-            Some(_) => return Err(CanvasError::InvalidDocument("parent")),
-            None => None,
-        };
         let data = match fields.shift_remove("data") {
             Some(value) => CanvasNodeData::from_value(&node_type, value)?,
             None => return Err(CanvasError::InvalidDocument("data")),
@@ -715,9 +608,6 @@ impl CanvasNode {
         let mut node = CanvasNode::new(id, data, position);
         if let Some(size) = size {
             node = node.with_size(size);
-        }
-        if let Some(parent) = parent {
-            node = node.with_parent(parent);
         }
         Ok(node)
     }
@@ -808,13 +698,68 @@ impl CanvasDocumentV2 {
         if !root.is_empty() {
             return Err(CanvasError::InvalidDocument("root"));
         }
-        let mut nodes = Vec::with_capacity(values.len());
-        let mut index = HashMap::with_capacity(values.len());
-        for value in values {
-            let node = CanvasNode::from_value(value)?;
-            if index.insert(node.id().clone(), nodes.len()).is_some() {
+        let mut raw = Vec::with_capacity(values.len());
+        let mut positions = HashMap::with_capacity(values.len());
+        let mut parents = HashMap::with_capacity(values.len());
+        let mut seen = HashSet::with_capacity(values.len());
+        for value in &values {
+            let Value::Object(object) = value else {
+                return Err(CanvasError::InvalidDocument("node"));
+            };
+            let mut fields = object.clone();
+            let node_id = NodeId::parse(&take_string(&mut fields, "id")?)?;
+            let node_type = take_text(&mut fields, "type")?;
+            let position = match fields.shift_remove("position") {
+                Some(value) => parse_point_value(value)?,
+                None => return Err(CanvasError::InvalidDocument("position")),
+            };
+            let parent = match fields.shift_remove("parentNode") {
+                Some(Value::String(parent)) => Some(NodeId::parse(&parent)?),
+                Some(_) => return Err(CanvasError::InvalidDocument("parent")),
+                None => None,
+            };
+            if !seen.insert(node_id.clone()) {
                 return Err(CanvasError::InvalidNodeId);
             }
+            positions.insert(node_id.clone(), position);
+            parents.insert(node_id.clone(), parent.clone());
+            raw.push((node_id, node_type, position, parent));
+        }
+        let mut normalized = false;
+        let mut nodes = Vec::with_capacity(values.len());
+        let mut index = HashMap::with_capacity(values.len());
+        for ((node_id, node_type, position, parent), value) in raw.into_iter().zip(values) {
+            if node_type == "group" {
+                normalized = true;
+                continue;
+            }
+            let mut world = position;
+            let mut current = parent;
+            let mut visited = HashSet::new();
+            visited.insert(node_id);
+            while let Some(parent_id) = current {
+                if !visited.insert(parent_id.clone()) {
+                    break;
+                }
+                let Some(parent_position) = positions.get(&parent_id) else {
+                    break;
+                };
+                world = Point::new(
+                    world.x() + parent_position.x(),
+                    world.y() + parent_position.y(),
+                )
+                .map_err(|_| CanvasError::InvalidDocument("position"))?;
+                current = parents.get(&parent_id).cloned().flatten();
+            }
+            let Value::Object(mut fields) = value else {
+                return Err(CanvasError::InvalidDocument("node"));
+            };
+            if fields.shift_remove("parentNode").is_some() {
+                normalized = true;
+            }
+            fields.insert("position".to_owned(), Value::Object(point_object(world)));
+            let node = CanvasNode::from_value(Value::Object(fields))?;
+            index.insert(node.id().clone(), nodes.len());
             nodes.push(Arc::new(node));
         }
         let document = Self {
@@ -823,7 +768,11 @@ impl CanvasDocumentV2 {
             aliases,
             nodes,
             index,
-            original_bytes: Some(Arc::from(bytes)),
+            original_bytes: if normalized {
+                None
+            } else {
+                Some(Arc::from(bytes))
+            },
         };
         document.validate()?;
         Ok(document)
@@ -912,22 +861,6 @@ impl CanvasDocumentV2 {
                 return Err(CanvasError::InvalidNodeId);
             }
         }
-        for node in &self.nodes {
-            let mut visited = HashSet::new();
-            let mut current = node.parent();
-            while let Some(parent) = current {
-                if !visited.insert(parent.clone()) || !ids.contains(parent) {
-                    return Err(CanvasError::InvalidDocument("parent"));
-                }
-                let parent_node = self
-                    .node(parent)
-                    .ok_or(CanvasError::InvalidDocument("parent"))?;
-                if !matches!(parent_node.data(), CanvasNodeData::Group(_)) {
-                    return Err(CanvasError::InvalidDocument("parent"));
-                }
-                current = parent_node.parent();
-            }
-        }
         Ok(())
     }
 
@@ -978,65 +911,22 @@ impl CanvasDocumentV2 {
                 return Err(CanvasError::NodeNotFound);
             }
         }
-        let parents = self
-            .nodes
-            .iter()
-            .map(|node| (node.id().clone(), node.parent().cloned()))
-            .collect::<HashMap<_, _>>();
-        let mut children: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
-        for node in &self.nodes {
-            if let Some(parent) = node.parent() {
-                children
-                    .entry(parent.clone())
-                    .or_default()
-                    .push(node.id().clone());
+        let wanted: HashSet<NodeId> = nodes.iter().cloned().collect();
+        let mut remaining = Vec::with_capacity(self.nodes.len());
+        let mut moved = HashMap::with_capacity(wanted.len());
+        for node in self.nodes.drain(..) {
+            if wanted.contains(node.id()) {
+                moved.insert(node.id().clone(), node);
+            } else {
+                remaining.push(node);
             }
         }
-        let mut handled = HashSet::with_capacity(nodes.len());
         for id in nodes {
-            if handled.contains(id) {
-                continue;
+            if let Some(node) = moved.remove(id) {
+                remaining.push(node);
             }
-            let mut block = Vec::new();
-            let mut visited = HashSet::new();
-            collect_subtree(id, &children, &mut visited, &mut block);
-            handled.extend(block.iter().cloned());
-            let parent = parents.get(id).cloned().flatten();
-            let block_ids = block.iter().cloned().collect::<HashSet<_>>();
-            let mut moved = Vec::with_capacity(block.len());
-            let mut remaining = Vec::with_capacity(self.nodes.len().saturating_sub(block.len()));
-            for node in self.nodes.drain(..) {
-                if block_ids.contains(node.id()) {
-                    moved.push(node);
-                } else {
-                    remaining.push(node);
-                }
-            }
-            let anchor = match &parent {
-                None => remaining.len(),
-                Some(parent_id) => remaining
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, node)| {
-                        top_child_under(node.id(), parent_id, &parents)
-                            .is_some_and(|top| &top != id)
-                    })
-                    .map(|(index, _)| index)
-                    .max()
-                    .map_or_else(
-                        || {
-                            remaining
-                                .iter()
-                                .position(|node| node.id() == parent_id)
-                                .map_or(remaining.len(), |index| index + 1)
-                        },
-                        |index| index + 1,
-                    ),
-            }
-            .min(remaining.len());
-            remaining.splice(anchor..anchor, moved);
-            self.nodes = remaining;
         }
+        self.nodes = remaining;
         self.original_bytes = None;
         self.reindex();
         Ok(())
@@ -1052,40 +942,6 @@ impl CanvasDocumentV2 {
             self.index.insert(node.id().clone(), position);
         }
     }
-}
-
-fn collect_subtree(
-    id: &NodeId,
-    children: &HashMap<NodeId, Vec<NodeId>>,
-    visited: &mut HashSet<NodeId>,
-    out: &mut Vec<NodeId>,
-) {
-    if !visited.insert(id.clone()) {
-        return;
-    }
-    out.push(id.clone());
-    if let Some(kids) = children.get(id) {
-        for kid in kids {
-            collect_subtree(kid, children, visited, out);
-        }
-    }
-}
-
-fn top_child_under(
-    id: &NodeId,
-    parent: &NodeId,
-    parents: &HashMap<NodeId, Option<NodeId>>,
-) -> Option<NodeId> {
-    let mut visited = HashSet::new();
-    let mut current = id.clone();
-    while visited.insert(current.clone()) {
-        match parents.get(&current)?.clone() {
-            Some(current_parent) if &current_parent == parent => return Some(current),
-            Some(current_parent) => current = current_parent,
-            None => return None,
-        }
-    }
-    None
 }
 
 fn point_object(point: Point) -> Map<String, Value> {
@@ -1227,31 +1083,9 @@ fn valid_scene_path(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{HashMap, HashSet};
-
     use super::{
         CanvasDocumentV2, CanvasNode, CanvasNodeData, MediaContent, MediaNodeKind, NodeId, Point,
-        collect_subtree, top_child_under,
     };
-
-    #[test]
-    fn cyclic_parent_graph_terminates_in_subtree_and_ancestor_walk() {
-        let a = NodeId::parse("node_a").expect("valid node id");
-        let b = NodeId::parse("node_b").expect("valid node id");
-        let c = NodeId::parse("node_c").expect("valid node id");
-        let mut children: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
-        children.insert(a.clone(), vec![b.clone()]);
-        children.insert(b.clone(), vec![a.clone()]);
-        let mut visited = HashSet::new();
-        let mut out = Vec::new();
-        collect_subtree(&a, &children, &mut visited, &mut out);
-        assert_eq!(out, vec![a.clone(), b.clone()]);
-
-        let mut parents: HashMap<NodeId, Option<NodeId>> = HashMap::new();
-        parents.insert(a.clone(), Some(b.clone()));
-        parents.insert(b.clone(), Some(a.clone()));
-        assert_eq!(top_child_under(&a, &c, &parents), None);
-    }
 
     #[test]
     fn placeholder_media_node_round_trips_with_kind_and_empty_src() {
@@ -1319,46 +1153,78 @@ mod tests {
     }
 
     #[test]
-    fn bring_nodes_to_front_preserves_child_move_when_followed_by_parent() {
-        let parent_id = NodeId::parse("group_p").expect("parent id");
-        let child_a = NodeId::parse("child_a").expect("child a id");
-        let child_b = NodeId::parse("child_b").expect("child b id");
-        let other_id = NodeId::parse("other").expect("other id");
+    fn legacy_groups_normalize_members_to_absolute_positions() {
+        let input = r##"{
+            "openflowCanvas": true,
+            "version": 2,
+            "id": "main",
+            "name": "Main",
+            "nodes": [
+                {"id": "note", "type": "note", "parentNode": "inner", "position": {"x": 5, "y": 7}, "data": {"text": "keep"}},
+                {"id": "outer", "type": "group", "position": {"x": 100, "y": 50}, "size": {"width": 400, "height": 300}, "data": {"name": "Outer", "style": {"color": "#336699"}}},
+                {"id": "inner", "type": "group", "parentNode": "outer", "position": {"x": 20, "y": 10}, "data": {}},
+                {"id": "media", "type": "media", "parentNode": "outer", "position": {"x": 1, "y": 2}, "data": {"src": "media/imports/a.png"}}
+            ]
+        }"##;
+        let document = CanvasDocumentV2::parse(input.as_bytes()).expect("legacy canvas");
+        let ids: Vec<&str> = document
+            .nodes()
+            .iter()
+            .map(|node| node.id().as_str())
+            .collect();
+        assert_eq!(ids, ["note", "media"]);
+        assert_eq!(
+            document.node(&NodeId::parse("note").expect("note id")).expect("note").position(),
+            Point::new(125.0, 67.0).expect("point")
+        );
+        assert_eq!(
+            document.node(&NodeId::parse("media").expect("media id")).expect("media").position(),
+            Point::new(101.0, 52.0).expect("point")
+        );
+        let bytes = document.to_bytes().expect("normalized bytes");
+        assert_ne!(bytes, input.as_bytes());
+        let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        let nodes = value["nodes"].as_array().expect("nodes array");
+        assert_eq!(nodes.len(), 2);
+        assert!(nodes.iter().all(|node| node.get("parentNode").is_none()));
+        assert!(nodes.iter().all(|node| node["type"] != "group"));
+        let reparsed = CanvasDocumentV2::parse(&bytes).expect("reparsed");
+        assert_eq!(reparsed.nodes().len(), 2);
+    }
+
+    #[test]
+    fn bring_nodes_to_front_reorders_nodes() {
+        let first = NodeId::parse("first").expect("first id");
+        let second = NodeId::parse("second").expect("second id");
+        let third = NodeId::parse("third").expect("third id");
         let mut document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
             .expect("canvas")
             .with_nodes(vec![
                 CanvasNode::new(
-                    parent_id.clone(),
-                    CanvasNodeData::Group(super::GroupContent::new()),
-                    Point::new(0.0, 0.0).expect("point"),
-                ),
-                CanvasNode::new(
-                    child_a.clone(),
+                    first.clone(),
                     CanvasNodeData::Media(MediaContent::placeholder(MediaNodeKind::Image)),
                     Point::new(10.0, 10.0).expect("point"),
-                )
-                .with_parent(parent_id.clone()),
+                ),
                 CanvasNode::new(
-                    child_b.clone(),
+                    second.clone(),
                     CanvasNodeData::Media(MediaContent::placeholder(MediaNodeKind::Image)),
                     Point::new(20.0, 20.0).expect("point"),
-                )
-                .with_parent(parent_id.clone()),
+                ),
                 CanvasNode::new(
-                    other_id.clone(),
+                    third.clone(),
                     CanvasNodeData::Media(MediaContent::placeholder(MediaNodeKind::Image)),
                     Point::new(30.0, 30.0).expect("point"),
                 ),
             ])
             .expect("nodes");
         document
-            .bring_nodes_to_front(&[child_a.clone(), parent_id.clone()])
+            .bring_nodes_to_front(&[first.clone(), third.clone()])
             .expect("bring to front succeeds");
         let order: Vec<&str> = document
             .nodes()
             .iter()
             .map(|node| node.id().as_str())
             .collect();
-        assert_eq!(order, vec!["other", "group_p", "child_b", "child_a"]);
+        assert_eq!(order, vec!["second", "first", "third"]);
     }
 }
