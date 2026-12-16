@@ -4,7 +4,7 @@ Openflow integrates a project-aware **AI assistant** directly into the Workspace
 
 ## The Assistant Panel
 
-Open the `Assistant` tab in the Workspace right panel (`Cmd/Ctrl+J` toggles the panel). On an empty session, starter suggestions help you begin immediately (`Write the opening shot for the current scene`, `Break this scene into a shot list`, `Check the story for plot holes`).
+Open the `Assistant` tab in the Workspace right panel (`Cmd/Ctrl+J` toggles the panel). On an empty session, starter suggestions help you begin immediately (`Write the opening shot for the current scene`, `Break this scene into a shot list`, `Check the story for plot holes`). Replies follow the language and script you use in your message or specify as your preference; creative deliverables use the project's content language unless you request another language.
 
 ![Assistant conversation in the right panel](../assets/screenshots/en/assistant-panel.png)
 
