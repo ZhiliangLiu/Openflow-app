@@ -3439,7 +3439,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                     .action(
                         action_button("canvas-create", true, cx)
                             .label(t!("canvas.action.create"))
-                            .icon(Icon::new(concept(Concept::Add)).xsmall())
+                            .icon(Icon::new(concept(Concept::Add)))
                             .on_click(cx.listener(|this, _, _, cx| this.create_canvas(cx))),
                     )
                     .artwork(empty_art_path(

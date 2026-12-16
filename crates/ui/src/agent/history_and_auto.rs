@@ -904,7 +904,6 @@ fn session_row(
                     .appearance(false)
                     .bordered(false)
                     .focus_bordered(false)
-                    .with_size(ControlSize::XSmall)
                     .h(title_line_height)
                     .px_0()
                     .py_0(),

@@ -28,7 +28,9 @@ use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
 
 use super::icons::{Concept, concept};
 use super::scroll_region::contain_vertical_scroll;
-use super::{IconButton, Row, StatusTone, action_button, shortcut_keycap, typography};
+use super::{
+    IconButton, Row, StatusTone, action_button_sized, shortcut_keycap, typography,
+};
 use crate::builtin_names::{builtin_template_description, builtin_template_name};
 
 pub const MENTION_LIMIT: usize = 200;
@@ -1673,10 +1675,9 @@ fn picker_candidate_row(
                 format!("{picker_id}-{}-drill", candidate.address()).into(),
             );
             let drill_tooltip = t!("doc.mention.drill_tooltip").into_owned();
-            action_button(drill_id, true, cx)
-                .xsmall()
+            action_button_sized(drill_id, true, Size::Small, cx)
                 .ghost()
-                .icon(Icon::new(concept(Concept::Expand)).xsmall())
+                .icon(Icon::new(concept(Concept::Expand)))
                 .label(SharedString::from(candidate.child_count().to_string()))
                 .tooltip(drill_tooltip.clone())
                 .accessibility_label(format!(
@@ -1728,7 +1729,7 @@ fn picker_candidate_row(
     ))
     .leading(
         Icon::new(concept(candidate_concept(candidate.kind())))
-            .xsmall()
+            .with_size(Size::Small)
             .text_color(if selected {
                 theme.colors.accent.text
             } else {
@@ -1925,7 +1926,7 @@ impl RenderOnce for MentionPicker {
                 Icon::new(concept(Concept::Back)),
                 t!("doc.mention.back").into_owned(),
             )
-            .xsmall()
+            .with_size(Size::Small)
             .on_click(move |_, window, cx| (handler.as_ref())(window, cx))
         });
         let hint_actions = mention_hint_actions(self.state.selected());

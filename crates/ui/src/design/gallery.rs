@@ -283,11 +283,6 @@ fn action_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
         .items_center()
         .gap(theme.style.space.control_gap)
         .child(
-            action_button("gallery-size-xs", true, cx)
-                .xsmall()
-                .label("XS"),
-        )
-        .child(
             action_button("gallery-size-sm", true, cx)
                 .small()
                 .label("SM"),

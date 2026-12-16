@@ -14,8 +14,8 @@ use crate::canvas::candidate_strip::CandidateStrip;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     IconButton, InlineAlert, RollingNumber, Row, StatusBadge, StatusDot, StatusTone, Surface,
-    SurfaceVariant, TextStateSwap, action_button, contain_vertical_scroll, format_diagnostic,
-    format_diagnostic_error, persistent_scroll_handle, typography,
+    SurfaceVariant, TextStateSwap, action_button, action_button_sized, contain_vertical_scroll,
+    format_diagnostic, format_diagnostic_error, persistent_scroll_handle, typography,
 };
 use crate::state::{AppState, AppStateEvent};
 
@@ -1341,16 +1341,24 @@ impl Render for RunBar {
                                         .flex_wrap()
                                         .gap(theme.style.space.control_gap)
                                         .child(
-                                            action_button("run-bar-automatic", true, cx)
-                                                .xsmall()
+                                            action_button_sized(
+                                                "run-bar-automatic",
+                                                true,
+                                                ComponentSize::Small,
+                                                cx,
+                                            )
                                                 .label(t!("node.run_bar.automatic"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.start_automatic(cx);
                                                 })),
                                         )
                                         .child(
-                                            action_button("run-bar-step", true, cx)
-                                                .xsmall()
+                                            action_button_sized(
+                                                "run-bar-step",
+                                                true,
+                                                ComponentSize::Small,
+                                                cx,
+                                            )
                                                 .label(t!("node.run_bar.step"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.start_step_gate(cx);
@@ -1400,8 +1408,12 @@ impl Render for RunBar {
                                                 })
                                         })
                                         .child(
-                                            action_button("run-bar-cancel", true, cx)
-                                                .xsmall()
+                                            action_button_sized(
+                                                "run-bar-cancel",
+                                                true,
+                                                ComponentSize::Small,
+                                                cx,
+                                            )
                                                 .danger()
                                                 .label(t!("node.run_bar.cancel"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1445,16 +1457,24 @@ impl Render for RunBar {
                                             .w_full()
                                             .gap(theme.style.space.control_gap)
                                             .child(
-                                                action_button("run-bar-gate-continue", true, cx)
-                                                    .xsmall()
+                                                action_button_sized(
+                                                    "run-bar-gate-continue",
+                                                    true,
+                                                    ComponentSize::Small,
+                                                    cx,
+                                                )
                                                     .label(t!("node.run_bar.continue"))
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.continue_gate(cx);
                                                     })),
                                             )
                                             .child(
-                                                action_button("run-bar-gate-cancel", true, cx)
-                                                    .xsmall()
+                                                action_button_sized(
+                                                    "run-bar-gate-cancel",
+                                                    true,
+                                                    ComponentSize::Small,
+                                                    cx,
+                                                )
                                                     .label(t!("node.run_bar.cancel"))
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.cancel_gate(cx);
@@ -1482,16 +1502,24 @@ impl Render for RunBar {
                                             .w_full()
                                             .gap(theme.style.space.control_gap)
                                             .child(
-                                                action_button("run-bar-requote-confirm", true, cx)
-                                                    .xsmall()
+                                                action_button_sized(
+                                                    "run-bar-requote-confirm",
+                                                    true,
+                                                    ComponentSize::Small,
+                                                    cx,
+                                                )
                                                     .label(t!("node.run_bar.requote_confirm"))
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.confirm_requote(cx);
                                                     })),
                                             )
                                             .child(
-                                                action_button("run-bar-requote-cancel", true, cx)
-                                                    .xsmall()
+                                                action_button_sized(
+                                                    "run-bar-requote-cancel",
+                                                    true,
+                                                    ComponentSize::Small,
+                                                    cx,
+                                                )
                                                     .label(t!("node.run_bar.cancel"))
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.cancel_requote(cx);
@@ -1529,8 +1557,12 @@ impl Render for RunBar {
                                         .gap(theme.style.space.control_gap)
                                         .when(has_retryable, |row| {
                                             row.child(
-                                                action_button("run-bar-retry-failed", true, cx)
-                                                    .xsmall()
+                                                action_button_sized(
+                                                    "run-bar-retry-failed",
+                                                    true,
+                                                    ComponentSize::Small,
+                                                    cx,
+                                                )
                                                     .label(t!("node.run_bar.retry_failed"))
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.retry_failed(cx);
@@ -1538,8 +1570,12 @@ impl Render for RunBar {
                                             )
                                         })
                                         .child(
-                                            action_button("run-bar-close", true, cx)
-                                                .xsmall()
+                                            action_button_sized(
+                                                "run-bar-close",
+                                                true,
+                                                ComponentSize::Small,
+                                                cx,
+                                            )
                                                 .label(t!("node.run_bar.dismiss"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.dismiss(cx);

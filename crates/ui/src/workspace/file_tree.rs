@@ -1327,7 +1327,7 @@ impl LeftSidebarPanel {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(SearchField::new(&self.template_filter).with_size(Size::XSmall)),
+                    .child(SearchField::new(&self.template_filter).with_size(Size::Small)),
             )
             .child(
                 IconButton::new(
@@ -1342,7 +1342,7 @@ impl LeftSidebarPanel {
                 })),
             );
         let kind_buttons = SegmentedControl::new("file-tree-template-kind", kind_filter)
-            .with_size(Size::XSmall)
+            .with_size(Size::Small)
             .full_width(true)
             .item(
                 SegmentedItem::text(None, t!("file_tree.template.filter.all"))
@@ -1381,7 +1381,6 @@ impl LeftSidebarPanel {
                 .tone(StatusTone::Danger)
                 .action(
                     action_button("file-tree-templates-retry", true, cx)
-                        .xsmall()
                         .label(t!("agent.retry.button"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.load_templates(cx);
@@ -2040,7 +2039,7 @@ impl LeftSidebarPanel {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(SearchField::new(&self.filter).with_size(Size::XSmall)),
+                            .child(SearchField::new(&self.filter).with_size(Size::Small)),
                     )
                     .child(
                         IconButton::new(
@@ -2403,7 +2402,7 @@ fn file_row(
     let menu_is_directory = row.is_directory;
     let chevron = row.is_directory.then(|| {
         Icon::new(concept(Concept::Expand))
-            .xsmall()
+            .with_size(Size::Small)
             .text_color(theme.colors.text.muted)
             .rotate(radians(chevron_angle(&row.path, row.expanded, window, cx)))
     });
@@ -3556,7 +3555,7 @@ mod tests {
             let selected = self.selected.clone();
             v_flex().size_full().child(
                 SegmentedControl::new("file-tree-template-kind", self.selected.get())
-                    .with_size(Size::XSmall)
+                    .with_size(Size::Small)
                     .full_width(true)
                     .item(SegmentedItem::text(None, "All").id("template-filter-all"))
                     .item(

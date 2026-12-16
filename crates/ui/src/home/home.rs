@@ -31,7 +31,8 @@ use crate::design::{
     AppMenu, AppMenuItem, CoverArt, DropZone, EmptyState, EmptyStateVariant, FeatureRow, Field,
     HorizontalScroller, IconButton, InlineAlert, PageScaffold, PageWidth, ReferenceChip, Row,
     ScrollRegion, SectionHeader, SegmentedControl, SegmentedItem, StatusBadge, StatusDot,
-    SelectTrigger, StatusTone, Surface, TextareaField, action_button, typography,
+    SelectTrigger, StatusTone, Surface, TextareaField, action_button, action_button_sized,
+    typography,
 };
 use crate::format;
 use crate::home::new_project::{
@@ -1414,15 +1415,15 @@ impl HomeView {
                                 };
                                 let restore =
                                     (attachment.mime_type().starts_with("text/")).then(|| {
-                                        action_button(
+                                        action_button_sized(
                                             ElementId::Name(
                                                 format!("home-attachment-restore-{path}").into(),
                                             ),
                                             true,
+                                            Size::Small,
                                             cx,
                                         )
                                         .ghost()
-                                        .xsmall()
                                         .label(t!("home.composer.restore_text"))
                                         .on_click(
                                             cx.listener(move |this, _, window, cx| {
@@ -1556,7 +1557,6 @@ impl HomeView {
                         .action(
                             action_button("home-model-retry", true, cx)
                                 .ghost()
-                                .xsmall()
                                 .label(t!("shell.action.retry"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.load_text_models(cx);
@@ -2141,7 +2141,7 @@ impl HomeView {
                                                 concept(Concept::Close),
                                                 cancel_label,
                                             )
-                                            .with_size(Size::XSmall)
+                                            .with_size(Size::Small)
                                             .disabled(requesting_cancel)
                                             .on_click(
                                                 cx.listener(move |this, _, _, cx| {

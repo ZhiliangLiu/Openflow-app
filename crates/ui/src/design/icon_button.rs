@@ -504,9 +504,14 @@ pub(crate) fn markdown_with_code_copy(state: &Entity<TextViewState>, cx: &App) -
                 .gap(cx.global::<AppTheme>().style.space.control_gap)
                 .when_some(block.lang().filter(|lang| !lang.is_empty()), |row, lang| {
                     row.child(
-                        typography(div(), TypographyRole::Metadata, Size::XSmall, cx)
-                            .text_color(cx.global::<AppTheme>().colors.text.muted)
-                            .child(lang),
+                        typography(
+                            div(),
+                            TypographyRole::Metadata,
+                            cx.global::<AppTheme>().style.default_size,
+                            cx,
+                        )
+                        .text_color(cx.global::<AppTheme>().colors.text.muted)
+                        .child(lang),
                     )
                 })
                 .child(
@@ -533,7 +538,7 @@ mod tests {
 
     use gpui_kit::component::highlighter::HighlightTheme;
     use gpui_kit::component::menu::PopupMenuItem;
-    use gpui_kit::component::Root;
+    use gpui_kit::component::{Root, Size};
     use gpui_kit::prelude::FluentBuilder;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
@@ -674,6 +679,14 @@ mod tests {
                 cx.update(|cx| theme::install(app_theme.clone(), cx));
                 cx.update(|cx| {
                     let style = cached_markdown_text_view_style(cx);
+                    let expected_top_padding = (app_theme.style.size_metrics(Size::Small).button_height
+                        + app_theme.style.space.control_gap
+                        + app_theme.style.space.control_padding_x)
+                        * crate::design::text_scale(cx);
+                    assert_eq!(
+                        style.code_block.padding.top,
+                        Some(expected_top_padding.into())
+                    );
                     assert_eq!(style.is_dark, matches!(mode, ResolvedMode::Dark));
                     assert_eq!(
                         style.highlight_theme.appearance,

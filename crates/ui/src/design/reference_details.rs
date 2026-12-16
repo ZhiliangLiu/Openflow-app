@@ -24,8 +24,8 @@ use super::mention_picker::{category_name, diagnostic_message, selector_label_te
 use super::overlay_panel::claim_right_details;
 use super::scroll_region::{contain_vertical_scroll, persistent_scroll_handle};
 use super::{
-    Field, InlineAlert, StatusTone, Surface, SurfaceVariant, action_button, selected_control,
-    typography,
+    Field, InlineAlert, StatusTone, Surface, SurfaceVariant, action_button, action_button_sized,
+    selected_control, typography,
 };
 
 pub type ReferenceDismissHandler = dyn Fn(&mut Window, &mut App);
@@ -486,14 +486,14 @@ impl ReferenceDetailsPanel {
                     .enumerate()
                     .map(|(index, choice)| {
                         let state = EditPillState::for_choice(choice, active, index, highlighted);
-                        let button = action_button(
+                        let button = action_button_sized(
                             ElementId::Name(
                                 format!("{id}-choice-{}-{}", field.slug(), choice.value()).into(),
                             ),
                             true,
+                            Size::Small,
                             cx,
                         )
-                        .xsmall()
                         .tab_stop(false)
                         .max_w(relative(1.))
                         .label(SharedString::from(choice.label().to_owned()))

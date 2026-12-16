@@ -260,7 +260,7 @@ fn menu_row(
                     .active(|style| style.bg(colors.surface.raised.blend(colors.state.pressed)))
             })
             .when_some(icon_column.clone().flatten(), |row, icon| {
-                row.child(icon.xsmall().flex_shrink_0())
+                row.child(icon.with_size(Size::Small).flex_shrink_0())
             })
             .child(
                 typography(div().flex_1().min_w_0(), TypographyRole::Control, size, cx)

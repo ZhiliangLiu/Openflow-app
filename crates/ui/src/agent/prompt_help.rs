@@ -32,7 +32,7 @@ use crate::design::mention_picker::{
 use crate::design::toast::Toast;
 use crate::design::{
     ActionState, IconButton, InlineAlert, MultiStateButton, StatusTone, Surface, SurfaceVariant,
-    action_button, apply_mention, diagnostic_key, text_scale, typography,
+    action_button_sized, apply_mention, diagnostic_key, text_scale, typography,
 };
 use crate::i18n::localize_error;
 use crate::state::preferences::{AGENT_DEFAULT_MODEL_KEY, agent_model_key};
@@ -2267,8 +2267,7 @@ impl PromptHelpBar {
                     .when_some(localized.external_quote, |alert, quote| alert.detail(quote))
                     .when(retry, |alert| {
                         alert.action(
-                            action_button("prompt-help-retry", true, cx)
-                                .xsmall()
+                            action_button_sized("prompt-help-retry", true, Size::Small, cx)
                                 .label(t!("prompt_help.retry").into_owned())
                                 .on_click(cx.listener(|bar, _, window, cx| {
                                     bar.retry_last_turn(window, cx);
@@ -2284,8 +2283,12 @@ impl PromptHelpBar {
                     .tone(StatusTone::Danger)
                     .when(retry, |alert| {
                         alert.action(
-                            action_button("prompt-help-action-retry", true, cx)
-                                .xsmall()
+                            action_button_sized(
+                                "prompt-help-action-retry",
+                                true,
+                                Size::Small,
+                                cx,
+                            )
                                 .label(t!("prompt_help.retry").into_owned())
                                 .on_click(cx.listener(|bar, _, window, cx| {
                                     bar.retry_action(window, cx);
@@ -2294,8 +2297,12 @@ impl PromptHelpBar {
                     })
                     .when(!retry && self.active_proposal().is_some(), |alert| {
                         alert.action(
-                            action_button("prompt-help-error-refine", true, cx)
-                                .xsmall()
+                            action_button_sized(
+                                "prompt-help-error-refine",
+                                true,
+                                Size::Small,
+                                cx,
+                            )
                                 .label(t!("prompt_help.refine").into_owned())
                                 .on_click(cx.listener(|bar, _, window, cx| {
                                     bar.action_error = None;
@@ -2444,8 +2451,7 @@ impl PromptHelpBar {
     fn render_action(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.running || self.stopping {
             let stopping = self.stopping;
-            return action_button("prompt-help-stop", !stopping, cx)
-                .xsmall()
+            return action_button_sized("prompt-help-stop", !stopping, Size::Small, cx)
                 .label(if stopping {
                     t!("prompt_help.stopping").into_owned()
                 } else {
@@ -2548,7 +2554,7 @@ impl Render for PromptHelpBar {
             .gap(theme.style.space.control_gap)
             .child(
                 Icon::new(concept(Concept::Assistant))
-                    .xsmall()
+                    .with_size(Size::Small)
                     .text_color(theme.colors.text.secondary),
             )
             .child(
@@ -2561,8 +2567,12 @@ impl Render for PromptHelpBar {
                     .child(SharedString::from(self.node_name.clone())),
             )
             .child(
-                action_button("prompt-help-open-assistant", self.session_file.is_some(), cx)
-                    .xsmall()
+                action_button_sized(
+                    "prompt-help-open-assistant",
+                    self.session_file.is_some(),
+                    Size::Small,
+                    cx,
+                )
                     .ghost()
                     .label(t!("prompt_help.open_in_assistant").into_owned())
                     .on_click(cx.listener(|bar, _, _, cx| bar.open_in_assistant(cx))),
@@ -2588,8 +2598,12 @@ impl Render for PromptHelpBar {
             .tone(StatusTone::Warning)
             .detail(t!("prompt_help.error.no_model_body").into_owned())
             .action(
-                action_button("prompt-help-no-model-open-assistant", self.session_file.is_some(), cx)
-                    .xsmall()
+                action_button_sized(
+                    "prompt-help-no-model-open-assistant",
+                    self.session_file.is_some(),
+                    Size::Small,
+                    cx,
+                )
                     .label(t!("prompt_help.open_in_assistant").into_owned())
                     .on_click(cx.listener(|bar, _, _, cx| bar.open_in_assistant(cx))),
             )
@@ -2611,12 +2625,12 @@ impl Render for PromptHelpBar {
                 || self.session.is_none()
                 || self.model_available == Some(false)
                 || node_block_reason.is_some();
-            let button = action_button(
+            let button = action_button_sized(
                 SharedString::from(format!("prompt-help-chip-{key}")),
                 !disabled,
+                Size::Small,
                 cx,
             )
-            .xsmall()
             .label(intent_label(key));
             let button = if selected {
                 button.secondary()
@@ -2758,8 +2772,12 @@ pub(crate) fn render_prompt_proposal_actions(
                     .tone(StatusTone::Danger)
                     .when_some(detail, |alert, detail| alert.detail(detail))
                     .action(
-                        action_button("prompt-help-diagnostics-refine", true, cx)
-                            .xsmall()
+                        action_button_sized(
+                            "prompt-help-diagnostics-refine",
+                            true,
+                            Size::Small,
+                            cx,
+                        )
                             .label(t!("prompt_help.refine").into_owned())
                             .on_click(move |_, window, cx| {
                                 if let Some(bar) = refine_weak.upgrade() {
@@ -2793,12 +2811,12 @@ pub(crate) fn render_prompt_proposal_actions(
         let discard_weak = weak.clone();
         let refine_weak = weak.clone();
         let accept_weak = weak.clone();
-        let toggle = action_button(
+        let toggle = action_button_sized(
             "prompt-help-toggle-diff",
             matches!(status, app::PromptProposalStatus::Valid),
+            Size::Small,
             cx,
         )
-        .xsmall()
         .ghost()
         .label(if diff_visible {
             t!("prompt_help.edit_prompt").into_owned()
@@ -2810,12 +2828,12 @@ pub(crate) fn render_prompt_proposal_actions(
                 bar.update(cx, |bar, cx| bar.toggle_diff(cx));
             }
         });
-        let discard = action_button(
+        let discard = action_button_sized(
             "prompt-help-discard",
             !discard_busy && !accept_busy,
+            Size::Small,
             cx,
         )
-        .xsmall()
         .ghost()
         .label(t!("prompt_help.discard").into_owned())
         .on_click(move |_, _, cx| {
@@ -2823,8 +2841,7 @@ pub(crate) fn render_prompt_proposal_actions(
                 bar.update(cx, |bar, cx| bar.discard(cx));
             }
         });
-        let refine = action_button("prompt-help-refine", true, cx)
-            .xsmall()
+        let refine = action_button_sized("prompt-help-refine", true, Size::Small, cx)
             .ghost()
             .label(t!("prompt_help.refine").into_owned())
             .on_click(move |_, window, cx| {
@@ -2843,8 +2860,8 @@ pub(crate) fn render_prompt_proposal_actions(
             .child(discard)
             .child(refine);
         if matches!(status, app::PromptProposalStatus::Valid) {
-            let mut accept = action_button("prompt-help-accept", accept_enabled, cx)
-                .xsmall()
+            let mut accept =
+                action_button_sized("prompt-help-accept", accept_enabled, Size::Small, cx)
                 .primary()
                 .label(t!("prompt_help.accept").into_owned())
                 .on_click(move |_, window, cx| {
@@ -2929,7 +2946,7 @@ pub(crate) fn render_prompt_proposal_card(
                 .gap(theme.style.space.control_gap)
                 .child(
                     Icon::new(concept(Concept::Assistant))
-                        .xsmall()
+                        .with_size(Size::Small)
                         .text_color(theme.colors.text.secondary),
                 )
                 .child(
@@ -2999,12 +3016,12 @@ pub(crate) fn render_prompt_proposal_card(
                 .gap_1()
                 .when(valid || decided, |row| {
                     row.child(
-                        action_button(
+                        action_button_sized(
                             SharedString::from(format!("prompt-proposal-toggle-{call_id}")),
                             true,
+                            Size::Small,
                             cx,
                         )
-                        .xsmall()
                         .ghost()
                         .label(if expanded {
                             t!("prompt_help.hide_changes").into_owned()
@@ -3020,12 +3037,12 @@ pub(crate) fn render_prompt_proposal_card(
                 .when(can_decide, |row| {
                     let on_discard = actions.on_discard.clone();
                     row.child(
-                        action_button(
+                        action_button_sized(
                             SharedString::from(format!("prompt-proposal-discard-{call_id}")),
                             !busy,
+                            Size::Small,
                             cx,
                         )
-                        .xsmall()
                         .ghost()
                         .label(t!("prompt_help.discard").into_owned())
                         .on_click(move |_, window, cx| (on_discard)(window, cx)),
@@ -3033,12 +3050,12 @@ pub(crate) fn render_prompt_proposal_card(
                 })
                 .when(valid, |row| {
                     let on_apply = actions.on_apply.clone();
-                    let mut apply = action_button(
+                    let mut apply = action_button_sized(
                         SharedString::from(format!("prompt-proposal-apply-{call_id}")),
                         apply_enabled,
+                        Size::Small,
                         cx,
                     )
-                    .xsmall()
                     .primary()
                     .label(t!("prompt_help.apply").into_owned())
                     .on_click(move |_, window, cx| (on_apply)(window, cx));

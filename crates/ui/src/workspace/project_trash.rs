@@ -21,7 +21,7 @@ use crate::design::dialog::{
 use crate::design::icons::{Concept, asset_type, concept};
 use crate::design::{
     EmptyState, EmptyStateVariant, InlineAlert, Row, ScrollRegion, StatusTone, action_button,
-    typography,
+    action_button_sized, typography,
 };
 use crate::i18n::{localize_count, localize_error};
 use crate::state::runtime::{run_task, runtime_unavailable};
@@ -493,8 +493,7 @@ impl Render for ProjectTrashPanel {
                                 )
                                 .danger()
                                 .outline()
-                                .xsmall()
-                                .icon(Icon::new(concept(Concept::Delete)).xsmall())
+                                .icon(Icon::new(concept(Concept::Delete)))
                                 .label(t!("project_trash.purge.action"))
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
@@ -580,8 +579,7 @@ fn trash_entry_row(
         .unwrap_or(theme.colors.text.muted);
     let restore_id = SharedString::from(format!("project-trash-restore-{}", id.as_str()));
     let restore_entry_id = id.clone();
-    let restore = action_button(restore_id, !busy, cx)
-        .xsmall()
+    let restore = action_button_sized(restore_id, !busy, Size::Small, cx)
         .label(t!("project_trash.restore_action"))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.restore_entry(restore_entry_id.clone(), cx);

@@ -1356,7 +1356,6 @@ impl PoseStudioPanel {
         let can_remove = self.state.scene().subjects.len() > 1;
         let presets_panel = cx.entity().downgrade();
         let channels = SegmentedControl::new("pose-studio-channel", self.state.channel())
-            .with_size(ComponentSize::XSmall)
             .item(
                 SegmentedItem::text(
                     PoseRenderChannel::Mannequin,
@@ -1413,7 +1412,6 @@ impl PoseStudioPanel {
             .gap_1()
             .child(
                 SelectTrigger::new("pose-studio-preset")
-                    .with_size(ComponentSize::XSmall)
                     .label(t!("pose.studio.preset"))
                     .dropdown_menu(move |menu, _, cx| {
                         PosePreset::ALL.into_iter().fold(menu, |menu, preset| {
@@ -1536,7 +1534,6 @@ impl PoseStudioPanel {
                 let button = SelectTrigger::new(SharedString::from(format!(
                     "pose-studio-bind-{subject_id}"
                 )))
-                .with_size(ComponentSize::XSmall)
                 .disabled(choices.is_empty())
                 .label(label)
                 .when(choices.is_empty(), |button| {

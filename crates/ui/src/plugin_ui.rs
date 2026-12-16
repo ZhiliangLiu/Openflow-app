@@ -10,7 +10,7 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Disableable, Icon, Sizable as _};
+use gpui_kit::component::{Disableable, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -452,7 +452,7 @@ pub fn permission_rows(permissions: &[String], cx: &App) -> Vec<AnyElement> {
         .map(|permission| {
             let label = permission_text(permission);
             let check = Icon::new(concept(Concept::Copied))
-                .xsmall()
+                .with_size(Size::Small)
                 .flex_shrink_0()
                 .text_color(theme.colors.status.success);
             let text = typography(div(), TypographyRole::Body, size, cx)
@@ -533,7 +533,7 @@ pub fn plugin_status_row(
         concept(Concept::Close),
         t!("canvas.semantic.plugin_status.cancel"),
     )
-    .xsmall()
+    .with_size(Size::Small)
     .disabled(cancelling)
     .on_click(move |_, window, cx| on_cancel(window, cx));
     h_flex()
@@ -639,7 +639,7 @@ pub(crate) fn show_install_confirmation(
             concept(Concept::Copy),
             t!("plugins.permission.copy_digest"),
         )
-        .xsmall()
+        .with_size(Size::Small)
         .on_click({
             let digest = pending.digest().to_hex();
             move |_, _, cx| {

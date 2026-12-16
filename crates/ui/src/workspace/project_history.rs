@@ -29,7 +29,7 @@ use crate::design::dialog::{
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     EmptyState, EmptyStateVariant, InlineAlert, InputField, Row, ScrollRegion, StatusBadge,
-    StatusBadgeVariant, StatusTone, action_button, typography,
+    StatusBadgeVariant, StatusTone, action_button, action_button_sized, typography,
 };
 use crate::format::date_time;
 use crate::i18n::{localize_count, localize_error};
@@ -1199,7 +1199,7 @@ impl Render for ProjectHistoryPanel {
                             )
                             .child(
                                 action_button("project-history-checkpoint", checkpoint_enabled, cx)
-                                    .icon(Icon::new(concept(Concept::Add)).xsmall())
+                                    .icon(Icon::new(concept(Concept::Add)))
                                     .label(t!("project_history.checkpoint.action"))
                                     .tooltip(checkpoint_hint)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -1288,7 +1288,6 @@ impl Render for ProjectHistoryPanel {
                                                     cx,
                                                 )
                                                 .ghost()
-                                                .xsmall()
                                                 .label(t!("project_history.history.load_more"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.load_more(cx);
@@ -1365,7 +1364,6 @@ impl Render for ProjectHistoryPanel {
                                                     !saving_checkpoint,
                                                     cx,
                                                 )
-                                                .xsmall()
                                                 .label(t!(
                                                     "project_history.restore.checkpoint_action"
                                                 ))
@@ -1763,8 +1761,7 @@ fn history_change_row(
                 .variant(StatusBadgeVariant::Soft),
         )
         .trailing_actions(
-            action_button(restore_id, !restoring, cx)
-                .xsmall()
+            action_button_sized(restore_id, !restoring, Size::Small, cx)
                 .label(t!("project_history.restore.file_action"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.confirm_restore_file(restore_path.clone(), window, cx);

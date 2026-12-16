@@ -7106,7 +7106,7 @@ fn plain_media_thumbnail(
                 .text_color(color),
         )
         .child(
-            typography(div(), TypographyRole::Caption, Size::XSmall, cx)
+            typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
                 .text_color(theme.colors.text.secondary)
                 .child(t!(media_kind_label_key(kind))),
         )

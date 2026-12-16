@@ -2212,7 +2212,6 @@ impl Render for SemanticLibrary {
         let create_row = self.creating.then(|| {
         let create_category = self.create_kind;
         let category_menu = SelectTrigger::new("semantic-library-create-category")
-            .with_size(Size::XSmall)
             .min_w_0()
             .label(create_category.label())
             .dropdown_menu({
@@ -2295,7 +2294,6 @@ impl Render for SemanticLibrary {
             _ => t!("canvas.semantic.generation.image"),
         };
         let generation_kind_menu = SelectTrigger::new("semantic-library-create-gen-kind")
-            .with_size(Size::XSmall)
             .min_w_0()
             .label(gen_kind_label)
             .dropdown_menu({
@@ -2334,7 +2332,6 @@ impl Render for SemanticLibrary {
                     Some(_) | None => t!("workspace.library.select_audio_mode"),
                 };
                 SelectTrigger::new("semantic-library-create-audio-mode")
-                    .with_size(Size::XSmall)
                     .min_w_0()
                     .label(label)
                     .dropdown_menu({
@@ -2402,7 +2399,6 @@ impl Render for SemanticLibrary {
                         .children(audio_mode_menu)
                         .child(
                             action_button("semantic-library-create-submit", can_submit, cx)
-                                .xsmall()
                                 .label(t!("workspace.library.create_submit"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.submit_create(window, cx);
@@ -2500,12 +2496,12 @@ impl Render for SemanticLibrary {
                     })
                     .when(item.status == BatchImageStatus::Failed, |row| {
                         row.child(
-                            action_button(
+                            action_button_sized(
                                 SharedString::from(format!("semantic-library-retry-{index}")),
                                 !self.batch_importing,
+                                Size::Small,
                                 cx,
                             )
-                            .xsmall()
                             .label(t!("workspace.library.batch_retry"))
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
@@ -2542,8 +2538,12 @@ impl Render for SemanticLibrary {
                                 .items_center()
                                 .gap_1()
                                 .child(
-                                    action_button("semantic-library-batch-import", true, cx)
-                                        .xsmall()
+                                    action_button_sized(
+                                        "semantic-library-batch-import",
+                                        true,
+                                        Size::Small,
+                                        cx,
+                                    )
                                         .label(t!("workspace.library.batch_import"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.import_batch(window, cx);
@@ -2602,11 +2602,11 @@ impl Render for SemanticLibrary {
                                     .test_support()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(SearchField::new(&self.search).with_size(Size::XSmall)),
+                                    .child(SearchField::new(&self.search).with_size(Size::Small)),
                             )
                             .child(
                                 SelectTrigger::new("semantic-library-new")
-                                    .with_size(Size::XSmall)
+                                    .with_size(Size::Small)
                                     .label(t!("workspace.library.new_item"))
                                     .dropdown_menu({
                                         let panel = cx.entity().downgrade();

@@ -225,7 +225,6 @@ impl TemplatePreviewPanel {
                 .tone(StatusTone::Danger)
                 .action(
                     action_button("template-preview-retry", true, cx)
-                        .xsmall()
                         .label(t!("agent.retry.button"))
                         .on_click(cx.listener(|panel, _, _, cx| {
                             panel.reload(cx);

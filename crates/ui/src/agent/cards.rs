@@ -28,8 +28,8 @@ use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, 
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult};
 use crate::design::{
     Disclosure, IconButton, InlineAlert, StatusBadge, StatusBadgeVariant, StatusDot, StatusTone,
-    Surface, SurfaceVariant, action_button, contain_vertical_scroll, persistent_scroll_handle,
-    typography,
+    Surface, SurfaceVariant, action_button, action_button_sized, contain_vertical_scroll,
+    persistent_scroll_handle, typography,
 };
 
 pub const COMMAND_OUTPUT_MAX_LINES: usize = 200;
@@ -145,7 +145,7 @@ pub(crate) fn copy_action(
         concept(Concept::Copy),
         t!("agent.message.copy").into_owned(),
     )
-    .with_size(Size::XSmall)
+    .with_size(Size::Small)
     .confirming(concept(Concept::Copied))
     .on_click(move |_, _, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(text(cx)));
@@ -297,9 +297,8 @@ fn render_mentions(
                 let id = ElementId::Name(format!("agent-mention-{}", mention.id).into());
                 let target = mention.clone();
                 match on_mention.clone() {
-                    Some(handler) => action_button(id, true, cx)
+                    Some(handler) => action_button_sized(id, true, Size::Small, cx)
                         .ghost()
-                        .xsmall()
                         .p_0()
                         .accessibility_label(mention.label.clone())
                         .on_click(move |_, window, cx| {
@@ -455,7 +454,7 @@ pub(crate) fn render_thinking_row(
         render_thinking_pulse(entry_id, cx, window)
     } else {
         Icon::new(concept(Concept::Thinking))
-            .xsmall()
+            .with_size(Size::Small)
             .text_color(theme.colors.text.muted)
             .into_any_element()
     };
@@ -516,13 +515,13 @@ pub(crate) fn render_thinking_detail_chunk(
         .child(body)
         .when(show_more, |column| {
             column.child(
-                action_button(
+                action_button_sized(
                     ElementId::Name(format!("agent-thinking-more-{parent_entry_id}").into()),
                     true,
+                    Size::Small,
                     cx,
                 )
                 .ghost()
-                .xsmall()
                 .label(t!("agent.tool.show_more").into_owned())
                 .on_click(move |_, _, cx| {
                     if let Err(error) = more_transcript.update(cx, |model, cx| {
@@ -538,13 +537,13 @@ pub(crate) fn render_thinking_detail_chunk(
         })
         .when(show_less, |column| {
             column.child(
-                action_button(
+                action_button_sized(
                     ElementId::Name(format!("agent-thinking-less-{parent_entry_id}").into()),
                     true,
+                    Size::Small,
                     cx,
                 )
                 .ghost()
-                .xsmall()
                 .label(t!("agent.tool.show_less").into_owned())
                 .on_click(move |_, _, cx| {
                     if let Err(error) = less_transcript.update(cx, |model, cx| {
@@ -687,15 +686,15 @@ fn render_skill_cards(
                         })
                         .when_some(open, |row, (handler, location)| {
                             row.child(
-                                action_button(
+                                action_button_sized(
                                     ElementId::Name(
                                         format!("agent-skill-open-{tool_id}-{index}").into(),
                                     ),
                                     true,
+                                    Size::Small,
                                     cx,
                                 )
                                 .ghost()
-                                .xsmall()
                                 .label(t!("agent.tool.read_skill.open").into_owned())
                                 .on_click(move |_, window, cx| handler(&location, window, cx)),
                             )
@@ -835,13 +834,13 @@ pub(crate) fn render_tool_detail_chunk(
         .child(body)
         .when(show_more, |column| {
             column.child(
-                action_button(
+                action_button_sized(
                     ElementId::Name(format!("agent-tool-more-{parent_tool_id}").into()),
                     true,
+                    Size::Small,
                     cx,
                 )
                 .ghost()
-                .xsmall()
                 .label(t!("agent.tool.show_more").into_owned())
                 .on_click(move |_, _, cx| {
                     if let Err(error) = more_transcript.update(cx, |model, cx| {
@@ -854,13 +853,13 @@ pub(crate) fn render_tool_detail_chunk(
         })
         .when(show_less, |column| {
             column.child(
-                action_button(
+                action_button_sized(
                     ElementId::Name(format!("agent-tool-less-{parent_tool_id}").into()),
                     true,
+                    Size::Small,
                     cx,
                 )
                 .ghost()
-                .xsmall()
                 .label(t!("agent.tool.show_less").into_owned())
                 .on_click(move |_, _, cx| {
                     if let Err(error) = less_transcript.update(cx, |model, cx| {
@@ -899,7 +898,7 @@ pub fn render_command_output(
                 .items_center()
                 .child(
                     Icon::new(concept(Concept::Terminal))
-                        .xsmall()
+                        .with_size(Size::Small)
                         .text_color(theme.colors.text.secondary),
                 )
                 .child(
@@ -910,7 +909,7 @@ pub fn render_command_output(
                 .when(unsandboxed, |row| {
                     row.child(
                         Icon::new(status(StatusTone::Warning))
-                            .xsmall()
+                            .with_size(Size::Small)
                             .text_color(theme.colors.status.warning),
                     )
                 }),
@@ -1108,7 +1107,11 @@ pub fn render_approval(
                         .items_center()
                         .w_full()
                         .min_w_0()
-                        .child(Icon::new(concept(icon)).xsmall().text_color(warning))
+                        .child(
+                            Icon::new(concept(icon))
+                                .with_size(Size::Small)
+                                .text_color(warning),
+                        )
                         .child(
                             typography(div().flex_1().min_w_0(), TypographyRole::Control, size, cx)
                                 .truncate()
@@ -1305,7 +1308,7 @@ fn directory_row(id: impl Into<ElementId>, path: String, cx: &App) -> AnyElement
         .w_full()
         .child(
             Icon::new(concept(Concept::Folder))
-                .xsmall()
+                .with_size(Size::Small)
                 .text_color(theme.colors.text.muted),
         )
         .child(

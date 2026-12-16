@@ -19,7 +19,7 @@ use crate::design::media::viewer::{MediaViewer, ViewerOpenResult, ViewerOrigin};
 use crate::design::toast::Toast;
 use crate::design::{
     HorizontalScroller, IconButton, IconButtonVariant, SelectTrigger, StatusBadge, StatusDot,
-    StatusTone, Surface, SurfaceVariant, action_button, check_menu_item, diagnostic_message,
+    StatusTone, Surface, SurfaceVariant, action_button_sized, check_menu_item, diagnostic_message,
     typography,
 };
 use crate::state::{AppState, AppStateEvent};
@@ -1242,16 +1242,16 @@ impl CandidateStrip {
                     target = target.display_label
                 );
                 row.child(
-                    action_button(
+                    action_button_sized(
                         SharedString::from(format!(
                             "candidate-adopt-save-{}-{}",
                             self.node.as_str(),
                             take.id()
                         )),
                         !self.adopting,
+                        ComponentSize::Small,
                         cx,
                     )
-                    .xsmall()
                     .label(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
@@ -1260,16 +1260,16 @@ impl CandidateStrip {
                 )
             })
             .child(
-                action_button(
+                action_button_sized(
                     SharedString::from(format!(
                         "candidate-adopt-{}-{}",
                         self.node.as_str(),
                         take.id()
                     )),
                     !self.adopting,
+                    ComponentSize::Small,
                     cx,
                 )
-                .xsmall()
                 .label(if recommended.is_some() {
                     t!("node.candidate.adopt_only")
                 } else {
@@ -1285,7 +1285,7 @@ impl CandidateStrip {
                     SelectTrigger::new(SharedString::from(format!(
                         "candidate-save-entity-{node_str}-{take_id}"
                     )))
-                    .with_size(ComponentSize::XSmall)
+                    .with_size(ComponentSize::Small)
                     .disabled(self.adopting)
                     .label(t!("node.candidate.save_to_entity"))
                     .dropdown_menu(move |menu, _, cx| {
@@ -1359,7 +1359,7 @@ impl CandidateStrip {
                         label,
                     )
                     .variant(IconButtonVariant::Outline)
-                    .with_size(ComponentSize::XSmall)
+                    .with_size(ComponentSize::Small)
                     .disabled(!enabled)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
@@ -1639,15 +1639,15 @@ impl Render for CandidateStrip {
                             .gap(theme.style.space.control_gap)
                             .when(compare_available, |row| {
                                 row.child(
-                                    action_button(
+                                    action_button_sized(
                                         SharedString::from(format!(
                                             "candidate-compare-{}",
                                             self.node.as_str()
                                         )),
                                         true,
+                                        ComponentSize::Small,
                                         cx,
                                     )
-                                    .xsmall()
                                     .label(t!("node.candidate.compare"))
                                     .on_click(cx.listener(
                                         |this, _, window, cx| {
@@ -1735,15 +1735,15 @@ impl Render for CandidateStrip {
                             h_flex()
                                 .gap(theme.style.space.control_gap)
                                 .child(
-                                    action_button(
+                                    action_button_sized(
                                         SharedString::from(format!(
                                             "candidate-stale-confirm-{}",
                                             self.node.as_str()
                                         )),
                                         !self.adopting,
+                                        ComponentSize::Small,
                                         cx,
                                     )
-                                    .xsmall()
                                     .label(confirm_label)
                                     .on_click(cx.listener(
                                         |this, _, window, cx| {
@@ -1752,15 +1752,15 @@ impl Render for CandidateStrip {
                                     )),
                                 )
                                 .child(
-                                    action_button(
+                                    action_button_sized(
                                         SharedString::from(format!(
                                             "candidate-stale-cancel-{}",
                                             self.node.as_str()
                                         )),
                                         true,
+                                        ComponentSize::Small,
                                         cx,
                                     )
-                                    .xsmall()
                                     .label(t!("node.candidate.cancel"))
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {

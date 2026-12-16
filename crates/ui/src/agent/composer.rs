@@ -22,7 +22,8 @@ use crate::builtin_names::builtin_template_name;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     ActionState, IconButton, MENTION_LIMIT, MentionAcceptance, MentionCandidate, MentionCandidateKind,
-    MentionPicker, MentionState, MultiStateButton, SelectTrigger, action_button, apply_mention,
+    MentionPicker, MentionState, MultiStateButton, SelectTrigger, action_button,
+    action_button_sized, apply_mention,
     check_menu_item,
     completion_with_recency, contain_vertical_scroll, insert_reference, mention_page_size,
     mention_refinement_marker, recent_mentions, record_recent_mention, reference_addresses,
@@ -693,13 +694,13 @@ pub(crate) fn render_pending_mention_tray<T: 'static>(
                 let body: AnyElement = match (template_id, on_preview.as_ref()) {
                     (Some(id), Some(handler)) => {
                         let handler = handler.clone();
-                        action_button(
+                        action_button_sized(
                             ElementId::Name(format!("{id_prefix}-mention-open-{}", item.key).into()),
                             true,
+                            Size::Small,
                             cx,
                         )
                         .ghost()
-                        .xsmall()
                         .p_0()
                         .accessibility_label(item.label.clone())
                         .on_click(cx.listener(move |this: &mut T, _, _, cx| {
@@ -2452,7 +2453,7 @@ fn permission_menu_item(
             .gap(theme.style.space.control_gap)
             .child(
                 Icon::new(concept(permission_icon_concept(policy)))
-                    .xsmall()
+                    .with_size(Size::Small)
                     .text_color(color),
             )
             .child(

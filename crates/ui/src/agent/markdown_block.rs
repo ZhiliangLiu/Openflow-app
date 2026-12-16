@@ -1074,7 +1074,7 @@ pub fn render_markdown_block(
                                         typography(
                                             div(),
                                             TypographyRole::Metadata,
-                                            Size::XSmall,
+                                            size_token,
                                             cx,
                                         )
                                         .text_color(text_muted)
@@ -1087,7 +1087,7 @@ pub fn render_markdown_block(
                                         concept(Concept::Copy),
                                         t!("design.copy_code"),
                                     )
-                                    .with_size(Size::XSmall)
+                                    .with_size(Size::Small)
                                     .confirming(concept(Concept::Copied))
                                     .on_click(
                                         move |_, _, cx| {

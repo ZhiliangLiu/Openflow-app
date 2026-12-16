@@ -2743,13 +2743,13 @@ impl AgentPanel {
             .clone()
             .unwrap_or_else(|| SharedString::from(t!("agent.queue.steer_tooltip")));
         let steer_target = target.clone();
-        let steer = action_button(
+        let steer = action_button_sized(
             ElementId::Name(format!("agent-queue-steer-{key}").into()),
             can_steer,
+            Size::Small,
             cx,
         )
         .ghost()
-        .xsmall()
         .label(t!("agent.composer.steer").into_owned())
         .on_click(cx.listener(move |panel, _, window, cx| {
             panel.apply_queue_action(steer_target.clone(), QueueAction::Steer, window, cx);
@@ -2795,7 +2795,7 @@ impl AgentPanel {
             .with_size(Size::Small)
             .leading(
                 Icon::new(concept(Concept::Tasks))
-                    .with_size(Size::XSmall)
+                    .with_size(Size::Small)
                     .text_color(icon_color),
             )
             .child(
@@ -3191,7 +3191,7 @@ fn render_message_actions(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
-    let height = theme.style.size_metrics(Size::XSmall).button_height;
+    let height = theme.style.size_metrics(Size::Small).button_height;
     let fork_label = SharedString::from(t!("agent.message.fork").into_owned());
     let fork_panel = (*panel).clone();
     let fork_ready = entry_id.as_ref() != LIVE_ENTRY_ID;
@@ -3204,7 +3204,7 @@ fn render_message_actions(
         concept(Concept::Fork),
         fork_label,
     )
-    .with_size(Size::XSmall)
+    .with_size(Size::Small)
     .disabled(streaming || !fork_ready)
     .on_click(move |_, _, cx| {
         if let Some(panel) = fork_panel.upgrade() {
@@ -3422,7 +3422,7 @@ fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElemen
                         .items_center()
                         .child(
                             Icon::new(concept(icon))
-                                .xsmall()
+                                .with_size(Size::Small)
                                 .text_color(theme.colors.text.secondary),
                         )
                         .child(
@@ -3431,7 +3431,7 @@ fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElemen
                         )
                         .child(
                             Icon::new(suggestion_affordance())
-                                .xsmall()
+                                .with_size(Size::Small)
                                 .text_color(theme.colors.text.muted),
                         ),
                 )
@@ -3785,7 +3785,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             .items_center()
             .child(
                 Icon::new(concept(Concept::Assistant))
-                    .xsmall()
+                    .with_size(Size::Small)
                     .text_color(secondary),
             )
             .child(
@@ -3811,7 +3811,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             .items_center()
             .child(
                 Icon::new(status(StatusTone::Warning))
-                    .xsmall()
+                    .with_size(Size::Small)
                     .text_color(warning),
             )
             .child(
@@ -3831,7 +3831,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             .items_center()
             .child(
                 Icon::new(status(StatusTone::Warning))
-                    .xsmall()
+                    .with_size(Size::Small)
                     .text_color(warning),
             )
             .child(
@@ -3845,7 +3845,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             .items_center()
             .child(
                 Icon::new(concept(Concept::Assistant))
-                    .xsmall()
+                    .with_size(Size::Small)
                     .text_color(secondary),
             )
             .child(
@@ -3922,7 +3922,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                     } else {
                         status(StatusTone::Danger)
                     })
-                    .xsmall()
+                    .with_size(Size::Small)
                     .text_color(if *retryable { warning } else { danger }),
                 )
                 .child(

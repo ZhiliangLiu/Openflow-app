@@ -47,8 +47,8 @@ use super::{
     StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant, SwitchField,
     TableColumn, TableRow, TaskCenterButton, TextStateSwap, TextareaField, ThemePreview,
     TabItem, Tabs, TabsVariant, ToggleChip, ToggleGroup, ToolbarSeparator, ReferenceChip,
-    action_button, button_state, category_name, completion, diagnostic_message, list_row,
-    selected_control, typography,
+    action_button, action_button_sized, button_state, category_name, completion,
+    diagnostic_message, list_row, selected_control, typography,
 };
 
 pub fn init(cx: &mut App) {
@@ -2621,8 +2621,7 @@ impl ComponentGalleryView {
                 }
                 if p.row_actions {
                     row = row.trailing_actions(
-                        action_button("demo-row-action", true, cx)
-                            .xsmall()
+                        action_button_sized("demo-row-action", true, Size::Small, cx)
                             .label("Act")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.props.last_event = SharedString::from("Row action clicked");
@@ -4523,7 +4522,6 @@ impl ComponentGalleryView {
             "Size",
             SegmentedControl::new(id, self.props.size)
                 .small()
-                .item(SegmentedItem::text(Size::XSmall, "XS"))
                 .item(SegmentedItem::text(Size::Small, "SM"))
                 .item(SegmentedItem::text(Size::Medium, "MD"))
                 .item(SegmentedItem::text(Size::Large, "LG"))

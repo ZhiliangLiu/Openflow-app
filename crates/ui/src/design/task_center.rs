@@ -34,7 +34,10 @@ use super::icons::{Concept, concept};
 use super::rolling_number::RollingNumber;
 use super::scroll_region::{contain_vertical_scroll, persistent_scroll_handle};
 use super::toast::Toast;
-use super::{IconButton, StatusDot, StatusTone, action_button, scaled, selected_control, typography};
+use super::{
+    IconButton, StatusDot, StatusTone, action_button, action_button_sized, scaled,
+    selected_control, typography,
+};
 
 const SOURCE_SEPARATOR: &str = " · ";
 
@@ -563,10 +566,14 @@ fn render_panel(
         }
     });
     let clear_handle = handle.clone();
-    let clear = action_button("task-center-clear-completed", can_clear, cx)
-        .ghost()
-        .xsmall()
-        .label(t!("tasks.action.clear_completed"))
+    let clear = action_button_sized(
+        "task-center-clear-completed",
+        can_clear,
+        Size::Small,
+        cx,
+    )
+    .ghost()
+    .label(t!("tasks.action.clear_completed"))
         .on_click(move |_, _, _| {
             let count = clear_handle.clear_finished_tasks();
             logging::debug!(count, "task center clear completed");
@@ -761,13 +768,13 @@ fn render_row(
     .into_owned();
     let cancel_weak = weak.clone();
     let cancel_id = id.clone();
-    let cancel = action_button(
+    let cancel = action_button_sized(
         SharedString::from(format!("task-center-cancel-{id}")),
         active && !requesting_cancel,
+        Size::Small,
         cx,
     )
     .ghost()
-    .xsmall()
     .label(cancel_label)
     .on_click(move |_, _, cx| {
         if let Err(error) = cancel_weak.update(cx, |this, cx| {
@@ -786,12 +793,12 @@ fn render_row(
         (follow_up == Some(TaskFollowUp::Retry) && !actions.retried.contains(&id)).then(|| {
             let retry_weak = weak.clone();
             let retry_id = id.clone();
-            action_button(
+            action_button_sized(
                 SharedString::from(format!("task-center-retry-{id}")),
                 true,
+                Size::Small,
                 cx,
             )
-            .xsmall()
             .label(t!("tasks.action.retry"))
             .on_click(move |_, _, cx| {
                 if let Err(error) = retry_weak.update(cx, |this, cx| {
@@ -810,12 +817,12 @@ fn render_row(
         } else {
             t!("tasks.action.resume")
         };
-        action_button(
+        action_button_sized(
             SharedString::from(format!("task-center-resume-{id}")),
             !resuming,
+            Size::Small,
             cx,
         )
-        .xsmall()
         .label(label)
         .on_click(move |_, window, cx| {
             if let Err(error) = resume_weak.update(cx, |this, cx| {
@@ -829,12 +836,12 @@ fn render_row(
     let open = open_action_available(task, handle.open_project_id()).then(|| {
         let open_handle = handle.clone();
         let open_id = id.clone();
-        action_button(
+        action_button_sized(
             SharedString::from(format!("task-center-open-{id}")),
             true,
+            Size::Small,
             cx,
         )
-        .xsmall()
         .label(t!("tasks.action.open_result"))
         .on_click(move |_, window, cx| {
             open_task_result(&open_handle, &open_id, window, cx);

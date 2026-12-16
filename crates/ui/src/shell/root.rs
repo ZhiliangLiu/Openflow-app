@@ -319,7 +319,7 @@ fn error_copy_report(message: &str, code: &str, id: &str) -> String {
 
 fn error_copy_button(id: impl Into<ElementId>, report: String) -> IconButton {
     IconButton::new(id, concept(Concept::Copy), t!("shell.action.copy"))
-        .xsmall()
+        .with_size(ControlSize::Small)
         .confirming(concept(Concept::Copied))
         .on_click(move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(report.clone()));
@@ -1474,7 +1474,6 @@ impl AppShell {
                             }),
                             collapse_label,
                         )
-                        .xsmall()
                         .shortcut(&ToggleSidebar)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                     ),
