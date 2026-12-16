@@ -170,9 +170,6 @@ workspace.library.new_entity_command:
 workspace.library.new_item:
   en: 'New'
   zh-CN: '新建'
-workspace.library.new_generation_node:
-  en: 'New generation node'
-  zh-CN: '新建生成节点'
 workspace.library.select_audio_mode:
   en: 'Select audio mode'
   zh-CN: '选择音频模式'

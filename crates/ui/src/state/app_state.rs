@@ -855,10 +855,9 @@ pub(crate) fn result_path_for_node(
 ) -> Result<WorkspacePath, app::AppError> {
     let id = node.id().as_str();
     let prefix = match node.scope() {
-        app::SymbolScope::Global => String::new(),
         app::SymbolScope::Canvas(canvas) => format!("canvases/{canvas}/"),
         app::SymbolScope::Scratch(session) => format!(".openflow/scratch/{session}/"),
-        _ => String::new(),
+        _ => return Err(app::AppError::new(app::ErrorCode::from_static("app.invalid_path"))),
     };
     WorkspacePath::parse(&format!("{prefix}results/{id}.{extension}")).map_err(app::AppError::from)
 }

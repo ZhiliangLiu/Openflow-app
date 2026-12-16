@@ -643,17 +643,101 @@ impl WorkspaceShell {
                     source_entity,
                     source_variant,
                 } => {
-                    this.inspector.update(cx, |inspector, _cx| {
-                        inspector.remember_generation_source(
+                    this.inspector.update(cx, |inspector, cx| {
+                        inspector.generation_node_create_succeeded(
                             address.clone(),
                             source_entity.clone(),
                             source_variant.clone(),
+                            cx,
                         );
                     });
                     this.open_inspector(address.clone(), window, cx);
                     this.inspector.update(cx, |inspector, cx| {
                         inspector.request_prompt_focus(address.clone(), window, cx);
                     });
+                }
+                SemanticInspectorEvent::GenerateImageNode {
+                    request,
+                    source_entity,
+                    source_variant,
+                } => {
+                    let Some(canvas) = this.semantic_canvas.clone() else {
+                        this.inspector.update(cx, |inspector, cx| {
+                            inspector.generation_node_create_aborted(cx);
+                        });
+                        Toast::info(t!("workspace.inspector.no_canvas").into_owned())
+                            .push(window, cx);
+                        return;
+                    };
+                    let Some(path) = this.canvas_path.clone() else {
+                        this.inspector.update(cx, |inspector, cx| {
+                            inspector.generation_node_create_aborted(cx);
+                        });
+                        Toast::info(t!("workspace.inspector.no_canvas").into_owned())
+                            .push(window, cx);
+                        return;
+                    };
+                    let Some(at) = canvas.read(cx).viewport_center() else {
+                        this.inspector.update(cx, |inspector, cx| {
+                            inspector.generation_node_create_aborted(cx);
+                        });
+                        Toast::info(t!("workspace.inspector.no_canvas").into_owned())
+                            .push(window, cx);
+                        return;
+                    };
+                    let handle = this.app_state.read(cx).handle().clone();
+                    let request = request.clone();
+                    let source_entity = source_entity.clone();
+                    let source_variant = source_variant.clone();
+                    let mount = app::SemanticCanvasMount::new(path.clone(), at);
+                    let target = app::SemanticNodeTarget::canvas(path.clone());
+                    cx.spawn_in(window, async move |this, cx| {
+                        let result = handle
+                            .create_generation_node(request, target, Some(mount), Default::default())
+                            .await;
+                        let reloaded = if result.is_ok() {
+                            handle.open_semantic_canvas(&path).await.ok()
+                        } else {
+                            None
+                        };
+                        let update = this.update_in(cx, |workspace, window, cx| {
+                            match result {
+                                Ok(receipt) => {
+                                    if let Some(view) = reloaded
+                                        && workspace.canvas_path.as_ref() == Some(&path)
+                                        && workspace.loading_canvas.is_none()
+                                    {
+                                        workspace.install_canvas_view(path.clone(), view, false, cx);
+                                    }
+                                    let address = receipt.id().as_str().to_owned();
+                                    workspace.inspector.update(cx, |inspector, cx| {
+                                        inspector.generation_node_create_succeeded(
+                                            address.clone(),
+                                            Some(source_entity),
+                                            source_variant,
+                                            cx,
+                                        );
+                                    });
+                                    workspace.open_inspector(address.clone(), window, cx);
+                                    workspace.inspector.update(cx, |inspector, cx| {
+                                        inspector.request_prompt_focus(address, window, cx);
+                                    });
+                                }
+                                Err(error) => {
+                                    workspace.inspector.update(cx, |inspector, cx| {
+                                        inspector.generation_node_create_failed(&error, cx);
+                                    });
+                                }
+                            }
+                        });
+                        if let Err(error) = update {
+                            logging::warn!(
+                                reason = ?error,
+                                "inspector generation node create update failed"
+                            );
+                        }
+                    })
+                    .detach();
                 }
                 SemanticInspectorEvent::PreviewMedia { node } => {
                     let Ok(node) = app::NodeId::parse(node) else {
@@ -1055,8 +1139,8 @@ impl WorkspaceShell {
                     }
                 }
                 candidates.sort_by(|left, right| {
-                    let left_main = left.as_str() == "canvases/main.json";
-                    let right_main = right.as_str() == "canvases/main.json";
+                    let left_main = left.as_str() == "canvases/main/canvas.json";
+                    let right_main = right.as_str() == "canvases/main/canvas.json";
                     right_main
                         .cmp(&left_main)
                         .then_with(|| left.as_str().cmp(right.as_str()))
@@ -1824,7 +1908,7 @@ impl WorkspaceShell {
                 Ok(true)
             }
             SnapshotFixture::WorkspaceSplitView => {
-                let canvas_path = app::WorkspacePath::parse("canvases/main.json")
+                let canvas_path = app::WorkspacePath::parse("canvases/main/canvas.json")
                     .map_err(|error| format!("invalid snapshot canvas path: {error:?}"))?;
                 let doc_path = app::WorkspacePath::parse("docs/script.md")
                     .map_err(|error| format!("invalid snapshot document path: {error:?}"))?;

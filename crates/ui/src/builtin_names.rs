@@ -237,32 +237,32 @@ mod tests {
         (
             "protocol/entity",
             "Entity XML protocol",
-            "Openflow V2 entity XML schema under entities/*.xml: kinds, variants, media bindings, aliases, and validation rules.",
+            "Openflow V3 entity XML schema under entities/*.xml: kinds, variants, media bindings, aliases, and validation rules.",
         ),
         (
             "protocol/gen-node",
             "Generation node XML protocol",
-            "Openflow V2 generation node XML schema under nodes/*.xml: text-gen, image-gen, video-gen, audio-gen, params, inputs, prompt, and markers.",
+            "Openflow V3 generation node XML schema under canvases/<canvas>/nodes/*.xml and .openflow/scratch/<session>/nodes/*.xml: text-gen, image-gen, video-gen, audio-gen, params, inputs, prompt, and markers.",
         ),
         (
             "protocol/doc",
             "Document Markdown protocol",
-            "Openflow V2 document format under docs/*.md: YAML front matter, symbol IDs, heading anchors, and cross-references.",
+            "Openflow V3 document format under docs/*.md: YAML front matter, symbol IDs, heading anchors, and cross-references.",
         ),
         (
             "protocol/mentions",
             "Mentions and selectors protocol",
-            "Openflow V2 semantic reference syntax @{...}: symbol addresses, media paths, and #selectors.",
+            "Openflow V3 semantic reference syntax @{...}: symbol addresses, media paths, and #selectors.",
         ),
         (
             "protocol/canvas",
             "Canvas V2 view protocol",
-            "Openflow V2 pure-view canvas model under canvases/*.json: node types, layout tools, and separation from semantic data.",
+            "Openflow V3 pure-view canvas model under canvases/<canvas>/canvas.json: node types, layout tools, and separation from semantic data.",
         ),
         (
             "protocol/manifest",
             "Project manifest protocol",
-            "Openflow V2 project manifest schema in openflow.toml: schema_version, metadata, creative_defaults, and model_defaults.",
+            "Openflow V3 project manifest schema in openflow.toml: schema_version, metadata, creative_defaults, and model_defaults.",
         ),
         (
             "workflow",
@@ -272,7 +272,7 @@ mod tests {
         (
             "asset-design",
             "Asset design",
-            "Extract, define, and maintain reusable project entities (character, location, prop, style, voice) and their variants in Openflow V2.",
+            "Extract, define, and maintain reusable project entities (character, location, prop, style, voice) and their variants in Openflow V3.",
         ),
         (
             "storyboard-shot",

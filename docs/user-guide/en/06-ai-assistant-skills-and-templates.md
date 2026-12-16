@@ -143,7 +143,7 @@ Open the `Skills` tab in the Workspace left panel to inspect the skills availabl
 | `Video prompt syntax` | `video-prompting` | Applies model-specific video prompt structure and optical/physics constraints (including Seedance and MiniMax H3 formats) |
 | `Image prompt writing` | `image-prompting` | Writes and minimally edits image generation prompts with `@{...}` references, model-specific phrasing, and composition vocabulary |
 | `Long video chaining & continuity` | `long-video-chaining` | Plans multi-segment long takes over 15s: clean handover frames, FL2V vs R2V, image-gen re-anchoring, `sequence` wiring, and continuity self-checks |
-| `Project migration guide` | `project-migration` | Guides supervised migration from a read-only legacy V1 project into a validated V2 semantic project |
+| `Project migration guide` | `project-migration` | Guides supervised migration from a read-only legacy V1 project into a validated V3 semantic project |
 | `Create template` | `template-authoring` | Turns a repeated writing or prompting pattern into a project template saved under `.agents/templates` |
 
 The `workflow` skill also governs how image prompts use the project style. Asset image prompts carry only the style lines the image type needs: a character sheet or portrait takes identity and material lines, a scene takes space and light, a prop takes structure and material, and retouching takes none. The complete style stays frozen in the project `AGENTS.md`, one axis per line.

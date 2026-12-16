@@ -461,7 +461,7 @@ impl PoseStudioState {
         app: &AppHandle,
         pose_id: SymbolId,
         display_name: String,
-        target_image_node: Option<SymbolId>,
+        target_image_node: Option<app::NodeKey>,
         bind_depth_control: bool,
         cancel: CancellationToken,
     ) -> Result<PoseAdoptionReceipt, AppError> {
@@ -525,7 +525,7 @@ impl PoseStudioState {
 
 pub struct PoseStudioPanel {
     app: AppHandle,
-    target_node: SymbolId,
+    target_node: app::NodeKey,
     state: PoseStudioState,
     load_task: Option<Task<()>>,
     load_sequence: u64,
@@ -546,7 +546,7 @@ pub struct PoseStudioPanel {
 }
 
 impl PoseStudioPanel {
-    pub fn new(app: AppHandle, target_node: SymbolId, cx: &mut Context<Self>) -> Self {
+    pub fn new(app: AppHandle, target_node: app::NodeKey, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         let release_subscription = cx.on_release(|panel, cx| {
             panel.shutdown(cx);
@@ -638,7 +638,7 @@ impl PoseStudioPanel {
         cx.notify();
     }
 
-    pub fn target_node(&self) -> &SymbolId {
+    pub fn target_node(&self) -> &app::NodeKey {
         &self.target_node
     }
 
@@ -1109,7 +1109,7 @@ impl PoseStudioPanel {
         if let Some(existing) = &self.adopted_pose {
             return Ok(existing.clone());
         }
-        let pose_id_text = format!("{}_pose", self.target_node.as_str());
+        let pose_id_text = format!("{}_pose", self.target_node.id().as_str());
         SymbolId::parse(&pose_id_text).map_err(|error| {
             crate::i18n::localize_code(error.code().as_str(), &serde_json::Map::new()).into()
         })
@@ -1129,7 +1129,7 @@ impl PoseStudioPanel {
             }
         };
         let display_name =
-            t!("pose.studio.display_name", node = self.target_node.as_str()).into_owned();
+            t!("pose.studio.display_name", node = self.target_node.id().as_str()).into_owned();
         self.saving = true;
         self.error = None;
         cx.notify();
@@ -2009,7 +2009,7 @@ mod tests {
             .expect("project created");
         runtime
             .block_on(handle.write_project_file(
-                &AppWorkspacePath::parse("nodes/shot01.xml").expect("node path"),
+                &AppWorkspacePath::parse("canvases/main/nodes/shot01.xml").expect("node path"),
                 IMAGE_NODE,
                 None,
             ))
@@ -2018,7 +2018,10 @@ mod tests {
             .block_on(handle.refresh_semantic_snapshot())
             .expect("snapshot refreshed");
         install_test_theme(cx);
-        let target = SymbolId::parse("shot01").expect("node id");
+        let target = app::NodeKey::new(
+            app::SymbolScope::Canvas(SymbolId::parse("main").expect("canvas")),
+            SymbolId::parse("shot01").expect("node id"),
+        );
         let (panel, window) =
             cx.add_window_view(|_window, cx| PoseStudioPanel::new(handle.clone(), target, cx));
         window.update(|_window, cx| {
