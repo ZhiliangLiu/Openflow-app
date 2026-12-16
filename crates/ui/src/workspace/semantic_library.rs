@@ -23,7 +23,8 @@ use crate::design::toast::Toast;
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, DropZone,
     EmptyState, EmptyStateVariant, FilterChip, IconButton, InputField, SearchField, Surface,
-    SurfaceVariant, action_button, action_button_sized, check_menu_item, typography,
+    SelectTrigger, SurfaceVariant, action_button, action_button_sized, check_menu_item,
+    typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 
@@ -2210,10 +2211,9 @@ impl Render for SemanticLibrary {
             .collect::<Vec<_>>();
         let create_row = self.creating.then(|| {
         let create_category = self.create_kind;
-        let category_menu = action_button("semantic-library-create-category", true, cx)
-            .xsmall()
+        let category_menu = SelectTrigger::new("semantic-library-create-category")
+            .with_size(Size::XSmall)
             .min_w_0()
-            .dropdown_caret(true)
             .label(create_category.label())
             .dropdown_menu({
                 let panel = cx.entity().downgrade();
@@ -2294,10 +2294,9 @@ impl Render for SemanticLibrary {
             app::GenerationKind::Audio => t!("canvas.semantic.generation.audio"),
             _ => t!("canvas.semantic.generation.image"),
         };
-        let generation_kind_menu = action_button("semantic-library-create-gen-kind", true, cx)
-            .xsmall()
+        let generation_kind_menu = SelectTrigger::new("semantic-library-create-gen-kind")
+            .with_size(Size::XSmall)
             .min_w_0()
-            .dropdown_caret(true)
             .label(gen_kind_label)
             .dropdown_menu({
                 let panel = cx.entity().downgrade();
@@ -2334,10 +2333,9 @@ impl Render for SemanticLibrary {
                     Some(app::AudioMode::SoundEffect) => t!("canvas.semantic.audio_mode.sfx"),
                     Some(_) | None => t!("workspace.library.select_audio_mode"),
                 };
-                action_button("semantic-library-create-audio-mode", true, cx)
-                    .xsmall()
+                SelectTrigger::new("semantic-library-create-audio-mode")
+                    .with_size(Size::XSmall)
                     .min_w_0()
-                    .dropdown_caret(true)
                     .label(label)
                     .dropdown_menu({
                         let panel = cx.entity().downgrade();
@@ -2607,9 +2605,8 @@ impl Render for SemanticLibrary {
                                     .child(SearchField::new(&self.search).with_size(Size::XSmall)),
                             )
                             .child(
-                                action_button("semantic-library-new", true, cx)
-                                    .xsmall()
-                                    .dropdown_caret(true)
+                                SelectTrigger::new("semantic-library-new")
+                                    .with_size(Size::XSmall)
                                     .label(t!("workspace.library.new_item"))
                                     .dropdown_menu({
                                         let panel = cx.entity().downgrade();

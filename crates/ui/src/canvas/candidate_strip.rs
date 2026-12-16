@@ -18,15 +18,14 @@ use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, 
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult, ViewerOrigin};
 use crate::design::toast::Toast;
 use crate::design::{
-    HorizontalScroller, IconButton, IconButtonVariant, StatusBadge, StatusDot, StatusTone, Surface,
-    SurfaceVariant, action_button, check_menu_item, diagnostic_message, typography,
+    HorizontalScroller, IconButton, IconButtonVariant, SelectTrigger, StatusBadge, StatusDot,
+    StatusTone, Surface, SurfaceVariant, action_button, check_menu_item, diagnostic_message,
+    typography,
 };
 use crate::state::{AppState, AppStateEvent};
 
 const DAY_MILLISECONDS: i64 = 86_400_000;
 const CANDIDATE_THUMBNAIL_CACHE_BYTES: usize = 48 << 20;
-const CANDIDATE_CARD_WIDTH: Rems = rems(15.);
-const CANDIDATE_THUMBNAIL_HEIGHT: Rems = rems(7.75);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CandidateStripPhase {
@@ -1126,11 +1125,11 @@ impl CandidateStrip {
         cx: &App,
     ) -> Option<ThumbnailPresentation> {
         let theme = cx.global::<AppTheme>();
-        let frame_width = (CANDIDATE_CARD_WIDTH.to_pixels(window.rem_size())
+        let frame_width = (theme.style.layout.candidate_card_width
             - theme.style.space.panel_padding * 2.
             - theme.style.border.width * 2.)
             .max(Pixels::ZERO);
-        let frame_height = CANDIDATE_THUMBNAIL_HEIGHT.to_pixels(window.rem_size());
+        let frame_height = theme.style.layout.candidate_thumbnail_height;
         let request = ThumbnailRequest::new(
             item.clone(),
             GeometrySize {
@@ -1283,15 +1282,11 @@ impl CandidateStrip {
             )
             .when(saves_to_entity, |row| {
                 row.child(
-                    action_button(
-                        SharedString::from(format!(
-                            "candidate-save-entity-{node_str}-{take_id}"
-                        )),
-                        !self.adopting,
-                        cx,
-                    )
-                    .xsmall()
-                    .dropdown_caret(true)
+                    SelectTrigger::new(SharedString::from(format!(
+                        "candidate-save-entity-{node_str}-{take_id}"
+                    )))
+                    .with_size(ComponentSize::XSmall)
+                    .disabled(self.adopting)
                     .label(t!("node.candidate.save_to_entity"))
                     .dropdown_menu(move |menu, _, cx| {
                         entity_save_targets(&targets_state, cx).iter().fold(
@@ -1399,9 +1394,8 @@ impl Render for CandidateStrip {
         let now = now_milliseconds();
         let selected_index = self.selected;
         let scale = window.scale_factor();
-        let rem_size = window.rem_size();
-        let card_width = CANDIDATE_CARD_WIDTH.to_pixels(rem_size);
-        let thumbnail_height = CANDIDATE_THUMBNAIL_HEIGHT.to_pixels(rem_size);
+        let card_width = theme.style.layout.candidate_card_width;
+        let thumbnail_height = theme.style.layout.candidate_thumbnail_height;
         let thumbnail_width = (card_width
             - theme.style.space.panel_padding * 2.
             - theme.style.border.width * 2.)
@@ -1941,13 +1935,13 @@ mod tests {
     impl Render for ThumbnailHost {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let theme = cx.global::<AppTheme>().clone();
-            let card_width = CANDIDATE_CARD_WIDTH.to_pixels(window.rem_size());
+            let card_width = theme.style.layout.candidate_card_width;
             let frame_size = GeometrySize {
                 width: (card_width
                     - theme.style.space.panel_padding * 2.
                     - theme.style.border.width * 2.)
                     .max(Pixels::ZERO),
-                height: CANDIDATE_THUMBNAIL_HEIGHT.to_pixels(window.rem_size()),
+                height: theme.style.layout.candidate_thumbnail_height,
             };
             div().size(px(320.)).when_some(
                 candidate_thumbnail(

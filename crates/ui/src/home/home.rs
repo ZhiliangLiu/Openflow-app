@@ -31,7 +31,7 @@ use crate::design::{
     AppMenu, AppMenuItem, CoverArt, DropZone, EmptyState, EmptyStateVariant, FeatureRow, Field,
     HorizontalScroller, IconButton, InlineAlert, PageScaffold, PageWidth, ReferenceChip, Row,
     ScrollRegion, SectionHeader, SegmentedControl, SegmentedItem, StatusBadge, StatusDot,
-    StatusTone, Surface, TextareaField, action_button, typography,
+    SelectTrigger, StatusTone, Surface, TextareaField, action_button, typography,
 };
 use crate::format;
 use crate::home::new_project::{
@@ -1224,10 +1224,9 @@ impl HomeView {
         let project_view = cx.weak_entity();
         let menu_projects = projects.clone();
         let menu_current = current.clone();
-        let project_picker = action_button("home-project-picker", true, cx)
+        let project_picker = SelectTrigger::new("home-project-picker")
             .icon(Icon::new(concept(Concept::Folder)))
             .label(project_label)
-            .dropdown_caret(true)
             .tooltip(t!("home.composer.project"))
             .disabled(self.project_switching || self.starting)
             .dropdown_menu(move |menu, _, _| {
@@ -1289,10 +1288,9 @@ impl HomeView {
                         .map(|choice| choice.label().to_owned())
                 })
                 .unwrap_or_default();
-            action_button("home-model-picker", true, cx)
+            SelectTrigger::new("home-model-picker")
                 .icon(Icon::new(concept(Concept::Model)))
                 .label(current_label)
-                .dropdown_caret(true)
                 .tooltip(t!("home.composer.model"))
                 .dropdown_menu(move |menu, _, _| {
                     let mut app = AppMenu::new();

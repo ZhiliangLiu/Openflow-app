@@ -2188,7 +2188,7 @@ impl PromptHelpBar {
                             Surface::new()
                                 .variant(SurfaceVariant::Inset)
                                 .padding(theme.style.space.control_gap)
-                                .max_w(rems(18.))
+                                .max_w(theme.style.layout.popover_width)
                                 .min_w_0()
                                 .child(
                                     v_flex()

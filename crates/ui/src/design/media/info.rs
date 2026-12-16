@@ -290,7 +290,7 @@ fn row_element(row: InfoRow, id: &ElementId, size: Size, cx: &App) -> Descriptio
         concept(Concept::Copy),
         rust_i18n::t!("workspace.inspector.copy_path").into_owned(),
     )
-    .with_size(Size::XSmall)
+    .with_size(Size::Small)
     .confirming(concept(Concept::Copied))
     .on_click({
         let path = path.clone();
@@ -412,7 +412,7 @@ impl RenderOnce for MediaInfo {
                     concept(Concept::Copy),
                     rust_i18n::t!("media.info.copy").into_owned(),
                 )
-                .with_size(Size::XSmall)
+                .with_size(Size::Small)
                 .confirming(concept(Concept::Copied))
                 .on_click({
                     let prompt = prompt.clone();

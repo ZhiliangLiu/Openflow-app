@@ -204,6 +204,7 @@ fn open_shell<'a>(
 
 #[gpui_kit::test]
 fn creative_drawers_load_selected_node_candidates_and_script_context(cx: &mut TestAppContext) {
+    let _locale_guard = ui::i18n::scope_locale(ui::i18n::LocalePreference::En, None);
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();
@@ -290,19 +291,24 @@ fn creative_drawers_load_selected_node_candidates_and_script_context(cx: &mut Te
         assert!(window.try_find("export-otio").is_none());
         assert!(window.try_find("export-fcpxml").is_none());
         assert!(window.try_find("export-capcut").is_none());
-        assert_eq!(window.find("studio-nav-rough-cut").checked(), Some(true));
-        assert_eq!(window.find("studio-nav-matrix").checked(), Some(false));
-        for id in [
-            "studio-nav-rough-cut",
-            "studio-nav-lightbox",
-            "studio-nav-matrix",
-            "studio-nav-contact-sheet",
-            "studio-nav-audio-first",
-            "studio-nav-staleness",
-            "studio-nav-recipes",
-            "studio-nav-script-sync",
+        let rough_cut_tab = window.find_by_label("Rough-Cut & Animatic Strip");
+        assert_eq!(rough_cut_tab.role(), Some(gpui_kit::Role::Tab));
+        assert_eq!(rough_cut_tab.selected(), Some(true));
+        assert_eq!(window.find_by_label("Matrix Shoot").selected(), Some(false));
+        for label in [
+            "Rough-Cut & Animatic Strip",
+            "Synced Take Triage",
+            "Matrix Shoot",
+            "Entity Visual Bible",
+            "Audio-First Timing & SRT",
+            "Staleness & Cascade",
+            "Subgraph Recipes",
+            "Script-Canvas Sync",
         ] {
-            assert!(window.try_find(id).is_some(), "missing drawer nav {id}");
+            assert!(
+                window.try_find_by_label(label).is_some(),
+                "missing drawer nav {label}"
+            );
         }
     });
 
@@ -586,6 +592,7 @@ fn recipe_parameters_gate_instantiation_and_nodes_mount_at_draft_coordinates(
 
 #[gpui_kit::test]
 fn creative_studio_matrix_footer_tracks_selection_and_budget_blocking(cx: &mut TestAppContext) {
+    let _locale_guard = ui::i18n::scope_locale(ui::i18n::LocalePreference::En, None);
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();
@@ -634,7 +641,7 @@ fn creative_studio_matrix_footer_tracks_selection_and_budget_blocking(cx: &mut T
         assert!(window.try_find("studio-matrix-budget").is_some());
         assert_eq!(window.find("matrix-dispatch-run").disabled(), Some(true));
         assert_eq!(window.find("matrix-cell-0").selected(), Some(true));
-        assert_eq!(window.find("studio-nav-matrix").checked(), Some(true));
+        assert_eq!(window.find_by_label("Matrix Shoot").selected(), Some(true));
         let state = shell.read(cx).creative_studio_state(cx);
         assert_eq!(state.selected_matrix_indices(), vec![0, 1]);
         assert_eq!(state.selected_matrix_total_cents(), 200);

@@ -782,3 +782,6 @@ workspace.inspector.delete_confirm_hint:
 workspace.inspector.delete_confirm_action:
   en: 'Delete permanently'
   zh-CN: '永久删除'
+workspace.tabs.more:
+  en: 'All tabs'
+  zh-CN: '全部标签页'

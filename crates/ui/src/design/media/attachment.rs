@@ -114,7 +114,7 @@ impl RenderOnce for AttachmentChip {
                     concept(Concept::Close),
                     label,
                 )
-                .with_size(Size::XSmall)
+                .with_size(Size::Small)
                 .disabled(self.disabled)
                 .on_click(move |event, window, cx| {
                     if self.disabled {

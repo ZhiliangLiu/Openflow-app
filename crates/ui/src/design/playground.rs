@@ -8,7 +8,7 @@ use gpui_kit::base::{
 };
 use gpui_kit::component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
-use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -43,7 +43,7 @@ use super::{
     OverlayHeader, OverlayPanel, ReferenceDetailsContent, ReferenceDetailsPanel,
     ReferenceEditChoice, ReferenceEditCursor, ReferenceEditField, ReferenceEditOptions,
     RollingMode, RollingNumber, Row, ScrollRegion, SearchField, SectionHeader, SegmentedControl,
-    SegmentedItem, SelectionBar, SelectField, SettingRow, SimpleTable, SplitPanel, StageProgress,
+    SegmentedItem, SelectionBar, SelectField, SelectTrigger, SettingRow, SimpleTable, SplitPanel, StageProgress,
     StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant, SwitchField,
     TableColumn, TableRow, TaskCenterButton, TextStateSwap, TextareaField, ThemePreview,
     TabItem, Tabs, TabsVariant, ToggleChip, ToggleGroup, ToolbarSeparator, ReferenceChip,
@@ -133,6 +133,7 @@ pub enum StoryId {
     Input,
     Textarea,
     Select,
+    SelectTrigger,
     NumberField,
     CheckboxField,
     MentionPicker,
@@ -252,6 +253,15 @@ pub const CATALOG: &[StoryEntry] = &[
         origin: ComponentOrigin::Hybrid,
         module_path: "design::controls::SelectField",
         summary: "Dropdown selector framed once with field tokens, single focus ring and disabled state.",
+        icon: Concept::More,
+    },
+    StoryEntry {
+        id: StoryId::SelectTrigger,
+        name: "SelectTrigger",
+        category: StoryCategory::Inputs,
+        origin: ComponentOrigin::Hybrid,
+        module_path: "design::controls::SelectTrigger",
+        summary: "Dropdown menu trigger styled as a shared field with rotating chevron and required accessibility label.",
         icon: Concept::More,
     },
     StoryEntry {
@@ -1575,6 +1585,22 @@ impl ComponentGalleryView {
                         .placeholder("Select style")
                         .accessibility_label("Style")
                         .disabled(p.disabled),
+                )
+                .into_any_element(),
+            StoryId::SelectTrigger => div()
+                .w(px(260.))
+                .child(
+                    SelectTrigger::new("demo-select-trigger")
+                        .with_size(p.size)
+                        .invalid(p.field_invalid)
+                        .selected(p.selected)
+                        .disabled(p.disabled)
+                        .label("Precision")
+                        .placeholder("Choose style")
+                        .icon(Icon::new(concept(Concept::Appearance)))
+                        .accessibility_label("Style")
+                        .tooltip("Change style")
+                        .dropdown_menu(|menu, _, _| menu.item(PopupMenuItem::new("Precision"))),
                 )
                 .into_any_element(),
             StoryId::NumberField => div()
@@ -3439,6 +3465,18 @@ impl ComponentGalleryView {
                 }),
                 self.bool_control_row("Disabled", "prop-sel-disabled", p.disabled, cx, |p, v| {
                     p.disabled = v;
+                }),
+            ],
+            StoryId::SelectTrigger => vec![
+                self.size_control_row("prop-st-size", cx),
+                self.bool_control_row("Invalid", "prop-st-invalid", p.field_invalid, cx, |p, v| {
+                    p.field_invalid = v;
+                }),
+                self.bool_control_row("Disabled", "prop-st-disabled", p.disabled, cx, |p, v| {
+                    p.disabled = v;
+                }),
+                self.bool_control_row("Selected", "prop-st-selected", p.selected, cx, |p, v| {
+                    p.selected = v;
                 }),
             ],
             StoryId::NumberField => vec![

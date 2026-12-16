@@ -82,7 +82,7 @@ The wizard keeps three steps: Skip advances to the next step and finishes from t
 | --- | --- |
 | More opens Version history, Trash and Creative Studio. Share and Run stay on the top bar. | `workspace/workspace.rs` · `WorkspaceMoreAction` |
 | Center a borderless save badge in the top bar. The tab strip carries the Canvas / Document / Split segmented control. Inspector and Assistant tabs have no underline. | StatusDot, SegmentedControl, Tab |
-| Document tabs are the solid rounded variant with close buttons, showing a dot when unsaved | `tab_style` migrated to the Kit Tab projection |
+| Document tabs are the solid rounded variant with close buttons, showing a dot when unsaved | `Tabs`, `TabItem` |
 | Left panel tabs: Files, Outline, Assets, Skills, Templates, Library. The Library tab remembers its own width; the category filter, pinyin search and the virtualized thumbnail grid share one scroll area, and the quick-create row at the top supports image import. | AppSplit, SearchField, MediaFrame |
 | Tasks opens Background tasks from the status bar. Keep save status in the top bar. | TaskCenterButton, TaskCenterPopover |
 | The right panel switches between Inspector and assistant; semantic editing stays docked. At 960×700, opening Inspector collapses the left panel automatically and keeps the main area and the 320-wide Inspector; `Cmd/Ctrl+B` opens the Library as an overlay, which collapses when dragging starts. Version history and trash are separate keyboard-operable entries. | AppSplit, Tab, Diff, [User experience and interaction flow](../architecture/modules/project-model.md#user-experience-and-interaction-flows) |

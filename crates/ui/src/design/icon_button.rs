@@ -456,7 +456,7 @@ pub(crate) fn empty_code_block_highlighter()
 fn cached_markdown_text_view_style(cx: &App) -> TextViewStyle {
     let theme = cx.global::<AppTheme>();
     let style_tokens = &theme.style;
-    let height = style_tokens.size_metrics(Size::XSmall).button_height;
+    let height = style_tokens.size_metrics(Size::Small).button_height;
     let top_padding = scaled(
         height + style_tokens.space.control_gap + style_tokens.space.control_padding_x,
         cx,
@@ -511,7 +511,7 @@ pub(crate) fn markdown_with_code_copy(state: &Entity<TextViewState>, cx: &App) -
                 })
                 .child(
                     IconButton::new("copy-code", concept(Concept::Copy), t!("design.copy_code"))
-                        .with_size(Size::XSmall)
+                        .with_size(Size::Small)
                         .confirming(concept(Concept::Copied))
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));

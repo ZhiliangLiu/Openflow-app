@@ -48,8 +48,8 @@ pub use celebration::{
 };
 pub use choice::{ChoiceCard, ColorSwatch, ThemePreview};
 pub use controls::{
-    CheckboxField, FilterChip, InputField, NumberField, SelectField, SwitchField, TextareaField,
-    ToggleChip, ToggleGroup, shortcut_keycap,
+    CheckboxField, FilterChip, InputField, NumberField, SelectField, SelectTrigger, SwitchField,
+    TextareaField, ToggleChip, ToggleGroup, shortcut_keycap,
 };
 pub use count_badge::CountBadge;
 pub use dialog::{AppDialog, DialogActions, DialogSize, DialogVariant};
@@ -103,21 +103,18 @@ use gpui_kit::component::dialog::{AlertDialog, Cancel, Confirm, DialogFooter};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::tab::Tab;
 use gpui_kit::component::{
     Disableable as _, FocusableExt as _, Icon, Sizable as _, Size, Theme, h_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Action, App, Div, ElementId, FocusHandle, Font, IndentAdjustment, InteractiveElement as _,
-    LineFragment, ParentElement as _, Pixels, Rems, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, Window, div, font, px, rems,
+    LineFragment, ParentElement as _, Pixels, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled, Window, div, font, px,
 };
 use theme::{AppTheme, Elevation, FocusRingPlacement, SizeMetrics, TypographyRole};
 
 use icons::{Concept, concept};
-
-const MENU_ICON_COLUMN_INSET: Rems = rems(1.5);
 
 pub fn action_button(id: impl Into<ElementId>, enabled: bool, cx: &App) -> Button {
     let size = cx.global::<AppTheme>().style.default_size;
@@ -246,13 +243,14 @@ fn menu_row(
                 .or_else(|| Kbd::global_binding_for_action(action.as_ref(), window))
         });
 
+        let icon_inset = metrics.icon + metrics.gap;
         let colors = &theme.colors;
         clickable(h_flex().id("content"), enabled)
             .flex_1()
             .min_w_0()
             .min_h(scaled(metrics.list_row_height, cx))
             .mx_neg_2()
-            .when(icon_column.is_some(), |row| row.ml(-MENU_ICON_COLUMN_INSET))
+            .when(icon_column.is_some(), |row| row.ml(-icon_inset))
             .px_2()
             .justify_between()
             .gap(metrics.gap)
@@ -283,15 +281,6 @@ fn menu_row(
     })
     .accessibility_label(label)
     .disabled(!enabled)
-}
-
-pub fn tab_style(tab: Tab, size: Size, enabled: bool, cx: &App) -> Tab {
-    let theme = cx.global::<AppTheme>();
-    clickable(tab.with_size(size).disabled(!enabled), enabled)
-        .when(enabled, |tab| {
-            tab.active(|style| style.bg(theme.colors.state.pressed))
-        })
-        .when(!enabled, |tab| tab.opacity(theme.style.disabled_opacity()))
 }
 
 pub fn list_row(id: impl Into<ElementId>, enabled: bool, selected: bool, cx: &App) -> ListItem {

@@ -22,7 +22,8 @@ use crate::builtin_names::builtin_template_name;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     ActionState, IconButton, MENTION_LIMIT, MentionAcceptance, MentionCandidate, MentionCandidateKind,
-    MentionPicker, MentionState, MultiStateButton, action_button, apply_mention, check_menu_item,
+    MentionPicker, MentionState, MultiStateButton, SelectTrigger, action_button, apply_mention,
+    check_menu_item,
     completion_with_recency, contain_vertical_scroll, insert_reference, mention_page_size,
     mention_refinement_marker, recent_mentions, record_recent_mention, reference_addresses,
     reference_catalog_for, reopen_closed_chip_for_refinement, text_scale, typography,
@@ -1739,13 +1740,11 @@ impl Composer {
             .enumerate()
             .map(|(index, model)| (index, model.label.clone()))
             .collect::<Vec<_>>();
-        let button = action_button("agent-composer-model", true, cx)
+        let button = SelectTrigger::new("agent-composer-model")
             .with_size(Size::Small)
-            .justify_start()
-            .dropdown_caret(true)
+            .label(label.clone())
             .tooltip(label.clone())
             .accessibility_label(label.clone())
-            .child(div().truncate().min_w_0().child(label))
             .dropdown_menu(move |menu, _, cx| {
                 let default_label = SharedString::from(t!("agent.model.default").into_owned());
                 let default_handler = {
@@ -1817,9 +1816,8 @@ impl Composer {
             .into_iter()
             .filter(|level| *level != app::ThinkingLevel::Off && levels.contains(level))
             .collect::<Vec<_>>();
-        let button = action_button("agent-composer-reasoning", true, cx)
+        let button = SelectTrigger::new("agent-composer-reasoning")
             .with_size(Size::Small)
-            .dropdown_caret(true)
             .label(label)
             .dropdown_menu(move |menu, _, cx| {
                 let on_default = {
@@ -1935,14 +1933,13 @@ impl Composer {
             )
             .into_owned(),
         );
-        let button = action_button("agent-composer-permission", true, cx)
-            .ghost()
+        let button = SelectTrigger::new("agent-composer-permission")
             .with_size(Size::Small)
             .icon(icon)
             .text_color(color)
             .accessibility_label(accessibility_label)
             .tooltip(tooltip)
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _,  _| {
                 [
                     app::AgentApprovalPolicy::AskForApproval,
                     app::AgentApprovalPolicy::ApproveForMe,

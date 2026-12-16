@@ -11,7 +11,6 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu};
-use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{Disableable, Icon, Selectable, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
@@ -28,7 +27,7 @@ use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, EmptyState,
     EmptyStateVariant, IconButton, InlineAlert, InputField, Row, SearchField, SegmentedControl,
-    SegmentedItem, StatusTone, action_button, tab_style, typography,
+    SegmentedItem, StatusTone, TabItem, Tabs, TabsVariant, action_button, typography,
 };
 use crate::i18n::localize_error;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
@@ -2287,6 +2286,24 @@ impl Render for LeftSidebarPanel {
             .iter()
             .position(|(tab, _)| *tab == self.tab)
             .unwrap_or_default();
+        let tab_choices = tabs;
+        let tabs = tabs
+            .iter()
+            .fold(
+                Tabs::new("file-tree-tabs")
+                    .variant(TabsVariant::Underline)
+                    .menu(true)
+                    .menu_label(t!("file_tree.tabs.more"))
+                    .selected_index(Some(index)),
+                |tabs, (_, key)| tabs.item(TabItem::new(t!(*key))),
+            )
+            .on_select(cx.processor(move |this, index: usize, _, cx| {
+                if let Some((tab, _)) = tab_choices.get(index) {
+                    this.tab = *tab;
+                    cx.emit(FileTreeEvent::TabChanged(tab.key().to_owned()));
+                    cx.notify();
+                }
+            }));
         v_flex()
             .size_full()
             .min_h_0()
@@ -2294,23 +2311,7 @@ impl Render for LeftSidebarPanel {
             .pb_2()
             .gap_2()
             .bg(theme.colors.surface.panel)
-            .child(
-                TabBar::new("file-tree-tabs")
-                    .underline()
-                    .with_size(Size::XSmall)
-                    .menu(true)
-                    .selected_index(index)
-                    .children(tabs.iter().map(|(_, key)| {
-                        tab_style(Tab::new(), Size::XSmall, true, cx).label(t!(*key))
-                    }))
-                    .on_click(cx.listener(move |this, index: &usize, _, cx| {
-                        if let Some((tab, _)) = tabs.get(*index) {
-                            this.tab = *tab;
-                            cx.emit(FileTreeEvent::TabChanged(tab.key().to_owned()));
-                            cx.notify();
-                        }
-                    })),
-            )
+            .child(tabs)
             .child(content)
     }
 }

@@ -509,3 +509,6 @@ studio.recipes.error.invalid_choice:
 workspace.titlebar.run_requires_canvas:
   en: 'Switch to an open canvas to run it.'
   zh-CN: '请切换到已打开的画布后运行。'
+studio.drawer.more:
+  en: 'All drawers'
+  zh-CN: '全部抽屉'

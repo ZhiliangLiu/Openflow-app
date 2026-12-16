@@ -17,7 +17,7 @@ use crate::design::generative_art::art_fallback;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppMenu, AppMenuItem, ArtTone, HeroHeader, HeroHeaderVariant, InlineAlert, ScrollRegion,
-    StatusTone, action_button, typography,
+    SelectTrigger, StatusTone, action_button, typography,
 };
 use crate::format::integer;
 use crate::home::new_project::{
@@ -344,20 +344,18 @@ impl WelcomeView {
         let view = cx.weak_entity();
         let open_view = view.clone();
         let language_focus = self.language_focus.clone();
-        let size = cx.global::<AppTheme>().style.default_size;
         let accessible: SharedString = t!(
             "projects.welcome.language_accessible",
             language = current_label.clone()
         )
         .into_owned()
         .into();
-        action_button("welcome-language", true, cx)
-            .dropdown_caret(true)
+        SelectTrigger::new("welcome-language")
+            .accessibility_label(accessible)
             .icon(Icon::new(IconName::Languages))
+            .label(current_label)
             .track_focus(&self.language_focus)
             .aria_expanded(self.language_menu_open)
-            .child(typography(div(), TypographyRole::Control, size, cx).child(current_label))
-            .accessibility_label(accessible)
             .tooltip(t!("projects.welcome.language"))
             .dropdown_menu(move |menu: PopupMenu, _, _| {
                 LOCALES

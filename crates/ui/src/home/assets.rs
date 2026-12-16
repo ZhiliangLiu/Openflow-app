@@ -48,8 +48,9 @@ use crate::design::{
     AppDialog, AppMenu, AppMenuItem, AppSplit, ArtTone, DialogActions, DialogSize, DialogVariant,
     DropZone, EmptyState, EmptyStateVariant, FilterBar, FilterChip, GenerativeArt,
     HoldToConfirmButton, InlineAlert, OverlayHeader, OverlayPanel, PageScaffold, PageWidth, Row,
-    ScrollRegion, SearchField, SegmentedControl, SegmentedItem, SelectionBar, SplitPanel,
-    StatusTone, Surface, SurfaceVariant, ToolbarSeparator, action_button, contain_vertical_scroll,
+    ScrollRegion, SearchField, SegmentedControl, SegmentedItem, SelectionBar, SelectTrigger,
+    SplitPanel, StatusTone, Surface, SurfaceVariant, ToolbarSeparator, action_button,
+    contain_vertical_scroll,
 };
 use crate::format;
 use crate::home::projects::RevealBatch;
@@ -2752,11 +2753,9 @@ impl AssetLibraryView {
         let sort_label = sort_label(self.sort_column);
         let sort_tooltip =
             SharedString::from(t!("assets.sort.tooltip", column = sort_label.clone()).into_owned());
-        let sort_trigger = action_button("assets-sort", true, cx)
-            .ghost()
+        let sort_trigger = SelectTrigger::new("assets-sort")
             .label(sort_label)
             .tooltip(sort_tooltip)
-            .dropdown_caret(true)
             .dropdown_menu(self.sort_menu(cx));
         let search = SearchField::new(&self.query).clearable(true);
         let filters = h_flex()
@@ -3105,11 +3104,9 @@ impl AssetLibraryView {
             }
             app_menu.build_in(menu, window, cx)
         };
-        action_button("assets-folders", true, cx)
-            .ghost()
+        SelectTrigger::new("assets-folders")
             .icon(Icon::new(concept(Concept::Folder)))
             .label(t!("assets.folders.title"))
-            .dropdown_caret(true)
             .dropdown_menu(menu)
             .into_any_element()
     }

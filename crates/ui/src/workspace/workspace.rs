@@ -14,7 +14,6 @@ use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::resizable::ResizableState;
-use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -41,7 +40,8 @@ use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, AppSplit, ArtTone, EmptyState, EmptyStateVariant, GenerativeArt,
     IconButton, OverlayHeader, OverlayPanel, SegmentedControl, SegmentedItem, SplitPanel,
-    StatusDot, StatusTone, TaskCenterPopover, TextStateSwap, action_button, tab_style, typography,
+    StatusDot, StatusTone, TabItem, Tabs, TabsVariant, TaskCenterPopover, TextStateSwap,
+    action_button, typography,
 };
 use crate::document::panel::{
     DocumentDirtyChanged, DocumentPanel, DocumentReferenceJump, DocumentViewMode,
@@ -49,7 +49,7 @@ use crate::document::panel::{
 use crate::home::asset_viewer::open_image_viewer;
 use crate::i18n::localize_count;
 use crate::layout::WindowClass;
-use crate::shell::root::{Navigate, Route, control_size};
+use crate::shell::root::{Navigate, Route};
 use crate::snapshot::{SnapshotFixture, SnapshotOverlay};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences, WorkspaceLayoutState};
 use crate::workspace::creative_studio::CreativeStudioDrawer;
@@ -3252,17 +3252,13 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         let labels = tab_labels(&targets, &root_label);
         let workspace = cx.entity().downgrade();
         let closed_count = self.tabs.closed_count();
-        let size = control_size(cx);
         let theme = cx.global::<AppTheme>().clone();
 
-        let tabs = targets
+        let select_targets = targets.clone();
+        let tab_items = targets
             .iter()
             .zip(labels.iter().cloned())
             .map(|(target, label)| {
-                let active = self
-                    .tabs
-                    .active_target()
-                    .is_some_and(|active| active == target);
                 let icon = match target {
                     WorkspaceTabTarget::Canvas(_) => concept(Concept::Canvas),
                     WorkspaceTabTarget::Document(_) => concept(Concept::Document),
@@ -3270,15 +3266,10 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 let modified = self.target_modified(target, cx);
                 let close_target = target.clone();
                 let middle_target = target.clone();
-                let open_target = target.clone();
                 let target_kind = match target {
                     WorkspaceTabTarget::Canvas(_) => "canvas",
                     WorkspaceTabTarget::Document(_) => "document",
                 };
-                let tab_group = SharedString::from(format!(
-                    "workspace-tab-{target_kind}-{}",
-                    target.path().as_str()
-                ));
                 let close = IconButton::new(
                     format!(
                         "workspace-tab-close-{target_kind}-{}",
@@ -3292,38 +3283,19 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                     cx.stop_propagation();
                     this.close_tab(close_target.clone(), window, cx);
                 }));
-                tab_style(Tab::new(), size, true, cx)
-                    .group(tab_group.clone())
-                    .aria_label(label.clone())
-                    .child(workspace_tab_title(
-                        icon,
-                        SharedString::from(label),
-                        size,
-                        &theme,
-                    ))
-                    .selected(active)
+                TabItem::new(SharedString::from(label))
+                    .icon(Icon::new(icon))
                     .suffix(
                         h_flex()
                             .items_center()
-                            .gap_1()
-                            .when(modified, |row| {
-                                row.child(StatusDot::new(StatusTone::Warning))
-                            })
-                            .child(
-                                div()
-                                    .when(!active, |slot| {
-                                        slot.opacity(0.0)
-                                            .group_hover(tab_group, |style| style.opacity(1.0))
-                                    })
-                                    .child(close),
-                            ),
+                            .gap(theme.style.space.control_gap)
+                            .when(modified, |row| row.child(StatusDot::new(StatusTone::Warning)))
+                            .child(close),
                     )
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         if event.is_middle_click() {
                             cx.stop_propagation();
                             this.close_tab(middle_target.clone(), window, cx);
-                        } else {
-                            this.open_target(open_target.clone(), true, window, cx);
                         }
                     }))
             })
@@ -3332,38 +3304,48 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         let context_targets = targets;
         let active_index = self.tabs.active_index();
         let context_workspace = workspace;
-        TabBar::new("workspace-tabs")
-            .with_size(size)
-            .max_width(px(232.))
-            .min_h(rems(2.125))
-            .flex_shrink_0()
-            .bg(theme.colors.surface.panel)
-            .border_b(theme.style.border.width)
-            .border_color(theme.colors.border.subtle)
-            .prefix(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .pl_2()
-                    .pr_3()
-                    .child(
-                        action_button("workspace-projects", true, cx)
-                            .ghost()
-                            .with_size(size)
-                            .text_color(theme.colors.text.muted)
-                            .icon(Icon::new(concept(Concept::Back)))
-                            .label(t!("workspace.tab.projects"))
-                            .on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(Navigate(Route::Projects))),
-                            ),
-                    )
-                    .child(div().w(px(1.0)).h_4().bg(theme.colors.border.subtle)),
-            )
-            .suffix(h_flex().items_center().px_2().child(self.mode_control(cx)))
-            .when_some(self.tabs.active_index(), |bar, active| {
-                bar.selected_index(active)
-            })
-            .children(tabs)
+        let layout = theme.style.layout;
+        let tabs = tab_items.into_iter().fold(
+            Tabs::new("workspace-tabs")
+                .variant(TabsVariant::Solid)
+                .menu(true)
+                .menu_label(t!("workspace.tabs.more"))
+                .max_width(px(232.))
+                .selected_index(self.tabs.active_index())
+                .min_h(layout.workspace_tab_strip_height)
+                .px(layout.workspace_tab_strip_padding_x)
+                .flex_shrink_0()
+                .bg(theme.colors.surface.panel)
+                .prefix(
+                    h_flex()
+                        .items_center()
+                        .gap(theme.style.space.control_gap)
+                        .child(
+                            action_button("workspace-projects", true, cx)
+                                .ghost()
+                                .text_color(theme.colors.text.muted)
+                                .icon(Icon::new(concept(Concept::Back)))
+                                .label(t!("workspace.tab.projects"))
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(Navigate(Route::Projects))
+                                })),
+                        )
+                        .child(
+                            div()
+                                .w(theme.style.border.width)
+                                .h(theme.style.size_metrics(theme.style.default_size).icon)
+                                .bg(theme.colors.border.subtle),
+                        ),
+                )
+                .on_select(cx.processor(move |this, index: usize, window, cx| {
+                    if let Some(target) = select_targets.get(index) {
+                        this.open_target(target.clone(), true, window, cx);
+                    }
+                }))
+                .suffix(h_flex().items_center().child(self.mode_control(cx))),
+            |tabs, item| tabs.item(item),
+        );
+        tabs
             .context_menu(move |index, menu, _window, _cx| {
                 let Some(target) = context_targets.get(index).cloned() else {
                     return menu;
@@ -3422,8 +3404,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
     }
 
     fn mode_control(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let size = cx.global::<AppTheme>().style.default_size;
-        let control = SegmentedControl::new("workspace-mode", self.mode).with_size(size);
+        let control = SegmentedControl::new("workspace-mode", self.mode).with_size(ControlSize::Small);
         let control = WORKSPACE_MODE_CONTROLS
             .into_iter()
             .fold(control, |control, (mode, label)| {
@@ -3677,15 +3658,13 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             .track_focus(&self.right_focus)
             .test_support()
             .child(
-                TabBar::new("workspace-right-tabs")
-                    .px(theme.style.space.control_gap)
-                    .with_size(ControlSize::XSmall)
-                    .selected_index(index)
-                    .children(tabs.iter().map(|tab| {
-                        tab_style(Tab::new(), ControlSize::XSmall, true, cx).label(tab.label())
-                    }))
-                    .on_click(cx.listener(move |this, index: &usize, _, cx| {
-                        if let Some(tab) = tabs.get(*index)
+                Tabs::new("workspace-right-tabs")
+                    .variant(TabsVariant::Solid)
+                    .selected_index(Some(index))
+                    .item(TabItem::new(tabs[0].label()))
+                    .item(TabItem::new(tabs[1].label()))
+                    .on_select(cx.processor(move |this, index: usize, _, cx| {
+                        if let Some(tab) = tabs.get(index)
                             && this.right_tab != *tab
                         {
                             this.right_tab = *tab;
@@ -5526,20 +5505,6 @@ fn creative_drawer_inset(
     px((drawer_width.as_f32() - visible).max(0.))
 }
 
-fn workspace_tab_title(
-    icon: IconName,
-    label: SharedString,
-    size: ControlSize,
-    theme: &AppTheme,
-) -> impl IntoElement {
-    h_flex()
-        .min_w_0()
-        .items_center()
-        .gap(theme.style.space.control_gap)
-        .child(Icon::new(icon).with_size(size).flex_shrink_0())
-        .child(div().min_w_0().truncate().child(label))
-}
-
 fn save_status_tone(state: WorkspaceSaveState, highlight: bool) -> StatusTone {
     match state {
         WorkspaceSaveState::Saved if highlight => StatusTone::Success,
@@ -5647,7 +5612,6 @@ impl Render for WorkspaceShell {
             .map(|target| tab_file_name(target).to_owned())
             .unwrap_or_default();
         let save_badge = self.save_badge(cx);
-        let size = control_size(cx);
         let degraded_count = self
             .app_state
             .read(cx)
@@ -5736,7 +5700,6 @@ impl Render for WorkspaceShell {
             action_button("workspace-run", true, cx)
                 .danger()
                 .outline()
-                .with_size(size)
                 .icon(concept(Concept::Stop))
                 .label(t!("workspace.titlebar.stop"))
                 .on_click(cx.listener(|this, _, _, cx| this.stop_run(cx)))
@@ -5751,7 +5714,6 @@ impl Render for WorkspaceShell {
                 self.mode != CenterMode::Canvas || self.semantic_canvas.is_none(),
                 |button| button.tooltip(t!("workspace.titlebar.run_requires_canvas").to_string()),
             )
-            .with_size(size)
             .icon(concept(Concept::Run))
             .label(t!("workspace.titlebar.run"))
             .on_click(cx.listener(|this, _, _, cx| this.run_canvas(cx)))
@@ -5797,11 +5759,11 @@ impl Render for WorkspaceShell {
         let (left_icon, left_label) = workspace_panel_toggle(Side::Left, left_open);
         let (right_icon, right_label) = workspace_panel_toggle(Side::Right, right_open);
         let title_bar = h_flex()
-            .min_h(rems(2.75))
+            .h(theme.style.layout.workspace_top_bar_height)
             .flex_shrink_0()
             .items_center()
-            .gap_3()
-            .px_3p5()
+            .gap(theme.style.layout.workspace_top_bar_gap)
+            .px(theme.style.layout.workspace_top_bar_padding_x)
             .bg(theme.colors.surface.panel)
             .border_b(theme.style.border.width)
             .border_color(theme.colors.border.subtle)
@@ -5810,14 +5772,13 @@ impl Render for WorkspaceShell {
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .gap_2()
+                    .gap(theme.style.space.control_gap)
                     .child(
                         IconButton::new(
                             "workspace-toggle-left-panel",
                             Icon::new(left_icon),
                             t!(left_label).into_owned(),
                         )
-                        .with_size(size)
                         .shortcut(&ToggleLeftPanel)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_left_panel(cx))),
                     )
@@ -5832,7 +5793,7 @@ impl Render for WorkspaceShell {
                     .min_w_0()
                     .flex_shrink_0()
                     .justify_end()
-                    .gap_1p5()
+                    .gap(theme.style.space.control_gap)
                     .items_center()
                     .child(
                         IconButton::new(
@@ -5875,7 +5836,6 @@ impl Render for WorkspaceShell {
                             Icon::new(right_icon),
                             t!(right_label).into_owned(),
                         )
-                        .with_size(size)
                         .shortcut(&ToggleRightPanel)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_right_panel(cx))),
                     ),
@@ -5884,12 +5844,12 @@ impl Render for WorkspaceShell {
         let columns = self.columns(window, cx);
         let muted = theme.colors.text.muted;
         let status_bar = h_flex()
-            .min_h_6()
+            .h(theme.style.layout.workspace_status_bar_height)
             .flex_shrink_0()
             .items_center()
             .justify_between()
-            .gap_4()
-            .px_2p5()
+            .gap(theme.style.layout.workspace_status_bar_gap)
+            .px(theme.style.layout.workspace_status_bar_padding_x)
             .bg(theme.colors.surface.panel)
             .border_t(theme.style.border.width)
             .border_color(theme.colors.border.subtle)
@@ -5897,7 +5857,7 @@ impl Render for WorkspaceShell {
             .track_focus(&self.status_focus)
             .child(
                 h_flex()
-                    .gap_3()
+                    .gap(theme.style.space.control_gap)
                     .items_center()
                     .min_w_0()
                     .when(self.mini_player.read(cx).visible(cx), |row| {
@@ -5907,7 +5867,7 @@ impl Render for WorkspaceShell {
             )
             .child(
                 h_flex()
-                    .gap_1()
+                    .gap(theme.style.space.control_gap)
                     .items_center()
                     .when(has_node_metrics, |row| {
                         row.child(
@@ -6428,22 +6388,27 @@ mod tests {
     }
 
     #[test]
-    fn workspace_tab_title_composes_icon_and_label_with_the_control_gap() {
+    fn workspace_tabs_use_shared_tabs_with_labeled_menu_and_item_suffixes() {
         let source = include_str!("workspace.rs");
-        let marker = concat!("fn workspace_tab_", "title(");
-        let helper = source
-            .split(marker)
-            .nth(1)
-            .and_then(|rest| rest.split("\n}\n").next())
-            .expect("workspace tab title helper");
-        assert!(helper.contains(".gap(theme.style.space.control_gap)"));
-        assert!(helper.contains(".child(Icon::new(icon).with_size(size)"));
-        assert!(helper.contains(".truncate()"));
-        assert!(helper.contains(".child(label)"));
-        let call = concat!(".child(workspace_tab_", "title(");
-        assert_eq!(source.matches(call).count(), 1);
-        let old_label = concat!(".label(", "label)");
-        assert_eq!(source.matches(old_label).count(), 0);
+        let workspace_tabs = concat!("Tabs::new(\"workspace-", "tabs\")");
+        assert_eq!(source.matches(workspace_tabs).count(), 1);
+        let right_tabs = concat!("Tabs::new(\"workspace-right-", "tabs\")");
+        assert_eq!(source.matches(right_tabs).count(), 1);
+        assert!(source.contains(".menu(true)"));
+        let menu_label = concat!(".menu_label(t!(\"workspace.tabs.", "more\"))");
+        assert!(source.contains(menu_label));
+        let tab_item = concat!("TabItem::new(SharedString::from(", "label))");
+        assert!(source.contains(tab_item));
+        let icon = concat!(".icon(Icon::new(", "icon))");
+        assert!(source.contains(icon));
+        assert!(source.contains(".suffix("));
+        assert!(source.contains(".with_size(ControlSize::Small)"));
+        assert!(source.contains(".min_h(layout.workspace_tab_strip_height)"));
+        assert!(source.contains(".px(layout.workspace_tab_strip_padding_x)"));
+        let helper = concat!("workspace_tab_", "title(");
+        assert!(!source.contains(helper));
+        let legacy = concat!("tab_", "style(");
+        assert!(!source.contains(legacy));
     }
 
     #[test]

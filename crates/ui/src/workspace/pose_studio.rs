@@ -9,6 +9,7 @@ use app::{
     SceneVec3, SkeletonJoint, SymbolId, palette_entry_for_index,
 };
 use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::Size as ComponentSize;
 use gpui_kit::component::button::ButtonVariants as _;
@@ -21,8 +22,8 @@ use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use crate::design::{
-    InlineAlert, SegmentedControl, SegmentedItem, StatusBadge, StatusTone, ToggleChip, ToggleGroup,
-    action_button, check_menu_item, typography,
+    InlineAlert, SegmentedControl, SegmentedItem, SelectTrigger, StatusBadge, StatusTone, ToggleChip,
+    ToggleGroup, action_button, check_menu_item, typography,
 };
 use crate::motion::POSE_PREVIEW_SETTLE;
 
@@ -1411,9 +1412,8 @@ impl PoseStudioPanel {
             .flex_wrap()
             .gap_1()
             .child(
-                action_button("pose-studio-preset", true, cx)
-                    .xsmall()
-                    .dropdown_caret(true)
+                SelectTrigger::new("pose-studio-preset")
+                    .with_size(ComponentSize::XSmall)
                     .label(t!("pose.studio.preset"))
                     .dropdown_menu(move |menu, _, cx| {
                         PosePreset::ALL.into_iter().fold(menu, |menu, preset| {
@@ -1533,14 +1533,11 @@ impl PoseStudioPanel {
                 let menu_choices = choices.clone();
                 let menu_current = current.clone();
                 let swatch = subject_color(subject.color_rgb);
-                let button = action_button(
-                    SharedString::from(format!("pose-studio-bind-{subject_id}")),
-                    !choices.is_empty(),
-                    cx,
-                )
-                .xsmall()
-                .ghost()
-                .dropdown_caret(true)
+                let button = SelectTrigger::new(SharedString::from(format!(
+                    "pose-studio-bind-{subject_id}"
+                )))
+                .with_size(ComponentSize::XSmall)
+                .disabled(choices.is_empty())
                 .label(label)
                 .when(choices.is_empty(), |button| {
                     button.tooltip(t!("pose.studio.no_characters"))

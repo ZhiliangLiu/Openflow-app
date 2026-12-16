@@ -1171,11 +1171,11 @@ impl Render for HistoryView {
             }))
             .child(
                 h_flex()
-                    .min_h(rems(2.75))
+                    .h(theme.style.layout.panel_header_height)
                     .flex_shrink_0()
                     .items_center()
-                    .gap_2()
-                    .px_3()
+                    .gap(theme.style.layout.panel_header_gap)
+                    .px(theme.style.layout.panel_header_padding_x)
                     .border_b(theme.style.border.width)
                     .border_color(theme.colors.border.subtle)
                     .child(

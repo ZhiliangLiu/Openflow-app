@@ -1,11 +1,13 @@
+use std::f32::consts::PI;
 use std::rc::Rc;
 
 use gpui_kit::base::{
     Button, Checkbox, CheckboxIndicator, CheckboxState, NumberInput as BaseNumberInput, StyledExt as _,
-    Switch, SwitchThumb, SwitchTrack, TestSupportExt as _, Toggle,
+    Switch, SwitchThumb, SwitchTrack, TestSupportExt as _, Toggle, h_flex,
 };
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::select::{Select, SelectDelegate, SelectItem, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
@@ -13,15 +15,15 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, Entity, Focusable as _, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Toggled, Window, div,
-    px,
+    AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, Entity, FocusHandle, Focusable as _,
+    Hsla, InteractiveElement, Interactivity, IntoElement, ParentElement as _, Pixels,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
+    Toggled, Window, div, px, radians,
 };
 use rust_i18n::t;
 use theme::{AppTheme, FocusRingPlacement, Interaction, StyleTokens, TypographyRole};
 
-use crate::motion::{self, MotionSpring};
+use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing, MotionSpring};
 
 use super::icons::{Concept, concept};
 use super::surface::layout_style;
@@ -1748,6 +1750,273 @@ impl RenderOnce for ToggleGroup {
     }
 }
 
+fn select_trigger_chevron_rotation(open: bool) -> f32 {
+    if open { PI } else { 0. }
+}
+
+#[derive(IntoElement)]
+pub struct SelectTrigger {
+    id: ElementId,
+    base: Button,
+    label: Option<SharedString>,
+    placeholder: Option<SharedString>,
+    icon: Option<Icon>,
+    invalid: bool,
+    accessibility_label: Option<SharedString>,
+    tooltip: Option<SharedString>,
+    size: Option<Size>,
+    disabled: bool,
+    selected: bool,
+    open: bool,
+    focus: Option<FocusHandle>,
+}
+
+impl SelectTrigger {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        let id = id.into();
+        Self {
+            id: id.clone(),
+            base: Button::new(id),
+            label: None,
+            placeholder: None,
+            icon: None,
+            invalid: false,
+            accessibility_label: None,
+            tooltip: None,
+            size: None,
+            disabled: false,
+            selected: false,
+            open: false,
+            focus: None,
+        }
+    }
+
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
+        self.placeholder = Some(placeholder.into());
+        self
+    }
+
+    pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn invalid(mut self, invalid: bool) -> Self {
+        self.invalid = invalid;
+        self
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
+    }
+
+    pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
+    }
+}
+
+impl Sizable for SelectTrigger {
+    fn with_size(mut self, size: impl Into<Size>) -> Self {
+        self.size = Some(size.into());
+        self
+    }
+}
+
+impl Disableable for SelectTrigger {
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+impl Selectable for SelectTrigger {
+    fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.selected
+    }
+
+    fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+
+    fn is_open(&self) -> bool {
+        self.open
+    }
+}
+
+impl Styled for SelectTrigger {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.base.style()
+    }
+}
+
+impl InteractiveElement for SelectTrigger {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.base.interactivity()
+    }
+}
+
+impl StatefulInteractiveElement for SelectTrigger {}
+
+impl DropdownMenu for SelectTrigger {}
+
+impl RenderOnce for SelectTrigger {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let SelectTrigger {
+            id,
+            mut base,
+            label,
+            placeholder,
+            icon,
+            invalid,
+            accessibility_label,
+            tooltip,
+            size,
+            disabled,
+            selected,
+            open,
+            focus,
+        } = self;
+        let theme = cx.global::<AppTheme>().clone();
+        let theme = &theme;
+        let size = size.unwrap_or(theme.style.default_size);
+        let metrics = theme.style.size_metrics(size);
+        let field = field_frame_style(
+            theme,
+            FieldFrameState {
+                focused: true,
+                invalid,
+                disabled,
+            },
+        );
+        let active = !disabled && (selected || open);
+        let background = if disabled {
+            field.background
+        } else if active {
+            theme.colors.state.selected
+        } else {
+            field.background
+        };
+        let border_color = if disabled {
+            field.border_color
+        } else if active {
+            theme.colors.accent.default
+        } else {
+            field.border_color
+        };
+        let text_color = if disabled {
+            theme.colors.text.muted
+        } else if active {
+            theme.colors.accent.text
+        } else {
+            theme.colors.text.primary
+        };
+        let has_label = label.is_some();
+        let accessible = accessibility_label
+            .or_else(|| label.clone())
+            .or_else(|| placeholder.clone())
+            .unwrap_or_else(|| SharedString::from("Select"));
+        let text = label.or(placeholder).unwrap_or_default();
+        let height = scaled(metrics.input_height, cx);
+        let padding_x = scaled(metrics.input_padding_x, cx);
+        let gap = scaled(metrics.gap, cx);
+        let icon_size = scaled(metrics.icon, cx);
+        let hover_border = theme.border_strong();
+        let ring = field.focus_ring.clone();
+        let angle = motion::transition(
+            (id.clone(), "select-trigger-chevron"),
+            select_trigger_chevron_rotation(open),
+            if window.is_window_active() {
+                MotionDuration::Normal
+            } else {
+                MotionDuration::Instant
+            },
+            MotionEasing::Move,
+            MotionChannel::Spatial,
+            window,
+            cx,
+        );
+        let caller_style = std::mem::take(base.style());
+        let label_color = if disabled || !has_label {
+            theme.colors.text.muted
+        } else if active {
+            theme.colors.accent.text
+        } else {
+            theme.colors.text.primary
+        };
+        let content = h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap(gap)
+            .when_some(icon, |row, icon| {
+                row.child(icon.with_size(Size::Size(icon_size)).flex_shrink_0())
+            })
+            .child(
+                typography(
+                    div().flex_1().min_w_0().truncate(),
+                    TypographyRole::Control,
+                    size,
+                    cx,
+                )
+                .text_color(label_color)
+                .child(text),
+            )
+            .child(
+                Icon::new(concept(Concept::Collapse))
+                    .with_size(Size::Size(icon_size))
+                    .flex_shrink_0()
+                    .rotate(radians(angle))
+                    .text_color(if disabled {
+                        theme.colors.text.muted
+                    } else {
+                        theme.colors.text.secondary
+                    }),
+            );
+        let button = base
+            .disabled(disabled)
+            .selected(selected || open)
+            .accessibility_label(accessible)
+            .aria_expanded(open)
+            .when_some(focus, |button, focus| button.track_focus(&focus))
+            .h(height)
+            .px(padding_x)
+            .gap(gap)
+            .rounded(theme.style.radius.md)
+            .border(field.border_width)
+            .border_color(border_color)
+            .bg(background)
+            .text_color(text_color)
+            .cursor_default()
+            .focus_visible(move |style| style.shadow(ring.clone()))
+            .when(!disabled && !invalid, move |button| {
+                button.hover(move |style| style.border_color(hover_border))
+            })
+            .child(content)
+            .when_some(tooltip, |button, tooltip| {
+                button.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            });
+        button.refine_style(&caller_style)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate gpui_kit as gpui;
@@ -1756,18 +2025,20 @@ mod tests {
     use std::rc::Rc;
 
     use gpui_kit::component::input::InputState;
-    use gpui_kit::component::Size;
+    use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+    use gpui_kit::component::{Root, Selectable as _, Size};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
         App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-        ParentElement as _, Pixels, Render, Styled as _, TestAppContext, Window, div, point, px,
+        ParentElement as _, Pixels, Render, Role, Styled as _, TestAppContext, Window, div,
+        point, px,
     };
     use theme::{AppTheme, FocusRingPlacement, Interaction, ThemePreference, ThemeRegistry};
 
     use super::{
-        CheckboxField, FieldFrameState, InputField, NumberField, SwitchField, checkbox_field_metrics,
-        chip_opacity, field_frame_style, filter_chip_colors, switch_field_metrics,
-        toggle_chip_colors,
+        CheckboxField, FieldFrameState, InputField, NumberField, SelectTrigger, SwitchField,
+        checkbox_field_metrics, chip_opacity, field_frame_style, filter_chip_colors,
+        select_trigger_chevron_rotation, switch_field_metrics, toggle_chip_colors,
     };
 
     fn theme() -> AppTheme {
@@ -2071,5 +2342,137 @@ mod tests {
         let probe = window.debug_bounds("number-probe").expect("number probe");
         assert_eq!(probe.size.height, px(32.));
         assert!(window.debug_bounds("number-field-suffix").is_some());
+    }
+
+    struct SelectTriggerHost;
+
+    impl Render for SelectTriggerHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(240.)).child(
+                SelectTrigger::new("select-trigger")
+                    .label("Precision")
+                    .accessibility_label("Choose style"),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn select_trigger_uses_medium_height_and_field_tokens(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) = cx.add_window_view(|_, _| SelectTriggerHost);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let trigger = window.find_by_label("Choose style");
+            assert_eq!(trigger.bounds().size.height, px(32.));
+        });
+        let theme = theme();
+        let frame = field_frame_style(
+            &theme,
+            FieldFrameState {
+                focused: true,
+                invalid: false,
+                disabled: false,
+            },
+        );
+        assert_eq!(frame.border_width, theme.style.border.width);
+        assert_eq!(frame.border_color, theme.border_control());
+        assert_eq!(
+            frame.focus_ring,
+            theme.focus_ring(FocusRingPlacement::Inset, theme.colors.surface.sunken)
+        );
+        assert_eq!(frame.focus_ring.len(), 1);
+        assert_eq!(select_trigger_chevron_rotation(false), 0.);
+        assert_eq!(select_trigger_chevron_rotation(true), std::f32::consts::PI);
+    }
+
+    struct SelectMenuHost {
+        selected: Rc<Cell<bool>>,
+        disabled: bool,
+    }
+
+    impl Render for SelectMenuHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let selected = self.selected.clone();
+            div().size_full().child(
+                SelectTrigger::new("select-menu")
+                    .label("Current")
+                    .accessibility_label("Choose option")
+                    .disabled(self.disabled)
+                    .dropdown_menu(move |menu, _, _| {
+                        let selected = selected.clone();
+                        menu.item(
+                            PopupMenuItem::new("Option")
+                                .on_click(move |_, _, _| selected.set(true)),
+                        )
+                    }),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn select_trigger_menu_opens_and_selects(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let selected = Rc::new(Cell::new(false));
+        let host_selected = selected.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            Root::new(
+                cx.new(move |_| SelectMenuHost {
+                    selected: host_selected,
+                    disabled: false,
+                }),
+                window,
+                cx,
+            )
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let trigger = window.find_by_label("Choose option");
+            assert_eq!(trigger.role(), Some(Role::Button));
+            window.click("select-menu", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.within("popup-menu").try_find_by_label("Option").is_some());
+            window.press("down", cx);
+            window.press("enter", cx);
+        });
+        assert!(selected.get());
+    }
+
+    #[gpui_kit::test]
+    fn disabled_select_trigger_does_not_open(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_, window) = cx.add_window_view(|window, cx| {
+            Root::new(
+                cx.new(|_| SelectMenuHost {
+                    selected: Rc::new(Cell::new(false)),
+                    disabled: true,
+                }),
+                window,
+                cx,
+            )
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("select-menu", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("popup-menu").is_none());
+        });
+    }
+
+    #[test]
+    fn select_trigger_keeps_open_and_selected_state_independent() {
+        let trigger = SelectTrigger::new("select-state").selected(true);
+        assert!(trigger.is_selected());
+        assert!(!trigger.is_open());
+        let trigger = trigger.open(true);
+        assert!(trigger.is_open());
+        assert!(trigger.is_selected());
     }
 }

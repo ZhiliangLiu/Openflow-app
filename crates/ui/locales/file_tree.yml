@@ -314,3 +314,6 @@ file_tree.template.action.open_in_workspace:
 file_tree.template.toast.opened_editor:
   en: 'Opened %{location} in local editor'
   zh-CN: '已在本地编辑器中打开 %{location}'
+file_tree.tabs.more:
+  en: 'All tabs'
+  zh-CN: '全部标签页'

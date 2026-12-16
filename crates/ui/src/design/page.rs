@@ -1,4 +1,4 @@
-use gpui_kit::base::{StyledExt as _, h_flex, v_flex};
+use gpui_kit::base::{StyledExt as _, TestSupportExt as _, h_flex, v_flex};
 use gpui_kit::component::{IconName, button::ButtonVariants as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -340,6 +340,7 @@ impl RenderOnce for SectionHeader {
 pub struct FloatingToolbar {
     id: ElementId,
     children: Vec<AnyElement>,
+    min_width: Option<Pixels>,
 }
 
 impl FloatingToolbar {
@@ -347,7 +348,13 @@ impl FloatingToolbar {
         Self {
             id: id.into(),
             children: Vec::new(),
+            min_width: None,
         }
+    }
+
+    pub fn min_width(mut self, width: impl Into<Pixels>) -> Self {
+        self.min_width = Some(width.into());
+        self
     }
 }
 
@@ -360,19 +367,24 @@ impl ParentElement for FloatingToolbar {
 impl RenderOnce for FloatingToolbar {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
-        let metrics = theme.style.size_metrics(theme.style.default_size);
-        div().id(self.id).child(
-            Surface::new()
-                .variant(SurfaceVariant::Floating)
-                .padding(theme.style.space.control_gap)
-                .child(
-                    h_flex()
-                        .items_center()
-                        .h(metrics.button_height)
-                        .gap(theme.style.space.control_gap)
-                        .children(self.children),
-                ),
-        )
+        let layout = theme.style.layout;
+        div()
+            .id(self.id)
+            .test_support()
+            .child(
+                Surface::new()
+                    .variant(SurfaceVariant::Floating)
+                    .padding(layout.floating_toolbar_padding_x)
+                    .h(layout.floating_toolbar_height)
+                    .when_some(self.min_width, |surface, width| surface.min_w(width))
+                    .child(
+                        h_flex()
+                            .h_full()
+                            .items_center()
+                            .gap(layout.floating_toolbar_gap)
+                            .children(self.children),
+                    ),
+            )
     }
 }
 
@@ -407,14 +419,15 @@ impl RenderOnce for ToolbarSeparator {
 mod tests {
     extern crate gpui_kit as gpui;
 
-    use super::{PageScaffold, PageWidth};
+    use super::{FloatingToolbar, PageScaffold, PageWidth};
+    use gpui_kit::base::h_flex;
     use gpui_kit::component::Root;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
         Render, Styled as _, TestAppContext, TestSupportExt as _, Window, div, px, size,
     };
-    use theme::{ThemePreference, ThemeRegistry};
+    use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
     #[test]
     fn page_widths_use_their_layout_tokens() {
@@ -469,6 +482,44 @@ mod tests {
             window.render_frame(cx);
             let content = window.find("reading-content").bounds();
             assert_eq!(content.origin.x, theme.style.layout.page_padding_x);
+        });
+    }
+
+    struct FloatingToolbarHost;
+
+    impl Render for FloatingToolbarHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = cx.global::<AppTheme>();
+            h_flex().child(
+                FloatingToolbar::new("floating-toolbar")
+                    .min_width(theme.style.layout.zoom_bar_min_width)
+                    .child(
+                        div()
+                            .id("floating-probe")
+                            .test_support()
+                            .w(px(40.))
+                            .h(px(16.)),
+                    ),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn floating_toolbar_uses_layout_tokens(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+            theme::install(theme, cx);
+        });
+        let (_, window) = cx.add_window_view(|_, _| FloatingToolbarHost);
+        let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let bar = window.find("floating-toolbar").bounds();
+            let probe = window.find("floating-probe").bounds();
+            assert_eq!(bar.size.height, theme.style.layout.floating_toolbar_height);
+            assert_eq!(bar.size.width, theme.style.layout.zoom_bar_min_width);
+            assert_eq!(probe.center().y, bar.center().y);
         });
     }
 }

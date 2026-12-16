@@ -1776,7 +1776,10 @@ impl SettingsShell {
             .gap(theme.style.space.control_gap)
             .items_center()
             .child(
-                div().w(rems(12.)).flex_shrink_0().child(
+                div()
+                    .w(theme.style.layout.settings_slider_width)
+                    .flex_shrink_0()
+                    .child(
                     Slider::new(&self.scale_slider)
                         .horizontal()
                         .w_full()
@@ -1862,7 +1865,7 @@ impl SettingsShell {
                     InputField::new(&self.accent_hex)
                         .invalid(self.accent_invalid)
                         .aria_label(t!("settings.appearance.accent_custom").into_owned())
-                        .w(rems(7.5)),
+                        .w(theme.style.layout.accent_input_width),
                 ),
         );
         let accent_error = self
@@ -2397,7 +2400,10 @@ impl SettingsShell {
             .gap(theme.style.space.control_gap)
             .child(
                 typography(
-                    div().max_w(rems(30.)).min_w_0().whitespace_normal(),
+                    div()
+                        .max_w(theme.style.layout.about_description_max_width)
+                        .min_w_0()
+                        .whitespace_normal(),
                     TypographyRole::Code,
                     theme.style.default_size,
                     cx,

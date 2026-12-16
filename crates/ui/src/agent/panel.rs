@@ -2844,12 +2844,12 @@ impl AgentPanel {
             * crate::design::text_scale(cx);
         let rename_text_color = theme.colors.text.primary;
         h_flex()
-            .min_h(rems(2.75))
+            .h(theme.style.layout.panel_header_height)
             .flex_shrink_0()
             .items_center()
             .justify_between()
-            .gap_2()
-            .px_3()
+            .gap(theme.style.layout.panel_header_gap)
+            .px(theme.style.layout.panel_header_padding_x)
             .border_b(border_width)
             .border_color(border_color)
             .child(h_flex().flex_1().min_w_0().map(|row| {

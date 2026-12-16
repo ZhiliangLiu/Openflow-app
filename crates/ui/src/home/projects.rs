@@ -27,7 +27,7 @@ use crate::design::{
     AppMenu, AppMenuItem, ArtTone, CheckboxField, CountBadge, CoverArt, EmptyState,
     EmptyStateVariant, Field, FilterBar, GenerativeArt, InlineAlert, InputField,
     InteractiveSurface, Row, SearchField, SegmentedControl, SegmentedItem, StatusBadge,
-    StatusTone, Surface, action_button, typography,
+    SelectTrigger, StatusTone, Surface, action_button, typography,
 };
 use crate::format::{self, integer};
 use crate::home::new_project::{
@@ -1909,7 +1909,7 @@ impl Render for ProjectsView {
         };
         let list_metrics = ListMetrics {
             gap: theme.style.size_metrics(size).gap,
-            row_height: rems(2.75).to_pixels(window.rem_size()),
+            row_height: layout.project_table_row_height,
             status_width: layout.dialog_sm * 0.45,
             canvases_width: layout.reading_width * 0.22,
             opened_width: layout.reading_width * 0.22,
@@ -2268,9 +2268,8 @@ impl ProjectsView {
             ProjectSort::LastOpened => t!("projects.sort.recent"),
             ProjectSort::Name => t!("projects.sort.name"),
         };
-        let sort_button = action_button(ids.sort, true, cx)
+        let sort_button = SelectTrigger::new(ids.sort)
             .label(sort_label)
-            .dropdown_caret(true)
             .dropdown_menu(sort_menu);
         let view_control = SegmentedControl::new(ids.view, mode)
             .item(

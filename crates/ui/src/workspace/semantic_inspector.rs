@@ -10,7 +10,6 @@ use gpui_kit::component::description_list::{DescriptionItem, DescriptionList};
 use gpui_kit::component::input::{Escape, InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::select::{SelectEvent, SelectState};
-use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
     Disableable as _, Icon, IndexPath, Sizable, Size, Size as ComponentSize, WindowExt as _,
@@ -48,13 +47,13 @@ use crate::design::{
     EmptyState, EmptyStateVariant, Field, FieldRow, HoldToConfirmButton, IconButton, InlineAlert,
     InputField, MentionAcceptance, MentionPicker, MentionState, ReferenceAnchor,
     ReferenceDetails, ReferenceDetailsEvent, ScrollRegion, SearchField, SegmentedControl,
-    SegmentedItem, SelectField, StatusBadge, StatusDot, StatusTone, Surface, SurfaceVariant,
-    SwitchField, TextareaField, action_button,
+    SegmentedItem, SelectField, SelectTrigger, StatusBadge, StatusDot, StatusTone, Surface,
+    SurfaceVariant, SwitchField, TabItem, Tabs, TabsVariant, TextareaField, action_button,
     apply_mention, apply_reference_edit, check_menu_item, completion_with_recency,
     format_diagnostic, format_diagnostic_error, link_button,
     mention_page_size, mention_refinement_marker, recent_mentions, record_recent_mention,
     canvas_image_candidates, reference_addresses, reference_at_offset, reference_catalog_for,
-    reopen_closed_chip_for_refinement, tab_style, typography, with_description_only,
+    reopen_closed_chip_for_refinement, typography, with_description_only,
 };
 use crate::settings::{SettingsChoice, choice_select, is_select_confirm};
 use crate::state::{AppState, ErrorCenter, UiPreferences};
@@ -5833,24 +5832,24 @@ impl Render for SemanticInspector {
                 .and_then(|selected| variants.iter().position(|(id, _)| id == selected))
                 .unwrap_or_default();
             let variants_for_click = variants.clone();
-            let tabs = variants
+            variants
                 .iter()
-                .map(|(id, name)| {
-                    let label = if id == "default" {
-                        t!("workspace.inspector.base_variant", name = name).into_owned()
-                    } else {
-                        name.clone()
-                    };
-                    tab_style(Tab::new(), Size::XSmall, true, cx).label(label)
-                })
-                .collect::<Vec<_>>();
-            TabBar::new("semantic-inspector-variants")
-                .underline()
-                .with_size(Size::XSmall)
-                .selected_index(selected_index)
-                .children(tabs)
-                .on_click(cx.listener(move |this, index: &usize, window, cx| {
-                    if let Some((id, _)) = variants_for_click.get(*index) {
+                .fold(
+                    Tabs::new("semantic-inspector-variants")
+                        .variant(TabsVariant::Underline)
+                        .menu(true)
+                        .selected_index(Some(selected_index)),
+                    |tabs, (id, name)| {
+                        let label = if id == "default" {
+                            t!("workspace.inspector.base_variant", name = name).into_owned()
+                        } else {
+                            name.clone()
+                        };
+                        tabs.item(TabItem::new(label))
+                    },
+                )
+                .on_select(cx.processor(move |this, index: usize, window, cx| {
+                    if let Some((id, _)) = variants_for_click.get(index) {
                         this.select_variant(id.clone(), window, cx);
                     }
                 }))
@@ -5866,9 +5865,9 @@ impl Render for SemanticInspector {
         let category_editor = is_entity.then(|| {
             let category_value =
                 EntityCategory::from_kind(row.entity_kind().map(|kind| kind.as_str()));
-            action_button("semantic-inspector-category", !self.saving, cx)
+            SelectTrigger::new("semantic-inspector-category")
                 .with_size(theme.style.default_size)
-                .dropdown_caret(true)
+                .disabled(self.saving)
                 .label(category.clone())
                 .dropdown_menu({
                     let panel = cx.entity().downgrade();
@@ -6842,9 +6841,9 @@ impl Render for SemanticInspector {
                     let inspector_weak = cx.weak_entity();
                     let with_ref = inspector_weak.clone();
                     let desc_only = inspector_weak;
-                    action_button("semantic-inspector-entity-generate-image", !self.saving, cx)
-                        .xsmall()
-                        .dropdown_caret(true)
+                    SelectTrigger::new("semantic-inspector-entity-generate-image")
+                        .with_size(Size::XSmall)
+                        .disabled(self.saving)
                         .label(label)
                         .dropdown_menu(move |menu, _, cx| {
                             let with_ref = with_ref.clone();
@@ -7094,14 +7093,10 @@ impl SemanticInspector {
         let save_to_entity = has_image_output.then(|| {
             let inspector_weak = cx.weak_entity();
             let targets_state = self.app_state.clone();
-            action_button(
-                "generation-save-adopted-to-entity",
-                !self.saving && !self.generation_busy,
-                cx,
-            )
-            .xsmall()
-            .dropdown_caret(true)
-            .label(t!("workspace.inspector.save_adopted_to_entity"))
+            SelectTrigger::new("generation-save-adopted-to-entity")
+                .with_size(Size::XSmall)
+                .disabled(self.saving || self.generation_busy)
+                .label(t!("workspace.inspector.save_adopted_to_entity"))
             .dropdown_menu(move |menu, _, cx| {
                 crate::canvas::candidate_strip::entity_save_targets(&targets_state, cx)
                     .into_iter()
@@ -9562,9 +9557,9 @@ impl SemanticInspector {
             add_input_menu_entries(snapshot, row, self.generation_schema.as_ref(), &self.canvas_media);
         let add_panel = cx.weak_entity();
         let thumbnails = self.thumbnails.clone();
-        let add_button = action_button("generation-add-input", enabled, cx)
-            .xsmall()
-            .dropdown_caret(true)
+        let add_button = SelectTrigger::new("generation-add-input")
+            .with_size(Size::XSmall)
+            .disabled(!enabled)
             .label(t!("workspace.inspector.inputs.add"))
             .dropdown_menu(move |menu, window, cx| {
                 let mut app_menu = AppMenu::new();
@@ -10854,9 +10849,9 @@ impl SemanticInspector {
                     .id(control_id("menu"))
                     .test_support()
                     .child(
-                        action_button(control_id("menu-trigger"), enabled, cx)
-                            .xsmall()
-                            .dropdown_caret(true)
+                        SelectTrigger::new(control_id("menu-trigger"))
+                            .with_size(Size::XSmall)
+                            .disabled(!enabled)
                             .label(SharedString::from(label))
                             .dropdown_menu(move |menu, _, cx| {
                                 allowed.iter().fold(menu, |menu, value| {

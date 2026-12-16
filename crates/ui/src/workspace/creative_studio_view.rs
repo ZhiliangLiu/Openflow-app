@@ -29,8 +29,8 @@ use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, 
 use crate::design::{
     CheckboxField, ColumnAlign, ColumnWidth, EmptyState, EmptyStateVariant, InlineAlert,
     InputField, ScrollRegion, SimpleTable, StatusBadge, StatusTone, Surface, SurfaceVariant,
-    TableColumn, TableRow, ToggleChip, IconButton, ToolbarSeparator, action_button, menu_item,
-    reference_source_address, typography,
+    TableColumn, TableRow, TabItem, Tabs, TabsVariant, ToggleChip, IconButton, SelectTrigger,
+    action_button, menu_item, reference_source_address, typography,
 };
 use crate::format;
 use crate::state::AppState;
@@ -48,7 +48,6 @@ const THUMBNAIL_CACHE_BYTES: usize = 64 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DrawerNavEntry {
-    id: &'static str,
     drawer: CreativeStudioDrawer,
     icon: Concept,
     label: &'static str,
@@ -56,19 +55,16 @@ struct DrawerNavEntry {
 
 const PRODUCTION_DRAWERS: [DrawerNavEntry; 3] = [
     DrawerNavEntry {
-        id: "studio-nav-rough-cut",
         drawer: CreativeStudioDrawer::RoughCutStrip,
         icon: Concept::Video,
         label: "studio.rough_cut.title",
     },
     DrawerNavEntry {
-        id: "studio-nav-lightbox",
         drawer: CreativeStudioDrawer::LightboxTriage,
         icon: Concept::Image,
         label: "studio.lightbox.title",
     },
     DrawerNavEntry {
-        id: "studio-nav-matrix",
         drawer: CreativeStudioDrawer::MatrixShoot,
         icon: Concept::MediaModels,
         label: "studio.matrix.title",
@@ -77,31 +73,26 @@ const PRODUCTION_DRAWERS: [DrawerNavEntry; 3] = [
 
 const REVIEW_DRAWERS: [DrawerNavEntry; 5] = [
     DrawerNavEntry {
-        id: "studio-nav-contact-sheet",
         drawer: CreativeStudioDrawer::EntityContactSheet,
         icon: Concept::AssetLibrary,
         label: "studio.contact_sheet.title",
     },
     DrawerNavEntry {
-        id: "studio-nav-audio-first",
         drawer: CreativeStudioDrawer::AudioFirstPlanner,
         icon: Concept::Audio,
         label: "studio.audio_first.title",
     },
     DrawerNavEntry {
-        id: "studio-nav-staleness",
         drawer: CreativeStudioDrawer::StalenessInspector,
         icon: Concept::Retry,
         label: "studio.staleness.title",
     },
     DrawerNavEntry {
-        id: "studio-nav-recipes",
         drawer: CreativeStudioDrawer::RecipeLibrary,
         icon: Concept::Canvas,
         label: "studio.recipes.title",
     },
     DrawerNavEntry {
-        id: "studio-nav-script-sync",
         drawer: CreativeStudioDrawer::ScriptCanvasSync,
         icon: Concept::Document,
         label: "studio.script_sync.title",
@@ -911,35 +902,37 @@ impl CreativeStudioPanel {
     fn render_drawer_nav(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>();
         let space = theme.style.space.clone();
-        let mut row = h_flex()
+        let entries = drawer_nav_groups()
+            .into_iter()
+            .flat_map(|group| group.iter().copied())
+            .collect::<Vec<_>>();
+        let selected_index = entries
+            .iter()
+            .position(|entry| entry.drawer == self.state.active_drawer);
+        let nav_entries = entries.clone();
+        let tabs = entries
+            .iter()
+            .fold(
+                Tabs::new("studio-drawer-tabs").variant(TabsVariant::Solid)
+                    .menu(true)
+                    .menu_label(t!("studio.drawer.more"))
+                    .selected_index(selected_index),
+                |tabs, entry| {
+                    tabs.item(TabItem::new(t!(entry.label).to_string()).icon(concept(entry.icon)))
+                },
+            )
+            .on_select(cx.processor(move |this, index: usize, window, cx| {
+                if let Some(entry) = nav_entries.get(index) {
+                    this.request_drawer(entry.drawer, cx);
+                    this.focus(window, cx);
+                }
+            }));
+        v_flex()
             .w_full()
             .flex_shrink_0()
-            .items_center()
-            .gap(space.control_gap)
-            .py(space.control_gap);
-        for (group_index, group) in drawer_nav_groups().iter().enumerate() {
-            if group_index > 0 {
-                row = row.child(ToolbarSeparator::new());
-            }
-            for entry in group.iter().copied() {
-                let selected = self.state.active_drawer == entry.drawer;
-                row = row.child(
-                    IconButton::new(
-                        entry.id,
-                        concept(entry.icon),
-                        t!(entry.label).to_string(),
-                    )
-                    .selected(selected)
-                    .toggled(selected)
-                    .with_size(ControlSize::Small)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.request_drawer(entry.drawer, cx);
-                        this.focus(window, cx);
-                    })),
-                );
-            }
-        }
-        row.into_any_element()
+            .py(space.control_gap)
+            .child(tabs)
+            .into_any_element()
     }
 
     fn render_rough_cut(&self, frames: &StudioFrames, cx: &mut Context<Self>) -> AnyElement {
@@ -1178,9 +1171,8 @@ impl CreativeStudioPanel {
             .flex_wrap()
             .gap(space.control_gap)
             .child(
-                action_button("rough-cut-export-menu", true, cx)
+                SelectTrigger::new("rough-cut-export-menu")
                     .label(t!("studio.rough_cut.export.label").to_string())
-                    .dropdown_caret(true)
                     .with_size(ControlSize::Small)
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, cx| {
                         for (export_format, _, label) in ROUGH_CUT_EXPORTS {
@@ -1593,9 +1585,8 @@ impl CreativeStudioPanel {
                                 cx,
                             ))
                             .child(
-                                action_button("pin-to-fix-category", true, cx)
+                                SelectTrigger::new("pin-to-fix-category")
                                     .label(category_label)
-                                    .dropdown_caret(true)
                                     .with_size(ControlSize::XSmall)
                                     .dropdown_menu(move |mut menu, _, cx| {
                                         for category in ANNOTATION_CATEGORIES {
@@ -3614,18 +3605,19 @@ mod tests {
     }
 
     #[test]
-    fn drawer_nav_groups_keep_eight_unique_ids() {
+    fn drawer_nav_groups_keep_eight_unique_drawers() {
         let groups = drawer_nav_groups();
         assert_eq!(groups.len(), 2);
-        let ids = groups
+        let drawers = groups
             .iter()
-            .flat_map(|group| group.iter().map(|entry| entry.id))
+            .flat_map(|group| group.iter().map(|entry| entry.drawer))
             .collect::<Vec<_>>();
-        assert_eq!(ids.len(), 8);
-        assert_eq!(ids.first().copied(), Some("studio-nav-rough-cut"));
-        assert_eq!(ids.last().copied(), Some("studio-nav-script-sync"));
+        assert_eq!(drawers.len(), 8);
+        assert_eq!(drawers.first().copied(), Some(CreativeStudioDrawer::RoughCutStrip));
+        assert_eq!(drawers.last().copied(), Some(CreativeStudioDrawer::ScriptCanvasSync));
         assert_eq!(
-            ids.iter()
+            drawers
+                .iter()
                 .copied()
                 .collect::<std::collections::BTreeSet<_>>()
                 .len(),

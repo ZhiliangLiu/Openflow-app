@@ -248,6 +248,8 @@ Description Body 13/21 text.secondary (≤ 2 lines, max width 640)
 | Floating toolbar FloatingToolbar | 44 | Canvas, media viewer | See [Component Interfaces · FloatingToolbar](COMPONENTS.md#floatingtoolbar) |
 | Workspace top bar | 44 | Top of the workspace | See Shell Regions above |
 
+Floating toolbars and ZoomBars use `layout.floating_toolbar_height` 44 with horizontal padding `floating_toolbar_padding_x` 4 and item gap `floating_toolbar_gap` 2. The ZoomBar minimum width is `layout.zoom_bar_min_width` 166.
+
 Controls in the same toolbar group share a height (the `button_height` row of the Size table); when text buttons and icon buttons are mixed, icon buttons are square.
 
 ## Splits

@@ -34,7 +34,7 @@ use super::icons::{Concept, concept};
 use super::rolling_number::RollingNumber;
 use super::scroll_region::{contain_vertical_scroll, persistent_scroll_handle};
 use super::toast::Toast;
-use super::{IconButton, StatusDot, StatusTone, action_button, selected_control, typography};
+use super::{IconButton, StatusDot, StatusTone, action_button, scaled, selected_control, typography};
 
 const SOURCE_SEPARATOR: &str = " · ";
 
@@ -195,6 +195,8 @@ impl Selectable for TaskCenterButton {
 
 impl RenderOnce for TaskCenterButton {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let compact = scaled(theme.style.layout.workspace_status_bar_height, cx);
         let label = t!("tasks.entry").into_owned();
         let description = if self.attention {
             format!("{label} · {}", t!("home.activity.needs_attention"))
@@ -207,7 +209,8 @@ impl RenderOnce for TaskCenterButton {
             .icon(Icon::new(concept(Concept::Tasks)))
             .accessibility_label(description.clone())
             .tooltip(description)
-            .when(self.icon_only, |button| button.xsmall())
+            .h(compact)
+            .when(self.icon_only, |button| button.w(compact).px_0())
             .when(!self.icon_only, |button| button.label(label))
             .when_some(self.focus_handle.as_ref(), |button, focus| {
                 button.track_focus(focus)
@@ -1247,6 +1250,10 @@ mod tests {
         let button = window.update(|window, _| window.find("task-button"));
         assert_eq!(button.role(), Some(Role::Button));
         assert_eq!(button.label(), Some("Tasks · Needs attention"));
+        assert_eq!(
+            button.bounds().size.height,
+            theme().style.layout.workspace_status_bar_height
+        );
         assert!(button.visible());
     }
 

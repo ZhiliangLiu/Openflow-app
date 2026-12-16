@@ -1,6 +1,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar, TabVariant as KitTabVariant};
@@ -8,8 +9,8 @@ use gpui_kit::component::{Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, ClickEvent, Context, ElementId, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div,
+    ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, Window, div,
 };
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
@@ -84,6 +85,13 @@ pub struct Tabs {
     menu_label: Option<SharedString>,
     on_select: Option<Rc<TabSelect>>,
     context_menu: Option<Rc<TabContextMenu>>,
+    style: StyleRefinement,
+}
+
+impl Styled for Tabs {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
 }
 
 impl Tabs {
@@ -100,6 +108,7 @@ impl Tabs {
             menu_label: None,
             on_select: None,
             context_menu: None,
+            style: StyleRefinement::default(),
         }
     }
 
@@ -195,6 +204,7 @@ impl RenderOnce for Tabs {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
+        let style = self.style;
         let metrics = theme.style.size_metrics(size);
         let select = self.on_select.clone();
         let selected_index = self.selected_index;
@@ -348,7 +358,8 @@ impl RenderOnce for Tabs {
                 })
             })
             .selected_index(selected_index.unwrap_or(usize::MAX))
-            .children(item_tabs);
+            .children(item_tabs)
+            .refine_style(&style);
         bar
     }
 }

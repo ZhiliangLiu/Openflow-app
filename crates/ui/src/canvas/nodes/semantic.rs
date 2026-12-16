@@ -6084,7 +6084,7 @@ impl SemanticCanvasPanel {
             .when(empty, |surface| {
                 let add = action_button("semantic-canvas-empty-add", can_add, cx)
                     .label(t!("canvas.semantic.add_node"))
-                    .icon(Icon::new(concept(Concept::Add)).xsmall())
+                    .icon(Icon::new(concept(Concept::Add)))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_add_menu(None, window, cx);
                     }));
@@ -6113,7 +6113,7 @@ impl SemanticCanvasPanel {
                         action_button("semantic-canvas-add", self.document.is_some(), cx)
                             .ghost()
                             .label(t!("canvas.semantic.add_node"))
-                            .icon(Icon::new(concept(Concept::Add)).xsmall())
+                            .icon(Icon::new(concept(Concept::Add)))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_add_menu(None, window, cx);
                             })),
@@ -6125,7 +6125,7 @@ impl SemanticCanvasPanel {
                         )
                         .ghost()
                         .label(t!("canvas.semantic.arrange"))
-                        .icon(Icon::new(concept(Concept::AutoArrange)).xsmall())
+                        .icon(Icon::new(concept(Concept::AutoArrange)))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.arrange_canvas(None, Some(window), cx);
                         })),
@@ -6137,11 +6137,8 @@ impl SemanticCanvasPanel {
                 let percent = (self.viewport.zoom * 100.0).round() as u32;
                 let label = crate::format::percentage(percent);
                 let bar_bottom = margin
-                    + theme
-                        .style
-                        .size_metrics(theme.style.default_size)
-                        .button_height
-                    + theme.style.space.control_gap * 3.0;
+                    + theme.style.layout.floating_toolbar_height
+                    + theme.style.layout.canvas_edge_margin;
                 surface
                     .child(
                         div()
@@ -6151,6 +6148,7 @@ impl SemanticCanvasPanel {
                             .occlude()
                             .child(
                                 FloatingToolbar::new("semantic-canvas-zoom")
+                                    .min_width(theme.style.layout.zoom_bar_min_width)
                                     .child(
                                         IconButton::new(
                                             "semantic-canvas-zoom-out",
@@ -6167,13 +6165,13 @@ impl SemanticCanvasPanel {
                                         div()
                                             .flex()
                                             .justify_center()
-                                            .min_w(px(40.0))
+                                            .min_w(theme.style.size_metrics(theme.style.default_size).button_height + theme.style.space.control_gap)
                                             .px(theme.style.space.control_gap)
                                             .child(
                                                 typography(
                                                     Label::new(label.clone()),
                                                     TypographyRole::Metadata,
-                                                    Size::XSmall,
+                                                    theme.style.default_size,
                                                     cx,
                                                 )
                                                 .text_color(theme.colors.text.muted),
