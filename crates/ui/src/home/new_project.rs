@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::{TestSupportExt as _, h_flex, v_flex};
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -674,6 +674,7 @@ impl Render for MigrationResultContent {
                     .child(
                         div()
                             .id("migration-project-path")
+                            .test_support()
                             .w_full()
                             .min_w_0()
                             .tooltip(move |window, cx| {
@@ -1876,20 +1877,26 @@ impl Render for NewProjectDialog {
         };
         let language_error: Option<SharedString> = language_invalid
             .then(|| t!("projects.new.language_invalid").into_owned().into());
-        let language_control: AnyElement = if self.language_custom {
-            InputField::new(&self.language)
-                .invalid(language_invalid)
-                .disabled(!enabled)
-                .aria_label(t!("projects.new.language").into_owned())
-                .w_full()
-                .into_any_element()
-        } else {
-            SelectField::new(&self.language_select)
-                .accessibility_label(t!("projects.new.language").into_owned())
-                .disabled(!enabled)
-                .w_full()
-                .into_any_element()
-        };
+        let language_control = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .child(
+                SelectField::new(&self.language_select)
+                    .accessibility_label(t!("projects.new.language").into_owned())
+                    .disabled(!enabled)
+                    .w_full(),
+            )
+            .when(self.language_custom, |column| {
+                column.child(
+                    InputField::new(&self.language)
+                        .invalid(language_invalid)
+                        .disabled(!enabled)
+                        .aria_label(t!("projects.new.language").into_owned())
+                        .w_full(),
+                )
+            })
+            .into_any_element();
         let language_field = Field::new(t!("projects.new.language"))
             .description(language_description)
             .error(language_error)

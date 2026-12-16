@@ -1038,10 +1038,12 @@ fn query_mode<'a>(query: &'a str, base_mode: PaletteMode) -> (PaletteMode, &'a s
     .unwrap_or((base_mode, query))
 }
 
+#[cfg(test)]
 fn parse_query(query: &str) -> (PaletteMode, &str) {
     query_mode(query, PaletteMode::All)
 }
 
+#[cfg(test)]
 fn visible_sections(
     entries: &[PaletteEntry],
     recent: &[PaletteCommand],

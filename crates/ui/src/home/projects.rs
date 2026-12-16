@@ -2586,10 +2586,9 @@ mod tests {
     use super::{
         DeleteProjectOptions, ProjectCount, ProjectFilter, ProjectSort, ProjectsView, RenameState,
         arranged_project_indices, filter_row_height, grid_columns, metadata_height,
-        project_card_surface, project_count, project_filter_ids, project_metadata,
-        rename_disabled_reason, rename_has_invalid_characters, rename_stem_selection,
-        uniform_grid_rows,
-        visible_project_indices,
+        project_card_summary, project_card_surface, project_count, project_filter_ids,
+        project_metadata, rename_disabled_reason, rename_has_invalid_characters,
+        rename_stem_selection, uniform_grid_rows, visible_project_indices,
     };
     use crate::design::action_button;
     use crate::design::menu_item;
@@ -3017,6 +3016,30 @@ mod tests {
         );
         assert_eq!(project_metadata([Some(""), Some("just now")]), Some("just now".to_owned()));
         assert_eq!(project_metadata([None, None]), None);
+    }
+
+    #[test]
+    fn project_card_summary_merges_overview_metadata() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        let directory = harness.data_directory().join("card-summary-project");
+        std::fs::create_dir_all(&directory).expect("project directory");
+        let project = runtime
+            .block_on(handle.create_semantic_project(app::NewSemanticProject::new(
+                directory,
+                "Card Summary",
+            )))
+            .expect("create project");
+        let summary = runtime
+            .block_on(project_card_summary(&handle, project.directory()))
+            .expect("project summary");
+        assert_eq!(summary.canvas_count(), Some(1));
+        assert!(summary.last_opened_ms().is_some());
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
     #[test]

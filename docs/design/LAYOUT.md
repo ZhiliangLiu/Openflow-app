@@ -183,7 +183,7 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 ```
 
 - Content column is capped at `layout.dialog_lg` 560 on the first step and `layout.reading_width` 720 on later steps. The first step centers the content column and artwork as a group; later steps are left-aligned at the page inset. The first step centers vertically in the body; later steps start at `page_padding_top` (24 under Short). The step toolbar pads its top and bottom by `space.panel_padding`.
-- Welcome occupies the window without a sidebar. Pair the first step with a rounded 4:3 art card. Under Compact the artwork moves behind the content. Later steps place the form below a banner.
+- Welcome occupies the window without a sidebar. Pair the first step with a rounded 4:3 art card. Under Compact the artwork shrinks to a smaller side card beside the content. Later steps place the form below a banner.
 - Each step has exactly one primary action inside the content; `Back` sits in the fixed footer, `Skip` is an Outline button at the top right, and the Welcome step's language dropdown is an Outline control showing the current language. Step count ≤ 4.
 - When the new project is presented as a Dialog `dialog_md`, it also follows "one primary action per step".
 

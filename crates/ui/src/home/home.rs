@@ -939,14 +939,6 @@ impl HomeView {
 
     fn after_paint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_attachment_interest(window, cx);
-        let seal_generation_milestone = !self.prefs.read(cx).first_generation_celebrated()
-            && self.generation_milestone(cx);
-        if seal_generation_milestone {
-            self.prefs.update(cx, |prefs, cx| {
-                prefs.set_first_generation_celebrated(true, cx);
-            });
-            cx.notify();
-        }
         let startup_animation = self.prefs.read(cx).startup_animation();
         match self.reveal {
             RevealState::Unseen => {
@@ -2954,6 +2946,28 @@ fn checklist_visible(
 
 fn generation_milestone(celebrated: bool, has_output: bool, has_task: bool) -> bool {
     celebrated || has_output || has_task
+}
+
+pub(crate) fn persist_generation_milestone(
+    app_state: &Entity<AppState>,
+    prefs: &Entity<UiPreferences>,
+    cx: &mut App,
+) {
+    if prefs.read(cx).first_generation_celebrated() {
+        return;
+    }
+    let reached = {
+        let state = app_state.read(cx);
+        let has_output = state
+            .semantic_snapshot()
+            .is_some_and(|snapshot| snapshot_has_generation_output(snapshot.as_ref()));
+        generation_milestone(false, has_output, tasks_have_generation(state.tasks()))
+    };
+    if reached {
+        prefs.update(cx, |prefs, cx| {
+            prefs.set_first_generation_celebrated(true, cx);
+        });
+    }
 }
 
 fn generation_freshness_has_output(freshness: Option<Freshness>) -> bool {

@@ -444,6 +444,12 @@ impl AppShell {
                 }
             }),
         ];
+        subscriptions.push(cx.observe(&app_state, |this, app_state, cx| {
+            crate::home::home::persist_generation_milestone(&app_state, &this.prefs, cx);
+        }));
+        subscriptions.push(cx.observe(&prefs, |this, prefs, cx| {
+            crate::home::home::persist_generation_milestone(&this.app_state, &prefs, cx);
+        }));
         subscriptions.push(cx.subscribe(
             &app_state,
             |this, _, event: &AppStateEvent, cx| match event {
