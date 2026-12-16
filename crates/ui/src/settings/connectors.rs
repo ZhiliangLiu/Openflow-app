@@ -1302,7 +1302,7 @@ impl ConnectorsPage {
                             .flex_shrink_0()
                             .gap_3()
                             .items_center()
-                            .child(server_status(enabled))
+                            .child(team_status(enabled))
                             .child(
                                 action_button(format!("team-toggle-{name}"), true, cx)
                                     .label(if enabled {
@@ -1338,6 +1338,21 @@ fn server_status(enabled: bool) -> StatusBadge {
             t!("connectors.mcp.running")
         } else {
             t!("connectors.mcp.stopped")
+        },
+    )
+}
+
+fn team_status(enabled: bool) -> StatusBadge {
+    StatusBadge::new(
+        if enabled {
+            StatusTone::Success
+        } else {
+            StatusTone::Neutral
+        },
+        if enabled {
+            t!("connectors.a2a.online")
+        } else {
+            t!("connectors.a2a.offline")
         },
     )
 }

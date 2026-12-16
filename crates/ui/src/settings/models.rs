@@ -500,7 +500,7 @@ fn detail_grid(theme: &AppTheme, items: Vec<Div>) -> Div {
         .w_full()
         .min_w_0()
         .grid()
-        .grid_cols(3)
+        .grid_cols(2)
         .gap(theme.style.space.section_gap)
         .children(items)
 }
