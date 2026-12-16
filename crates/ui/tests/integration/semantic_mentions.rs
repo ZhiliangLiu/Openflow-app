@@ -4,14 +4,14 @@ use std::time::Instant;
 use gpui_kit::base::test_support::snapshots;
 use gpui_kit::{Entity, IntoElement, Render, TestAppContext, VisualTestContext, Window};
 use project_model::{
-    CreativeDefaults, FileDelta, SemanticSnapshot, SemanticUpdate, SourceFile, parse_source,
-    update_snapshot,
+    CreativeDefaults, FileDelta, SemanticSnapshot, SemanticUpdate, SourceFile, SymbolId,
+    SymbolScope, parse_source, update_snapshot,
 };
 use rich_text::{EditorCommand, ReferenceCategory, ReferenceDisposition, RichTextEditor};
 use theme::{ThemePreference, ThemeRegistry};
 use ui::design::{
-    MentionState, ReferenceChip, completion, diagnostic_message, reference_catalog,
-    reference_catalog_for, reference_chips, reference_preview,
+    MentionState, ReferenceChip, completion, completion_in_scope, diagnostic_message,
+    reference_catalog, reference_catalog_for, reference_chips, reference_preview,
 };
 
 const LINXIAO: &str = r#"<entity id="linxiao" kind="character" name="林霄">
@@ -91,6 +91,54 @@ fn typing_an_at_sign_completes_names_before_addresses() {
     let acceptance = state.acceptance().expect("acceptance");
     assert_eq!(acceptance.text(), "@{linxiao}");
     assert_eq!(acceptance.range(), &(4..9));
+}
+
+#[test]
+fn scoped_completion_lists_globals_and_same_scope_nodes_only() {
+    let shot = "<image-gen id=\"shot01\" name=\"{name}\"><params provider=\"studio\" model=\"image-preview\" /><prompt>paint</prompt></image-gen>";
+    let update = SemanticUpdate::new()
+        .with_defaults(CreativeDefaults::default())
+        .with_file(file_delta("entities/linxiao.xml", LINXIAO))
+        .with_file(file_delta(
+            "canvases/a/nodes/shot01.xml",
+            &shot.replace("{name}", "Shot A"),
+        ))
+        .with_file(file_delta(
+            "canvases/b/nodes/shot01.xml",
+            &shot.replace("{name}", "Shot B"),
+        ));
+    let snapshot = update_snapshot(None, update);
+    let scope_a = SymbolScope::Canvas(SymbolId::parse("a").expect("canvas a"));
+    let labels = |result: ui::design::MentionCompletion| {
+        result
+            .candidates()
+            .iter()
+            .map(|candidate| candidate.label().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let canvas_a = labels(completion_in_scope(&snapshot, &scope_a, "@{", 2));
+    assert!(canvas_a.contains(&"林霄".to_owned()), "{canvas_a:?}");
+    assert!(canvas_a.contains(&"Shot A".to_owned()), "{canvas_a:?}");
+    assert!(!canvas_a.contains(&"Shot B".to_owned()), "{canvas_a:?}");
+    let scope_b = SymbolScope::Canvas(SymbolId::parse("b").expect("canvas b"));
+    let canvas_b = labels(completion_in_scope(&snapshot, &scope_b, "@{", 2));
+    assert!(canvas_b.contains(&"Shot B".to_owned()), "{canvas_b:?}");
+    assert!(!canvas_b.contains(&"Shot A".to_owned()), "{canvas_b:?}");
+    let global = labels(completion(&snapshot, "@{", 2));
+    assert!(global.contains(&"林霄".to_owned()), "{global:?}");
+    assert!(!global.contains(&"Shot A".to_owned()), "{global:?}");
+    assert!(!global.contains(&"Shot B".to_owned()), "{global:?}");
+    let document_scope = project_model::classify_project_path("docs/script.md").0;
+    assert_eq!(document_scope, SymbolScope::Global);
+    let document = labels(completion_in_scope(
+        &snapshot,
+        &document_scope,
+        "@{",
+        2,
+    ));
+    assert!(document.contains(&"林霄".to_owned()), "{document:?}");
+    assert!(!document.contains(&"Shot A".to_owned()), "{document:?}");
+    assert!(!document.contains(&"Shot B".to_owned()), "{document:?}");
 }
 
 #[test]

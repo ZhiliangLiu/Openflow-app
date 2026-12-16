@@ -4,7 +4,7 @@ Openflow keeps characters, locations, props, visual styles, and voices consisten
 
 ## The Semantic Library Tab
 
-Open the `Library` tab in the Workspace left panel (or run `Open library` from the Command Palette) to browse every semantic object in the current project.
+Open the `Library` tab in the Workspace left panel (or run `Open library` from the Command Palette) to browse the project's global semantic objects: entities and documents. Generation nodes belong to a canvas scope and are created from a canvas or an entity, never from the Library.
 
 ![Semantic Library Tab](../assets/screenshots/en/semantic-library.png)
 
@@ -21,7 +21,7 @@ Every entity belongs to one of six **Entity Kinds**:
 | Voice | `Voices` | `Voice` | Speaker timbre, pacing, delivery notes, and voice reference audio clips |
 | Other | `Other entities` | `Object` | Any custom recurring concept that does not fit the five primary kinds |
 
-In addition to entities, the `Library` tab also indexes `Nodes` (`Generation node`) and `Docs` (`Document`) so you can filter (`All`, `Characters`, `Locations`, `Props`, `Styles`, `Voices`, `Other entities`, `Nodes`, `Docs`). Dragging an entity or document onto an empty canvas creates a generation node bound to it, while dragging a generation node mounts a reference card; see [Canvas and Generation](04-canvas-and-generation.md).
+In addition to entities, the `Library` tab indexes documents (`Docs`) so you can filter (`All`, `Characters`, `Locations`, `Props`, `Styles`, `Voices`, `Other entities`, `Docs`). Dragging an entity or document onto an empty canvas creates a generation node bound to it; generation nodes are not listed in the Library and are created on a canvas or from an entity. See [Canvas and Generation](04-canvas-and-generation.md).
 
 ### Creating Entities and Batch Image Import
 
@@ -30,11 +30,11 @@ In addition to entities, the `Library` tab also indexes `Nodes` (`Generation nod
 
 ### Searching and Filtering
 
-Type in `Search by name or alias` to match against display names, entity IDs, aliases, and Pinyin/fuzzy queries. Use the category dropdown to switch between `All`, `Characters`, `Locations`, `Props`, `Styles`, `Voices`, `Other entities`, `Nodes`, and `Docs`. Click `Clear filters` to reset the category filter or search term.
+Type in `Search by name or alias` to match against display names, entity IDs, aliases, and Pinyin/fuzzy queries. Use the category dropdown to switch between `All`, `Characters`, `Locations`, `Props`, `Styles`, `Voices`, `Other entities`, and `Docs`. Library search, counts, filters, and empty states cover only these global objects and never include canvas nodes. Click `Clear filters` to reset the category filter or search term.
 
 ### Permanently Deleting from the Library
 
-Entities and generation nodes can be removed from the project directly from the `Library` tab:
+Entities can be removed from the project directly from the `Library` tab:
 
 - Right-click a library card, or click the `More actions` (`...`) button that appears when the card is hovered, focused, or selected.
 - Choose `Delete from library…` (the context menu also offers `Add to canvas`). Openflow loads the delete impact and opens a confirmation dialog that names the object, states how many references point to it (those references will become broken), and states how many canvas cards will also be removed.
@@ -47,7 +47,7 @@ Select any entity in `Library` or on a canvas to open it in the right-panel `Ins
 
 ![Semantic Entity Inspector](../assets/screenshots/en/semantic-inspector.png)
 
-The Inspector keeps creative content first. The sticky header starts with `Back` and `Forward` history buttons and holds the editable `Name`, the entity category tag, `Locate on Canvas`, and `Send to Assistant`. Below it, the selected variant's `Media` gallery and `Description` come before the collapsed **Identity & Advanced** section, which holds the ID, aliases, reference count, diagnostics, and the hold-to-delete action. Use `Cmd/Ctrl+[` and `Cmd/Ctrl+]` or the header buttons to move between recently inspected objects; deleted objects are skipped and history is kept in memory for the current project.
+The Inspector keeps creative content first. The sticky header starts with `Back` and `Forward` history buttons and holds the editable `Name`, the entity category tag, `Locate on Canvas`, and `Send to Assistant`. For a generation node, the header metadata also shows its scope (`Canvas: <name>` or `Scratch: <session>`), and references in the node resolve in that scope so jumping to a dependency stays in the same canvas. Below it, the selected variant's `Media` gallery and `Description` come before the collapsed **Identity & Advanced** section, which holds the ID, aliases, reference count, diagnostics, and the hold-to-delete action. Use `Cmd/Ctrl+[` and `Cmd/Ctrl+]` or the header buttons to move between recently inspected objects; deleted objects are skipped and history is kept in memory for the current project.
 
 - **`Locate on Canvas`** switches the center panel to the canvas when needed, pans smoothly to the card for the selected entity or variant, selects and raises it, and focuses the canvas. Inspecting a variant locates a stored entity card when one is mounted, otherwise its shared reference-rail card. When the object is not on the active canvas, Openflow shows a brief message instead of changing the view.
 - **`Send to Assistant`** inserts the selected object into the AI Assistant composer as a context reference.
@@ -133,7 +133,7 @@ The right-panel `Inspector` also adapts to standalone `Media` and `Previz` scene
 When an entity, node, or document has unresolved references, the Inspector displays a **Broken links** section.
 
 1. Click `Relink` next to a broken reference.
-2. Search for a replacement target (`Search by name, pinyin or ID`) grouped by `Entities`, `Nodes`, and `Docs`.
+2. Search for a replacement target (`Search by name, pinyin or ID`) among global rows, grouped by `Entities` and `Docs`.
 3. Select the replacement target (`Link to <name> (<id>)`) and choose the scope:
    - `Change only this card`: Updates only the selected card or file.
    - `Change all references`: Updates every occurrence of that broken reference across the entire project.
@@ -172,12 +172,12 @@ When a video frame selector (`#first`, `#last`, `#t=`, `#f=`, or `#at=`) is comp
 
 ### Mention Picker and Refinement
 
-The `@` mention picker appears in generation prompt editors, the Document editor, and the AI Assistant composer.
+The `@` mention picker appears in generation prompt editors, Inspector fields, the Document editor, and the AI Assistant composer. Completion is scope-aware: Document and entity editors are global and offer only global symbols (entities, variants, media, documents, and sections, never generation nodes); a generation node prompt editor offers global symbols plus nodes from that node's own canvas (or scratch session), never nodes from another canvas; the Assistant composer offers global symbols plus nodes from the active canvas when a canvas is open, otherwise global symbols only.
 
-- **Top-level search**: Type `@` or `@{` on its own to list root symbols; in a generation prompt editor, the picker also lists the current canvas's image nodes as described below. Starting a query searches both root symbols and nested variants, media, and document sections; root matches rank above nested matches in the same tier, and nested results show their parent path (for example `林霄 / 少年`) as muted metadata.
+- **Top-level search**: Type `@` or `@{` on its own to list root symbols visible in the editing scope; in a generation prompt editor, the picker also lists the current canvas's image nodes as described below. Starting a query searches both root symbols and nested variants, media, and document sections; root matches rank above nested matches in the same tier, and nested results show their parent path (for example `林霄 / 少年`) as muted metadata.
 - **Searching and ranking**: Type Chinese characters, full pinyin, initials, or a mix such as `lin霄`, or a same-sound character to find a name, and heteronym readings are included. Results rank exact name, alias, or ID matches first, then name or alias prefix, full-pinyin or initials prefix, name or alias substring, pinyin starting at a syllable boundary, fuzzy match, and summary or description text. Among ties, recently used mentions rank first, followed by earlier match positions and shorter names; an empty query lists recent mentions first and the rest in pinyin-aware alphabetical order. Matched characters are highlighted in the label, and pinyin-only matches show a small `Pinyin` tag. Direct character matches rank above matches found only through converted pinyin.
 - **Result list**: The picker keeps up to 200 results in a scrollable list and scrolls the selected row into view. When the results reach the limit, the last non-selectable row reads `More results, keep typing to narrow down`. Group headers such as `This canvas` separate groups and are not selectable.
-- **This canvas images**: In a generation prompt editor, when a canvas is the current canvas in the workspace, the picker adds a `This canvas` group listing that canvas's image nodes (not video or audio nodes, and not images from other canvases). Each row shows the node's label, falling back to the file name, and matches label and file name with the same ranking rules, including Chinese and pinyin input. Choosing it inserts the node's direct media reference such as `@{media:imports/outfit.png}`. The group lists the canvas that is open now, even when the generation node being edited is not on that canvas.
+- **This canvas images**: In a generation prompt editor whose node belongs to the active canvas, the picker adds a `This canvas` group listing that canvas's image nodes (not video or audio nodes, and not images from other canvases). Each row shows the node's label, falling back to the file name, and matches label and file name with the same ranking rules, including Chinese and pinyin input. Choosing it inserts the node's direct media reference such as `@{media:imports/outfit.png}`. The group matches the node's own canvas and is omitted when the node belongs to another canvas or a scratch session.
 - **Description only**: For each visual entity candidate (`character`, `location`, `prop`, `style`, `other`; `voice` is excluded), the picker adds an adjacent row named `<name> · description only`, while keeping the plain entity candidate first. Choosing it inserts `@{entity#desc}`, or `@{entity/variant#desc}` for a variant candidate, which adds the description text without binding the entity's reference image. The preview text states that it adds the description without a reference image.
 - **Drilling down**: Press `/` or `→` on a row with children to expand its variants, media, or sections. Press `#` to open the selector list for a symbol that supports selectors. Selector rows show a localized description such as `Name only`, `Summary text only`, `Description text only`, `Primary image only`, `Generated output`, `First frame of video`, or `Last frame of video`. For video generation nodes and video media, the list also surfaces the frame templates `#t=` (`Frame at time, e.g. #t=13.5s`), `#f=` (`Frame number, e.g. #f=24`), and `#at=` (`Frame at ratio, e.g. #at=90%`). Choosing a template inserts an unclosed `@{id#t=` so you can type the value and close `}` — or press `Enter` once the value is a valid selector to insert the closed reference.
 - **Mouse navigation**: Rows with children show a trailing chevron button with the child count (`Show children`). Click it to drill into that row. When you are inside a parent or selector list, the picker header shows a `Back` button; click the button or breadcrumb, or press `←` while the filter after the last `/` or `#` is empty, to step back one level. Pressing `←` while typing a filter word moves the text caret instead.

@@ -14,8 +14,8 @@ use canvas::{
 };
 use project_model::{
     Diagnostic, RenameSubject, ResolvedTarget, SearchForms, SemanticSnapshot as CoreSemanticSnapshot,
-    SymbolCategory, SymbolId, SymbolRow, Target, generate_id, normalize_search_text, parse_id,
-    parse_target, resolve,
+    SymbolCategory, SymbolId, SymbolRow, SymbolScope, Target, generate_scoped_id,
+    normalize_search_text, parse_id, parse_target, resolve, resolve_in_scope,
 };
 use serde_json::{Map, Value, json};
 use types::{CancellationToken, RunId};
@@ -45,6 +45,13 @@ const MAX_CONFLICT_FRAGMENT_BYTES: usize = 4_000;
 const PRIVATE_SEGMENTS: [&str; 3] = [".agent", ".git", ".openflow"];
 const RESERVED_WRITE_SEGMENTS: [&str; 3] = [".git", ".agent", ".openflow"];
 pub(crate) const AGENT_PATH_HINT: &str = "path: use a path relative to the project root (e.g. \"scripts/ep1.md\"); \".\" or \"\" is the project root; \"..\" and paths outside the project are not allowed";
+pub(crate) const SCOPE_VIOLATION_FIX_HINT: &str =
+    "promote the output into an entity variant, then reference the entity";
+
+pub(crate) fn scope_violation_hint(code: &str) -> Option<&'static str> {
+    matches!(code, "project_model.ref.scope_violation" | "ref.scope_violation")
+        .then_some(SCOPE_VIOLATION_FIX_HINT)
+}
 const PATH_DESCRIPTION: &str = "Path relative to the project root. Use \".\" or \"\" for the root.";
 const MAX_AGENT_PATH_BYTES: usize = 4_096;
 
@@ -1220,13 +1227,13 @@ impl Tool for SemanticRenameTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "semantic_rename",
-            "Rename a semantic symbol or repair references after a hand-edited root id.",
+            "Rename a semantic symbol, rename a node within canvas scope, rename a canvas, or repair references after a hand-edited root id. Renaming a global symbol updates references in every scope; renaming a node takes its canvas id and only updates that canvas.",
             json!({
                 "type": "object",
                 "properties": {
-                    "from": { "type": "string" },
-                    "to": { "type": "string" },
-                    "canvas": { "type": "string" },
+                    "from": { "type": "string", "description": "Symbol or member address to rename, for example hero or hero/calm." },
+                    "to": { "type": "string", "description": "New symbol id." },
+                    "canvas": { "type": "string", "description": "Canvas id for a scoped node rename when from is set; with no from, the id of the canvas to rename." },
                     "repairLast": {
                         "type": "object",
                         "properties": {
@@ -1379,30 +1386,34 @@ fn parse_rename_request(
                 .and_then(Value::as_str)
                 .ok_or_else(|| ToolError::InvalidArguments("to".to_owned()))?;
             let to = parse_id(to).map_err(|_| ToolError::InvalidArguments("to".to_owned()))?;
-            let from = match arguments.get("canvas").and_then(Value::as_str) {
-                Some(canvas) => {
-                    if arguments.get("from").is_some() {
-                        return Err(ToolError::InvalidArguments("canvas".to_owned()));
-                    }
-                    RenameSubject::Canvas(
-                        parse_id(canvas)
-                            .map_err(|_| ToolError::InvalidArguments("canvas".to_owned()))?,
-                    )
-                }
-                None => {
-                    let from = arguments
-                        .get("from")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| ToolError::InvalidArguments("from".to_owned()))?;
-                    match parse_target(from) {
-                        Ok(target) => RenameSubject::Reference(target),
-                        Err(_) => RenameSubject::Reference(Target::symbol(
-                            parse_id(from)
-                                .map_err(|_| ToolError::InvalidArguments("from".to_owned()))?,
-                            Vec::new(),
-                        )),
+            let from_text = arguments.get("from").and_then(Value::as_str);
+            let canvas_text = arguments.get("canvas").and_then(Value::as_str);
+            let from = match (from_text, canvas_text) {
+                (Some(from), Some(canvas)) => {
+                    let canvas_id = parse_id(canvas)
+                        .map_err(|_| ToolError::InvalidArguments("canvas".to_owned()))?;
+                    let target = parse_target(from).or_else(|_| {
+                        parse_id(from).map(|id| Target::symbol(id, Vec::new()))
+                    })
+                    .map_err(|_| ToolError::InvalidArguments("from".to_owned()))?;
+                    RenameSubject::ScopedReference {
+                        scope: SymbolScope::Canvas(canvas_id),
+                        target,
                     }
                 }
+                (Some(from), None) => match parse_target(from) {
+                    Ok(target) => RenameSubject::Reference(target),
+                    Err(_) => RenameSubject::Reference(Target::symbol(
+                        parse_id(from)
+                            .map_err(|_| ToolError::InvalidArguments("from".to_owned()))?,
+                        Vec::new(),
+                    )),
+                },
+                (None, Some(canvas)) => RenameSubject::Canvas(
+                    parse_id(canvas)
+                        .map_err(|_| ToolError::InvalidArguments("canvas".to_owned()))?,
+                ),
+                (None, None) => return Err(ToolError::InvalidArguments("from".to_owned())),
             };
             Ok(crate::SemanticRenameRequest::rename(from, to))
         }
@@ -1446,6 +1457,7 @@ struct QueryArguments {
     target: Option<String>,
     suggest_id_for: Option<String>,
     diagnostics_path: Option<String>,
+    canvas: Option<SymbolId>,
     limit: usize,
     cursor: Option<String>,
 }
@@ -1461,15 +1473,27 @@ impl QueryArguments {
             .map(|limit| usize::try_from(limit).unwrap_or(DEFAULT_QUERY_LIMIT))
             .unwrap_or(DEFAULT_QUERY_LIMIT)
             .clamp(1, MAXIMUM_QUERY_LIMIT);
+        let canvas = match string_field(object, "canvas") {
+            Some(text) => Some(
+                parse_id(&text)
+                    .map_err(|_| ToolError::InvalidArguments("canvas".to_owned()))?,
+            ),
+            None => None,
+        };
         Ok(Self {
             search: string_field(object, "search"),
             category: string_field(object, "category"),
             target: string_field(object, "target"),
             suggest_id_for: string_field(object, "suggestIdFor"),
             diagnostics_path: string_field(object, "diagnosticsPath"),
+            canvas,
             limit,
             cursor: string_field(object, "cursor"),
         })
+    }
+
+    fn scope(&self) -> Option<SymbolScope> {
+        self.canvas.clone().map(SymbolScope::Canvas)
     }
 
     fn signature(&self) -> String {
@@ -1479,6 +1503,7 @@ impl QueryArguments {
             self.target,
             self.suggest_id_for,
             self.diagnostics_path,
+            self.canvas.as_ref().map(SymbolId::as_str),
         ])
         .to_string()
     }
@@ -1488,7 +1513,7 @@ impl Tool for SemanticQueryTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "semantic_query",
-            "Query project symbols, ids, aliases and diagnostics. Items include id, name, aliases, category, address, file, revision, summary, selectors and members (immediate child symbols with their own address). Pass an item file and revision directly to edit for a unique inline replacement without reading the file first; use read before replacing a whole file. Results are paginated with nextCursor.",
+            "Query project symbols, ids, aliases and diagnostics. Items include id, name, aliases, category, address, qualifiedAddress, scope, file, revision, summary, selectors and members (immediate child symbols with their own address). Canvas nodes live in canvas scope: pass canvas to restrict node results to one canvas (global entities and docs remain visible); without canvas, node results from every scope are returned and qualifiedAddress disambiguates canvas:<id>::<id> from another canvas. Pass an item file and revision directly to edit for a unique inline replacement without reading the file first; use read before replacing a whole file. Results are paginated with nextCursor.",
             json!({
                 "type": "object",
                 "properties": {
@@ -1501,14 +1526,15 @@ impl Tool for SemanticQueryTool {
                     "target": { "type": "string", "description": "Resolve one @{id} target address (for example @{hero} or @{hero/lit}) to its item and diagnostics." },
                     "suggestIdFor": { "type": "string", "description": "Suggest an unused id for a new symbol with this name." },
                     "diagnosticsPath": { "type": "string", "description": "Project-relative file path; list that file's diagnostics in reading order." },
+                    "canvas": { "type": "string", "description": "Optional canvas id. Restricts node results to that canvas while keeping global symbols visible; omit to search every scope." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Page size, default 20." },
-                    "cursor": { "type": "string", "description": "nextCursor from the same query; keep search, category, target and diagnosticsPath unchanged between pages." }
+                    "cursor": { "type": "string", "description": "nextCursor from the same query; keep search, category, target, diagnosticsPath and canvas unchanged between pages." }
                 }
             }),
         )
         .with_access(ToolAccess::ReadOnly)
         .with_execution_mode(ExecutionMode::Parallel)
-        .with_guideline("The file and revision returned by semantic_query are the current baseline for that file and can be passed directly to edit for a unique substring replacement; do not read the whole file again just to get a revision. Replacing a whole file still requires read followed by write. address can be used directly as an @{...} reference, and members are immediate child symbols.")
+        .with_guideline("The file and revision returned by semantic_query are the current baseline for that file and can be passed directly to edit for a unique substring replacement; do not read the whole file again just to get a revision. Replacing a whole file still requires read followed by write. address is the local address that can be used directly as an @{...} reference inside its scope; qualifiedAddress and scope distinguish same-named nodes in different canvases. References resolve upward only: a canvas node can reference global entities/docs and nodes from its own canvas, never a node from another canvas. Pass canvas to semantic_query and semantic_rename when working with a canvas node, and promote cross-canvas outputs into an entity variant before referencing them.")
     }
 
     fn execute(
@@ -1524,7 +1550,7 @@ impl Tool for SemanticQueryTool {
             let value = if let Some(path) = &arguments.diagnostics_path {
                 diagnostics_query(&snapshot, &self.run.epoch, path, &arguments, offset)?
             } else if let Some(target) = &arguments.target {
-                target_query(&snapshot, target)?
+                target_query(&snapshot, target, arguments.scope().as_ref())?
             } else if let Some(name) = &arguments.suggest_id_for {
                 suggest_query(&snapshot, name, &arguments)?
             } else {
@@ -2018,18 +2044,21 @@ fn symbol_query(
         .as_deref()
         .map(normalize_search_text)
         .unwrap_or_default();
+    let scope = arguments.scope();
     let rows = if arguments.search.is_some() {
-        snapshot.symbols().collect()
+        snapshot.symbols().collect::<Vec<_>>()
     } else {
         collect_rows(snapshot, category)
     };
     let valid_roots = snapshot
         .core()
         .root_symbols()
+        .filter(|row| row_in_query_scope(row, scope.as_ref()))
         .map(|row| row.root().clone())
         .collect::<BTreeSet<_>>();
     let matched = rows
         .into_iter()
+        .filter(|row| row_in_query_scope(row, scope.as_ref()))
         .filter(|row| valid_roots.contains(row.root()))
         .filter(|row| category.is_none_or(|category| row.category() == category))
         .filter(|row| needle.is_empty() || row_matches(row, &needle))
@@ -2050,6 +2079,10 @@ fn symbol_query(
         "items": items,
         "nextCursor": cursor,
     }))
+}
+
+fn row_in_query_scope(row: &SymbolRow, scope: Option<&SymbolScope>) -> bool {
+    scope.is_none_or(|scope| row.scope() == &SymbolScope::Global || row.scope() == scope)
 }
 
 fn collect_rows(snapshot: &SemanticSnapshot, category: Option<SymbolCategory>) -> Vec<&SymbolRow> {
@@ -2095,8 +2128,10 @@ fn symbol_value(snapshot: &CoreSemanticSnapshot, row: &SymbolRow) -> Value {
         "name": row.display_name(),
         "aliases": row.aliases(),
         "category": row.category().as_str(),
+        "scope": row.scope().to_string(),
         "address": row.address(),
         "canonicalAddress": row.address(),
+        "qualifiedAddress": row.qualified_address(),
         "file": row.file(),
         "revision": row.revision(),
         "summary": row.summary(),
@@ -2109,7 +2144,8 @@ fn member_values(snapshot: &CoreSemanticSnapshot, row: &SymbolRow) -> Vec<Value>
     let mut children = snapshot
         .symbols()
         .filter(|candidate| {
-            candidate.root() == row.root()
+            candidate.scope() == row.scope()
+                && candidate.root() == row.root()
                 && candidate.members().len() == row.members().len() + 1
                 && candidate.members().starts_with(row.members())
         })
@@ -2130,8 +2166,10 @@ fn member_values(snapshot: &CoreSemanticSnapshot, row: &SymbolRow) -> Vec<Value>
             json!({
                 "id": member.root().as_str(),
                 "name": member.display_name(),
+                "scope": member.scope().to_string(),
                 "address": member.address(),
                 "canonicalAddress": member.address(),
+                "qualifiedAddress": member.qualified_address(),
                 "category": member.category().as_str(),
             })
         })
@@ -2155,10 +2193,18 @@ fn symbol_selectors(category: SymbolCategory) -> Vec<&'static str> {
     }
 }
 
-fn target_query(snapshot: &SemanticSnapshot, target: &str) -> Result<Value, ToolError> {
+fn target_query(
+    snapshot: &SemanticSnapshot,
+    target: &str,
+    scope: Option<&SymbolScope>,
+) -> Result<Value, ToolError> {
     let target =
         parse_target(target).map_err(|_| ToolError::InvalidArguments("target".to_owned()))?;
-    match resolve(snapshot.core(), &target) {
+    let resolved = match scope {
+        Some(scope) => resolve_in_scope(snapshot.core(), scope, &target),
+        None => resolve(snapshot.core(), &target),
+    };
+    match resolved {
         Ok(resolved) => Ok(json!({
             "project": snapshot.project_id(),
             "snapshotVersion": snapshot.version(),
@@ -2185,14 +2231,16 @@ fn target_query(snapshot: &SemanticSnapshot, target: &str) -> Result<Value, Tool
 
 fn resolved_value(snapshot: &CoreSemanticSnapshot, resolved: &ResolvedTarget) -> Value {
     let root = resolved.target().root();
-    let row = snapshot.row(resolved.address());
+    let row = snapshot.row_in_scope(resolved.scope(), resolved.address());
     json!({
         "id": root.map_or_else(|| resolved.address().to_owned(), |root| root.as_str().to_owned()),
         "name": resolved.display_name(),
         "aliases": row.map(|row| row.aliases().to_vec()).unwrap_or_default(),
         "category": resolved.category().as_str(),
+        "scope": resolved.scope().to_string(),
         "address": resolved.target().as_str(),
         "canonicalAddress": resolved.address(),
+        "qualifiedAddress": resolved.scope().qualified_address(resolved.address()),
         "file": row.map(|row| row.file()),
         "revision": row.map(|row| row.revision()),
         "summary": resolved.summary(),
@@ -2211,16 +2259,16 @@ fn suggest_query(
         .category
         .clone()
         .unwrap_or_else(|| "object".to_owned());
-    let mut occupied = BTreeSet::new();
-    for row in snapshot.symbols() {
-        occupied.insert(row.root().clone());
-    }
-    let suggested = generate_id(name, &category, &occupied);
+    let scope = arguments
+        .scope()
+        .unwrap_or(SymbolScope::Global);
+    let suggested = generate_scoped_id(name, &category, &scope, snapshot.core());
     Ok(json!({
         "project": snapshot.project_id(),
         "snapshotVersion": snapshot.version(),
         "suggestedId": suggested.as_str(),
         "category": category,
+        "scope": scope.to_string(),
     }))
 }
 
@@ -2323,6 +2371,7 @@ fn diagnostic_value(snapshot: &SemanticSnapshot, path: &str, diagnostic: &Diagno
         })),
         "pending": converted.pending(),
         "summary": converted.summary_line(),
+        "hint": scope_violation_hint(converted.code()),
     })
 }
 
@@ -2385,6 +2434,7 @@ fn converted_diagnostics_value(diagnostics: &[SemanticAgentDiagnostic]) -> Value
                     })),
                     "summary": diagnostic.summary_line(),
                     "pending": diagnostic.pending(),
+                    "hint": scope_violation_hint(diagnostic.code()),
                 })
             })
             .collect(),

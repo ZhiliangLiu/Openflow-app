@@ -618,8 +618,10 @@ impl WorkspaceShell {
                     this.reset_columns(cx);
                     cx.notify();
                 }
-                SemanticInspectorEvent::JumpToReference { source } => {
-                    if let Err(diagnostic) = this.jump_to_reference(source, window, cx) {
+                SemanticInspectorEvent::JumpToReference { source, scope } => {
+                    if let Err(diagnostic) =
+                        this.jump_to_reference_in_scope(source, scope, window, cx)
+                    {
                         logging::debug!(
                             code = %diagnostic.code().as_str(),
                             "reference jump skipped by the project index"
@@ -2373,15 +2375,25 @@ impl WorkspaceShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), app::Diagnostic> {
-        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
-            return Ok(());
-        };
         let scope = self
             .canvas_path
             .as_ref()
             .and_then(|path| crate::state::app_state::canvas_scope_for_path(path))
             .unwrap_or(app::SymbolScope::Global);
-        let resolved = snapshot.resolve_reference_in_scope(&scope, source)?;
+        self.jump_to_reference_in_scope(source, &scope, window, cx)
+    }
+
+    pub fn jump_to_reference_in_scope(
+        &mut self,
+        source: &str,
+        scope: &app::SymbolScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), app::Diagnostic> {
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            return Ok(());
+        };
+        let resolved = snapshot.resolve_reference_in_scope(scope, source)?;
         match resolved.category() {
             app::SymbolCategory::Entity | app::SymbolCategory::Variant => {
                 self.open_inspector(resolved.address(), window, cx);
@@ -2398,7 +2410,18 @@ impl WorkspaceShell {
                 self.reveal_definition(&resolved, window, cx);
             }
             app::SymbolCategory::GenerationNode | app::SymbolCategory::TimeMarker => {
-                let revealed = if matches!(self.mode, CenterMode::Canvas | CenterMode::Split)
+                let canvas_matches = match resolved.scope() {
+                    app::SymbolScope::Canvas(canvas) => self
+                        .canvas_path
+                        .as_ref()
+                        .and_then(|path| crate::state::app_state::canvas_scope_for_path(path))
+                        .as_ref()
+                        == Some(&app::SymbolScope::Canvas(canvas.clone())),
+                    app::SymbolScope::Scratch(_) | app::SymbolScope::Global => true,
+                    _ => true,
+                };
+                let revealed = if canvas_matches
+                    && matches!(self.mode, CenterMode::Canvas | CenterMode::Split)
                     && let Some(symbol) = resolved.source_symbol()
                     && let Some(canvas) = self.semantic_canvas.clone()
                 {
@@ -2407,7 +2430,17 @@ impl WorkspaceShell {
                     false
                 };
                 if !revealed {
-                    self.reveal_definition(&resolved, window, cx);
+                    if !canvas_matches
+                        && let app::SymbolScope::Canvas(canvas) = resolved.scope()
+                        && let Ok(canvas_path) = app::WorkspacePath::parse(&format!(
+                            "canvases/{}/canvas.json",
+                            canvas.as_str()
+                        ))
+                    {
+                        self.open_target(WorkspaceTabTarget::Canvas(canvas_path), window, cx);
+                    } else {
+                        self.reveal_definition(&resolved, window, cx);
+                    }
                 }
             }
             app::SymbolCategory::Media => {

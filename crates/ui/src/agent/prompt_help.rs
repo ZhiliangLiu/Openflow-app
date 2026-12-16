@@ -34,9 +34,9 @@ use crate::agent::markdown_block::{
 use crate::design::icons::{Concept, concept};
 use crate::design::mention_picker::{
     MentionCandidateKind, MentionPicker, MentionState, canvas_image_candidates,
-    completion_with_recency, format_diagnostic_parts, mention_refinement_marker,
-    reference_addresses, reference_catalog_for_canvas, reopen_closed_chip_for_refinement,
-    with_description_only,
+    completion_with_recency_in_scope, format_diagnostic_parts, mention_refinement_marker,
+    reference_addresses, reference_catalog_for_canvas,
+    reopen_closed_chip_for_refinement_in_scope, with_description_only,
 };
 use crate::design::reference_details::AttachedOverlay;
 use crate::design::toast::Toast;
@@ -1706,6 +1706,20 @@ impl PromptHelpBar {
         });
     }
 
+    fn mention_scope(&self, cx: &App) -> app::SymbolScope {
+        self.app_state.read(cx).node_scope(&self.node)
+    }
+
+    fn canvas_for_scope(&self, scope: &app::SymbolScope) -> Option<&app::CanvasDocumentV2> {
+        match scope {
+            app::SymbolScope::Canvas(canvas) => self
+                .canvas
+                .as_deref()
+                .filter(|document| document.id() == canvas.as_str()),
+            _ => None,
+        }
+    }
+
     fn current_mention_context(&self, cx: &App) -> Option<BarMentionContext> {
         let input = self.input.as_ref()?;
         let caret = input.read(cx).caret_source()?;
@@ -1722,8 +1736,14 @@ impl PromptHelpBar {
         }
         let snapshot = self.app_state.read(cx).semantic_snapshot()?;
         let recency = crate::design::recent_mentions(snapshot.project_id());
-        let result =
-            completion_with_recency(snapshot.core(), caret.text(), caret.offset(), &recency);
+        let scope = self.mention_scope(cx);
+        let result = completion_with_recency_in_scope(
+            snapshot.core(),
+            &scope,
+            caret.text(),
+            caret.offset(),
+            &recency,
+        );
         if result.candidates().is_empty() {
             return None;
         }
@@ -1738,6 +1758,7 @@ impl PromptHelpBar {
     }
 
     fn refresh_mention(&mut self, cx: &mut Context<Self>) {
+        let mention_scope = self.mention_scope(cx);
         let Some(input) = self.input.clone() else {
             self.dismiss_mention();
             cx.notify();
@@ -1774,8 +1795,9 @@ impl PromptHelpBar {
                     let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
                     let result = snapshot.as_ref().map(|snapshot| {
                         let recency = crate::design::recent_mentions(snapshot.project_id());
-                        completion_with_recency(
+                        completion_with_recency_in_scope(
                             snapshot.core(),
+                            &mention_scope,
                             caret.text(),
                             caret.offset(),
                             &recency,
@@ -1794,8 +1816,10 @@ impl PromptHelpBar {
                         })
                         .unwrap_or_default();
                     if !trigger.query.contains('/') && !trigger.query.contains('#') {
-                        let canvas_images =
-                            canvas_image_candidates(self.canvas.as_deref(), &trigger.query);
+                        let canvas_images = canvas_image_candidates(
+                            self.canvas_for_scope(&mention_scope),
+                            &trigger.query,
+                        );
                         if !canvas_images.is_empty() {
                             let mut combined = canvas_images;
                             combined.extend(symbols);
@@ -1842,8 +1866,13 @@ impl PromptHelpBar {
             return;
         };
         let recency = crate::design::recent_mentions(snapshot.project_id());
-        let result =
-            completion_with_recency(snapshot.core(), caret.text(), caret.offset(), &recency);
+        let result = completion_with_recency_in_scope(
+            snapshot.core(),
+            &mention_scope,
+            caret.text(),
+            caret.offset(),
+            &recency,
+        );
         if result.candidates().is_empty() {
             self.mention.clear();
         } else {
@@ -1854,7 +1883,10 @@ impl PromptHelpBar {
                 && !context.body().contains('/')
                 && !context.body().contains('#')
             {
-                let canvas_images = canvas_image_candidates(self.canvas.as_deref(), context.body());
+                let canvas_images = canvas_image_candidates(
+                    self.canvas_for_scope(&mention_scope),
+                    context.body(),
+                );
                 if !canvas_images.is_empty() {
                     let mut combined = canvas_images;
                     combined.extend(candidates);
@@ -2015,8 +2047,9 @@ impl PromptHelpBar {
             && let Some(caret) = input.read(cx).caret_source()
             && !caret.in_code()
             && let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned()
-            && let Some(reopened) = reopen_closed_chip_for_refinement(
+            && let Some(reopened) = reopen_closed_chip_for_refinement_in_scope(
                 snapshot.core(),
+                &self.mention_scope(cx),
                 caret.text(),
                 caret.offset(),
                 marker,

@@ -15,7 +15,8 @@ use gpui_kit::{
 };
 use project_model::{
     CompletionQuery, Diagnostic, ResolvedTarget, SelectorValue, SemanticSnapshot, SymbolCategory,
-    SymbolId, Target, TargetAddress, complete, resolve, selector_text,
+    SymbolId, SymbolScope, Target, TargetAddress, complete, resolve, resolve_in_scope,
+    selector_text,
 };
 use rust_i18n::t;
 use theme::{AppTheme, FocusRingPlacement, TypographyRole};
@@ -125,10 +126,18 @@ pub struct ReferenceEditOptions {
 
 impl ReferenceEditOptions {
     pub fn from_snapshot(snapshot: &SemanticSnapshot, source: &str) -> Self {
+        Self::from_snapshot_in_scope(snapshot, &SymbolScope::Global, source)
+    }
+
+    pub fn from_snapshot_in_scope(
+        snapshot: &SemanticSnapshot,
+        scope: &SymbolScope,
+        source: &str,
+    ) -> Self {
         let Ok(target) = Target::parse(source) else {
             return Self::default();
         };
-        if resolve(snapshot, &target).is_err() {
+        if resolve_in_scope(snapshot, scope, &target).is_err() {
             return Self::default();
         }
         let entity = entity_draft(snapshot, &target);
@@ -749,6 +758,7 @@ pub enum ReferenceDetailsEvent {
 
 pub struct ReferenceDetails {
     app_state: gpui_kit::Entity<crate::state::AppState>,
+    scope: SymbolScope,
     state: Option<ReferenceDetailsState>,
     focus_handle: FocusHandle,
 }
@@ -760,8 +770,16 @@ impl ReferenceDetails {
     ) -> Self {
         Self {
             app_state,
+            scope: SymbolScope::Global,
             state: None,
             focus_handle: cx.focus_handle(),
+        }
+    }
+
+    pub fn set_scope(&mut self, scope: SymbolScope, cx: &mut Context<Self>) {
+        if self.scope != scope {
+            self.scope = scope;
+            cx.notify();
         }
     }
 
@@ -856,9 +874,9 @@ impl ReferenceDetails {
     pub fn content(&self, cx: &App) -> Option<ReferenceDetailsContent> {
         let state = self.state.as_ref()?;
         let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
-        let resolution = snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.resolve_reference(&state.source));
+        let resolution = snapshot.as_ref().map(|snapshot| {
+            snapshot.resolve_reference_in_scope(&self.scope, &state.source)
+        });
         Some(ReferenceDetailsContent::from_resolution(
             &state.source,
             resolution.as_ref().map(|result| result.as_ref()),
@@ -872,7 +890,11 @@ impl ReferenceDetails {
 
     fn options_for(&self, source: &str, cx: &App) -> Option<ReferenceEditOptions> {
         let snapshot = self.app_state.read(cx).semantic_snapshot().cloned()?;
-        Some(ReferenceEditOptions::from_snapshot(snapshot.core(), source))
+        Some(ReferenceEditOptions::from_snapshot_in_scope(
+            snapshot.core(),
+            &self.scope,
+            source,
+        ))
     }
 
     fn dismiss(&mut self, restore_focus: bool, cx: &mut Context<Self>) {
@@ -910,7 +932,7 @@ impl ReferenceDetails {
             .app_state
             .read(cx)
             .semantic_snapshot()
-            .map(|snapshot| snapshot.resolve_reference(state.source()));
+            .map(|snapshot| snapshot.resolve_reference_in_scope(&self.scope, state.source()));
         if resolution.as_ref().is_some_and(|result| result.is_ok()) {
             let source = state.source.clone();
             self.state = None;
