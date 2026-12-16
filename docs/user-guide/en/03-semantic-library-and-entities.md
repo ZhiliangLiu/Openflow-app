@@ -67,8 +67,10 @@ Aliases make entities easy to find in search and `@` autocomplete without changi
 Entities support multiple **variants** so a single character or location can carry different costumes, ages, weather states, or damage states without creating duplicate entities:
 
 - Every entity has a **base variant** (`default`) that stays first and cannot be deleted (`The base variant stays first and cannot be deleted.`).
-- Additional variants have their own `Variant name`, variant ID, `Description`, and media list. Variant tabs sit directly under the header, and `Delete variant` is inside **Identity & Advanced**.
-- Click `Add variant` beside the variant tabs, enter a `Variant name`, and click `Add variant`. Openflow adds the variant before `</entity>` with a unique ID and an empty `<desc />` element, then selects it. The dialog stays open with an error when the name is empty, already used, or contains control characters, so you can correct it and retry.
+- Additional variants have their own `Variant name`, variant ID, `Description`, and media list. A `Variants` section sits directly under the header: its wrapping pill strip lists every variant, the current variant ID sits beside the `Variants` label, and the `Add variant` button stays at the end of the strip. `Delete variant` is inside **Identity & Advanced**.
+- Click `Add variant` at the end of the variant strip to open the dialog. The dialog shows `Suggestions` tailored to the entity kind (for example `Casual`, `Battle-worn`, `Formal`, and `Young` for characters; `Day`, `Night`, `Rainy`, and `Ruined` for locations; `Intact`, `Damaged`, and `Close-up` for props). Click a suggestion or enter a `Variant name`, then press `Enter` or click `Add variant`.
+- When the current variant has a description, `Copy description from current variant` is checked by default so the new variant starts with that description as escaped `<desc>` text; clear it to create an empty `<desc />` instead.
+- Openflow adds the variant before `</entity>` with a unique ID and selects it after saving. The dialog stays open with an error when the name is empty, already used, or contains control characters, so you can correct it and retry.
 - References can target either the entity as a whole (`@{lin}`) or a specific variant (`@{lin/raincoat}`).
 
 ### Primary and Ordered Media Bindings
