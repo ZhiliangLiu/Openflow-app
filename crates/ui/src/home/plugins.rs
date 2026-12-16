@@ -247,18 +247,16 @@ impl PluginsView {
         if !self.busy.insert(plugin.clone()) {
             return;
         }
-        let Some(generation) = self
-            .app_state
-            .read(cx)
-            .plugins()
-            .iter()
-            .find(|item| item.plugin() == &plugin)
-            .map(|item| item.generation())
-        else {
-            self.busy.remove(&plugin);
-            return;
-        };
         let handle = self.app_state.read(cx).handle().clone();
+        let generation = match plugin_ui::plugin_inventory_generation(&handle, &plugin) {
+            Ok(generation) => generation,
+            Err(error) => {
+                self.busy.remove(&plugin);
+                self.error = Some(localize_error(&error));
+                cx.notify();
+                return;
+            }
+        };
         cx.spawn(async move |this, cx| {
             let request = app::PluginEnableRequest::new(plugin.clone(), generation, enabled);
             let result = handle.set_plugin_enabled(request).await;
@@ -851,5 +849,104 @@ impl Render for PluginsView {
                     .actions(header)
                     .child(content),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate gpui_kit as gpui;
+
+    use std::time::{Duration, Instant};
+
+    use app::test_support::TestAppHarness;
+    use gpui_kit::component::Root;
+    use gpui_kit::{
+        AppContext as _, IntoElement, Render, TestAppContext, VisualTestContext, Window, div,
+    };
+    use theme::{ThemePreference, ThemeRegistry};
+
+    use super::PluginsView;
+    use crate::state::AppState;
+
+    fn install_theme(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+    }
+
+    fn start_app() -> (tokio::runtime::Runtime, TestAppHarness) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        crate::state::runtime::install(runtime.handle().clone());
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        (runtime, harness)
+    }
+
+    fn pump(runtime: &tokio::runtime::Runtime, window: &mut VisualTestContext, rounds: usize) {
+        for _ in 0..rounds {
+            window.run_until_parked();
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn toggle_request_uses_the_inventory_generation(cx: &mut TestAppContext) {
+        install_theme(cx);
+        let (runtime, harness) = start_app();
+        runtime
+            .block_on(harness.install_plugin_fixture("example.preferences"))
+            .expect("installed fixture");
+        let handle = harness.handle();
+        let inventory = handle.plugin_inventory().expect("plugin inventory");
+        let plugin = inventory
+            .plugins()
+            .first()
+            .cloned()
+            .expect("installed plugin");
+        assert_ne!(inventory.generation(), plugin.generation());
+        let mut view_slot = None;
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let view = cx.new(|cx| PluginsView::new(app_state, window, cx));
+            view_slot = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let mut window = window.clone();
+        let view = view_slot.expect("plugins view");
+        pump(&runtime, &mut window, 2);
+        window.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.set_enabled(plugin.plugin().clone(), false, cx);
+            });
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            window.run_until_parked();
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
+            let inventory = handle.plugin_inventory().expect("plugin inventory");
+            let current = inventory
+                .plugins()
+                .iter()
+                .find(|installed| installed.plugin() == plugin.plugin())
+                .expect("installed plugin");
+            if !current.enabled() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "plugin was not disabled");
+        }
+        let error = window.update(|_, cx| view.read(cx).error.clone());
+        assert!(error.is_none(), "toggle error: {error:?}");
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 }

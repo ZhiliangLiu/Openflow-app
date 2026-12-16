@@ -521,12 +521,16 @@ impl PluginsSettingsPage {
         if !self.busy.insert(plugin.clone()) {
             return;
         }
-        let Some(summary) = self.summary(cx, &plugin) else {
-            self.busy.remove(&plugin);
-            return;
-        };
         let handle = self.app_state.read(cx).handle().clone();
-        let generation = summary.generation();
+        let generation = match plugin_ui::plugin_inventory_generation(&handle, &plugin) {
+            Ok(generation) => generation,
+            Err(error) => {
+                self.busy.remove(&plugin);
+                self.error = Some(PluginPageError::from_app(&error));
+                cx.notify();
+                return;
+            }
+        };
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = handle
