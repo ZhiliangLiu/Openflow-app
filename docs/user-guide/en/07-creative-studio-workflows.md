@@ -4,7 +4,7 @@ This chapter explains how to open the Creative Studio drawer dock inside a proje
 
 ## Opening Creative Studio
 
-Choose `More` → `Creative Studio` in the workspace. The same panel stays open as you switch workflows, and the header names the active drawer.
+Choose `More` → `Creative Studio` in the workspace. The same panel stays open as you switch workflows, and the header names the active drawer. When the window is compact, opening the drawer collapses the left panel so the canvas keeps at least 420 px; the left panel returns when you close the drawer or widen the window again.
 
 - Press `Cmd+Shift+S` on macOS or `Ctrl+Shift+S` on Windows and Linux to toggle the Creative Studio dock.
 - Select any of the eight drawer tabs along the top of the dock to switch workflows.
@@ -23,10 +23,10 @@ When one or more unlocked nodes are selected on the canvas, press `Cmd+K` (macOS
 | Drawer | Primary Purpose | Key Outputs |
 | --- | --- | --- |
 | **Rough-Cut & Animatic Strip** | Project ordered shots onto a linear timeline, inspect cut boundaries, render MP4 previews, and export to external NLEs | MP4 preview, `.otio`, `.fcpxml`, CapCut `.json` |
-| **Synced Take Triage** | Review up to four takes side by side with synchronized playback, keyboard triage, Regional Markup Fix, and continuity checks | Adopted take, shortlisted/rejected statuses, regional fix prompts |
+| **Synced Take Triage** | Review up to four takes side by side with mouse and keyboard triage, Regional Markup Fix, and continuity checks | Adopted take, shortlisted/rejected statuses, regional fix prompts |
 | **Matrix Shoot** | Sweep up to 24 combinations across model, prompt suffix, seed, and parameter axes under budget guardrails | Parallel batch generation runs |
-| **Entity Visual Bible** | Audit every entity and variant across all shots in a unified contact sheet, check continuity, and bind default voices | Continuity reports, entity voice bindings |
-| **Audio-First Timing & SRT** | Extract script dialogue, bind character voices, compute shot target durations, write placeholder WAVs, and export subtitles | Scratch `.wav` tracks, `.srt` subtitle files |
+| **Entity Visual Bible** | Audit every entity and variant across all shots in a unified contact sheet, check continuity, and access the voice binding entry (no voice source configured yet) | Continuity reports, entity voice bindings |
+| **Audio-First Timing & SRT** | Extract script dialogue, compute shot target durations, write placeholder WAVs, and export subtitles | Scratch `.wav` tracks, `.srt` subtitle files |
 | **Staleness & Cascade** | Diagnose why downstream nodes are stale and rerun unlocked stale nodes in dependency order | Updated downstream takes while preserving locked nodes |
 | **Subgraph Recipes** | Save and instantiate reusable parameterized node subgraphs onto the canvas | Atomic multi-node subgraphs with preserved wiring |
 | **Script-Canvas Sync** | Maintain a bidirectional index between script segments and canvas shot nodes | Direct jump links between script lines and shot nodes |
@@ -81,11 +81,11 @@ The **Synced Take Triage** drawer opens a multi-take lightbox for comparing up t
 
 ![Synced Take Triage lightbox and Regional Markup Fix controls](../assets/screenshots/en/creative-studio-lightbox.png)
 
-The rough-cut timeline and take cards show thumbnails of project images or video posters when available. Choose `Open Preview…` on a take card to inspect the media.
+The rough-cut timeline and take cards show thumbnails of project images or video posters when available. Choose `Open Preview…` on a take card to inspect the media. The active take's preview shows a numbered 3×3 grid overlay with the selected region highlighted.
 
 ### Take Statuses and Keyboard Triage
 
-Each take carries one of four statuses: **Pending**, **Shortlisted**, **Rejected**, or **Adopted**. Use the keyboard shortcuts listed in the lightbox footer to triage without reaching for the mouse:
+Each take carries one of four statuses: **Pending**, **Shortlisted**, **Rejected**, or **Adopted**. Use the keyboard shortcuts listed in the lightbox footer to triage without reaching for the mouse, or use the shortlist and reject buttons on each take card:
 
 | Key | Action |
 | --- | --- |
@@ -93,17 +93,17 @@ Each take carries one of four statuses: **Pending**, **Shortlisted**, **Rejected
 | `S` | Toggle **Shortlisted** status on the active take |
 | `X` | Mark the active take as **Rejected** |
 | `Enter` | **Adopt** the active take onto the node |
-| `Space` | Toggle synchronized playback across takes |
+| `Space` | Open the active take in the media viewer |
 | `,` / `.` | Step backward or forward one frame |
 
-You can also click **Adopt** directly on a take card. If the target node is locked, unlock it before adopting a new take.
+Each card shows its status badges and the full annotation count; hover a shortened title for the complete text. You can click **Adopt** directly on a take card, or use the shortlist and reject icon buttons beside it. If the target node is locked, unlock it before adopting a new take.
 
 ### Regional Markup Fix
 
 When a take is close to final but has a localized defect, use **Regional Markup Fix** to target the exact area for regeneration:
 
 1. Focus the take you want to annotate.
-2. Select the target frame region using the grid zone selector (`Grid Zone (col, row)`), which maps to a normalized bounding box on the frame.
+2. Select the target frame region on the numbered 3×3 grid overlay over the active take preview or with the zone buttons below it (each button is labeled `Row {row} · Column {col}`; the selected zone is summarized above as `Grid zone: row {row}, column {col}`), which maps to a normalized bounding box on the frame.
 3. Choose an annotation category:
    - `Anatomy` — Hands, limbs, posture, or proportions
    - `Wardrobe` — Clothing, accessories, or prop continuity
@@ -130,7 +130,7 @@ The **Matrix Shoot** drawer runs systematic parameter sweeps across a grid of up
 
 Compare the model and prompt suffix across rows, then check the seed and parameter badges to see how the combinations differ.
 
-Each new plan starts with every row selected. Clear rows you want to skip. As you scroll, the fixed footer shows the selected count, estimated cost and dispatch action.
+Each new plan starts with every row selected. Use the **Select all** checkbox to toggle rows or **Clear selection** to clear them in one click. As you scroll, the fixed footer shows the selected count, estimated cost and dispatch action.
 
 ### Configuring Sweep Axes
 
@@ -163,7 +163,7 @@ The **Entity Visual Bible** drawer aggregates every entity and variant defined i
 - **Contact sheet**. Compare the adopted image or video poster for each shot that references the entity. If no preview is available, use the path and shot name to identify the source.
 - **Locate**: Click **Locate** on any entity or shot reference to jump straight to that node on the canvas.
 
-- **Entity Voice Binding**: Click **Bind Default Voice** to associate a default speech voice with a character entity. The binding carries directly into **Audio-First Timing & SRT** so every line spoken by that character uses a consistent voice.
+- **Entity Voice Binding**: No voice source is configured in this build, so **Bind Default Voice** is disabled with an explanation. When a voice catalog is available, this will assign a default speech voice to a character entity and carry it into **Audio-First Timing & SRT**.
 
 ---
 
@@ -176,10 +176,10 @@ The **Audio-First Timing & SRT** drawer drives shot durations from spoken dialog
 ### Workflow
 
 1. **Extract Dialogue**: Openflow parses dialogue lines from your project script and maps them to shots, showing a header summary (`{lines} dialogue lines · {shots} shots`) and per-shot summaries (`{lines} lines · target {duration}`).
-2. **Bind Character Voices**: Assign voices in **Entity Voice Binding** (or from the **Entity Visual Bible**) so each speaker has a consistent vocal profile.
+2. **Bind Character Voices**: The **Entity Voice Binding** area lists each speaker. No voice source is configured in this build, so the bind buttons are disabled with an explanation; you can continue with timing estimates and subtitle export.
 3. **Review Duration Estimates**: Each shot displays whether its target duration is **Estimated** (calculated from speaking rate) or **Measured** (calculated from actual synthesized audio length).
 4. Choose **Write Placeholder WAVs** to create temporary timing tracks. Check the number of tracks written, then review each shot’s **Estimated** or **Measured** timing.
-5. **Preview and Export Subtitles**: Inspect the generated timecodes in **SRT Preview**, then click **Export SRT** to save a standard `.srt` subtitle file for your NLE or delivery pipeline.
+5. **Preview and Export Subtitles**: Inspect the generated timecodes in the scrollable **SRT Preview** box (use the copy icon to copy the SRT), then click **Export SRT** to save a standard `.srt` subtitle file for your NLE or delivery pipeline.
 
 ---
 
@@ -191,13 +191,15 @@ When you edit an entity, upstream asset, prompt, or parameter, downstream genera
 
 ### Root-Cause Diagnostics
 
-If all nodes are current, the drawer displays `All generation nodes are up to date`. When stale nodes exist, the summary shows `{count} stale nodes detected` alongside `{count} change reasons` per node:
+If all nodes are current, the drawer displays `All generation nodes are up to date`. When stale nodes exist, the summary shows `{count} stale nodes detected`. Each node card uses a readable name with the raw ID as secondary monospace text and expands every localized change cause:
 
 | Staleness Cause | Description |
 | --- | --- |
 | **Upstream symbol changed** | A referenced entity, variant, or upstream node was modified after this node's last adopted take. |
 | **Prompt text changed since last adoption** | The node's prompt text was edited after its active take was adopted. |
 | **Generation parameters changed** | Model, seed, aspect ratio, or other generation parameters changed since the last adoption. |
+
+Referenced media changes, missing outputs, unverified outputs, and pending media facts are also listed as individual causes.
 
 ### Cascade Rerun and Lock Protection
 
@@ -213,7 +215,7 @@ The **Subgraph Recipes** drawer lets you capture proven multi-node patterns—su
 
 ![Subgraph Recipes library drawer in Creative Studio](../assets/screenshots/en/creative-studio-recipes.png)
 
-- Each saved recipe lists its structure (`{nodes} nodes · {edges} edges`) and exposed parameters.
+- Each saved recipe lists its structure (`{nodes} nodes · {edges} edges`) and exposed parameters. Parametrized recipes open a form from **Configure**: **Choice** parameters use a select menu, and **EntityRef** parameters pick a project entity by display name while storing its reference; recipes without parameters hide **Configure**. Required and invalid parameter errors appear under the affected field.
 - If no recipes have been saved yet, the drawer displays `No saved subgraph recipes yet`.
 - Click **Instantiate to Canvas** to place a fresh, atomically wired copy of the recipe onto the active canvas without manually recreating nodes or connections.
 
@@ -226,7 +228,7 @@ The **Script-Canvas Sync** drawer maintains a live bidirectional index between s
 ![Script-Canvas Sync drawer in Creative Studio](../assets/screenshots/en/creative-studio-script-sync.png)
 
 - The summary bar displays the total number of indexed links (`{count} linked segments`), or `No script-to-canvas links indexed yet` if no script segments are bound.
-- Click **Focus Shot** on any indexed segment to highlight and center its linked shot node on the canvas.
+- Click a `Focus shot · <name>` or `Focus entity · <name>` chip on any indexed segment (hover to see the raw node ID) to highlight and center its linked shot or entity node on the canvas.
 - Selecting linked shot nodes on the canvas highlights their corresponding script segments so writers and directors stay synchronized during revisions.
 
 ---

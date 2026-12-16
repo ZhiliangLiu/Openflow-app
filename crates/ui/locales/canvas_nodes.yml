@@ -320,6 +320,12 @@ workspace.inspector.generation.prompt_hint:
 workspace.inspector.generation.prompt_hint_short:
   en: '@ reference · ⌘↵ save'
   zh-CN: '@ 引用 · ⌘↵ 保存'
+workspace.inspector.generation.expand_prompt:
+  en: 'Expand prompt'
+  zh-CN: '展开提示词'
+workspace.inspector.generation.collapse_prompt:
+  en: 'Collapse prompt'
+  zh-CN: '收起提示词'
 workspace.inspector.generation.apply_hint:
   en: 'Saving writes the recipe file atomically.'
   zh-CN: '保存后会以事务方式写入配方文件。'

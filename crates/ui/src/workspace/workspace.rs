@@ -338,6 +338,7 @@ pub struct WorkspaceShell {
     compact_right_open: bool,
     library_overlay: bool,
     left_auto_collapsed: bool,
+    creative_drawer_collapsed_left: bool,
     library_width: f32,
     right_tab: WorkspaceRightTab,
     local_state: Option<app::ProjectLocalState>,
@@ -445,6 +446,7 @@ impl WorkspaceShell {
             compact_right_open: false,
             library_overlay: false,
             left_auto_collapsed: false,
+            creative_drawer_collapsed_left: false,
             library_width: LIBRARY_WIDTH_DEFAULT,
             right_tab: WorkspaceRightTab::Assistant,
             local_state: None,
@@ -704,6 +706,7 @@ impl WorkspaceShell {
                     this.agent.update(cx, |agent, cx| {
                         agent.focus_composer(window, cx);
                     });
+                    this.sync_creative_drawer_left_collapse(cx);
                     this.reset_columns(cx);
                     cx.notify();
                 }
@@ -801,8 +804,9 @@ impl WorkspaceShell {
         shell._subscriptions.push(cx.observe_in(
             &shell.creative_studio,
             window,
-            |_, studio, window, cx| {
+            |this, studio, window, cx| {
                 studio.update(cx, |panel, cx| panel.sync_panel_state(window, cx));
+                this.sync_creative_drawer_left_collapse(cx);
                 cx.notify();
             },
         ));
@@ -821,6 +825,7 @@ impl WorkspaceShell {
                     } else if !this.layout.left_collapsed {
                         this.left_auto_collapsed = false;
                     }
+                    this.sync_creative_drawer_left_collapse(cx);
                     this.reset_columns(cx);
                 }
             }));
@@ -863,6 +868,7 @@ impl WorkspaceShell {
             self.mode = CenterMode::Canvas;
             self.library_overlay = false;
             self.left_auto_collapsed = false;
+            self.creative_drawer_collapsed_left = false;
             self.template_preview_open = false;
             self.template_preview
                 .update(cx, |panel, cx| panel.clear(cx));
@@ -1310,6 +1316,7 @@ impl WorkspaceShell {
             }
         }
         self.persist_local_state(cx);
+        self.sync_creative_drawer_left_collapse(cx);
         self.reset_columns(cx);
     }
 
@@ -1524,6 +1531,20 @@ impl WorkspaceShell {
             self.reset_columns(cx);
             return;
         }
+        if self.creative_studio.read(cx).is_drawer_open()
+            && self.studio_drawer_left_collapse_needed(cx)
+        {
+            self.creative_studio.update(cx, |panel, cx| {
+                panel.open_drawer(CreativeStudioDrawer::Closed, cx);
+            });
+            self.creative_drawer_collapsed_left = false;
+            self.left_auto_collapsed = false;
+            self.layout.left_collapsed = false;
+            self.persist_layout(cx);
+            self.reset_columns(cx);
+            cx.notify();
+            return;
+        }
         let left_open = !self.layout.left_collapsed && !self.left_auto_collapsed;
         self.layout.left_collapsed = left_open;
         self.left_auto_collapsed = false;
@@ -1547,6 +1568,7 @@ impl WorkspaceShell {
             }
             self.persist_layout(cx);
             self.persist_local_state(cx);
+            self.sync_creative_drawer_left_collapse(cx);
             self.reset_columns(cx);
             return;
         }
@@ -1556,11 +1578,13 @@ impl WorkspaceShell {
             if !self.compact_right_open {
                 self.compact_left_overlay = false;
             }
+            self.sync_creative_drawer_left_collapse(cx);
             self.reset_columns(cx);
             return;
         }
         self.layout.right_collapsed = !self.layout.right_collapsed;
         self.persist_layout(cx);
+        self.sync_creative_drawer_left_collapse(cx);
         self.reset_columns(cx);
     }
 
@@ -1584,6 +1608,7 @@ impl WorkspaceShell {
             self.persist_layout(cx);
         }
         self.persist_local_state(cx);
+        self.sync_creative_drawer_left_collapse(cx);
         self.reset_columns(cx);
         cx.notify();
         self.focus_library(window, cx);
@@ -1603,6 +1628,40 @@ impl WorkspaceShell {
         cx: &mut Context<Self>,
     ) {
         self.open_inspector_target(SemanticInspectorTarget::Address(address.into()), window, cx);
+    }
+
+    pub fn open_pose_studio_for_first_image_node(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(address) = self
+            .app_state
+            .read(cx)
+            .semantic_snapshot()
+            .and_then(|snapshot| {
+                snapshot
+                    .core()
+                    .generation_nodes()
+                    .find(|row| {
+                        row.generation_kind() == Some(project_model::GenerationKind::Image)
+                    })
+                    .map(|row| row.root().as_str().to_owned())
+            })
+        else {
+            return;
+        };
+        self.open_inspector_target(
+            SemanticInspectorTarget::Address(address.clone()),
+            window,
+            cx,
+        );
+        if self.inspector.read(cx).selected_address() == Some(address.as_str()) {
+            self.inspector.update(cx, |inspector, cx| {
+                inspector.open_pose_studio_for_selected(window, cx);
+            });
+        }
+        cx.notify();
     }
 
     pub fn open_inspector_target(
@@ -1627,6 +1686,7 @@ impl WorkspaceShell {
             self.left_auto_collapsed = true;
         }
         self.persist_local_state(cx);
+        self.sync_creative_drawer_left_collapse(cx);
         self.reset_columns(cx);
         cx.notify();
     }
@@ -2309,6 +2369,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         self.compact_right_open = false;
         self.left_auto_collapsed = false;
         self.persist_local_state(cx);
+        self.sync_creative_drawer_left_collapse(cx);
         self.reset_columns(cx);
         cx.notify();
     }
@@ -2327,6 +2388,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             self.left_auto_collapsed = true;
         }
         self.persist_local_state(cx);
+        self.sync_creative_drawer_left_collapse(cx);
         self.reset_columns(cx);
         cx.notify();
     }
@@ -3604,14 +3666,19 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         let canvas_surface = theme.colors.surface.canvas;
         let inspector = self.inspector_active(cx);
         let compact = self.is_compact();
+        let drawer_open = self.creative_studio.read(cx).is_drawer_open();
+        let studio_forces_collapse =
+            drawer_open && self.studio_drawer_left_collapse_needed(cx);
         let show_left = if compact {
             !self.compact_right_open
                 && !self.library_overlay
                 && !self.left_auto_collapsed
                 && self.compact_left_visible
                 && !self.compact_left_overlay
+                && !studio_forces_collapse
         } else {
             workspace_left_open(self.layout.left_collapsed, self.left_auto_collapsed)
+                && !studio_forces_collapse
         };
         let show_right = if compact {
             self.compact_right_open
@@ -3624,13 +3691,19 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         } else {
             self.right_width()
         };
-        let drawer_inset = creative_drawer_inset(
-            self.creative_studio.read(cx).is_drawer_open(),
-            theme.style.layout.creative_studio_width,
-            show_right.then_some(px(right_width)),
-        );
         let left = if show_left { self.left_width(cx) } else { 0. };
         let right = if show_right { right_width } else { 0. };
+        let drawer_width = creative_studio_drawer_width(
+            theme.style.layout.creative_studio_width,
+            available,
+            px(left),
+            px(right),
+        );
+        let drawer_inset = creative_drawer_inset(
+            drawer_open,
+            drawer_width,
+            show_right.then_some(px(right_width)),
+        );
         let center_width = (available - px(left + right)).max(px(CENTER_WIDTH_MIN)) - drawer_inset;
         let main = v_flex()
             .size_full()
@@ -3701,6 +3774,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                     }
                     workspace.persist_local_state(cx);
                     workspace.persist_layout(cx);
+                    workspace.sync_creative_drawer_left_collapse(cx);
                 });
             });
         let mut container = div().relative().size_full().child(split);
@@ -3716,8 +3790,8 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         if self.trash_open {
             container = container.child(self.trash_overlay(cx));
         }
-        if self.creative_studio.read(cx).is_drawer_open() {
-            container = container.child(self.creative_studio_overlay(cx));
+        if drawer_open {
+            container = container.child(self.creative_studio_overlay(drawer_width, cx));
         }
         if let Some(inline_bar) = CreativeStudioPanel::render_inline_prompt_bar_for_entity(
             &self.creative_studio,
@@ -3792,6 +3866,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                                 });
                             }
                             this.persist_local_state(cx);
+                            this.sync_creative_drawer_left_collapse(cx);
                             this.reset_columns(cx);
                             cx.notify();
                         }
@@ -3827,7 +3902,10 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         cx: &mut Context<Self>,
     ) {
         match event {
-            CreativeStudioEvent::CloseDrawer => cx.notify(),
+            CreativeStudioEvent::CloseDrawer => {
+                self.sync_creative_drawer_left_collapse(cx);
+                cx.notify();
+            }
             CreativeStudioEvent::InlinePromptClosed => cx.notify(),
             CreativeStudioEvent::DrawerOpened(drawer) => {
                 let drawer = *drawer;
@@ -3838,6 +3916,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 cx.defer(move |cx| {
                     if let Some(workspace) = workspace.upgrade() {
                         workspace.update(cx, |workspace, cx| {
+                            workspace.sync_creative_drawer_left_collapse(cx);
                             workspace.refresh_creative_drawer(drawer, cx);
                         });
                     }
@@ -4477,40 +4556,6 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 })
                 .detach();
             }
-            CreativeStudioEvent::BindEntityDefaultVoice { entity_id } => {
-                let Ok(symbol) = project_model::SymbolId::parse(entity_id) else {
-                    return;
-                };
-                let voice = project_model::VoiceBinding {
-                    provider: "default".into(),
-                    voice_id: format!("voice_{}", symbol.as_str()),
-                    reference_audio: None,
-                    speech_rate: 1.0,
-                    pitch_semitones: 0.0,
-                    emotion_default: None,
-                };
-                let generation = self.creative_studio_generation;
-                let expected_project = self.active_project_key.clone();
-                let handle = self.app_state.read(cx).handle().clone();
-                cx.spawn(async move |this, cx| {
-                    if let Err(error) = handle.bind_entity_voice(&symbol, voice).await
-                        && let Err(update_err) = this.update(cx, |workspace, cx| {
-                            if workspace.creative_studio_generation != generation
-                                || workspace.active_project_key != expected_project
-                            {
-                                return;
-                            }
-                            ErrorCenter::report("creative_studio.bind_voice", error, cx);
-                        })
-                    {
-                        logging::warn!(
-                            reason = ?update_err,
-                            "workspace released before voice bind error report"
-                        );
-                    }
-                })
-                .detach();
-            }
         }
     }
 
@@ -4533,10 +4578,35 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
     ) {
         self.creative_studio
             .update(cx, |panel, cx| panel.open_drawer(drawer, cx));
+        self.sync_creative_drawer_left_collapse(cx);
         self.refresh_creative_drawer(drawer, cx);
         self.creative_studio
             .update(cx, |panel, cx| panel.focus(window, cx));
         cx.notify();
+    }
+
+    fn studio_drawer_left_collapse_needed(&self, cx: &App) -> bool {
+        let theme = cx.global::<AppTheme>();
+        let available = self.viewport_width - theme.style.space.panel_inset * 2.;
+        let left = self.left_width(cx);
+        let drawer = theme.style.layout.creative_studio_width;
+        creative_drawer_left_collapse_needed(available, px(left), drawer)
+    }
+
+    fn sync_creative_drawer_left_collapse(&mut self, cx: &mut Context<Self>) {
+        let drawer_open = self.creative_studio.read(cx).is_drawer_open();
+        let needed = drawer_open && self.studio_drawer_left_collapse_needed(cx);
+        if needed && !self.left_auto_collapsed {
+            self.left_auto_collapsed = true;
+            self.creative_drawer_collapsed_left = true;
+            self.reset_columns(cx);
+        } else if !needed && self.creative_drawer_collapsed_left {
+            self.creative_drawer_collapsed_left = false;
+            if !self.inspector_active(cx) {
+                self.left_auto_collapsed = false;
+            }
+            self.reset_columns(cx);
+        }
     }
 
     fn selected_symbol_ids(&self, cx: &App) -> Vec<app::SymbolId> {
@@ -4738,8 +4808,6 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                     self.creative_studio.update(cx, |panel, cx| {
                         panel.state_mut().lightbox = None;
                         panel.state_mut().lightbox_loading = false;
-                        panel.state_mut().status_message =
-                            Some(t!("studio.lightbox.select_node").to_string());
                         cx.notify();
                     });
                     return;
@@ -4812,8 +4880,6 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                     self.creative_studio.update(cx, |panel, cx| {
                         panel.state_mut().active_matrix_spec = None;
                         panel.state_mut().matrix_plan = None;
-                        panel.state_mut().status_message =
-                            Some(t!("studio.matrix.no_target").to_string());
                         cx.notify();
                     });
                     return;
@@ -4824,8 +4890,6 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                     self.creative_studio.update(cx, |panel, cx| {
                         panel.state_mut().active_matrix_spec = None;
                         panel.state_mut().matrix_plan = None;
-                        panel.state_mut().status_message =
-                            Some(t!("studio.matrix.no_target").to_string());
                         cx.notify();
                     });
                     return;
@@ -4872,8 +4936,6 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 let Some(entity) = entity else {
                     self.creative_studio.update(cx, |panel, cx| {
                         panel.state_mut().contact_sheet = None;
-                        panel.state_mut().status_message =
-                            Some(t!("studio.contact_sheet.no_entity").to_string());
                         cx.notify();
                     });
                     return;
@@ -5267,10 +5329,9 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             .unwrap_or_default()
     }
 
-    fn creative_studio_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn creative_studio_overlay(&self, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let studio = self.creative_studio.clone();
         let workspace = cx.entity().downgrade();
-        let width = cx.global::<AppTheme>().style.layout.creative_studio_width;
         OverlayPanel::new("creative-studio-overlay", Side::Right)
             .header(OverlayHeader::None)
             .elevated(true)
@@ -5598,6 +5659,26 @@ fn workspace_panel_toggle(side: Side, open: bool) -> (IconName, &'static str) {
             "workspace.titlebar.expand_right_panel",
         ),
     }
+}
+
+fn creative_studio_drawer_width(
+    preferred_width: Pixels,
+    available: Pixels,
+    visible_left_panel_width: Pixels,
+    visible_right_panel_width: Pixels,
+) -> Pixels {
+    let main_width = (available - visible_left_panel_width - visible_right_panel_width)
+        .max(px(CENTER_WIDTH_MIN));
+    let max_width = visible_right_panel_width + main_width - px(CENTER_WIDTH_MIN);
+    preferred_width.min(max_width).max(px(0.))
+}
+
+fn creative_drawer_left_collapse_needed(
+    available: Pixels,
+    left_panel_width: Pixels,
+    drawer_width: Pixels,
+) -> bool {
+    available - left_panel_width - drawer_width < px(CENTER_WIDTH_MIN)
 }
 
 fn creative_drawer_inset(
@@ -6296,7 +6377,8 @@ mod tests {
     use super::{
         ToggleLeftPanel, WORKSPACE_MODE_CONTROLS, WORKSPACE_MORE_ACTIONS, WorkspaceChromeSurface,
         WorkspaceMoreAction, WorkspaceRegion, WorkspaceRightTab, WorkspaceShell, column_widths,
-        creative_drawer_inset, workspace_left_open, workspace_panel_toggle,
+        creative_drawer_inset, creative_drawer_left_collapse_needed,
+        creative_studio_drawer_width, workspace_left_open, workspace_panel_toggle,
         workspace_surface_selected,
     };
     use crate::design::StatusTone;
@@ -6648,6 +6730,60 @@ mod tests {
         assert!(!source.contains(helper));
         let legacy = concat!("tab_", "style(");
         assert!(!source.contains(legacy));
+    }
+
+    #[test]
+    fn creative_drawer_width_preserves_the_center_minimum() {
+        assert_eq!(
+            creative_studio_drawer_width(px(460.), px(960.), px(232.), px(0.)),
+            px(308.)
+        );
+        assert_eq!(
+            creative_studio_drawer_width(px(460.), px(960.), px(0.), px(0.)),
+            px(460.)
+        );
+        assert_eq!(
+            creative_studio_drawer_width(px(460.), px(960.), px(0.), px(320.)),
+            px(460.)
+        );
+        assert_eq!(
+            creative_studio_drawer_width(px(460.), px(1280.), px(232.), px(0.)),
+            px(460.)
+        );
+    }
+
+    #[test]
+    fn creative_drawer_collapse_tracks_panel_widths_and_restores_when_wide() {
+        assert!(creative_drawer_left_collapse_needed(
+            px(944.),
+            px(232.),
+            px(460.)
+        ));
+        assert!(creative_drawer_left_collapse_needed(
+            px(1084.),
+            px(232.),
+            px(460.)
+        ));
+        assert!(creative_drawer_left_collapse_needed(
+            px(1264.),
+            px(420.),
+            px(460.)
+        ));
+        assert!(!creative_drawer_left_collapse_needed(
+            px(1264.),
+            px(232.),
+            px(460.)
+        ));
+        assert!(!creative_drawer_left_collapse_needed(
+            px(944.),
+            px(0.),
+            px(460.)
+        ));
+        assert!(!creative_drawer_left_collapse_needed(
+            px(1264.),
+            px(0.),
+            px(460.)
+        ));
     }
 
     #[test]

@@ -161,3 +161,90 @@ pose.studio.needs_partner:
 pose.studio.no_characters:
   en: 'Create a character before binding a mannequin.'
   zh-CN: '请先创建角色，再绑定人偶。'
+pose.studio.section.pose_and_render:
+  en: "Pose & Render Channels"
+  zh-CN: "姿态与渲染通道"
+pose.studio.section.mannequins:
+  en: "Mannequins"
+  zh-CN: "人偶"
+pose.studio.section.display:
+  en: "Display Options"
+  zh-CN: "显示选项"
+pose.studio.section.pins:
+  en: "Contact Pins"
+  zh-CN: "接触钉选"
+pose.studio.selected_joint:
+  en: "Selected joint: %{joint}"
+  zh-CN: "所选关节：%{joint}"
+pose.studio.selected_joint_pinned:
+  en: "Pinned"
+  zh-CN: "已钉选"
+pose.studio.selected_joint_unpinned:
+  en: "Not pinned"
+  zh-CN: "未钉选"
+pose.studio.legend:
+  en: "Pinned joints have a warning-colored outline; the selected joint is enlarged and outlined in the viewport."
+  zh-CN: "已钉选的关节以警示色描边；所选关节在视口中放大并高亮描边。"
+pose.studio.joint.pelvis:
+  en: "Pelvis"
+  zh-CN: "骨盆"
+pose.studio.joint.spine:
+  en: "Spine"
+  zh-CN: "脊柱"
+pose.studio.joint.chest:
+  en: "Chest"
+  zh-CN: "胸"
+pose.studio.joint.neck:
+  en: "Neck"
+  zh-CN: "颈部"
+pose.studio.joint.head:
+  en: "Head"
+  zh-CN: "头部"
+pose.studio.joint.shoulder_left:
+  en: "Left shoulder"
+  zh-CN: "左肩"
+pose.studio.joint.upper_arm_left:
+  en: "Left upper arm"
+  zh-CN: "左上臂"
+pose.studio.joint.forearm_left:
+  en: "Left forearm"
+  zh-CN: "左前臂"
+pose.studio.joint.hand_left:
+  en: "Left hand"
+  zh-CN: "左手"
+pose.studio.joint.shoulder_right:
+  en: "Right shoulder"
+  zh-CN: "右肩"
+pose.studio.joint.upper_arm_right:
+  en: "Right upper arm"
+  zh-CN: "右上臂"
+pose.studio.joint.forearm_right:
+  en: "Right forearm"
+  zh-CN: "右前臂"
+pose.studio.joint.hand_right:
+  en: "Right hand"
+  zh-CN: "右手"
+pose.studio.joint.thigh_left:
+  en: "Left thigh"
+  zh-CN: "左大腿"
+pose.studio.joint.shin_left:
+  en: "Left shin"
+  zh-CN: "左小腿"
+pose.studio.joint.foot_left:
+  en: "Left foot"
+  zh-CN: "左脚"
+pose.studio.joint.toe_left:
+  en: "Left toe"
+  zh-CN: "左趾"
+pose.studio.joint.thigh_right:
+  en: "Right thigh"
+  zh-CN: "右大腿"
+pose.studio.joint.shin_right:
+  en: "Right shin"
+  zh-CN: "右小腿"
+pose.studio.joint.foot_right:
+  en: "Right foot"
+  zh-CN: "右脚"
+pose.studio.joint.toe_right:
+  en: "Right toe"
+  zh-CN: "右趾"

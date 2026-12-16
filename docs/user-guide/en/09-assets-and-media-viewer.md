@@ -26,7 +26,7 @@ Use the toolbar across the top of the library to narrow and arrange large asset 
 | Control | Options |
 | --- | --- |
 | **Search** (`Search assets`) | Filter loaded assets by filename or path. When a folder exceeds the initial load window, click **Load more** or search to narrow results. |
-| **Type filters** | **All**, **Images**, **Videos**, **Audio**, **Documents**, **3D**, **Other**. Click **Clear filters** to reset. |
+| **Type filters** | **All types**, **Images**, **Videos**, **Audio**, **Documents**, **3D**, **Other**. Click **Clear filters** to reset. `All types` only filters media type; the folder pane's **All media** controls folder scope, and the type strip shows a breadcrumb only after you enter a subfolder. |
 | **Sort order** | **Name**, **Last modified**, **Size**, **Type**, **Dimensions**. |
 | **View mode** | **Grid** (uniform tiles), **Rows** (justified equal-height rows), **List** (tabular columns for Name, Type, Dimensions or duration, Size, Modified). |
 | **Density** | **Compact**, **Standard**, **Comfortable**. |

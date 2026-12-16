@@ -25,6 +25,12 @@ const ENTITY_XML: &str = r#"<entity id="linxiao" kind="character" name="林霄">
 </entity>
 "#;
 
+const POSTER_XML: &str = r#"<image-gen id="poster" name="Poster">
+  <params provider="studio" model="image-preview" aspect-ratio="16:9" />
+  <prompt>paint a rainy doorway</prompt>
+</image-gen>
+"#;
+
 const LEGACY_CANVAS: &[u8] = br#"{"toonflowCanvas":true,"nodes":[],"edges":[]}"#;
 
 fn install_test_theme(cx: &mut TestAppContext) {
@@ -484,6 +490,60 @@ fn launch_with_a_semantic_workspace_opens_the_project(cx: &mut TestAppContext) {
         registered_directories(&runtime, &handle),
         vec![canonical_directory(directory.path())]
     );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn previz_open_pose_studio_jumps_to_the_first_image_node_inspector(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    let poster = WorkspacePath::parse("nodes/poster.xml").expect("poster path");
+    runtime
+        .block_on(handle.write_project_file(&poster, POSTER_XML, None))
+        .expect("poster written");
+    runtime
+        .block_on(handle.refresh_semantic_snapshot())
+        .expect("snapshot refreshed");
+    let (app_state, _errors, shell, window) = open_shell(cx, &handle, None, None);
+    pump_until(&runtime, window, 400, |window| {
+        project_is_open(&app_state, window, directory.path())
+            && route_is(&shell, window, Route::Workspace)
+            && window.update(|_, cx| {
+                app_state
+                    .read(cx)
+                    .semantic_snapshot()
+                    .is_some_and(|snapshot| snapshot.row("poster").is_some())
+            })
+    });
+    window.update(|_, cx| {
+        shell.update(cx, |shell, cx| shell.navigate(Route::Previz, cx));
+    });
+    pump_until(&runtime, window, 400, |window| {
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find("previz-open-pose-studio")
+                .is_some_and(|button| button.disabled() != Some(true))
+        })
+    });
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("previz-open-pose-studio", cx);
+    });
+    pump_until(&runtime, window, 400, |window| {
+        route_is(&shell, window, Route::Workspace)
+            && window.update(|_, cx| {
+                shell.read(cx).inspector_selection(cx).as_deref() == Some("poster")
+            })
+    });
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+        assert!(window.try_find("pose-studio-adopt").is_some());
+    });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 

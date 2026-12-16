@@ -105,7 +105,7 @@ Review the matches grouped by file. Enter the replacement text or leave it empty
 When scripts and storyboard documents reference shot generation nodes (or when shot nodes reference script sections), **Script-Canvas Sync** keeps both surfaces linked:
 
 - In `Split` mode or via Creative Studio's `Script-Canvas Sync` panel, Openflow indexes every linked script segment (`N linked segments`).
-- Click `Focus Shot` on any linked segment to pan and focus the corresponding generation node on the Canvas, or jump back from a canvas shot card to its script definition.
+- Click a `Focus shot · <name>` or `Focus entity · <name>` chip on any linked segment (hover to see the raw node ID) to pan and focus the corresponding generation or entity node on the Canvas, or jump back from a canvas shot card to its script definition.
 
 ---
 

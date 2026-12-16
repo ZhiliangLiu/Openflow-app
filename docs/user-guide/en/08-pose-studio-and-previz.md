@@ -4,9 +4,11 @@ This chapter covers staging multi-character poses with the embedded **3D Pose St
 
 ## 3D Pose Studio
 
-**3D Pose Studio** is embedded directly inside the Inspector for image generation nodes (`Arrange up to four physics mannequins, bind characters, and adopt the pose controls to this image node.`). It lets you block character staging in 3D space with real-time physics and collision resolution, then adopt rendered control maps and a compiled spatial prompt directly onto the node.
+**3D Pose Studio** is embedded directly inside the Inspector for image generation nodes, at the top of the Inspector before the prompt and parameter sections (`Arrange up to four physics mannequins, bind characters, and adopt the pose controls to this image node.`). It lets you block character staging in 3D space with real-time physics and collision resolution, then adopt rendered control maps and a compiled spatial prompt directly onto the node. The Inspector prompt editor shows about four lines by default and can switch between four and eight lines with **Expand prompt** / **Collapse prompt**; provider and model fields are stacked vertically, and hovering the model field shows the full value.
 
 ![3D Pose Studio embedded in the node Inspector](../assets/screenshots/en/pose-studio-inspector.png)
+
+Pose Studio groups its controls under **Pose & Render Channels**, **Mannequins**, **Display Options**, and **Contact Pins**. A separate status bar above the viewport shows `{count} of {limit} mannequins`, the selected joint with **Pinned** / **Not pinned**, and `{count} pins` when active. Pinned joints have a warning-colored outline, and the selected joint is enlarged and outlined in the viewport.
 
 ### Opening and Managing Mannequins
 
@@ -86,7 +88,7 @@ Pose Studio renders live previews using the **`wgpu` GPU renderer** and automati
 When the staging and camera angle are ready:
 
 1. Verify your **Character-to-Mannequin Mapping** bindings and active output channels.
-2. Click **Adopt to Image Node**.
+2. Click the primary **Adopt to Image Node** button (the disabled reason appears beside the button and in its tooltip).
 3. Openflow exports the rendered channel PNGs into the project, compiles a spatial prompt describing each mannequin's badge, color, screen position, depth band, and bound entity, and binds the exported maps to the node's `ControlPose` (`control-pose`) and `ControlDepth` (`control-depth`) reference roles.
 4. A confirmation banner displays `Pose adopted as {pose}`, and the node is ready to generate.
 
@@ -100,7 +102,7 @@ The **Previz** entry in the main application sidebar opens the standalone scene 
 
 ### Current Status
 
-The Previz view displays the interface layout for upcoming scene previsualization—including the **Aspect ratio** control, **Duration** selector, **Scene description** field (`Example: A wide shot of a train arriving at dusk`), and the preview frame (`No preview yet`)—while scene generation is disabled in this build (`Scene generation is unavailable in this build.`).
+The Previz view leads with a large preview frame (up to the 720 px reading width, about 56% of the viewport height). The empty state shows an icon, `No preview yet`, and an explanation (`Scene generation is not enabled yet. Stage the camera and blocking in Pose Studio instead.`). Below, a notice explains that scene generation is unavailable (`Scene generation is unavailable in this build. Use the 3D Pose Studio in an image generation node inspector instead.`) and offers an **Open Pose Studio** action: when the project has an image generation node, it jumps to the workspace and opens that node's Inspector with Pose Studio; otherwise the button is disabled with an explanation. Read-only current aspect ratio (`16:9`) and duration (`Auto`) summaries replace the disabled form controls.
 
 For active 3D staging, character blocking, and control-map generation today, use the embedded **3D Pose Studio** inside any image generation node's Inspector.
 
