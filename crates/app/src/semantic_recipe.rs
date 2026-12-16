@@ -154,11 +154,14 @@ pub(crate) async fn update_semantic_generation_recipe_in_runtime(
     }
     let updated = apply_descending_edits(source, &edits)?;
     let diagnostics = checked_diagnostics(&path, &revision, source, &updated)?;
-    let transaction = ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
+    let mut transaction = ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
         path.clone(),
         updated.into_bytes(),
         Some(revision.clone()),
     ));
+    if matches!(node.scope(), project_model::SymbolScope::Scratch(_)) {
+        transaction = transaction.without_undo();
+    }
     handle.commit_locked(transaction, cancel).await?;
     let updated_revision = semantic.source_revision(&path).unwrap_or(revision);
     drop(lane);

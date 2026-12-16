@@ -26,6 +26,7 @@ mod project_trash;
 mod prompt_help;
 mod provider_settings;
 mod runtime;
+mod scratch;
 mod semantic;
 mod semantic_canvas;
 mod semantic_recipe;
@@ -275,6 +276,13 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "app.stopped",
     "app.synchronous_connector_approval_called_on_async_runtime_use_resolve_connector_approval",
     "app.task_finished",
+    "app.scratch_move_rekey_failed",
+    "app.scratch_session_cleanup_failed",
+    "app.scratch_session_directory_cleanup_failed",
+    "app.scratch_session_directory_scan_failed",
+    "app.scratch_sweep_list_failed",
+    "app.scratch_sweep_remove_failed",
+    "app.scratch_sweep_stat_failed",
     "app.task_registered",
     "app.tasks_cleared",
     "app.template_directory_unavailable",

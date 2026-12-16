@@ -2394,6 +2394,22 @@ fn output_record_bytes(node: &str, source: &str) -> Result<Vec<u8>, AppError> {
     output_record_bytes_with_provenance(node, source, None)
 }
 
+pub(crate) fn moved_output_record_bytes(bytes: &[u8], node: &str) -> Result<Vec<u8>, AppError> {
+    let value: Value =
+        serde_json::from_slice(bytes).map_err(|_| app_error("project_model.invalid_schema"))?;
+    let source = value
+        .get("src")
+        .and_then(Value::as_str)
+        .ok_or_else(|| app_error("project_model.invalid_schema"))?;
+    let provenance = value
+        .get("provenance")
+        .cloned()
+        .map(serde_json::from_value::<ExternalOutputProvenance>)
+        .transpose()
+        .map_err(|_| app_error("project_model.invalid_schema"))?;
+    output_record_bytes_with_provenance(node, source, provenance.as_ref())
+}
+
 fn output_record_bytes_with_provenance(
     node: &str,
     source: &str,
@@ -3740,7 +3756,16 @@ impl AppHandle {
             None
         };
         let previous_snapshot = snapshot.core().clone();
-        let transaction = ProjectTransaction::new(request.epoch().clone()).with_patches(patches);
+        let mut transaction =
+            ProjectTransaction::new(request.epoch().clone()).with_patches(patches);
+        if save_target.is_none()
+            && matches!(
+                request.node().scope(),
+                project_model::SymbolScope::Scratch(_)
+            )
+        {
+            transaction = transaction.without_undo();
+        }
         let receipt = self
             .commit_project_edit(transaction, cancel.clone())
             .await?;
@@ -5027,6 +5052,55 @@ async fn allocate_unique_entity_media_slot(
     Err(app_error("app.conflict"))
 }
 
+fn insert_entity_variant_xml(
+    source_xml: &str,
+    file_path: &str,
+    variant_id: &str,
+    variant_name: &str,
+) -> Option<String> {
+    let close_start = source_xml.rfind("</entity>")?;
+    let close_line_start = source_xml
+        .get(..close_start)?
+        .rfind('\n')
+        .map(|offset| offset + 1)
+        .unwrap_or(0);
+    let close_indent = source_xml.get(close_line_start..close_start)?;
+    let variant_indent = source_xml
+        .find("<variant")
+        .and_then(|start| {
+            let line_start = source_xml
+                .get(..start)?
+                .rfind('\n')
+                .map(|offset| offset + 1)
+                .unwrap_or(0);
+            source_xml.get(line_start..start).map(str::to_owned)
+        })
+        .filter(|indent| indent.chars().all(|character| character.is_whitespace()))
+        .unwrap_or_else(|| format!("{close_indent}  "));
+    let desc_indent = format!("{variant_indent}  ");
+    let element = format!(
+        "<variant id=\"{}\" name=\"{}\">\n{desc_indent}<desc />\n{variant_indent}</variant>",
+        project_model::escape_xml_attribute(variant_id),
+        project_model::escape_xml_attribute(variant_name)
+    );
+    let replacement = if close_indent.chars().all(char::is_whitespace) {
+        (close_line_start..close_line_start, format!("{variant_indent}{element}\n"))
+    } else {
+        (close_start..close_start, format!("\n{variant_indent}{element}"))
+    };
+    let mut updated = String::with_capacity(source_xml.len() + replacement.1.len());
+    updated.push_str(source_xml.get(..replacement.0.start)?);
+    updated.push_str(&replacement.1);
+    updated.push_str(source_xml.get(replacement.0.end..)?);
+    let parsed = project_model::parse_entity(&updated, file_path);
+    let entity = parsed.value()?;
+    entity
+        .variants()
+        .iter()
+        .any(|variant| variant.id().as_str() == variant_id)
+        .then_some(updated)
+}
+
 async fn build_entity_image_patches(
     workspace: &Workspace,
     snapshot: &project_model::SemanticSnapshot,
@@ -5045,12 +5119,23 @@ async fn build_entity_image_patches(
         return Err(app_error("app.entity_media_incompatible_target"));
     }
     let variant_address = format!("{}/{}", target.entity().as_str(), target.variant().as_str());
-    let variant_row = snapshot
-        .row(&variant_address)
-        .ok_or_else(|| app_error("project_model.ref.member_missing"))?;
-    if variant_row.category() != project_model::SymbolCategory::Variant {
-        return Err(app_error("project_model.invalid_schema"));
-    }
+    let variant_row = match snapshot.row(&variant_address) {
+        Some(row) if row.category() == project_model::SymbolCategory::Variant => Some(row),
+        Some(_) => return Err(app_error("project_model.invalid_schema")),
+        None => None,
+    };
+    let new_variant_name = match (variant_row.is_some(), target.new_variant_name()) {
+        (true, Some(_)) => return Err(app_error("app.conflict")),
+        (true, None) => None,
+        (false, None) => return Err(app_error("project_model.ref.member_missing")),
+        (false, Some(name)) => {
+            let name = name.trim();
+            if name.is_empty() || name.chars().any(char::is_control) {
+                return Err(app_error("project_model.invalid_schema"));
+            }
+            Some(name.to_owned())
+        }
+    };
 
     let media_prefix = format!("{variant_address}/");
     let existing_media_ids: std::collections::BTreeSet<String> = snapshot
@@ -5061,7 +5146,7 @@ async fn build_entity_image_patches(
         })
         .filter_map(|row| row.members().last().map(|id| id.as_str().to_owned()))
         .collect();
-    let first_media_source = variant_row.media_source().map(str::to_owned);
+    let first_media_source = variant_row.and_then(|row| row.media_source().map(str::to_owned));
     if let Some(primary_src) = first_media_source.as_deref()
         && !is_image_media_path(primary_src)
     {
@@ -5072,6 +5157,7 @@ async fn build_entity_image_patches(
         || target.placement() == project_model::EntityMediaPlacement::SetPrimary;
     if will_change_primary
         && !target.primary_change_confirmed()
+        && variant_row.is_some()
         && node_reads_variant_primary_image(
             snapshot,
             source_node,
@@ -5092,6 +5178,16 @@ async fn build_entity_image_patches(
     }
     let source_xml =
         String::from_utf8(entity_bytes).map_err(|_| app_error("project_model.invalid_schema"))?;
+    let source_xml = match new_variant_name.as_deref() {
+        Some(name) => insert_entity_variant_xml(
+            &source_xml,
+            entity_path.as_str(),
+            target.variant().as_str(),
+            name,
+        )
+        .ok_or_else(|| app_error("project_model.invalid_schema"))?,
+        None => source_xml,
+    };
 
     let (media_id, media_path) = allocate_unique_entity_media_slot(
         workspace,

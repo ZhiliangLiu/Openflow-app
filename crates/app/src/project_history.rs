@@ -29,8 +29,8 @@ const HISTORY_DEFAULT_LIMIT: usize = 50;
 const HISTORY_MAXIMUM_LIMIT: usize = 200;
 const MANUAL_TITLE_LIMIT: usize = 200;
 const TEXT_READ_LIMIT: u64 = 2 * 1024 * 1024;
-const MANAGED_DIRECTORIES: [&str; 6] = [
-    "entities", "docs", "canvases", "scenes", ".agent", ".openflow/scratch",
+const MANAGED_DIRECTORIES: [&str; 5] = [
+    "entities", "docs", "canvases", "scenes", ".agent",
 ];
 const MANAGED_ROOT_FILES: [&str; 2] = [".gitignore", "openflow.toml"];
 const TEXT_EXTENSIONS: [&str; 13] = [
@@ -1060,6 +1060,7 @@ impl AppHandle {
                 "app.trash_expiry_failed_on_close"
             );
         }
+        crate::scratch::clear_all_scratch_sessions(&workspace).await;
     }
 
     async fn preview_restore_inner(

@@ -672,6 +672,47 @@ impl SemanticCanvasPaste {
     }
 }
 
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct SemanticScratchMove {
+    epoch: crate::project_transaction::ProjectEpoch,
+    node: NodeKey,
+    canvas: WorkspacePath,
+    position: canvas::Point,
+}
+
+impl SemanticScratchMove {
+    pub fn new(
+        epoch: crate::project_transaction::ProjectEpoch,
+        node: NodeKey,
+        canvas: WorkspacePath,
+        position: canvas::Point,
+    ) -> Self {
+        Self {
+            epoch,
+            node,
+            canvas,
+            position,
+        }
+    }
+
+    pub fn epoch(&self) -> &crate::project_transaction::ProjectEpoch {
+        &self.epoch
+    }
+
+    pub fn node(&self) -> &NodeKey {
+        &self.node
+    }
+
+    pub fn canvas(&self) -> &WorkspacePath {
+        &self.canvas
+    }
+
+    pub fn position(&self) -> canvas::Point {
+        self.position
+    }
+}
+
 impl AppHandle {
     pub async fn create_semantic_canvas(
         &self,
@@ -1851,6 +1892,159 @@ impl AppHandle {
                 transaction: receipt.transaction().clone(),
                 revision: updated_revision,
             })
+        })
+        .await
+    }
+
+    pub async fn move_semantic_scratch_node_to_canvas(
+        &self,
+        request: SemanticScratchMove,
+        cancel: CancellationToken,
+    ) -> Result<crate::SemanticGenerationNodeReceipt, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            if cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
+            let SymbolScope::Scratch(session) = request.node.scope().clone() else {
+                return Err(app_error("app.invalid_path"));
+            };
+            let target_scope =
+                canvas_scope(&request.canvas).ok_or_else(|| app_error("app.invalid_path"))?;
+            let (_, workspace, semantic) = handle.transaction_target(Some(request.epoch()))?;
+            let lane = semantic.lane.lock().await;
+            handle.validate_epoch(&semantic, Some(request.epoch()))?;
+            let snapshot = semantic.snapshot();
+            let row = snapshot
+                .core()
+                .row_in_scope(request.node.scope(), request.node.id().as_str())
+                .ok_or_else(|| app_error("app.not_found"))?;
+            if row.category() != project_model::SymbolCategory::GenerationNode {
+                return Err(app_error("app.not_found"));
+            }
+            let Some(kind) = row.generation_kind() else {
+                return Err(app_error("app.not_found"));
+            };
+            let old_path = WorkspacePath::parse(row.file())?;
+            let node_content = workspace.read(&old_path, &cancel).await?;
+            let (node_bytes, node_revision) = node_content.into_parts();
+            let node_text = String::from_utf8(node_bytes)
+                .map_err(|_| app_error("project_model.invalid_schema"))?;
+            let parsed = project_model::parse_generation_node(&node_text, node_revision.as_str());
+            let Some(generation) = parsed.value() else {
+                return Err(app_error("project_model.invalid_schema"));
+            };
+            let new_id = project_model::generate_scoped_id(
+                row.display_name(),
+                crate::semantic::generation_kind_prefix(kind),
+                &target_scope,
+                snapshot.core(),
+            );
+            let new_path = node_path_in(&target_scope, &new_id)?;
+            let mut moved = project_model::GenerationNode::new(
+                new_id.clone(),
+                generation.kind(),
+                generation.name(),
+                generation.params().clone(),
+                generation.prompt(),
+            )
+            .with_aliases(generation.aliases().to_vec())
+            .with_locked(generation.locked());
+            for input in generation.inputs() {
+                moved = moved.with_input(input.clone());
+            }
+            for marker in generation.markers() {
+                moved = moved.with_marker(marker.clone());
+            }
+            let moved_xml = moved.to_xml();
+            let moved_revision = FileRevision::from_bytes(moved_xml.as_bytes());
+            let mut patches = vec![
+                ProjectPatch::write(new_path.clone(), moved_xml.into_bytes(), None),
+                ProjectPatch::delete(old_path, node_revision),
+            ];
+            let old_result_json = result_path_in(request.node.scope(), request.node.id(), "json")?;
+            match workspace.read(&old_result_json, &cancel).await {
+                Ok(content) => {
+                    let (bytes, revision) = content.into_parts();
+                    let moved_record =
+                        crate::media_generation::moved_output_record_bytes(&bytes, new_id.as_str())?;
+                    let new_result_json = result_path_in(&target_scope, &new_id, "json")?;
+                    patches.push(ProjectPatch::write(new_result_json, moved_record, None));
+                    patches.push(ProjectPatch::delete(old_result_json, revision));
+                }
+                Err(WorkspaceError::NotFound) => {}
+                Err(error) => return Err(error.into()),
+            }
+            let old_result_md = result_path_in(request.node.scope(), request.node.id(), "md")?;
+            match workspace.read(&old_result_md, &cancel).await {
+                Ok(content) => {
+                    let (_, revision) = content.into_parts();
+                    let new_result_md = result_path_in(&target_scope, &new_id, "md")?;
+                    patches.push(ProjectPatch::move_file(old_result_md, new_result_md, revision));
+                }
+                Err(WorkspaceError::NotFound) => {}
+                Err(error) => return Err(error.into()),
+            }
+            let canvas_content = workspace.read(&request.canvas, &cancel).await?;
+            let (canvas_bytes, canvas_revision) = canvas_content.into_parts();
+            let document = parse_semantic_canvas(&canvas_bytes)?;
+            let card_id = NodeId::new();
+            let card = mount_node(card_id.clone(), &new_id, request.position)?;
+            patches.push(ProjectPatch::canvas(
+                request.canvas.clone(),
+                canvas_revision.clone(),
+                vec![ViewPatch::AddNode {
+                    index: document.nodes().len(),
+                    node: card,
+                }],
+            ));
+            let transaction = ProjectTransaction::new(request.epoch().clone()).with_patches(patches);
+            let receipt = handle.commit_locked(transaction, cancel.clone()).await?;
+            let updated_revision = semantic
+                .source_revision(&request.canvas)
+                .unwrap_or(canvas_revision);
+            {
+                let mut state = handle.state();
+                state.emit(crate::AppEvent::SemanticCanvasChanged {
+                    path: request.canvas.clone(),
+                    revision: updated_revision.clone(),
+                    snapshot_version: receipt.snapshot_version(),
+                });
+            }
+            let old_key = request.node.clone();
+            let new_key = NodeKey::new(target_scope, new_id);
+            drop(lane);
+            if let Err(error) = crate::media_generation::rekey_generation_ownership(
+                &workspace,
+                &handle.0.media,
+                request.epoch().project(),
+                &old_key,
+                &new_key,
+                &cancel,
+            )
+            .await
+            {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "app.scratch_move_rekey_failed"
+                );
+            }
+            crate::scratch::remove_empty_session_directories(&workspace, &session, &cancel).await;
+            let canvas_receipt = SemanticCanvasReceipt::new(
+                request.canvas,
+                receipt.snapshot_version(),
+                vec![card_id],
+                receipt.transaction().clone(),
+                updated_revision,
+            );
+            Ok(crate::SemanticGenerationNodeReceipt::new(
+                new_key,
+                new_path,
+                moved_revision,
+                receipt,
+                Some(canvas_receipt),
+            ))
         })
         .await
     }

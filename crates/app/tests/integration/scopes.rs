@@ -5,17 +5,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use app::{
     AdoptSemanticTake, App, AppError, AppHandle, CanvasDocumentV2, CanvasNode, CanvasNodeData,
-    CascadeMode, ClipboardAccess, GeneratedMedia, GenerationKind, MediaSource, MediaType, NodeId,
-    PlatformPorts, Point, PortFuture,
+    CascadeMode, ClipboardAccess, EntityMediaPlacement, EntityMediaTarget, GeneratedMedia,
+    GenerationKind, MediaSource, MediaType, NodeId, PlatformPorts, Point, PortFuture,
     ProjectLocation, ProviderBalance, ProviderDescriptor, ProviderModel, ProviderModelType,
     ReferenceView, RunDisposition, SemanticCanvasCreation, SemanticCanvasEdit,
-    SemanticCanvasMount, SemanticCanvasPaste, SemanticGenerationModel,
-    SemanticGenerationNodeRequest, SemanticGenerationNodeReceipt, SemanticNodeTarget, SymbolId,
-    SymbolScope, Target, TrashQuery, ViewPatch, WorkspacePath,
+    SemanticCanvasMount, SemanticCanvasPaste, SemanticEntityRequest, SemanticGenerationModel,
+    SemanticGenerationNodeRequest, SemanticGenerationNodeReceipt, SemanticNodeTarget,
+    SemanticScratchMove, SymbolId, SymbolScope, Target, TrashQuery, ViewPatch, WorkspacePath,
 };
 use futures::future::BoxFuture;
 use providers::{
@@ -27,6 +27,14 @@ use types::CancellationToken;
 
 const PROVIDER: &str = "studio";
 const MODEL: &str = "image-preview";
+
+const MINIMAL_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+    0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+    0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+    0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+    0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+];
 
 #[derive(Default)]
 struct TestClipboard {
@@ -756,6 +764,272 @@ async fn canvas_duplication_copies_scoped_files_and_deletion_moves_them_to_trash
     assert_eq!(restored.document().id(), duplicate_id);
 
     app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn scratch_generation_saves_into_the_entity_without_touching_the_canvas() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScopedMediaProvider::new());
+    provider.push_image(MINIMAL_PNG);
+    let (mut app, handle) = start_scoped_app(&temp, provider, None).await;
+    let directory = create_scoped_project(&handle, &temp).await;
+    let entity = handle
+        .create_semantic_entity(
+            SemanticEntityRequest::new("林霄", "character"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("create entity");
+    let epoch = handle.project_epoch().expect("project epoch");
+    let node = handle
+        .create_generation_node(
+            SemanticGenerationNodeRequest::new(epoch.clone(), "林霄 定妆", GenerationKind::Image)
+                .with_model(SemanticGenerationModel::explicit(PROVIDER, MODEL))
+                .with_prompt(format!("@{{{}/default#desc}}", entity.id().as_str()))
+                .with_source_entity(entity.id().clone(), symbol("default")),
+            SemanticNodeTarget::scratch("inspector"),
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .expect("create scratch node");
+    assert!(!node.transaction().recorded_in_history());
+
+    let canvas_path = directory.join("canvases/main/canvas.json");
+    let canvas_before = fs::read(&canvas_path).expect("canvas before");
+    let canvases_before = snapshot_tree(&directory.join("canvases"));
+    let roots_before = handle
+        .semantic_snapshot()
+        .expect("snapshot")
+        .core()
+        .global_rows()
+        .filter(|row| row.category() == app::SymbolCategory::GenerationNode)
+        .count();
+
+    let quote = handle
+        .plan_semantic_node(node.key().clone())
+        .expect("plan handle")
+        .result()
+        .await
+        .expect("plan quote");
+    let summary = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("run summary");
+    assert_eq!(summary.outcomes().len(), 1);
+    assert_eq!(summary.outcomes()[0].disposition(), RunDisposition::Ready);
+    let takes = handle
+        .semantic_candidate_takes(node.key().clone())
+        .expect("candidate handle")
+        .result()
+        .await
+        .expect("candidate takes");
+    assert_eq!(takes.len(), 1);
+    assert!(!takes[0].is_adopted());
+
+    let entity_bytes = handle
+        .read_project_file(entity.path())
+        .await
+        .expect("entity bytes");
+    let target = EntityMediaTarget::new(
+        entity.id().clone(),
+        symbol("default"),
+        app::FileRevision::from_bytes(&entity_bytes),
+        EntityMediaPlacement::Append,
+    );
+    let version = handle.semantic_snapshot().expect("snapshot").version();
+    let adoption = AdoptSemanticTake::new(
+        epoch,
+        node.key().clone(),
+        takes[0].id().clone(),
+        version,
+    );
+    let receipt = handle
+        .adopt_semantic_take_and_save(adoption, target, CancellationToken::new())
+        .await
+        .expect("save scratch image to entity");
+    assert!(receipt.media_path().as_str().starts_with("media/imports/"));
+    assert_eq!(
+        handle
+            .read_project_file(receipt.media_path())
+            .await
+            .expect("saved media"),
+        MINIMAL_PNG
+    );
+    let updated_entity = String::from_utf8(
+        handle
+            .read_project_file(entity.path())
+            .await
+            .expect("updated entity"),
+    )
+    .expect("utf8");
+    assert!(updated_entity.contains(receipt.media_path().as_str()));
+    assert_eq!(
+        fs::read(&canvas_path).expect("canvas after"),
+        canvas_before,
+        "scratch generation must not touch the canvas document"
+    );
+    assert_eq!(
+        snapshot_tree(&directory.join("canvases")),
+        canvases_before,
+        "scratch generation must not add canvas files"
+    );
+    assert_eq!(
+        handle
+            .semantic_snapshot()
+            .expect("snapshot")
+            .core()
+            .global_rows()
+            .filter(|row| row.category() == app::SymbolCategory::GenerationNode)
+            .count(),
+        roots_before,
+        "scratch generation must not add global generation nodes"
+    );
+
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn continuing_a_scratch_node_on_canvas_moves_it_and_undo_removes_the_card() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScopedMediaProvider::new());
+    provider.push_image(MINIMAL_PNG);
+    let (mut app, handle) = start_scoped_app(&temp, provider, None).await;
+    let directory = create_scoped_project(&handle, &temp).await;
+    let canvas = canvas_path("main");
+    let existing = create_mounted_node(&handle, &canvas, "prompt existing").await;
+    let epoch = handle.project_epoch().expect("project epoch");
+    let scratch = handle
+        .create_generation_node(
+            SemanticGenerationNodeRequest::new(epoch.clone(), "Shared Shot", GenerationKind::Image)
+                .with_model(SemanticGenerationModel::explicit(PROVIDER, MODEL))
+                .with_prompt("prompt scratch"),
+            SemanticNodeTarget::scratch("continuing"),
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .expect("create scratch node");
+    assert_eq!(scratch.id(), existing.id());
+    run_and_adopt(&handle, scratch.key()).await;
+    let scratch_result = directory.join(format!(
+        ".openflow/scratch/continuing/results/{}.json",
+        scratch.id()
+    ));
+    assert!(scratch_result.is_file());
+
+    let moved = handle
+        .move_semantic_scratch_node_to_canvas(
+            SemanticScratchMove::new(
+                epoch.clone(),
+                scratch.key().clone(),
+                canvas.clone(),
+                point(420.0, 260.0),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("move scratch node to canvas");
+    assert_eq!(
+        moved.scope(),
+        &SymbolScope::Canvas(symbol("main")),
+        "moved node belongs to the canvas"
+    );
+    assert_ne!(moved.id(), scratch.id(), "the canvas allocates a fresh local id");
+    assert_eq!(
+        moved.path(),
+        &node_path("main", moved.id()),
+        "the node file moves under the canvas"
+    );
+    assert!(directory.join(moved.path().as_str()).is_file());
+    assert!(!directory.join(scratch.path().as_str()).exists());
+    assert!(!scratch_result.exists());
+    let moved_result = directory.join(result_path("main", moved.id()));
+    assert!(moved_result.is_file());
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(&moved_result).expect("moved result")).expect("json");
+    assert_eq!(record["node"], serde_json::json!(moved.id().as_str()));
+    let takes = handle
+        .semantic_candidate_takes(moved.key().clone())
+        .expect("candidate handle")
+        .result()
+        .await
+        .expect("moved candidates");
+    assert_eq!(takes.len(), 1);
+    assert!(takes[0].is_adopted());
+
+    let view = handle
+        .open_semantic_canvas(&canvas)
+        .await
+        .expect("canvas view");
+    let card = view
+        .document()
+        .nodes()
+        .iter()
+        .find_map(|node| match node.data() {
+            CanvasNodeData::Reference(reference) if reference.target() == moved.id().as_str() => {
+                Some(node.id().clone())
+            }
+            _ => None,
+        })
+        .expect("moved canvas card");
+    let position = view
+        .document()
+        .node(&card)
+        .expect("moved card")
+        .position();
+    assert_eq!((position.x(), position.y()), (420.0, 260.0));
+
+    handle.undo_project().await.expect("undo handle").expect("undo step");
+    assert!(!directory.join(moved.path().as_str()).exists());
+    assert!(!moved_result.exists());
+    let view = handle
+        .open_semantic_canvas(&canvas)
+        .await
+        .expect("canvas after undo");
+    assert!(view.document().node(&card).is_none());
+
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn scratch_sessions_are_removed_on_close_and_only_old_ones_on_open() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = common::create_semantic_project(&handle, &temp, "scratch-sweep").await;
+    let scratch = directory.join(".openflow/scratch");
+    let closing = scratch.join("closing");
+    fs::create_dir_all(closing.join("nodes")).expect("closing session");
+    fs::write(closing.join("nodes/node.xml"), "<image-gen />").expect("closing node");
+    handle.close_project().await.expect("close project");
+    assert!(!closing.exists(), "closing the project removes scratch sessions");
+
+    let old = scratch.join("old-session");
+    let fresh = scratch.join("fresh-session");
+    fs::create_dir_all(old.join("nodes")).expect("old session");
+    fs::write(old.join("nodes/node.xml"), "<image-gen />").expect("old node");
+    fs::create_dir_all(fresh.join("nodes")).expect("fresh session");
+    fs::write(fresh.join("nodes/node.xml"), "<image-gen />").expect("fresh node");
+    let now = SystemTime::now();
+    set_modified(&old, now - Duration::from_secs(8 * 24 * 60 * 60));
+    set_modified(&fresh, now - Duration::from_secs(6 * 24 * 60 * 60));
+    handle
+        .open_semantic_project(ProjectLocation::new(directory.clone()))
+        .await
+        .expect("reopen project");
+    assert!(!old.exists(), "sessions older than seven days are swept");
+    assert!(fresh.exists(), "recent scratch sessions are kept");
+    assert!(!scratch.join("closing").exists());
+
+    app.shutdown().await.expect("shutdown");
+}
+
+fn set_modified(path: &Path, modified: SystemTime) {
+    let file = fs::File::open(path).expect("open for modified time");
+    file.set_times(fs::FileTimes::new().set_modified(modified))
+        .expect("set modified time");
 }
 
 #[tokio::test]
