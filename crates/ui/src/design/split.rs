@@ -250,7 +250,7 @@ fn remember_width(state: &Entity<PanelWidth>, width: Pixels, cx: &mut App) {
 }
 
 fn live_panel_width(size: Pixels, range: &Range<Pixels>) -> Option<Pixels> {
-    (*size > px(0.) && *size >= range.start && *size <= range.end).then_some(*size)
+    (size > px(0.) && size >= range.start && size <= range.end).then_some(size)
 }
 
 fn overlay_hairline(axis: Axis, side: Side, style: PanelOverlayStyle) -> Div {

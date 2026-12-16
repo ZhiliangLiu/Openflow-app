@@ -1080,7 +1080,7 @@ pub(crate) fn show_delete_data_confirmation(
                 if state.borrow().submitting {
                     return false;
                 }
-                let request = if uninstalled.get() {
+                let request = if confirm_uninstalled.get() {
                     None
                 } else {
                     match plugin_inventory_generation(
