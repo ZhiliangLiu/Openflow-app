@@ -3600,7 +3600,7 @@ impl AppHandle {
                     &workspace,
                     &semantic,
                     &old_path,
-                    &[result_json, result_markdown],
+                    &[result_json, result_markdown.clone()],
                     &cancel,
                 )
                 .await?
