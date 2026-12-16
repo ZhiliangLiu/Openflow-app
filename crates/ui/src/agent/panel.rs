@@ -2915,7 +2915,22 @@ impl AgentPanel {
                 )
                 .await;
             match result {
-                Ok(app::AgentCommandResult::Started(_)) => {}
+                Ok(app::AgentCommandResult::Started(run)) => {
+                    if let Err(error) = this.update(cx, move |panel, cx| {
+                        if !panel.is_current_generation(generation, project_generation) {
+                            return;
+                        }
+                        if panel.session_running {
+                            panel.run = Some(run);
+                        }
+                        cx.notify();
+                    }) {
+                        logging::warn!(
+                            reason = ?error,
+                            "agent panel released before compact start"
+                        );
+                    }
+                }
                 Ok(_) => {
                     if let Err(update) = this.update(cx, |panel, cx| {
                         if !panel.is_current_generation(generation, project_generation) {

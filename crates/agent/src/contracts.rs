@@ -865,7 +865,7 @@ impl ContextBudget {
             };
         }
         let output = max_output_tokens.min(context_window / 4).max(1);
-        let base = (context_window * 15 / 100).max(if context_window >= 32_000 {
+        let base = (context_window.saturating_mul(15) / 100).max(if context_window >= 32_000 {
             16_000
         } else {
             0
@@ -876,8 +876,8 @@ impl ContextBudget {
             context_window,
             max_output_tokens: output,
             input_budget,
-            compact_at: input_budget * 90 / 100,
-            prune_at: input_budget * 60 / 100,
+            compact_at: input_budget.saturating_mul(90) / 100,
+            prune_at: input_budget.saturating_mul(60) / 100,
         }
     }
 
@@ -888,7 +888,7 @@ impl ContextBudget {
     /// Tokens kept verbatim after a compaction: about 15% of the window, but
     /// never more than half of the current transcript.
     pub fn tail_tokens(&self, transcript_tokens: u64) -> u64 {
-        (self.context_window * 15 / 100)
+        (self.context_window.saturating_mul(15) / 100)
             .max(4_096)
             .min(transcript_tokens / 2)
     }
@@ -898,7 +898,7 @@ impl ContextBudget {
     }
 
     pub fn min_reclaim_tokens(&self) -> u64 {
-        (self.input_budget * 5 / 100).clamp(2_048, 20_000)
+        (self.input_budget.saturating_mul(5) / 100).clamp(2_048, 20_000)
     }
 }
 
