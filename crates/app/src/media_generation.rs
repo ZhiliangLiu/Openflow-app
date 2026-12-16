@@ -4786,6 +4786,33 @@ mod staging_tests {
 }
 
 #[cfg(test)]
+mod parameter_tests {
+    use super::*;
+    use providers::{AudioRequest, MediaSelection, VideoRequest};
+
+    #[test]
+    fn stored_media_parameters_emit_whole_numbers_as_integers() {
+        let selection = MediaSelection::new("google", "gemini-omni-1.2-flash");
+        let mut video = VideoRequest::new(selection.clone(), "waves at sunset");
+        video.duration = Some(8.0);
+        video.frame_rate = Some(24.0);
+        let parameters = media_request_parameters(&MediaRequest::Video(video));
+        assert_eq!(parameters.get("duration"), Some(&Value::from(8)));
+        assert_eq!(parameters.get("fps"), Some(&Value::from(24)));
+
+        let mut audio =
+            AudioRequest::new(selection, Some("hello".to_owned()), None).expect("audio request");
+        audio.speed = Some(1.0);
+        audio.volume = Some(2.0);
+        audio.pitch = Some(-3.0);
+        let parameters = media_request_parameters(&MediaRequest::Audio(audio));
+        assert_eq!(parameters.get("speed"), Some(&Value::from(1)));
+        assert_eq!(parameters.get("volume"), Some(&Value::from(2)));
+        assert_eq!(parameters.get("pitch"), Some(&Value::from(-3)));
+    }
+}
+
+#[cfg(test)]
 mod ffmpeg_resolution_tests {
     use super::*;
 

@@ -2342,5 +2342,7 @@ mod tests {
         };
         assert!(message.contains("duration"), "{message}");
         assert!(message.contains("providers.parameter_invalid"), "{message}");
+        assert!(message.contains("at params.duration"), "{message}");
+        assert!(!message.contains("waves at sunset"), "{message}");
     }
 }

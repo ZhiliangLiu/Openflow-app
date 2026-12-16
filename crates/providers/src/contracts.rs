@@ -5116,18 +5116,71 @@ mod tests {
         assert_eq!(value_type.normalize(&Value::from(0.0_f64)), None);
         assert_eq!(value_type.normalize(&Value::from(31.0_f64)), None);
         assert_eq!(value_type.normalize(&Value::from("8.0")), None);
+
+        let unbounded = ParameterValueType::Integer {
+            minimum: None,
+            maximum: None,
+        };
+        assert_eq!(
+            unbounded.normalize(&Value::from(-8.0_f64)),
+            Some(Value::from(-8))
+        );
+        assert_eq!(unbounded.normalize(&Value::from(-8)), Some(Value::from(-8)));
+        assert_eq!(
+            unbounded.normalize(&Value::from(-0.0_f64)),
+            Some(Value::from(0))
+        );
+        assert_eq!(unbounded.normalize(&Value::from(-8.5_f64)), None);
+        assert_eq!(
+            unbounded.normalize(&Value::from(i64::MIN)),
+            Some(Value::from(i64::MIN))
+        );
+        assert_eq!(
+            unbounded.normalize(&Value::from(i64::MIN as f64)),
+            Some(Value::from(i64::MIN))
+        );
+        assert_eq!(
+            unbounded.normalize(&Value::from(i64::MAX as f64)),
+            None
+        );
     }
 
     #[test]
     fn json_number_from_f64_serializes_whole_numbers_as_integers() {
         assert_eq!(json_number_from_f64(8.0), Value::from(8));
+        assert_eq!(json_number_from_f64(-8.0), Value::from(-8));
+        assert_eq!(json_number_from_f64(-0.0), Value::from(0));
         assert_eq!(json_number_from_f64(8.5), Value::from(8.5_f64));
+        assert_eq!(json_number_from_f64(-8.5), Value::from(-8.5_f64));
+        assert_eq!(json_number_from_f64(f64::NAN), Value::Null);
+        assert_eq!(json_number_from_f64(f64::INFINITY), Value::Null);
+        assert_eq!(json_number_from_f64(f64::NEG_INFINITY), Value::Null);
         assert_eq!(json_number_from_f64(i64::MIN as f64), Value::from(i64::MIN));
-        assert!(
-            json_number_from_f64(i64::MAX as f64)
-                .as_f64()
-                .is_some_and(|value| value == i64::MAX as f64)
+        assert_eq!(
+            json_number_from_f64(i64::MAX as f64),
+            Value::from(i64::MAX as f64)
         );
+    }
+
+    #[test]
+    fn request_parameters_emit_whole_numbers_as_integers() {
+        let selection = MediaSelection::new("google", "gemini-omni-1.2-flash");
+        let mut video = VideoRequest::new(selection.clone(), "waves at sunset");
+        video.duration = Some(8.0);
+        video.frame_rate = Some(24.0);
+        let parameters = request_parameter_values(&MediaRequest::Video(video));
+        assert_eq!(parameters.get("duration"), Some(&Value::from(8)));
+        assert_eq!(parameters.get("fps"), Some(&Value::from(24)));
+
+        let mut audio =
+            AudioRequest::new(selection, Some("hello".to_owned()), None).expect("audio request");
+        audio.speed = Some(1.0);
+        audio.volume = Some(2.0);
+        audio.pitch = Some(-3.0);
+        let parameters = request_parameter_values(&MediaRequest::Audio(audio));
+        assert_eq!(parameters.get("speed"), Some(&Value::from(1)));
+        assert_eq!(parameters.get("volume"), Some(&Value::from(2)));
+        assert_eq!(parameters.get("pitch"), Some(&Value::from(-3)));
     }
 
     #[test]
@@ -5150,7 +5203,7 @@ mod tests {
             MediaSelection::new("google", "gemini-omni-1.2-flash"),
             NeutralRequest::new()
                 .with_part(PromptPart::text("waves at sunset"))
-                .with_override("duration", Value::from(8)),
+                .with_override("duration", Value::from(8.0_f64)),
         )
         .expect("rendered generation");
         let MediaRequest::Video(video) = &rendered.request else {
