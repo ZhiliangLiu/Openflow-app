@@ -350,15 +350,9 @@ impl RenderOnce for MultiStateButton {
             ActionPhase::Idle | ActionPhase::Failed => None,
         };
 
-        let label = role_text(
-            div().min_w_0().overflow_hidden(),
-            TypographyRole::Button,
-            size,
-            cx,
-        )
-        .whitespace_nowrap()
-        .text_ellipsis()
-        .child(current_label.clone());
+        let label = role_text(div().flex_shrink_0(), TypographyRole::Button, size, cx)
+            .whitespace_nowrap()
+            .child(current_label.clone());
 
         let content = h_flex()
             .min_w_0()
@@ -386,7 +380,7 @@ impl RenderOnce for MultiStateButton {
         )
         .disabled(self.disabled)
         .accessibility_label(current_label)
-        .w(width)
+        .min_w(width)
         .when_some(handler, |button, handler| {
             button.on_click(move |event, window, cx| {
                 if can_run {
