@@ -2470,13 +2470,13 @@ impl SemanticInspector {
         let row = snapshot.resolve_row(address)?;
         let group = match row.category() {
             app::SymbolCategory::Entity => LibraryEntryGroup::Entity,
-            app::SymbolCategory::GenerationNode => LibraryEntryGroup::GenerationNode,
             app::SymbolCategory::Document => LibraryEntryGroup::Document,
             app::SymbolCategory::Project
             | app::SymbolCategory::Variant
             | app::SymbolCategory::Media
             | app::SymbolCategory::Section
-            | app::SymbolCategory::TimeMarker => return None,
+            | app::SymbolCategory::TimeMarker
+            | app::SymbolCategory::GenerationNode => return None,
             _ => return None,
         };
         Some(SemanticLibraryDrag::single(
@@ -2501,13 +2501,13 @@ impl SemanticInspector {
         };
         self.relink_group = match reference.owner_category() {
             app::SymbolCategory::Entity => Some(LibraryEntryGroup::Entity),
-            app::SymbolCategory::GenerationNode => Some(LibraryEntryGroup::GenerationNode),
             app::SymbolCategory::Document => Some(LibraryEntryGroup::Document),
             app::SymbolCategory::Project
             | app::SymbolCategory::Variant
             | app::SymbolCategory::Media
             | app::SymbolCategory::Section
-            | app::SymbolCategory::TimeMarker => None,
+            | app::SymbolCategory::TimeMarker
+            | app::SymbolCategory::GenerationNode => None,
             _ => None,
         };
         self.relink_search
@@ -4949,13 +4949,13 @@ fn entity_kind_label(row: &app::SymbolRow) -> SharedString {
         app::SymbolCategory::Entity => {
             EntityCategory::from_kind(row.entity_kind().map(|kind| kind.as_str())).label()
         }
-        app::SymbolCategory::GenerationNode => t!("workspace.library.kind.generation_node").into(),
         app::SymbolCategory::Document => t!("workspace.library.kind.document").into(),
         app::SymbolCategory::Project
         | app::SymbolCategory::Variant
         | app::SymbolCategory::Media
         | app::SymbolCategory::Section
-        | app::SymbolCategory::TimeMarker => t!("workspace.inspector.kind.other").into(),
+        | app::SymbolCategory::TimeMarker
+        | app::SymbolCategory::GenerationNode => t!("workspace.inspector.kind.other").into(),
         _ => t!("workspace.inspector.kind.other").into(),
     }
 }
@@ -7565,13 +7565,6 @@ impl Render for SemanticInspector {
                                     "semantic-relink-group-entities",
                                     Some(LibraryEntryGroup::Entity),
                                     t!("workspace.inspector.relink_group_entities")
-                                        .into_owned()
-                                        .into(),
-                                ))
-                                .child(group_chip(
-                                    "semantic-relink-group-nodes",
-                                    Some(LibraryEntryGroup::GenerationNode),
-                                    t!("workspace.inspector.relink_group_nodes")
                                         .into_owned()
                                         .into(),
                                 ))

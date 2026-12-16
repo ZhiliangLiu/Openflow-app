@@ -263,6 +263,40 @@ fn inspector_title_drag_uses_the_single_selected_address(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn library_lists_only_global_rows_and_excludes_canvas_nodes(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write_entity(&handle, &runtime, "entities/linxiao.xml", ENTITY_XML);
+    write_entity(
+        &handle,
+        &runtime,
+        "canvases/main/nodes/shot01.xml",
+        "<image-gen id=\"shot01\" name=\"Shot\"><params provider=\"studio\" model=\"image-preview\" /><prompt>paint</prompt></image-gen>",
+    );
+    write_entity(
+        &handle,
+        &runtime,
+        "docs/script.md",
+        "---\nid: script\nkind: script\nname: Script\n---\n\n@{linxiao}\n",
+    );
+    refresh(&handle, &runtime);
+    let state = app_state(&handle, cx);
+    let snapshot = state
+        .read_with(cx, |state, _| state.semantic_snapshot().cloned())
+        .expect("semantic snapshot");
+    let entries = entries_from_snapshot(&snapshot);
+    let addresses = entries.iter().map(|entry| entry.address()).collect::<Vec<_>>();
+    assert!(addresses.contains(&"linxiao"));
+    assert!(addresses.contains(&"script"));
+    assert!(!addresses.contains(&"shot01"));
+    assert!(search_entries(&entries, "shot01").is_empty());
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
 fn library_filters_separate_entity_categories_and_search_supports_pinyin(cx: &mut TestAppContext) {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
@@ -700,8 +734,8 @@ fn filter_and_search_ids_stay_stable() {
         "semantic-library-filter-other-entities"
     );
     assert_eq!(
-        library_filter_id(LibraryFilter::GenerationNodes).to_string(),
-        "semantic-library-filter-generation-nodes"
+        library_filter_id(LibraryFilter::Documents).to_string(),
+        "semantic-library-filter-documents"
     );
 }
 
