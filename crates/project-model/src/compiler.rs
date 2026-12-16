@@ -1,9 +1,9 @@
 use crate::contracts::{
     Diagnostic, DiagnosticCode, FileDelta, MANIFEST_FILE_NAME, MAX_PROMPT_CHARACTERS,
-    MAX_REFERENCE_COUNT, MAX_SLOT_COUNT, MarkdownSourceView, MediaType, ProjectManifest,
+    MAX_REFERENCE_COUNT, MAX_SLOT_COUNT, MarkdownSourceView, MediaType, NodeKey, ProjectManifest,
     RelatedLocation, SemanticSnapshot, SemanticUpdate, Severity, SourceFile, SourceLocation,
-    StoredFile, SymbolCategory, SymbolDetails, SymbolId, SymbolRow, Target, Usage, UsageOrigin,
-    media_address, selector_text,
+    StoredFile, SymbolCategory, SymbolDetails, SymbolId, SymbolRow, SymbolScope, Target, Usage,
+    UsageOrigin, is_valid_scratch_session, media_address, selector_text,
 };
 use crate::graph::DependencyGraph;
 use crate::language::SearchForms;
@@ -47,6 +47,7 @@ pub(crate) struct HeadingCandidate {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ParsedSource {
+    pub(crate) scope: SymbolScope,
     pub(crate) text: Arc<str>,
     pub(crate) rows: Vec<SymbolRow>,
     pub(crate) headings: Vec<HeadingCandidate>,
@@ -67,7 +68,8 @@ impl ParsedSource {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SourceCategory {
+#[non_exhaustive]
+pub enum SourceCategory {
     Entity,
     GenerationNode,
     Document,
@@ -77,26 +79,89 @@ enum SourceCategory {
     Opaque,
 }
 
-fn source_category(path: &str) -> SourceCategory {
+impl SourceCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Entity => "entity",
+            Self::GenerationNode => "generation_node",
+            Self::Document => "document",
+            Self::MediaOutput => "media_output",
+            Self::TextOutput => "text_output",
+            Self::Manifest => "manifest",
+            Self::Opaque => "opaque",
+        }
+    }
+}
+
+pub fn classify_path(path: &str) -> (SymbolScope, SourceCategory) {
     if path == MANIFEST_FILE_NAME {
-        return SourceCategory::Manifest;
+        return (SymbolScope::Global, SourceCategory::Manifest);
     }
     if path.starts_with("entities/") && path.ends_with(".xml") {
-        return SourceCategory::Entity;
+        return (SymbolScope::Global, SourceCategory::Entity);
     }
     if path.starts_with("nodes/") && path.ends_with(".xml") {
-        return SourceCategory::GenerationNode;
+        return (SymbolScope::Global, SourceCategory::GenerationNode);
     }
     if path.starts_with("docs/") && path.ends_with(".md") {
-        return SourceCategory::Document;
+        return (SymbolScope::Global, SourceCategory::Document);
     }
     if path.starts_with("results/") && path.ends_with(".json") {
-        return SourceCategory::MediaOutput;
+        return (SymbolScope::Global, SourceCategory::MediaOutput);
     }
     if path.starts_with("results/") && path.ends_with(".md") {
-        return SourceCategory::TextOutput;
+        return (SymbolScope::Global, SourceCategory::TextOutput);
     }
-    SourceCategory::Opaque
+    if let Some(rest) = path.strip_prefix("canvases/")
+        && let Some((canvas, tail)) = rest.split_once('/')
+        && let Ok(canvas_id) = SymbolId::parse(canvas)
+    {
+        let scope = SymbolScope::Canvas(canvas_id);
+        if let Some(category) = scoped_path_category(tail) {
+            return (scope, category);
+        }
+        return (SymbolScope::Global, SourceCategory::Opaque);
+    }
+    if let Some(rest) = path.strip_prefix(".openflow/scratch/")
+        && let Some((session, tail)) = rest.split_once('/')
+        && is_valid_scratch_session(session)
+    {
+        let scope = SymbolScope::Scratch(session.to_owned());
+        if let Some(category) = scoped_path_category(tail) {
+            return (scope, category);
+        }
+        return (SymbolScope::Global, SourceCategory::Opaque);
+    }
+    (SymbolScope::Global, SourceCategory::Opaque)
+}
+
+fn scoped_path_category(tail: &str) -> Option<SourceCategory> {
+    if let Some(node_path) = tail.strip_prefix("nodes/") {
+        if node_path.ends_with(".xml") {
+            return Some(SourceCategory::GenerationNode);
+        }
+        return None;
+    }
+    if let Some(output) = tail.strip_prefix("results/") {
+        if output.contains('/') {
+            return None;
+        }
+        if output.ends_with(".json") {
+            return Some(SourceCategory::MediaOutput);
+        }
+        if output.ends_with(".md") {
+            return Some(SourceCategory::TextOutput);
+        }
+    }
+    None
+}
+
+pub fn classify_project_path(path: &str) -> (SymbolScope, SourceCategory) {
+    classify_path(path)
+}
+
+fn source_category(path: &str) -> SourceCategory {
+    classify_path(path).1
 }
 
 pub fn parse_source(file: SourceFile, markdown: Option<MarkdownSourceView>) -> FileDelta {
@@ -118,10 +183,10 @@ pub fn parse_source(file: SourceFile, markdown: Option<MarkdownSourceView>) -> F
         return FileDelta::invalid(path, revision, vec![diagnostic]);
     };
     let text: Arc<str> = Arc::from(decoded);
-    let category = source_category(&path);
+    let (scope, category) = classify_path(&path);
     let source = match category {
         SourceCategory::Entity => parse_entity_source(&path, &revision, &text),
-        SourceCategory::GenerationNode => parse_node_source(&path, &revision, &text),
+        SourceCategory::GenerationNode => parse_node_source(&path, &revision, &text, &scope),
         SourceCategory::Document => parse_document_source(&path, &revision, &text, markdown),
         SourceCategory::MediaOutput => parse_media_output_source(&path, &revision, &text),
         SourceCategory::TextOutput => parse_text_output_source(&path, &revision, &text),
@@ -129,7 +194,10 @@ pub fn parse_source(file: SourceFile, markdown: Option<MarkdownSourceView>) -> F
         SourceCategory::Opaque => Ok(ParsedSource::new(text)),
     };
     match source {
-        Ok(source) => FileDelta::valid(path, revision, source),
+        Ok(mut source) => {
+            source.scope = scope;
+            FileDelta::valid(path, revision, source)
+        }
         Err(diagnostics) => FileDelta::invalid(path, revision, diagnostics),
     }
 }
@@ -146,6 +214,7 @@ fn shift_range(range: Range<usize>, offset: usize) -> Range<usize> {
 }
 
 fn row(
+    scope: SymbolScope,
     address: String,
     root: SymbolId,
     members: Vec<SymbolId>,
@@ -153,6 +222,7 @@ fn row(
 ) -> SymbolRow {
     SymbolRow {
         address,
+        scope,
         root,
         members,
         category,
@@ -362,6 +432,7 @@ fn parse_entity_source(
         ..SymbolDetails::default()
     };
     let mut root = row(
+        SymbolScope::Global,
         entity.id().as_str().to_owned(),
         entity.id().clone(),
         Vec::new(),
@@ -392,6 +463,7 @@ fn parse_entity_source(
             ..SymbolDetails::default()
         };
         let mut variant_row = row(
+            SymbolScope::Global,
             variant_address.clone(),
             entity.id().clone(),
             vec![variant.id().clone()],
@@ -417,6 +489,7 @@ fn parse_entity_source(
                 ..SymbolDetails::default()
             };
             let mut media_row = row(
+                SymbolScope::Global,
                 media_address,
                 entity.id().clone(),
                 vec![variant.id().clone(), media.id().clone()],
@@ -469,6 +542,7 @@ fn parse_node_source(
     path: &str,
     revision: &str,
     text: &Arc<str>,
+    scope: &SymbolScope,
 ) -> Result<ParsedSource, Vec<Diagnostic>> {
     let parsed = schema::parse_generation_node(text, revision);
     let diagnostics = parsed.diagnostics().to_vec();
@@ -505,6 +579,7 @@ fn parse_node_source(
         ..SymbolDetails::default()
     };
     let mut root = row(
+        scope.clone(),
         node.id().as_str().to_owned(),
         node.id().clone(),
         Vec::new(),
@@ -531,6 +606,7 @@ fn parse_node_source(
             ..SymbolDetails::default()
         };
         let mut marker_row = row(
+            scope.clone(),
             format!("{}/{}", node.id(), marker.id()),
             node.id().clone(),
             vec![marker.id().clone()],
@@ -697,6 +773,7 @@ fn parse_document_source(
         ..SymbolDetails::default()
     };
     let mut root = row(
+        SymbolScope::Global,
         id.as_str().to_owned(),
         id.clone(),
         Vec::new(),
@@ -780,6 +857,7 @@ fn parse_document_source(
             ..SymbolDetails::default()
         };
         let mut section = row(
+            SymbolScope::Global,
             section_address,
             id.clone(),
             vec![section_id],
@@ -1059,7 +1137,7 @@ fn canonical_segments(target: &Target) -> UsageSegments {
 }
 
 fn install_row(snapshot: &mut SemanticSnapshot, symbol_row: SymbolRow) {
-    let address = symbol_row.address.clone();
+    let address = symbol_row.row_key();
     if let Some(existing) = snapshot.rows.get(&address).cloned()
         && existing.file != symbol_row.file
         && let Some(entries) = snapshot.duplicate_rows.entry_or_default(address.clone())
@@ -1080,45 +1158,46 @@ fn install_row(snapshot: &mut SemanticSnapshot, symbol_row: SymbolRow) {
     snapshot.rows.insert(address, symbol_row);
 }
 
-fn install_root_row(snapshot: &mut SemanticSnapshot, root: &SymbolId, address: &str) {
-    if let Some(addresses) = snapshot.root_rows.entry_or_default(root.clone()) {
+fn install_root_row(snapshot: &mut SemanticSnapshot, key: &NodeKey, address: &str) {
+    if let Some(addresses) = snapshot.root_rows.entry_or_default(key.clone()) {
         addresses.push(address.to_owned());
     }
-    refresh_duplicate_root(snapshot, root);
+    refresh_duplicate_root(snapshot, key);
 }
 
 fn remove_root_row(snapshot: &mut SemanticSnapshot, address: &str) {
-    if address.contains('/') {
-        return;
-    }
-    let Ok(root) = SymbolId::parse(address) else {
+    let Some(row) = snapshot.rows.get(address) else {
         return;
     };
+    if !row.members.is_empty() {
+        return;
+    }
+    let key = row.node_key();
     let mut remaining = 0usize;
-    if let Some(addresses) = snapshot.root_rows.get_mut(&root) {
+    if let Some(addresses) = snapshot.root_rows.get_mut(&key) {
         if let Some(position) = addresses.iter().position(|entry| entry == address) {
             addresses.remove(position);
         }
         remaining = addresses.len();
     }
     if remaining == 0 {
-        snapshot.root_rows.remove(&root);
-        snapshot.duplicate_roots.remove(&root);
+        snapshot.root_rows.remove(&key);
+        snapshot.duplicate_roots.remove(&key);
     } else {
-        refresh_duplicate_root(snapshot, &root);
+        refresh_duplicate_root(snapshot, &key);
     }
 }
 
-fn refresh_duplicate_root(snapshot: &mut SemanticSnapshot, root: &SymbolId) {
+fn refresh_duplicate_root(snapshot: &mut SemanticSnapshot, key: &NodeKey) {
     let duplicate = snapshot
         .root_rows
-        .get(root)
+        .get(key)
         .is_some_and(|addresses| addresses.len() > 1);
     if duplicate {
-        let addresses = snapshot.root_rows.get(root).cloned().unwrap_or_default();
-        snapshot.duplicate_roots.insert(root.clone(), addresses);
+        let addresses = snapshot.root_rows.get(key).cloned().unwrap_or_default();
+        snapshot.duplicate_roots.insert(key.clone(), addresses);
     } else {
-        snapshot.duplicate_roots.remove(root);
+        snapshot.duplicate_roots.remove(key);
     }
 }
 
@@ -1152,7 +1231,7 @@ fn remove_row(snapshot: &mut SemanticSnapshot, address: &str, path: &str) {
 fn apply_delta(
     snapshot: &mut SemanticSnapshot,
     delta: FileDelta,
-    impacted: &mut BTreeSet<SymbolId>,
+    impacted: &mut BTreeSet<NodeKey>,
 ) {
     let path = delta.path.clone();
     let old_roots = roots_of_file(snapshot, &path);
@@ -1194,18 +1273,18 @@ fn apply_delta(
             );
             let mut addresses = Vec::with_capacity(source.rows.len());
             for symbol_row in &source.rows {
-                impacted.insert(symbol_row.root.clone());
-                addresses.push(symbol_row.address.clone());
-                let root = symbol_row.root.clone();
-                let address = symbol_row.address.clone();
+                impacted.insert(symbol_row.node_key());
+                let address = symbol_row.row_key();
+                addresses.push(address.clone());
+                let root_key = symbol_row.node_key();
                 let root_row = symbol_row.members.is_empty();
                 install_row(snapshot, symbol_row.clone());
                 if root_row {
-                    install_root_row(snapshot, &root, &address);
+                    install_root_row(snapshot, &root_key, &address);
                 }
             }
-            for address in &addresses {
-                attach_child(snapshot, address);
+            for symbol_row in &source.rows {
+                attach_child(snapshot, &symbol_row.scope, &symbol_row.address);
             }
             snapshot.rows_by_file.insert(path.clone(), addresses);
             snapshot
@@ -1215,28 +1294,26 @@ fn apply_delta(
                 .heading_candidates
                 .insert(path.clone(), source.headings.clone());
             for (node, source_path, output_path) in &source.media_outputs {
-                impacted.insert(node.clone());
+                let key = NodeKey::new(source.scope.clone(), node.clone());
+                impacted.insert(key.clone());
                 snapshot
                     .media_outputs
-                    .insert(node.clone(), source_path.clone());
-                snapshot
-                    .output_files
-                    .insert(output_path.clone(), node.clone());
+                    .insert(key.clone(), source_path.clone());
+                snapshot.output_files.insert(output_path.clone(), key);
             }
             for output in &source.text_outputs {
-                impacted.insert(output.node().clone());
+                let key = NodeKey::new(source.scope.clone(), output.node().clone());
+                impacted.insert(key.clone());
                 snapshot
                     .text_outputs
-                    .insert(output.node().clone(), output.clone());
-                snapshot
-                    .output_files
-                    .insert(path.clone(), output.node().clone());
+                    .insert(key.clone(), output.clone());
+                snapshot.output_files.insert(path.clone(), key);
             }
         }
     }
 }
 
-fn roots_of_file(snapshot: &SemanticSnapshot, path: &str) -> Vec<SymbolId> {
+fn roots_of_file(snapshot: &SemanticSnapshot, path: &str) -> Vec<NodeKey> {
     snapshot
         .rows_by_file
         .get(path)
@@ -1245,39 +1322,51 @@ fn roots_of_file(snapshot: &SemanticSnapshot, path: &str) -> Vec<SymbolId> {
                 .iter()
                 .filter_map(|address| snapshot.rows.get(address))
                 .filter(|row| row.members.is_empty())
-                .map(|row| row.root.clone())
+                .map(SymbolRow::node_key)
                 .collect()
         })
         .unwrap_or_default()
 }
 
-fn attach_child(snapshot: &mut SemanticSnapshot, address: &str) {
+fn attach_child(snapshot: &mut SemanticSnapshot, scope: &SymbolScope, address: &str) {
     let Some((parent, _)) = address.rsplit_once('/') else {
         return;
     };
-    if let Some(children) = snapshot.children.entry_or_default(parent.to_owned()) {
-        children.push(address.to_owned());
+    if let Some(children) = snapshot
+        .children
+        .entry_or_default(scope.qualified_address(parent))
+    {
+        if !children.iter().any(|child| child == address) {
+            children.push(address.to_owned());
+        }
     }
 }
 
-fn detach_child(snapshot: &mut SemanticSnapshot, address: &str) {
+fn detach_child(snapshot: &mut SemanticSnapshot, scope: &SymbolScope, address: &str) {
     let Some((parent, _)) = address.rsplit_once('/') else {
         return;
     };
+    let parent_key = scope.qualified_address(parent);
     let mut remove_parent = false;
-    if let Some(children) = snapshot.children.get_mut(parent) {
+    if let Some(children) = snapshot.children.get_mut(&parent_key) {
         children.retain(|child| child != address);
         remove_parent = children.is_empty();
     }
     if remove_parent {
-        snapshot.children.remove(parent);
+        snapshot.children.remove(&parent_key);
     }
 }
 
 fn remove_file(snapshot: &mut SemanticSnapshot, path: &str) {
     if let Some(addresses) = snapshot.rows_by_file.remove(path) {
         for address in &addresses {
-            detach_child(snapshot, address);
+            let row_info = snapshot
+                .rows
+                .get(address)
+                .map(|row| (row.scope.clone(), row.address.clone()));
+            if let Some((scope, local_address)) = row_info {
+                detach_child(snapshot, &scope, &local_address);
+            }
             remove_root_row(snapshot, address);
             remove_row(snapshot, address, path);
         }
@@ -1329,7 +1418,7 @@ fn remove_unresolved_index(snapshot: &mut SemanticSnapshot, path: &str) {
 }
 
 fn usage_key(usage: &Usage) -> String {
-    usage.resolved_address.clone()
+    usage.target_key()
 }
 
 fn graph_signature(snapshot: &SemanticSnapshot) -> u64 {
@@ -1341,6 +1430,7 @@ fn graph_signature(snapshot: &SemanticSnapshot) -> u64 {
         }
     };
     for (path, usages) in &snapshot.raw_usages {
+        let source_scope = classify_path(path).0;
         mix(path.as_bytes());
         if let Some(owner) = snapshot.rows_by_file.get(path).and_then(|addresses| {
             addresses
@@ -1349,6 +1439,7 @@ fn graph_signature(snapshot: &SemanticSnapshot) -> u64 {
                 .find(|row| row.members.is_empty())
         }) {
             mix(&[2]);
+            mix(owner.scope.to_string().as_bytes());
             mix(owner.root.as_str().as_bytes());
             mix(&[3]);
             mix(owner.category.as_str().as_bytes());
@@ -1358,18 +1449,34 @@ fn graph_signature(snapshot: &SemanticSnapshot) -> u64 {
             mix(usage.target.as_str().as_bytes());
             mix(&[7, u8::from(usage.role.as_deref() == Some("sequence"))]);
             if let Some(root) = usage.target.root()
-                && let Some(target_row) = snapshot.rows.get(root.as_str())
+                && let Some(target_row) = root_row_in_allowed_scope(snapshot, &source_scope, root)
             {
                 mix(&[5]);
                 mix(target_row.file.as_bytes());
                 mix(&[6]);
                 mix(target_row.category.as_str().as_bytes());
+                mix(&[9]);
+                mix(target_row.scope.to_string().as_bytes());
             }
             mix(&[0]);
         }
         mix(&[1]);
     }
     hash
+}
+
+fn root_row_in_allowed_scope<'a>(
+    snapshot: &'a SemanticSnapshot,
+    source_scope: &SymbolScope,
+    root: &SymbolId,
+) -> Option<&'a SymbolRow> {
+    if !source_scope.is_global()
+        && let Some(row) =
+            snapshot.row_by_key(&NodeKey::new(source_scope.clone(), root.clone()))
+    {
+        return Some(row);
+    }
+    snapshot.row_by_key(&NodeKey::global(root.clone()))
 }
 
 pub fn update_snapshot(
@@ -1406,27 +1513,37 @@ pub fn update_snapshot(
         }
     }
     for input in freshness_inputs {
-        snapshot.freshness_inputs.insert(input.node.clone(), input);
+        snapshot.freshness_inputs.insert(input.key(), input);
     }
     for node in removed_freshness_inputs {
         snapshot.freshness_inputs.remove(&node);
     }
     let mut affected: BTreeSet<String> = changed_paths.into_iter().collect();
-    for root in &impacted {
-        let root_text = root.as_str();
+    for key in &impacted {
+        let root_text = key.qualified_address();
         let prefix = format!("{root_text}/");
         for (address, usages) in &snapshot.usages_by_target {
-            if address == root_text || address.starts_with(&prefix) {
+            if address == &root_text || address.starts_with(&prefix) {
                 for usage in usages {
                     affected.insert(usage.path.clone());
                 }
             }
         }
+        let bare = key.id().as_str();
+        let bare_prefix = format!("{bare}/");
         for (address, files) in &snapshot.unresolved_files_by_target {
-            if address == root_text || address.starts_with(&prefix) {
+            if address == bare || address.starts_with(&bare_prefix) {
                 for file in files {
                     affected.insert(file.clone());
                 }
+            }
+        }
+        for (path, usages) in &snapshot.raw_usages {
+            if usages
+                .iter()
+                .any(|usage| usage.target.root() == Some(key.id()))
+            {
+                affected.insert(path.clone());
             }
         }
     }
@@ -1497,6 +1614,7 @@ fn resolve_file_usages(snapshot: &mut SemanticSnapshot, path: &str) {
         .map(|file| file.revision.clone())
         .unwrap_or_default();
     let raw = snapshot.raw_usages.get(path).cloned().unwrap_or_default();
+    let source_scope = classify_path(path).0;
     let previous = snapshot.file_usages.remove(path).unwrap_or_default();
     remove_usage_index(snapshot, path, &previous);
     remove_unresolved_index(snapshot, path);
@@ -1505,15 +1623,16 @@ fn resolve_file_usages(snapshot: &mut SemanticSnapshot, path: &str) {
     let mut diagnostics = Vec::new();
     for raw_usage in raw {
         let resolution = if raw_usage.role.is_some() {
-            resolve_explicit_input(snapshot, &raw_usage.target)
+            resolve_explicit_input_in_scope(snapshot, &source_scope, &raw_usage.target)
         } else {
-            resolve_internal(snapshot, &raw_usage.target)
+            resolve_internal_in_scope(snapshot, &source_scope, &raw_usage.target)
         };
         match resolution {
             Ok(target) => {
                 let usage = Usage {
                     target: raw_usage.target.clone(),
                     resolved_address: target.address.clone(),
+                    scope: target.scope.clone(),
                     path: path.to_owned(),
                     revision: revision.clone(),
                     range: raw_usage.range.clone(),
@@ -1521,7 +1640,26 @@ fn resolve_file_usages(snapshot: &mut SemanticSnapshot, path: &str) {
                     role: raw_usage.role.clone(),
                     segments: raw_usage.segments.clone(),
                 };
-                let key = usage.resolved_address.clone();
+                if !source_scope.is_global()
+                    && target.scope == source_scope
+                    && let Some(root) = raw_usage.target.root()
+                {
+                    let related = shadowed_global_locations(snapshot, &source_scope, root);
+                    if !related.is_empty() {
+                        let mut diagnostic = Diagnostic::new(
+                            DiagnosticCode::new(ReferenceDiagnosticCode::Shadowed.code()),
+                            Severity::Warning,
+                            raw_usage.segments.root.clone(),
+                            revision.clone(),
+                        )
+                        .with_field("id");
+                        for location in related {
+                            diagnostic = diagnostic.with_related(location);
+                        }
+                        diagnostics.push(diagnostic);
+                    }
+                }
+                let key = usage.target_key();
                 resolved.push((usage, key));
             }
             Err(failure) => {
@@ -1558,6 +1696,31 @@ fn resolve_file_usages(snapshot: &mut SemanticSnapshot, path: &str) {
         .insert(path.to_owned(), diagnostics);
 }
 
+fn shadowed_global_locations(
+    snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
+    root: &SymbolId,
+) -> Vec<RelatedLocation> {
+    if scope.is_global() {
+        return Vec::new();
+    }
+    let local = NodeKey::new(scope.clone(), root.clone());
+    if !snapshot.root_rows.contains_key(&local) {
+        return Vec::new();
+    }
+    let global = NodeKey::global(root.clone());
+    if !snapshot.root_rows.contains_key(&global) {
+        return Vec::new();
+    }
+    snapshot
+        .rows_for_root(&global)
+        .into_iter()
+        .map(|row| {
+            RelatedLocation::in_file(row.file.clone(), row.definition.clone(), row.revision.clone())
+        })
+        .collect()
+}
+
 fn push_cross_diagnostic(snapshot: &mut SemanticSnapshot, path: &str, diagnostic: Diagnostic) {
     if let Some(entries) = snapshot.cross_diagnostics.entry_or_default(path.to_owned()) {
         entries.push(diagnostic);
@@ -1572,26 +1735,8 @@ fn rebuild_cross_diagnostics(snapshot: &mut SemanticSnapshot) {
     snapshot.conflicted_outputs.clear();
     let mut conflicted = BTreeSet::new();
     let mut collected: Vec<(String, Diagnostic)> = Vec::new();
-    for (root, addresses) in &snapshot.duplicate_roots {
-        let mut rows: Vec<&SymbolRow> = Vec::new();
-        for address in addresses {
-            if let Some(entries) = snapshot.duplicate_rows.get(address) {
-                for entry in entries {
-                    if !rows
-                        .iter()
-                        .any(|row| row.file == entry.file && row.definition == entry.definition)
-                    {
-                        rows.push(entry);
-                    }
-                }
-            } else if let Some(row) = snapshot.rows.get(address)
-                && !rows.iter().any(|existing| {
-                    existing.file == row.file && existing.definition == row.definition
-                })
-            {
-                rows.push(row);
-            }
-        }
+    for key in snapshot.duplicate_roots.keys() {
+        let rows = snapshot.rows_for_root(key);
         for (index, row) in rows.iter().enumerate() {
             let mut diagnostic = Diagnostic::new(
                 DiagnosticCode::DUPLICATE_ID,
@@ -1600,7 +1745,7 @@ fn rebuild_cross_diagnostics(snapshot: &mut SemanticSnapshot) {
                 row.revision.clone(),
             )
             .with_field("id")
-            .with_expected(root.as_str());
+            .with_expected(key.id().as_str());
             for (other_index, other) in rows.iter().enumerate() {
                 if index != other_index {
                     diagnostic = diagnostic.with_related(RelatedLocation::in_file(
@@ -1613,7 +1758,7 @@ fn rebuild_cross_diagnostics(snapshot: &mut SemanticSnapshot) {
             collected.push((row.file.clone(), diagnostic));
         }
     }
-    let mut output_paths = BTreeMap::<SymbolId, Vec<String>>::new();
+    let mut output_paths = BTreeMap::<NodeKey, Vec<String>>::new();
     for (path, node) in &snapshot.output_files {
         output_paths
             .entry(node.clone())
@@ -1658,14 +1803,11 @@ fn rebuild_cross_diagnostics(snapshot: &mut SemanticSnapshot) {
             collected.push((path.clone(), diagnostic));
         }
     }
-    let mut media_owners = BTreeMap::<String, (SymbolId, String)>::new();
+    let mut media_owners = BTreeMap::<String, (NodeKey, String)>::new();
     for (path, node) in &snapshot.output_files {
         let has_media = snapshot.media_outputs.contains_key(node);
-        let text_path = snapshot
-            .text_outputs
-            .get(node)
-            .map(|output| output.node().to_owned());
-        if has_media && text_path.is_some() {
+        let has_text = snapshot.text_outputs.contains_key(node);
+        if has_media && has_text {
             conflicted.insert(node.clone());
             let diagnostic = Diagnostic::new(
                 DiagnosticCode::OUTPUT_OWNER_CONFLICT,
@@ -1723,12 +1865,13 @@ fn rebuild_cross_diagnostics(snapshot: &mut SemanticSnapshot) {
         let Some(usages) = snapshot.raw_usages.get(row.file()) else {
             continue;
         };
+        let source_scope = classify_path(row.file()).0;
         let mut invalid_paths = BTreeSet::new();
         for usage in usages {
             let Some(root) = usage.target.root() else {
                 continue;
             };
-            let Some(target_row) = snapshot.rows.get(root.as_str()) else {
+            let Some(target_row) = root_row_in_allowed_scope(snapshot, &source_scope, root) else {
                 continue;
             };
             if snapshot
@@ -1740,7 +1883,7 @@ fn rebuild_cross_diagnostics(snapshot: &mut SemanticSnapshot) {
             }
         }
         for invalid_path in invalid_paths {
-            if !upstream_reported.insert((row.root().clone(), invalid_path.clone())) {
+            if !upstream_reported.insert((row.node_key(), invalid_path.clone())) {
                 continue;
             }
             let diagnostic = Diagnostic::new(
@@ -1770,6 +1913,7 @@ fn rebuild_cross_diagnostics(snapshot: &mut SemanticSnapshot) {
 fn rebuild_graph(snapshot: &mut SemanticSnapshot) {
     let mut graph = DependencyGraph::default();
     for (path, usages) in &snapshot.raw_usages {
+        let source_scope = classify_path(path).0;
         let owner = snapshot.rows_by_file.get(path).and_then(|addresses| {
             addresses
                 .iter()
@@ -1783,11 +1927,12 @@ fn rebuild_graph(snapshot: &mut SemanticSnapshot) {
             let Some(target_root) = usage.target.root() else {
                 continue;
             };
-            if let Some(target_row) = snapshot.rows.get(target_root.as_str()) {
+            if let Some(target_row) = root_row_in_allowed_scope(snapshot, &source_scope, target_root)
+            {
                 graph.add_file_edge(path.clone(), target_row.file.clone());
-            }
-            if let Some(owner) = owner {
-                graph.add_edge(owner.root.clone(), target_root.clone());
+                if let Some(owner) = owner {
+                    graph.add_edge_in(owner.node_key(), target_row.node_key());
+                }
             }
         }
     }
@@ -1801,11 +1946,12 @@ fn rebuild_cycles(snapshot: &mut SemanticSnapshot) {
     });
     let mut execution_graph = DependencyGraph::default();
     for row in snapshot.generation_nodes() {
-        for dependency in snapshot.dependencies(&row.root) {
-            execution_graph.add_edge(row.root().clone(), dependency.clone());
+        let key = row.node_key();
+        for dependency in snapshot.dependencies_in(&key) {
+            execution_graph.add_edge_in(key.clone(), dependency.clone());
         }
     }
-    let components = execution_graph.strongly_connected();
+    let components = execution_graph.strongly_connected_in();
     let mut collected_cycles: Vec<(String, Diagnostic)> = Vec::new();
     snapshot.cyclic_nodes.clear();
     for component in components {
@@ -1825,7 +1971,7 @@ fn rebuild_cycles(snapshot: &mut SemanticSnapshot) {
         .with_field("cycle")
         .with_expected("an acyclic dependency graph");
         for node in &nodes {
-            if let Some(row) = snapshot.rows.get(node.as_str()) {
+            if let Some(row) = snapshot.row_by_key(node) {
                 diagnostic = diagnostic.with_related(RelatedLocation::in_file(
                     row.file.clone(),
                     row.definition.clone(),
@@ -1835,7 +1981,7 @@ fn rebuild_cycles(snapshot: &mut SemanticSnapshot) {
         }
         let related = diagnostic.related().to_vec();
         for node in &nodes {
-            if let Some(row) = snapshot.rows.get(node.as_str()) {
+            if let Some(row) = snapshot.row_by_key(node) {
                 let mut located = Diagnostic::new(
                     diagnostic.code(),
                     diagnostic.severity(),
@@ -1915,6 +2061,7 @@ pub struct ResolvedTarget {
     pub(crate) marker_time: Option<MarkerTime>,
     pub(crate) entity_kind: Option<EntityKind>,
     pub(crate) generation_kind: Option<GenerationKind>,
+    pub(crate) scope: SymbolScope,
     pub(crate) source_symbol: Option<SymbolId>,
     pub(crate) definition: SourceLocation,
 }
@@ -1974,6 +2121,10 @@ impl ResolvedTarget {
 
     pub fn generation_kind(&self) -> Option<GenerationKind> {
         self.generation_kind
+    }
+
+    pub fn scope(&self) -> &SymbolScope {
+        &self.scope
     }
 
     pub fn source_symbol(&self) -> Option<&SymbolId> {
@@ -2223,6 +2374,7 @@ fn resolve_media_path(
         marker_time: None,
         entity_kind: None,
         generation_kind: None,
+        scope: SymbolScope::Global,
         source_symbol: None,
         definition: SourceLocation::new(path.to_owned(), 0..0, ""),
     })
@@ -2255,7 +2407,8 @@ fn select_row<'a>(
     for (index, member) in members.iter().enumerate() {
         address.push('/');
         address.push_str(member.as_str());
-        let Some(row) = snapshot.rows.get(&address) else {
+        let key = root_row.scope.qualified_address(&address);
+        let Some(row) = snapshot.rows.get(&key) else {
             return Err(missing(index));
         };
         let expected = match (root_row.category, index) {
@@ -2286,7 +2439,8 @@ fn select_row<'a>(
 }
 
 fn entity_display_path(snapshot: &SemanticSnapshot, row: &SymbolRow) -> String {
-    let entity_name = snapshot.rows.get(row.root.as_str()).map_or_else(
+    let root_key = row.scope.qualified_address(row.root.as_str());
+    let entity_name = snapshot.rows.get(&root_key).map_or_else(
         || row.display_name.clone(),
         |root| root.display_name.clone(),
     );
@@ -2300,10 +2454,13 @@ fn entity_display_path(snapshot: &SemanticSnapshot, row: &SymbolRow) -> String {
             }
         }
         SymbolCategory::Media => {
-            let variant_name = row
+            let variant_key = row
                 .members
                 .first()
-                .and_then(|variant| snapshot.rows.get(&format!("{}/{}", row.root, variant)))
+                .map(|variant| row.scope.qualified_address(&format!("{}/{}", row.root, variant)));
+            let variant_name = variant_key
+                .as_deref()
+                .and_then(|key| snapshot.rows.get(key))
                 .map(|variant| variant.display_name.as_str())
                 .unwrap_or_default();
             format!("{entity_name} · {variant_name} · {}", row.display_name)
@@ -2311,7 +2468,7 @@ fn entity_display_path(snapshot: &SemanticSnapshot, row: &SymbolRow) -> String {
         SymbolCategory::Section | SymbolCategory::TimeMarker => {
             let parent = snapshot
                 .rows
-                .get(row.root.as_str())
+                .get(&root_key)
                 .map(|root| root.display_name.clone())
                 .unwrap_or_default();
             format!("{parent} · {}", row.display_name)
@@ -2325,7 +2482,7 @@ fn entity_display_path(snapshot: &SemanticSnapshot, row: &SymbolRow) -> String {
 fn output_media(row: &SymbolRow, snapshot: &SemanticSnapshot) -> Option<ResolvedMedia> {
     snapshot
         .media_outputs
-        .get(&row.root)
+        .get(&row.node_key())
         .map(|path| ResolvedMedia {
             path: path.clone(),
             media_type: confirmed_media_type(snapshot, path, media_type_of(path)),
@@ -2341,10 +2498,13 @@ fn audio_media_of(snapshot: &SemanticSnapshot, row: &SymbolRow) -> Option<Resolv
         return None;
     }
     let addresses = snapshot.rows_by_file.get(&row.file)?;
-    let media_owner = match row.category {
+    let media_owner_local = match row.category {
         SymbolCategory::Entity => {
             let base = format!("{}/{}", row.address, SymbolId::DEFAULT_VARIANT);
-            if snapshot.rows.contains_key(&base) {
+            if snapshot
+                .rows
+                .contains_key(&row.scope.qualified_address(&base))
+            {
                 base
             } else {
                 row.address.clone()
@@ -2358,6 +2518,7 @@ fn audio_media_of(snapshot: &SemanticSnapshot, row: &SymbolRow) -> Option<Resolv
         | SymbolCategory::TimeMarker
         | SymbolCategory::Project => return None,
     };
+    let media_owner = row.scope.qualified_address(&media_owner_local);
     let media_prefix = format!("{media_owner}/");
     for address in addresses {
         let Some(child) = snapshot.rows.get(address) else {
@@ -2380,8 +2541,82 @@ fn audio_media_of(snapshot: &SemanticSnapshot, row: &SymbolRow) -> Option<Resolv
     None
 }
 
+fn resolve_root_row<'a>(
+    snapshot: &'a SemanticSnapshot,
+    source_scope: &SymbolScope,
+    root: &SymbolId,
+) -> Result<&'a SymbolRow, ResolutionFailure> {
+    let ambiguous = |key: &NodeKey| {
+        let mut failure =
+            ResolutionFailure::new(ReferenceDiagnosticCode::RootAmbiguous, FailureSegment::Root);
+        for row in snapshot.rows_for_root(key) {
+            failure = failure.with_related(RelatedLocation::in_file(
+                row.file.clone(),
+                row.definition.clone(),
+                row.revision.clone(),
+            ));
+        }
+        failure
+    };
+    if !source_scope.is_global() {
+        let local = NodeKey::new(source_scope.clone(), root.clone());
+        if snapshot.duplicate_roots.contains_key(&local) {
+            return Err(ambiguous(&local));
+        }
+        if let Some(row) = snapshot.row_by_key(&local) {
+            return Ok(row);
+        }
+    }
+    let global = NodeKey::global(root.clone());
+    if snapshot.duplicate_roots.contains_key(&global) {
+        return Err(ambiguous(&global));
+    }
+    if let Some(row) = snapshot.row_by_key(&global) {
+        return Ok(row);
+    }
+    let mut related = Vec::new();
+    for key in snapshot.root_rows.keys() {
+        if key.id() != root || key.scope() == &SymbolScope::Global || key.scope() == source_scope {
+            continue;
+        }
+        for row in snapshot.rows_for_root(key) {
+            related.push(RelatedLocation::in_file(
+                row.file.clone(),
+                row.definition.clone(),
+                row.revision.clone(),
+            ));
+        }
+    }
+    if !related.is_empty() {
+        related.sort_by(|left, right| {
+            left.path()
+                .cmp(&right.path())
+                .then_with(|| left.range().start.cmp(&right.range().start))
+                .then_with(|| left.range().end.cmp(&right.range().end))
+        });
+        let mut failure =
+            ResolutionFailure::new(ReferenceDiagnosticCode::ScopeViolation, FailureSegment::Root);
+        for location in related {
+            failure = failure.with_related(location);
+        }
+        return Err(failure);
+    }
+    Err(ResolutionFailure::new(
+        ReferenceDiagnosticCode::RootMissing,
+        FailureSegment::Root,
+    ))
+}
+
 pub(crate) fn resolve_internal(
     snapshot: &SemanticSnapshot,
+    target: &Target,
+) -> Result<ResolvedTarget, ResolutionFailure> {
+    resolve_internal_in_scope(snapshot, &SymbolScope::Global, target)
+}
+
+pub(crate) fn resolve_internal_in_scope(
+    snapshot: &SemanticSnapshot,
+    source_scope: &SymbolScope,
     target: &Target,
 ) -> Result<ResolvedTarget, ResolutionFailure> {
     if let Some(path) = target.media_path() {
@@ -2390,21 +2625,7 @@ pub(crate) fn resolve_internal(
     let root = target.root().ok_or_else(|| {
         ResolutionFailure::new(ReferenceDiagnosticCode::RootMissing, FailureSegment::Root)
     })?;
-    if snapshot.duplicate_roots.contains_key(root) {
-        let mut failure =
-            ResolutionFailure::new(ReferenceDiagnosticCode::RootAmbiguous, FailureSegment::Root);
-        for row in snapshot.duplicate_root_rows(root) {
-            failure = failure.with_related(RelatedLocation::in_file(
-                row.file.clone(),
-                row.definition.clone(),
-                row.revision.clone(),
-            ));
-        }
-        return Err(failure);
-    }
-    let root_row = snapshot.rows.get(root.as_str()).ok_or_else(|| {
-        ResolutionFailure::new(ReferenceDiagnosticCode::RootMissing, FailureSegment::Root)
-    })?;
+    let root_row = resolve_root_row(snapshot, source_scope, root)?;
     let members = target.members();
     let selected_row = select_row(snapshot, root_row, members)?;
     let collapsed = if root_row.category == SymbolCategory::Entity
@@ -2435,7 +2656,7 @@ pub(crate) fn resolve_internal(
     match row.category {
         SymbolCategory::GenerationNode => match selector {
             Some(SelectorValue::Output) => {
-                if let Some(output) = snapshot.text_outputs.get(&row.root) {
+                if let Some(output) = snapshot.text_outputs.get(&row.node_key()) {
                     output_text = Some(output.body().to_owned());
                 } else if let Some(found) = output_media(row, snapshot) {
                     media = Some(found);
@@ -2476,7 +2697,7 @@ pub(crate) fn resolve_internal(
                 if row.generation_kind() == Some(GenerationKind::Text) {
                     output_text = snapshot
                         .text_outputs
-                        .get(&row.root)
+                        .get(&row.node_key())
                         .map(|output| output.body().to_owned());
                 }
             }
@@ -2485,7 +2706,7 @@ pub(crate) fn resolve_internal(
             marker_time = row.marker_time().cloned();
             media = snapshot
                 .media_outputs
-                .get(&row.root)
+                .get(&row.node_key())
                 .map(|path| ResolvedMedia {
                     path: path.clone(),
                     media_type: confirmed_media_type(snapshot, path, media_type_of(path)),
@@ -2565,16 +2786,25 @@ pub(crate) fn resolve_internal(
         marker_time,
         entity_kind: row.entity_kind(),
         generation_kind: row.generation_kind(),
+        scope: row.scope.clone(),
         source_symbol: Some(row.root.clone()),
         definition: row.location(),
     })
 }
 
-pub fn resolve(snapshot: &SemanticSnapshot, target: &Target) -> Result<ResolvedTarget, Diagnostic> {
-    match resolve_internal(snapshot, target) {
+pub fn resolve_in_scope(
+    snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
+    target: &Target,
+) -> Result<ResolvedTarget, Diagnostic> {
+    match resolve_internal_in_scope(snapshot, scope, target) {
         Ok(resolved) => Ok(resolved),
         Err(failure) => Err(failure.diagnostic("", &canonical_segments(target))),
     }
+}
+
+pub fn resolve(snapshot: &SemanticSnapshot, target: &Target) -> Result<ResolvedTarget, Diagnostic> {
+    resolve_in_scope(snapshot, &SymbolScope::Global, target)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -5186,7 +5416,7 @@ fn update_fingerprint_source(
         SlotSource::TextOutput { node } => {
             hasher.update(b"text-output");
             update_hash(hasher, node.as_str());
-            if let Some(output) = snapshot.text_outputs.get(node) {
+            if let Some(output) = snapshot.text_outputs.get(&NodeKey::global(node.clone())) {
                 hasher.update(&[1]);
                 update_hash(hasher, output.body());
             } else {
@@ -5621,7 +5851,15 @@ fn resolve_explicit_input(
     snapshot: &SemanticSnapshot,
     target: &Target,
 ) -> Result<ResolvedTarget, ResolutionFailure> {
-    match resolve_internal(snapshot, target) {
+    resolve_explicit_input_in_scope(snapshot, &SymbolScope::Global, target)
+}
+
+fn resolve_explicit_input_in_scope(
+    snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
+    target: &Target,
+) -> Result<ResolvedTarget, ResolutionFailure> {
+    match resolve_internal_in_scope(snapshot, scope, target) {
         Ok(resolved) => Ok(resolved),
         Err(failure) => {
             let pending_video_frame = failure.code == ReferenceDiagnosticCode::MediaMissing
@@ -5629,7 +5867,7 @@ fn resolve_explicit_input(
                     selector == SelectorValue::Image || selector_is_frame(selector)
                 })
                 && target.root().is_some_and(|root| {
-                    snapshot.rows.get(root.as_str()).is_some_and(|row| {
+                    root_row_in_allowed_scope(snapshot, scope, root).is_some_and(|row| {
                         row.category == SymbolCategory::GenerationNode
                             && row.generation_kind() == Some(GenerationKind::Video)
                     })
@@ -5641,7 +5879,7 @@ fn resolve_explicit_input(
                 return Err(failure);
             };
             let base = Target::symbol(root, target.members().to_vec());
-            match resolve_internal(snapshot, &base) {
+            match resolve_internal_in_scope(snapshot, scope, &base) {
                 Ok(resolved) if resolved.media().is_none() => Ok(resolved),
                 _ => Err(failure),
             }
@@ -6197,7 +6435,9 @@ fn compile_with_prompt(
     let params = TypedParams { values };
     let content_bound = slots.iter().all(|slot| match &slot.source {
         SlotSource::Media { .. } | SlotSource::Marker { .. } => slot.digest.is_some(),
-        SlotSource::TextOutput { node } => snapshot.text_outputs.contains_key(node),
+        SlotSource::TextOutput { node } => snapshot
+            .text_outputs
+            .contains_key(&NodeKey::global(node.clone())),
         SlotSource::PendingUpstream { .. } => false,
     });
     let fingerprint = compile_fingerprint(snapshot, node, schema, mode, &params, &parts, &slots);
@@ -6313,7 +6553,7 @@ fn collect_consumed_references(
                 let root_symbol = upstream.as_str().to_owned();
                 let content_digest = snapshot
                     .text_outputs
-                    .get(upstream)
+                    .get(&NodeKey::global(upstream.clone()))
                     .map(|output| crate::staleness::content_digest_hex(output.body()))
                     .unwrap_or_default();
                 let key = (

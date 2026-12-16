@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::compiler::resolve;
-use crate::contracts::{Diagnostic, SemanticSnapshot, SymbolCategory, SymbolId, Target};
+use crate::contracts::{
+    Diagnostic, NodeKey, SemanticSnapshot, SymbolCategory, SymbolId, Target,
+};
 use crate::graph::{Freshness, RunLayers, SkipReason, plan_run};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -542,7 +544,7 @@ fn consumed_reference_changed(
             let Ok(symbol) = SymbolId::parse(&consumed.root_symbol) else {
                 return true;
             };
-            if let Some(output) = snapshot.text_outputs.get(&symbol) {
+            if let Some(output) = snapshot.text_outputs.get(&NodeKey::global(symbol.clone())) {
                 return content_digest_hex(output.body()) != consumed.content_digest;
             }
             let current_digest = snapshot

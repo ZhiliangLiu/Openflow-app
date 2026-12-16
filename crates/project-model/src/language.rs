@@ -1,7 +1,8 @@
-use crate::compiler::{SelectorLabel, resolve};
+use crate::compiler::{SelectorLabel, classify_path, resolve, resolve_in_scope};
 use crate::contracts::{
-    Diagnostic, DiagnosticCode, MediaType, SemanticSnapshot, Severity, SourceLocation,
-    SymbolCategory, SymbolId, Target, TextEdit, Usage, parse_id, selector_text,
+    Diagnostic, DiagnosticCode, MediaType, NodeKey, SemanticSnapshot, Severity, SourceLocation,
+    SymbolCategory, SymbolId, SymbolRow, SymbolScope, Target, TextEdit, Usage, parse_id,
+    selector_text,
 };
 use crate::graph::Freshness;
 use crate::schema::normalize_search_text;
@@ -196,6 +197,7 @@ pub struct CompletionQuery<'source> {
     pub(crate) cursor_byte: usize,
     pub(crate) limit: usize,
     pub(crate) recency: Option<Vec<String>>,
+    pub(crate) scope: Option<SymbolScope>,
 }
 
 impl<'source> CompletionQuery<'source> {
@@ -205,12 +207,22 @@ impl<'source> CompletionQuery<'source> {
             cursor_byte,
             limit,
             recency: None,
+            scope: None,
         }
     }
 
     pub fn with_recency(mut self, recency: &[String]) -> Self {
         self.recency = Some(recency.to_vec());
         self
+    }
+
+    pub fn with_scope(mut self, scope: &SymbolScope) -> Self {
+        self.scope = Some(scope.clone());
+        self
+    }
+
+    pub fn scope(&self) -> Option<&SymbolScope> {
+        self.scope.as_ref()
     }
 
     pub fn source(&self) -> &'source str {
@@ -1096,18 +1108,32 @@ pub fn completion_context(source: &str, cursor: usize) -> Option<CompletionConte
 }
 
 pub fn complete(snapshot: &SemanticSnapshot, query: CompletionQuery<'_>) -> Vec<CompletionItem> {
+    let scope = query.scope.clone().unwrap_or(SymbolScope::Global);
+    complete_in_scope(snapshot, &scope, query)
+}
+
+pub fn complete_in_scope(
+    snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
+    query: CompletionQuery<'_>,
+) -> Vec<CompletionItem> {
     let Some(context) = ReferenceContext::at(query.source, query.cursor_byte) else {
         return Vec::new();
     };
     if context.body.contains('#') {
-        return complete_selector(snapshot, &context, query.limit);
+        return complete_selector(snapshot, scope, &context, query.limit);
     }
     complete_path(
         snapshot,
+        scope,
         &context,
         query.limit,
         query.recency.as_deref().unwrap_or(&[]),
     )
+}
+
+fn site_allows_row(site_scope: &SymbolScope, row: &SymbolRow) -> bool {
+    row.scope() == &SymbolScope::Global || row.scope() == site_scope
 }
 
 struct ReferenceContext {
@@ -1175,6 +1201,7 @@ impl ReferenceContext {
 
 fn complete_selector(
     snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
     context: &ReferenceContext,
     limit: usize,
 ) -> Vec<CompletionItem> {
@@ -1184,7 +1211,7 @@ fn complete_selector(
     let Ok(target) = Target::parse(address) else {
         return Vec::new();
     };
-    let Ok(resolved) = resolve(snapshot, &target) else {
+    let Ok(resolved) = resolve_in_scope(snapshot, scope, &target) else {
         return Vec::new();
     };
     let media_is_video = resolved.category() == SymbolCategory::Media
@@ -1305,6 +1332,7 @@ fn complete_selector(
 
 fn complete_path(
     snapshot: &SemanticSnapshot,
+    site_scope: &SymbolScope,
     context: &ReferenceContext,
     limit: usize,
     recent: &[String],
@@ -1314,14 +1342,18 @@ fn complete_path(
         Some((parent, prefix)) => (parent, prefix),
         None => ("", body),
     };
+    let mut resolved_parent_scope = SymbolScope::Global;
     let parent_address = if parent.is_empty() {
         None
     } else {
         let Ok(target) = Target::parse(parent) else {
             return Vec::new();
         };
-        match resolve(snapshot, &target) {
-            Ok(resolved) => Some(resolved.address().to_owned()),
+        match resolve_in_scope(snapshot, site_scope, &target) {
+            Ok(resolved) => {
+                resolved_parent_scope = resolved.scope().clone();
+                Some(resolved.address().to_owned())
+            }
             Err(_) => return Vec::new(),
         }
     };
@@ -1329,19 +1361,26 @@ fn complete_path(
     let top_level = parent_address.is_none();
     let candidates = match &parent_address {
         Some(parent_address) => snapshot
-            .children_of(parent_address)
+            .children_of_in(&resolved_parent_scope, parent_address)
             .unwrap_or_default()
             .iter()
-            .filter_map(|address| snapshot.row(address))
+            .filter_map(|address| snapshot.row_in_scope(&resolved_parent_scope, address))
             .collect::<Vec<_>>(),
-        None if normalized_prefix.is_empty() => snapshot.root_symbols().collect::<Vec<_>>(),
+        None if normalized_prefix.is_empty() => snapshot
+            .root_symbols()
+            .filter(|row| site_allows_row(site_scope, row))
+            .collect::<Vec<_>>(),
         None => {
-            let mut candidates = snapshot.root_symbols().collect::<Vec<_>>();
+            let mut candidates = snapshot
+                .root_symbols()
+                .filter(|row| site_allows_row(site_scope, row))
+                .collect::<Vec<_>>();
             let has_project_root = candidates
                 .iter()
                 .any(|row| row.category() == SymbolCategory::Project);
             candidates.extend(snapshot.symbols().filter(|row| {
-                row.address().contains('/')
+                site_allows_row(site_scope, row)
+                    && row.address().contains('/')
                     && !(has_project_root && row.category() == SymbolCategory::Project)
             }));
             candidates
@@ -1751,10 +1790,28 @@ impl RenamePlan {
 pub enum RenameSubject {
     Reference(Target),
     Canvas(SymbolId),
+    ScopedReference {
+        scope: SymbolScope,
+        target: Target,
+    },
 }
 
 pub fn plan_rename(
     snapshot: &SemanticSnapshot,
+    from: &RenameSubject,
+    to: &SymbolId,
+) -> Result<RenamePlan, Diagnostic> {
+    match from {
+        RenameSubject::ScopedReference { scope, .. } => plan_rename_in(snapshot, scope, from, to),
+        RenameSubject::Reference(_) | RenameSubject::Canvas(_) => {
+            plan_rename_in(snapshot, &SymbolScope::Global, from, to)
+        }
+    }
+}
+
+pub fn plan_rename_in(
+    snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
     from: &RenameSubject,
     to: &SymbolId,
 ) -> Result<RenamePlan, Diagnostic> {
@@ -1770,8 +1827,8 @@ pub fn plan_rename(
         .with_field("id")
         .with_expected("a non-reserved id"));
     }
-    let target = match from {
-        RenameSubject::Reference(target) => target.clone(),
+    let (target, target_scope) = match from {
+        RenameSubject::Reference(target) => (target.clone(), scope.clone()),
         RenameSubject::Canvas(_) => {
             return Ok(RenamePlan {
                 subject,
@@ -1779,6 +1836,10 @@ pub fn plan_rename(
                 files: Vec::new(),
             });
         }
+        RenameSubject::ScopedReference {
+            scope: embedded,
+            target,
+        } => (target.clone(), embedded.clone()),
     };
     let root = target.root().ok_or_else(|| {
         Diagnostic::new(
@@ -1789,8 +1850,9 @@ pub fn plan_rename(
         )
     })?;
     let member_index = target.members().len().checked_sub(1);
-    if snapshot.duplicate_roots.contains_key(root) {
-        return Err(root_ambiguity_diagnostic(snapshot, root));
+    let root_key = NodeKey::new(target_scope.clone(), root.clone());
+    if snapshot.duplicate_roots.contains_key(&root_key) {
+        return Err(root_ambiguity_diagnostic(snapshot, &root_key));
     }
     let mut edits: BTreeMap<String, Vec<TextEdit>> = BTreeMap::new();
     let definition_row = if let Some(index) = member_index {
@@ -1799,9 +1861,9 @@ pub fn plan_rename(
             address.push('/');
             address.push_str(member.as_str());
         }
-        snapshot.row(&address).cloned()
+        snapshot.row_in_scope(&target_scope, &address).cloned()
     } else {
-        snapshot.row(root.as_str()).cloned()
+        snapshot.row_in_scope(&target_scope, root.as_str()).cloned()
     };
     let definition_row = definition_row.ok_or_else(|| {
         Diagnostic::new(
@@ -1841,8 +1903,8 @@ pub fn plan_rename(
             address.push('/');
             address.push_str(member.as_str());
         }
-        let parent = snapshot.row(&address);
-        let colliding = snapshot.symbols().any(|row| {
+        let parent = snapshot.row_in_scope(&target_scope, &address);
+        let colliding = snapshot.rows_in_scope(&target_scope).any(|row| {
             row.address().starts_with(&format!("{address}/"))
                 && row
                     .address()
@@ -1860,19 +1922,26 @@ pub fn plan_rename(
             )
             .with_field("id"));
         }
-    } else if snapshot
-        .root_rows
-        .get(to)
-        .is_some_and(|rows| !rows.is_empty())
-        && to != root
-    {
-        return Err(Diagnostic::new(
-            DiagnosticCode::DUPLICATE_ID,
-            Severity::Error,
-            definition_row.definition().clone(),
-            definition_row.revision().to_owned(),
-        )
-        .with_field("id"));
+    } else if to != root {
+        let collision = if target_scope.is_global() {
+            snapshot.root_rows.keys().any(|key| key.id() == to)
+        } else {
+            snapshot
+                .root_rows
+                .contains_key(&NodeKey::new(target_scope.clone(), to.clone()))
+                || snapshot
+                    .root_rows
+                    .contains_key(&NodeKey::global(to.clone()))
+        };
+        if collision {
+            return Err(Diagnostic::new(
+                DiagnosticCode::DUPLICATE_ID,
+                Severity::Error,
+                definition_row.definition().clone(),
+                definition_row.revision().to_owned(),
+            )
+            .with_field("id"));
+        }
     }
     let expected = if let Some(index) = member_index {
         target.members()[index].as_str()
@@ -1914,6 +1983,9 @@ pub fn plan_rename(
             continue;
         }
         for usage in usages {
+            if usage.scope() != &target_scope {
+                continue;
+            }
             let Some(range) = reference_id_range(
                 &usage.target,
                 &usage.segments,
@@ -1997,7 +2069,7 @@ fn relocated_failure(error: &Diagnostic, range: Range<usize>, revision: &str) ->
     relocated
 }
 
-fn root_ambiguity_diagnostic(snapshot: &SemanticSnapshot, root: &SymbolId) -> Diagnostic {
+fn root_ambiguity_diagnostic(snapshot: &SemanticSnapshot, key: &NodeKey) -> Diagnostic {
     let mut diagnostic = Diagnostic::new(
         DiagnosticCode::new("project_model.ref.root_ambiguous"),
         Severity::Error,
@@ -2005,7 +2077,7 @@ fn root_ambiguity_diagnostic(snapshot: &SemanticSnapshot, root: &SymbolId) -> Di
         String::new(),
     )
     .with_field("id");
-    for row in snapshot.duplicate_root_rows(root) {
+    for row in snapshot.duplicate_root_rows(key) {
         diagnostic = diagnostic.with_related(crate::contracts::RelatedLocation::in_file(
             row.file().to_owned(),
             row.definition().clone(),
@@ -2020,6 +2092,15 @@ pub fn plan_reference_repair(
     from: &SymbolId,
     to: &SymbolId,
 ) -> Result<Vec<FileTextEdits>, Diagnostic> {
+    plan_reference_repair_in(snapshot, &SymbolScope::Global, from, to)
+}
+
+pub fn plan_reference_repair_in(
+    snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
+    from: &SymbolId,
+    to: &SymbolId,
+) -> Result<Vec<FileTextEdits>, Diagnostic> {
     if from == to {
         return Err(Diagnostic::new(
             DiagnosticCode::INVALID_SCHEMA,
@@ -2030,12 +2111,13 @@ pub fn plan_reference_repair(
         .with_field("id")
         .with_expected("a different id"));
     }
-    if snapshot.duplicate_roots.contains_key(from) {
-        return Err(root_ambiguity_diagnostic(snapshot, from));
+    let from_key = NodeKey::new(scope.clone(), from.clone());
+    if snapshot.duplicate_roots.contains_key(&from_key) {
+        return Err(root_ambiguity_diagnostic(snapshot, &from_key));
     }
     if snapshot
         .root_rows
-        .get(from)
+        .get(&from_key)
         .is_some_and(|rows| !rows.is_empty())
     {
         return Err(Diagnostic::new(
@@ -2047,12 +2129,28 @@ pub fn plan_reference_repair(
         .with_field("id")
         .with_expected("an absent old root"));
     }
-    if snapshot.duplicate_roots.contains_key(to) {
-        return Err(root_ambiguity_diagnostic(snapshot, to));
+    if scope.is_global()
+        && snapshot
+            .root_rows
+            .keys()
+            .any(|key| key.id() == to && !key.scope().is_global())
+    {
+        return Err(Diagnostic::new(
+            DiagnosticCode::DUPLICATE_ID,
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("id")
+        .with_expected("an absent local id"));
+    }
+    let to_key = NodeKey::new(scope.clone(), to.clone());
+    if snapshot.duplicate_roots.contains_key(&to_key) {
+        return Err(root_ambiguity_diagnostic(snapshot, &to_key));
     }
     if !snapshot
         .root_rows
-        .get(to)
+        .get(&to_key)
         .is_some_and(|rows| rows.len() == 1)
     {
         return Err(Diagnostic::new(
@@ -2074,6 +2172,18 @@ pub fn plan_reference_repair(
         let Some(text) = snapshot.text(path) else {
             continue;
         };
+        let source_scope = classify_path(path).0;
+        if !scope.is_global() && &source_scope != scope {
+            continue;
+        }
+        if scope.is_global()
+            && !source_scope.is_global()
+            && snapshot
+                .root_rows
+                .contains_key(&NodeKey::new(source_scope.clone(), from.clone()))
+        {
+            continue;
+        }
         for usage in usages {
             let Some(range) = reference_id_range(&usage.target, &usage.segments, from, &[], None)
             else {
@@ -2083,7 +2193,7 @@ pub fn plan_reference_repair(
                 continue;
             }
             let repaired = repaired_target(&usage.target, to);
-            if let Err(error) = resolve(snapshot, &repaired) {
+            if let Err(error) = resolve_in_scope(snapshot, &source_scope, &repaired) {
                 return Err(relocated_failure(&error, range.clone(), &file.revision));
             }
             edits
