@@ -11,9 +11,9 @@ use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
 use crate::contracts::{
-    AgentApprovalPolicy, ApprovalDecision, ApprovalRequest, CommandApproval, ExecutionHost,
-    ExecutionRequest, PatchApproval, Tool, ToolAccess, ToolContext, ToolDefinition, ToolError,
-    ToolInvocation, ToolOutput, ToolScope,
+    AgentApprovalPolicy, AgentError, ApprovalDecision, ApprovalRequest, CommandApproval,
+    ExecutionHost, ExecutionRequest, PatchApproval, Tool, ToolAccess, ToolContext, ToolDefinition,
+    ToolError, ToolInvocation, ToolOutput, ToolScope,
 };
 use crate::execution::SandboxedFiles;
 use crate::patch;
@@ -266,11 +266,12 @@ impl Tool for ExecCommandTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "exec_command",
-            "Run a shell command on macOS inside a sandbox. Use workdir for a directory inside the workspace. Commands that are not known-safe require user approval. Network access is denied. Do not leave temporary scripts in the workspace; use stdin or $TMPDIR for scratch files.",
+            "Run a shell command on macOS inside a sandbox. Use workdir for a directory inside the workspace. Commands that are not known-safe require user approval. Network access is denied. Do not leave temporary scripts in the workspace; use stdin or $TMPDIR for scratch files. cmd is required: pass a shell string (e.g. \"ls -la\") or a real argv string array (e.g. [\"ls\", \"-la\"]). Do not use a command field, a JSON-encoded array string, or nested arrays.",
             json!({
                 "type": "object",
                 "properties": {
                     "cmd": {
+                        "description": "Required. Shell command string, or argv string array with the program first. Do not pass a JSON-encoded array string or nested arrays.",
                         "oneOf": [
                             {"type": "string", "minLength": 1},
                             {"type": "array", "items": {"type": "string"}, "minItems": 1}
@@ -291,7 +292,7 @@ impl Tool for ExecCommandTool {
         )
         .with_access(ToolAccess::Mutating)
         .with_execution_mode(crate::contracts::ExecutionMode::Sequential)
-        .with_guideline("不要在项目目录中创建临时脚本、一次性测试辅助文件或草稿文件；优先使用内联命令或 stdin（如 python3 - <<'EOF'）。需要临时脚本或中间文件时写入 $TMPDIR（可写且运行结束后自动清理）；如果曾在工作区创建临时文件，结束前删除。")
+        .with_guideline("Do not create temporary scripts, one-off test helper files, or draft files in the project directory; prefer inline commands or stdin (for example, python3 - <<'EOF'). Write temporary scripts or intermediate files to $TMPDIR, which is writable and cleaned up after the run. If you created any temporary files in the workspace, remove them before finishing.")
     }
 
     fn execute(
@@ -717,7 +718,7 @@ impl Tool for ApplyPatchTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "apply_patch",
-            "Apply a Codex-style patch to files inside the workspace. Use *** Begin Patch, *** Add File:, *** Update File:, *** Delete File: and *** End Patch.",
+            "Apply a Codex-style whole-line patch to files inside the workspace. Use *** Begin Patch, *** Add File:, *** Update File: (with @@ hunks and optional *** Move to:), *** Delete File:, and *** End Patch. Write each file header once and put multiple @@ hunks under that same header; context lines start with a space, removals with -, additions with +. For a small inline change to an existing file, use edit instead. Example:\n*** Begin Patch\n*** Update File: src/a.rs\n@@\n-old line\n+new line\n@@\n-old second\n+new second\n*** Add File: src/b.txt\n+first line\n*** End Patch",
             json!({
                 "type": "object",
                 "properties": {
@@ -742,12 +743,13 @@ impl Tool for ApplyPatchTool {
                 .get("patch")
                 .and_then(Value::as_str)
                 .ok_or_else(|| ToolError::InvalidArguments("patch".to_owned()))?;
-            let patch = patch::parse(input)?;
+            let patch = patch::parse(input).map_err(patch_tool_error)?;
             let request =
                 ExecutionRequest::new(self.workspace.clone(), self.run_id.clone(), self.scope);
             let prepared = patch
                 .prepare(self.host.as_ref(), request.clone(), context.cancel.clone())
-                .await?;
+                .await
+                .map_err(patch_tool_error)?;
             let views = prepared
                 .as_ref()
                 .map(|prepared| prepared.views.clone())
@@ -806,7 +808,7 @@ impl Tool for ApplyPatchTool {
                 .files(self.workspace.clone(), context.cancel.clone())
                 .await?;
             let sandboxed = SandboxedFiles::new(files, environment);
-            patch.apply(&sandboxed).await?;
+            patch.apply(&sandboxed).await.map_err(patch_tool_error)?;
             Ok(ToolOutput::text("补丁已应用").with_details(json!({"files": patch.views()})))
         })
     }
@@ -1016,25 +1018,154 @@ fn parse_checklist(arguments: &Value) -> Result<crate::contracts::Checklist, Too
     })
 }
 
+const COMMAND_ARGUMENT_HINT: &str =
+    "cmd 必须是 shell 字符串（如 \"ls -la\"）或 argv 字符串数组（如 [\"ls\", \"-la\"]）";
+
+fn patch_tool_error(error: patch::PatchError) -> ToolError {
+    match error {
+        patch::PatchError::Host(error) => match error {
+            AgentError::Cancelled => ToolError::Cancelled,
+            AgentError::InvalidCommand(detail) if detail.starts_with("protected_path: ") => {
+                let path = detail.trim_start_matches("protected_path: ");
+                ToolError::Failed(format!(
+                    "补丁未应用：路径 {path} 受保护，不能通过 apply_patch 读取或修改。请选择工作区内的普通文件。"
+                ))
+            }
+            AgentError::InvalidCommand(detail) if detail == "protected_path" => ToolError::Failed(
+                "补丁未应用：路径受保护，不能通过 apply_patch 读取或修改。请选择工作区内的普通文件。"
+                    .to_owned(),
+            ),
+            AgentError::InvalidCommand(detail) => ToolError::InvalidArguments(format!(
+                "补丁路径无效：{detail}。请使用工作区内相对路径，不要使用 .. 或受保护目录。"
+            )),
+            other => ToolError::Failed(other.code().to_owned()),
+        },
+        patch::PatchError::Syntax { line, detail } => {
+            let location = line
+                .map(|line| format!("（补丁第 {line} 行）"))
+                .unwrap_or_default();
+            ToolError::InvalidArguments(format!(
+                "补丁语法错误{location}：{detail}。请检查 *** Begin Patch、文件头、@@ hunk 和 *** End Patch 格式。"
+            ))
+        }
+        patch::PatchError::MissingFile { path } => ToolError::Failed(format!(
+            "补丁未应用：文件 {path} 不存在。请确认相对路径；新建文件请使用 *** Add File:。"
+        )),
+        patch::PatchError::Decode { path } => ToolError::Failed(format!(
+            "补丁未应用：文件 {path} 不是有效的 UTF-8 文本，apply_patch 无法安全修改。"
+        )),
+        patch::PatchError::Mismatch {
+            path,
+            hunk,
+            patch_line,
+        } => {
+            let location = patch_line
+                .map(|line| format!("（补丁第 {line} 行）"))
+                .unwrap_or_default();
+            ToolError::Failed(format!(
+                "补丁未应用：{path} 的 hunk {hunk}{location}中的旧内容与当前文件不匹配。请重新读取 {path}，按当前内容更新该 hunk 的上下文行后重试。"
+            ))
+        }
+        patch::PatchError::Ambiguous {
+            path,
+            hunk,
+            patch_line,
+            matches,
+            first_match_line,
+        } => {
+            let location = patch_line
+                .map(|line| format!("（补丁第 {line} 行）"))
+                .unwrap_or_default();
+            ToolError::Failed(format!(
+                "补丁未应用：{path} 的 hunk {hunk}{location}在文件中匹配到 {matches} 处（首个匹配从第 {first_match_line} 行开始），无法确定修改位置。请补充更多上下文行或使用带行号的 @@ 头后重试。"
+            ))
+        }
+        patch::PatchError::Path { path, detail } => {
+            ToolError::Failed(format!("补丁未应用：{path} {detail}。"))
+        }
+        patch::PatchError::DuplicateFile { path, line } => {
+            let location = line
+                .map(|line| format!("（补丁第 {line} 行）"))
+                .unwrap_or_default();
+            ToolError::InvalidArguments(format!(
+                "补丁语法错误{location}：文件 {path} 在同一个补丁中出现多次。每个文件只写一次文件头，把多个 @@ hunk 放在同一文件头下后重试。"
+            ))
+        }
+    }
+}
+
+fn looks_like_json_argv(command: &str) -> bool {
+    let trimmed = command.trim();
+    if !(trimmed.starts_with('[') && trimmed.ends_with(']')) {
+        return false;
+    }
+    match serde_json::from_str::<Value>(trimmed) {
+        Ok(Value::Array(items)) => items.iter().any(|item| item.is_string() || item.is_array()),
+        _ => false,
+    }
+}
+
 fn command_argv(arguments: &Value) -> Result<Vec<String>, ToolError> {
-    match arguments.get("cmd") {
-        Some(Value::String(command)) if !command.trim().is_empty() => {
+    let Some(cmd) = arguments.get("cmd") else {
+        if arguments.get("command").is_some() {
+            return Err(ToolError::InvalidArguments(format!(
+                "缺少参数 cmd（不支持 command）；{COMMAND_ARGUMENT_HINT}"
+            )));
+        }
+        return Err(ToolError::InvalidArguments(format!(
+            "缺少参数 cmd；{COMMAND_ARGUMENT_HINT}"
+        )));
+    };
+    match cmd {
+        Value::String(command) => {
+            let trimmed = command.trim();
+            if trimmed.is_empty() {
+                return Err(ToolError::InvalidArguments(format!(
+                    "cmd 不能为空；{COMMAND_ARGUMENT_HINT}"
+                )));
+            }
+            if looks_like_json_argv(trimmed) {
+                return Err(ToolError::InvalidArguments(
+                    "cmd 是 JSON 数组字符串，不会按 shell 命令或 argv 静默解释执行。请直接传 argv 字符串数组（如 [\"ls\", \"-la\"]），或传普通 shell 字符串（如 \"ls -la\"）".to_owned(),
+                ));
+            }
             Ok(vec!["/bin/sh".to_owned(), "-c".to_owned(), command.clone()])
         }
-        Some(Value::Array(values)) => {
-            let mut argv = Vec::new();
-            for value in values {
-                let Some(argument) = value.as_str() else {
-                    return Err(ToolError::InvalidArguments("cmd".to_owned()));
-                };
-                argv.push(argument.to_owned());
+        Value::Array(values) => {
+            if values.is_empty() {
+                return Err(ToolError::InvalidArguments(format!(
+                    "cmd 不能为空数组；{COMMAND_ARGUMENT_HINT}"
+                )));
             }
-            if argv.is_empty() {
-                return Err(ToolError::InvalidArguments("cmd".to_owned()));
+            let mut argv = Vec::with_capacity(values.len());
+            for (index, value) in values.iter().enumerate() {
+                let Some(argument) = value.as_str() else {
+                    let reason = if value.is_array() {
+                        "数组元素不能是嵌套数组"
+                    } else {
+                        "每个元素都必须是字符串"
+                    };
+                    return Err(ToolError::InvalidArguments(format!(
+                        "cmd[{index}] 无效：{reason}；{COMMAND_ARGUMENT_HINT}"
+                    )));
+                };
+                if index == 0 && argument.trim().is_empty() {
+                    return Err(ToolError::InvalidArguments(format!(
+                        "cmd[0] 不能为空；{COMMAND_ARGUMENT_HINT}"
+                    )));
+                }
+                if index == 0 && looks_like_json_argv(argument) {
+                    return Err(ToolError::InvalidArguments(
+                        "cmd[0] 是 JSON 数组字符串，不会按 argv 静默解释执行。请直接传 argv 字符串数组（如 [\"ls\", \"-la\"]），或传普通 shell 字符串（如 \"ls -la\"）".to_owned(),
+                    ));
+                }
+                argv.push(argument.to_owned());
             }
             Ok(argv)
         }
-        _ => Err(ToolError::InvalidArguments("cmd".to_owned())),
+        _ => Err(ToolError::InvalidArguments(format!(
+            "cmd 类型无效；{COMMAND_ARGUMENT_HINT}"
+        ))),
     }
 }
 
@@ -1661,10 +1792,113 @@ mod tests {
     use crate::runtime::{SandboxedCommandAutoApprove, SessionKey};
 
     #[test]
-    fn command_strings_run_through_the_shell() {
-        let argv = command_argv(&json!({"cmd": "printf hi"})).expect("argv");
+    fn command_strings_and_argv_arrays_are_distinct() {
+        let argv = command_argv(&json!({"cmd": "printf hi"})).expect("shell argv");
         assert_eq!(argv, vec!["/bin/sh", "-c", "printf hi"]);
-        assert!(command_argv(&json!({"cmd": ["ls", 1]})).is_err());
+        let argv = command_argv(&json!({"cmd": ["printf", "hi"]})).expect("direct argv");
+        assert_eq!(argv, vec!["printf", "hi"]);
+        let error = command_argv(&json!({"cmd": ["ls", 1]})).expect_err("non-string element");
+        assert!(
+            error
+                .to_string()
+                .contains("cmd[1] 无效：每个元素都必须是字符串")
+        );
+    }
+
+    #[test]
+    fn command_misuse_is_rejected_before_execution() {
+        let error = command_argv(&json!({"cmd": [["ls", "-la"]]})).expect_err("nested");
+        assert!(
+            error
+                .to_string()
+                .contains("cmd[0] 无效：数组元素不能是嵌套数组")
+        );
+        let error = command_argv(&json!({"cmd": "[\"ls\", \"-la\"]"})).expect_err("json string");
+        assert!(
+            error
+                .to_string()
+                .contains("cmd 是 JSON 数组字符串，不会按 shell 命令或 argv 静默解释执行")
+        );
+        let error =
+            command_argv(&json!({"cmd": ["[\"ls\", \"-la\"]"]})).expect_err("json argv element");
+        assert!(
+            error
+                .to_string()
+                .contains("cmd[0] 是 JSON 数组字符串，不会按 argv 静默解释执行")
+        );
+        let error = command_argv(&json!({"command": "ls -la"})).expect_err("wrong key");
+        assert!(
+            error
+                .to_string()
+                .contains("缺少参数 cmd（不支持 command）")
+        );
+        let error = command_argv(&json!({})).expect_err("missing");
+        assert!(error.to_string().contains("缺少参数 cmd"));
+        let error = command_argv(&json!({"cmd": "  "})).expect_err("empty string");
+        assert!(error.to_string().contains("cmd 不能为空"));
+        let error = command_argv(&json!({"cmd": []})).expect_err("empty array");
+        assert!(error.to_string().contains("cmd 不能为空数组"));
+    }
+
+    #[test]
+    fn exec_command_schema_rejects_misuse_before_execution() {
+        let tool = ExecCommandTool::new(
+            Arc::new(ManagedPatchHost {
+                applied: Arc::new(Mutex::new(Vec::new())),
+                snapshots: HashMap::new(),
+            }),
+            Arc::new(ApprovingQuestions),
+            crate::contracts::WorkspaceId::new(),
+            types::RunId::new(),
+            ToolScope::Main,
+        );
+        let definition = tool.definition();
+        let error = crate::runtime::validate_arguments(
+            &definition.parameters,
+            &json!({"command": "ls -la"}),
+        )
+        .expect_err("wrong key");
+        assert!(error.contains("缺少参数 cmd"));
+        assert!(error.contains("包含未知参数 command"));
+        let error = crate::runtime::validate_arguments(
+            &definition.parameters,
+            &json!({"cmd": [["ls", "-la"]]}),
+        )
+        .expect_err("nested argv");
+        assert!(error.contains("cmd[0] 类型不匹配，应为 string"), "{error}");
+        assert!(
+            crate::runtime::validate_arguments(
+                &definition.parameters,
+                &json!({"cmd": "ls -la"})
+            )
+            .is_ok()
+        );
+        assert!(
+            crate::runtime::validate_arguments(
+                &definition.parameters,
+                &json!({"cmd": ["ls", "-la"]})
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn apply_patch_description_shows_compact_multi_file_and_multi_hunk_example() {
+        let definition = ApplyPatchTool::new(
+            Arc::new(LegacyPatchHost {
+                root: PathBuf::new(),
+                files: Arc::new(MemoryFiles::default()),
+            }),
+            Arc::new(ApprovingQuestions),
+            crate::contracts::WorkspaceId::new(),
+            types::RunId::new(),
+            ToolScope::Main,
+        )
+        .definition();
+        assert!(definition.description.contains(
+            "*** Update File: src/a.rs\n@@\n-old line\n+new line\n@@\n-old second\n+new second\n*** Add File: src/b.txt\n+first line\n*** End Patch"
+        ));
+        assert!(definition.description.contains("use edit instead"));
     }
 
     #[tokio::test]
@@ -2048,8 +2282,8 @@ mod tests {
             .find(|guideline| guideline.contains("$TMPDIR"))
             .expect("tmpdir guideline");
         assert!(guideline.contains("stdin"));
-        assert!(guideline.contains("项目目录"));
-        assert!(guideline.contains("删除"));
+        assert!(guideline.contains("project directory"));
+        assert!(guideline.contains("remove"));
     }
 
     #[test]
@@ -2828,6 +3062,7 @@ mod tests {
 
     struct ManagedPatchHost {
         applied: Arc<Mutex<Vec<crate::contracts::WorkspaceFileEdit>>>,
+        snapshots: HashMap<String, Vec<u8>>,
     }
 
     impl ExecutionHost for ManagedPatchHost {
@@ -2854,16 +3089,18 @@ mod tests {
             _cancel: types::CancellationToken,
         ) -> BoxFuture<'a, Result<Option<Vec<crate::contracts::ManagedFileSnapshot>>, AgentError>>
         {
+            let snapshots = self.snapshots.clone();
             Box::pin(async move {
                 Ok(Some(
                     paths
                         .into_iter()
-                        .map(|path| {
-                            crate::contracts::ManagedFileSnapshot::new(
+                        .filter_map(|path| {
+                            let bytes = snapshots.get(&path)?;
+                            Some(crate::contracts::ManagedFileSnapshot::new(
                                 path,
-                                b"old\n".to_vec(),
+                                bytes.clone(),
                                 "rev-1",
-                            )
+                            ))
                         })
                         .collect(),
                 ))
@@ -3003,6 +3240,7 @@ mod tests {
         let applied = Arc::new(Mutex::new(Vec::new()));
         let host = Arc::new(ManagedPatchHost {
             applied: applied.clone(),
+            snapshots: HashMap::from([("a.txt".to_owned(), b"old\n".to_vec())]),
         });
         let tool = ApplyPatchTool::new(
             host,
@@ -3173,5 +3411,75 @@ mod tests {
             )
             .await;
         assert!(result.is_err());
+    }
+
+    async fn execute_managed_patch(
+        host: Arc<ManagedPatchHost>,
+        patch: &str,
+    ) -> Result<ToolOutput, ToolError> {
+        let tool = ApplyPatchTool::new(
+            host,
+            Arc::new(ApprovingQuestions),
+            crate::contracts::WorkspaceId::new(),
+            types::RunId::new(),
+            ToolScope::Main,
+        );
+        tool.execute(
+            ToolInvocation {
+                call_id: "call".to_owned(),
+                name: "apply_patch".to_owned(),
+                arguments: json!({"patch": patch}),
+            },
+            test_context(Arc::new(ApprovingQuestions)),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn managed_patch_errors_report_recoverable_location_context() {
+        let applied = Arc::new(Mutex::new(Vec::new()));
+        let host = Arc::new(ManagedPatchHost {
+            applied: applied.clone(),
+            snapshots: HashMap::from([("a.txt".to_owned(), b"old\n".to_vec())]),
+        });
+        let error = execute_managed_patch(
+            host.clone(),
+            "*** Begin Patch\n*** Update File: a.txt\n@@\n?bad\n*** End Patch",
+        )
+        .await
+        .expect_err("syntax");
+        assert!(matches!(error, ToolError::InvalidArguments(_)));
+        assert!(error.to_string().contains("补丁语法错误（补丁第 4 行）"));
+        let error = execute_managed_patch(
+            host.clone(),
+            "*** Begin Patch\n*** Update File: missing.txt\n@@\n-old\n+new\n*** End Patch",
+        )
+        .await
+        .expect_err("missing");
+        assert!(matches!(error, ToolError::Failed(_)));
+        assert!(error.to_string().contains("文件 missing.txt 不存在"));
+        let error = execute_managed_patch(
+            host.clone(),
+            "*** Begin Patch\n*** Update File: a.txt\n@@\n-older\n+new\n*** End Patch",
+        )
+        .await
+        .expect_err("mismatch");
+        let message = error.to_string();
+        assert!(message.contains("a.txt 的 hunk 1（补丁第 3 行）"));
+        assert!(message.contains("重新读取 a.txt"));
+        assert!(applied.lock().expect("applied").is_empty());
+        let ambiguous_host = Arc::new(ManagedPatchHost {
+            applied: Arc::new(Mutex::new(Vec::new())),
+            snapshots: HashMap::from([("a.txt".to_owned(), b"x\ny\nx\ny\n".to_vec())]),
+        });
+        let error = execute_managed_patch(
+            ambiguous_host,
+            "*** Begin Patch\n*** Update File: a.txt\n@@\n x\n-y\n+z\n*** End Patch",
+        )
+        .await
+        .expect_err("ambiguous");
+        let message = error.to_string();
+        assert!(message.contains("hunk 1（补丁第 3 行）在文件中匹配到 2 处"));
+        assert!(message.contains("首个匹配从第 1 行开始"));
     }
 }

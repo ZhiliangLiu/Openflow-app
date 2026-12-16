@@ -286,6 +286,24 @@ fn agent_workspace_path(text: &str, project_root: &Path) -> Result<WorkspacePath
         .map_err(|_| ToolError::InvalidArguments(AGENT_PATH_HINT.to_owned()))
 }
 
+fn ensure_agent_patch_path(
+    text: &str,
+    project_root: &Path,
+    protected_canvases: &HashSet<String>,
+) -> Result<WorkspacePath, AgentError> {
+    let path = normalize_agent_path(text, project_root)
+        .map_err(|_| AgentError::InvalidCommand(AGENT_PATH_HINT.to_owned()))?;
+    if is_protected_write_path(path.as_str(), protected_canvases)
+        || is_managed_protected_path(path.as_str())
+    {
+        return Err(AgentError::InvalidCommand(format!(
+            "protected_path: {}",
+            path.as_str()
+        )));
+    }
+    Ok(path)
+}
+
 fn deny_protected_agent_edits(
     edits: &[WorkspaceFileEdit],
     project_root: &Path,
@@ -720,6 +738,28 @@ impl ExecutionHost for ProjectExecutionHost {
             .is_some_and(|handle| project_is_semantic(&handle))
     }
 
+    fn check_managed_paths<'a>(
+        &'a self,
+        request: ExecutionRequest,
+        paths: Vec<String>,
+        cancel: CancellationToken,
+    ) -> PortFuture<'a, Result<(), AgentError>> {
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
+            let (handle, root, _, workspace) = self.resolve_project(&request.workspace)?;
+            if !project_is_semantic(&handle) {
+                return Ok(());
+            }
+            let protected_canvases = collect_canvas_paths(&workspace, &cancel).await?;
+            for text in paths {
+                ensure_agent_patch_path(&text, root.path(), &protected_canvases)?;
+            }
+            Ok(())
+        })
+    }
+
     fn read_managed<'a>(
         &'a self,
         request: ExecutionRequest,
@@ -734,10 +774,14 @@ impl ExecutionHost for ProjectExecutionHost {
             if !project_is_semantic(&handle) {
                 return Ok(None);
             }
-            let mut snapshots = Vec::with_capacity(paths.len());
+            let protected_canvases = collect_canvas_paths(&workspace, &cancel).await?;
+            let mut normalized = Vec::with_capacity(paths.len());
             for text in paths {
-                let path = normalize_agent_path(&text, root.path())
-                    .map_err(|_| AgentError::InvalidCommand(AGENT_PATH_HINT.to_owned()))?;
+                let path = ensure_agent_patch_path(&text, root.path(), &protected_canvases)?;
+                normalized.push((text, path));
+            }
+            let mut snapshots = Vec::with_capacity(normalized.len());
+            for (text, path) in normalized {
                 match workspace.read(&path, &cancel).await {
                     Ok(content) => {
                         let (bytes, revision) = content.into_parts();
@@ -1612,7 +1656,7 @@ mod tests {
         .expect("workspace id");
         let snapshots = host
             .read_managed(
-                ExecutionRequest::new(workspace_id, RunId::new(), ToolScope::Main),
+                ExecutionRequest::new(workspace_id.clone(), RunId::new(), ToolScope::Main),
                 vec!["entities/hero.xml".to_owned()],
                 CancellationToken::new(),
             )
@@ -1621,6 +1665,33 @@ mod tests {
             .expect("managed snapshots");
         assert_eq!(snapshots.len(), 1);
         assert_eq!(snapshots[0].bytes(), hero.as_slice());
+        host.check_managed_paths(
+            ExecutionRequest::new(workspace_id.clone(), RunId::new(), ToolScope::Main),
+            vec!["entities/hero.xml".to_owned()],
+            CancellationToken::new(),
+        )
+        .await
+        .expect("allowed path");
+        for path in [".agent/session.jsonl", crate::semantic::MANIFEST_PATH_TEXT] {
+            let error = host
+                .check_managed_paths(
+                    ExecutionRequest::new(workspace_id.clone(), RunId::new(), ToolScope::Main),
+                    vec![path.to_owned()],
+                    CancellationToken::new(),
+                )
+                .await
+                .expect_err("protected path");
+            assert!(matches!(error, AgentError::InvalidCommand(_)));
+            let error = host
+                .read_managed(
+                    ExecutionRequest::new(workspace_id.clone(), RunId::new(), ToolScope::Main),
+                    vec![path.to_owned()],
+                    CancellationToken::new(),
+                )
+                .await
+                .expect_err("protected read");
+            assert!(matches!(error, AgentError::InvalidCommand(_)));
+        }
         app.shutdown().await.expect("shutdown");
     }
 }

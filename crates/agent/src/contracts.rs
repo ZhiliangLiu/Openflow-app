@@ -1296,6 +1296,29 @@ impl ToolOutput {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ToolTiming {
+    elapsed_ms: u64,
+    approval_wait_ms: Option<u64>,
+}
+
+impl ToolTiming {
+    pub fn new(elapsed_ms: u64, approval_wait_ms: Option<u64>) -> Self {
+        Self {
+            elapsed_ms,
+            approval_wait_ms,
+        }
+    }
+
+    pub fn elapsed_ms(&self) -> u64 {
+        self.elapsed_ms
+    }
+
+    pub fn approval_wait_ms(&self) -> Option<u64> {
+        self.approval_wait_ms
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ToolError {
@@ -1776,6 +1799,15 @@ pub trait ExecutionHost: Send + Sync {
 
     fn supports_managed_patch(&self) -> bool {
         false
+    }
+
+    fn check_managed_paths<'a>(
+        &'a self,
+        _request: ExecutionRequest,
+        _paths: Vec<String>,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Box::pin(async { Ok(()) })
     }
 
     fn read_managed<'a>(
