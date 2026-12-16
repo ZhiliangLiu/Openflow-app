@@ -81,6 +81,7 @@ The wizard keeps three steps: Skip advances to the next step and finishes from t
 | Goal | Component / token |
 | --- | --- |
 | More opens Version history, Trash and Creative Studio. Share and Run stay on the top bar. | `workspace/workspace.rs` · `WorkspaceMoreAction` |
+| The Home icon button returns to `Home`. The bounded project switcher shows the current project in primary medium text with a trailing chevron and truncates long names; its menu lists recent projects with the active one checked, then `New project…` and `All projects`. The active file name follows a muted `/` when split or multiple tabs are open, keeping the save badge and right toolbar intact at 960×700. | IconButton, SelectTrigger (Ghost), AppMenu |
 | Center a borderless save badge in the top bar. The tab strip carries the Canvas / Document / Split segmented control. Inspector and Assistant tabs have no underline. | StatusDot, SegmentedControl, Tab |
 | Document tabs are the solid rounded variant with close buttons, showing a dot when unsaved | `Tabs`, `TabItem` |
 | Left panel tabs: Files, Outline, Assets, Skills, Templates, Library. The Library tab remembers its own width; the category filter, pinyin search and the virtualized thumbnail grid share one scroll area, and the quick-create row at the top supports image import. | AppSplit, SearchField, MediaFrame |

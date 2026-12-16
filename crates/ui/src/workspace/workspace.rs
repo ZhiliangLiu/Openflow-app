@@ -2,6 +2,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -9,10 +11,9 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Side, h_flex, v_flex};
 use gpui_kit::component::Size as ControlSize;
-use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::PopupMenu;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::resizable::ResizableState;
 use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
@@ -39,14 +40,17 @@ use crate::design::media::viewer::ViewerOpenResult;
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, AppSplit, ArtTone, EmptyState, EmptyStateVariant, GenerativeArt,
-    IconButton, OverlayHeader, OverlayPanel, SegmentedControl, SegmentedItem, SplitPanel,
-    StatusDot, StatusTone, TabItem, Tabs, TabsVariant, TaskCenterPopover, TextStateSwap,
-    action_button, scaled, typography,
+    IconButton, OverlayHeader, OverlayPanel, SegmentedControl, SegmentedItem, SelectTrigger,
+    SelectTriggerVariant, SplitPanel, StatusDot, StatusTone, TabItem, Tabs, TabsVariant,
+    TaskCenterPopover, TextStateSwap, action_button, scaled, typography,
 };
 use crate::document::panel::{
     DocumentDirtyChanged, DocumentPanel, DocumentReferenceJump, DocumentViewMode,
 };
 use crate::home::asset_viewer::open_image_viewer;
+use crate::home::new_project::{
+    OpenProjectCallback, open_project_with_prompts, show_new_project_dialog,
+};
 use crate::i18n::localize_count;
 use crate::layout::WindowClass;
 use crate::shell::root::{Navigate, Route};
@@ -281,6 +285,7 @@ enum WorkspaceChromeSurface {
 type PendingLocalStateUpdate = Box<dyn FnOnce(&mut app::ProjectLocalState) + Send>;
 
 const DOCUMENT_CACHE_MAX_ENTRIES: usize = 10;
+const PROJECT_SWITCHER_LIMIT: usize = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct StatusNodesEdgesCache {
@@ -350,6 +355,7 @@ pub struct WorkspaceShell {
     status_focus: FocusHandle,
     show_search: bool,
     more_menu_open: bool,
+    project_switcher_open: bool,
     error: Option<app::AppError>,
     save_badge_settle: Option<Task<()>>,
     local_state_generation: u64,
@@ -370,6 +376,7 @@ pub struct WorkspaceShell {
     script_index_document_hashes: HashMap<String, u64>,
     script_index_drawer_synced: bool,
     status_nodes_edges_cache: Option<StatusNodesEdgesCache>,
+    _new_project_dialog: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -458,6 +465,7 @@ impl WorkspaceShell {
             status_focus: cx.focus_handle(),
             show_search: false,
             more_menu_open: false,
+            project_switcher_open: false,
             error: None,
             save_badge_settle: None,
             local_state_generation: 0,
@@ -478,6 +486,7 @@ impl WorkspaceShell {
             script_index_document_hashes: HashMap::new(),
             script_index_drawer_synced: false,
             status_nodes_edges_cache: None,
+            _new_project_dialog: None,
             _subscriptions: Vec::new(),
         };
         let state_subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
@@ -3408,6 +3417,38 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         workspace_surface_selected(surface, self.show_search, self.more_menu_open)
     }
 
+    fn switch_project(&mut self, directory: PathBuf, cx: &mut Context<Self>) {
+        if self
+            .app_state
+            .read(cx)
+            .project()
+            .is_some_and(|project| project.directory() == directory.as_path())
+        {
+            return;
+        }
+        let app_state = self.app_state.clone();
+        cx.spawn(async move |this, cx| {
+            let navigate = this.clone();
+            let on_opened: OpenProjectCallback = Rc::new(move |_: &mut Window, cx: &mut App| {
+                if let Some(this) = navigate.upgrade()
+                    && let Err(error) =
+                        this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)))
+                {
+                    logging::debug!(reason = ?error, "workspace project open navigation dropped");
+                }
+            });
+            open_project_with_prompts(app_state, directory, on_opened, cx).await;
+        })
+        .detach();
+    }
+
+    fn open_new_project_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = show_new_project_dialog(None, self.app_state.clone(), window, cx);
+        self._new_project_dialog = Some(cx.subscribe(&dialog, |_, _, event: &Navigate, cx| {
+            cx.emit(event.clone());
+        }));
+    }
+
     fn tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let targets = self
             .tabs
@@ -5945,20 +5986,123 @@ impl Render for WorkspaceShell {
             .label(t!("workspace.titlebar.run"))
             .on_click(cx.listener(|this, _, _, cx| this.run_canvas(cx)))
         };
-        let breadcrumb = Breadcrumb::new()
-            .child(
-                BreadcrumbItem::new(SharedString::from(project_name))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.colors.accent.text)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Navigate(Route::Projects)))),
-            )
-            .when(show_file_crumb, |breadcrumb| {
-                breadcrumb.child(
-                    BreadcrumbItem::new(SharedString::from(file_label))
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(theme.colors.text.secondary),
-                )
+        let project_switcher_projects = self
+            .app_state
+            .read(cx)
+            .projects()
+            .iter()
+            .take(PROJECT_SWITCHER_LIMIT)
+            .map(|project| (project.directory().to_path_buf(), project.name().to_owned()))
+            .collect::<Vec<_>>();
+        let active_project_directory = self
+            .app_state
+            .read(cx)
+            .project()
+            .map(|project| project.directory().to_path_buf());
+        let project_switcher_tooltip =
+            t!("workspace.titlebar.switch_project", name = project_name.as_str()).into_owned();
+        let project_switcher_view = cx.weak_entity();
+        let project_switcher_open_view = project_switcher_view.clone();
+        let project_switcher_all_view = project_switcher_view.clone();
+        let project_switcher = SelectTrigger::new("workspace-project-switcher")
+            .variant(SelectTriggerVariant::Ghost)
+            .label(SharedString::from(project_name))
+            .tooltip(project_switcher_tooltip.clone())
+            .accessibility_label(project_switcher_tooltip)
+            .selected(self.project_switcher_open)
+            .min_w_0()
+            .max_w(theme.style.layout.reading_width * 0.35)
+            .dropdown_menu(move |menu, _, _| {
+                let mut app = AppMenu::new();
+                for (directory, name) in &project_switcher_projects {
+                    let view = project_switcher_view.clone();
+                    let target = directory.clone();
+                    let current =
+                        active_project_directory.as_deref() == Some(directory.as_path());
+                    app = app.item(
+                        AppMenuItem::new(name.clone())
+                            .concept(Concept::Folder)
+                            .checked(current)
+                            .on_select(move |_, _, cx| {
+                                if let Err(error) = view.update(cx, |workspace, cx| {
+                                    workspace.switch_project(target.clone(), cx);
+                                }) {
+                                    logging::debug!(
+                                        reason = ?error,
+                                        "workspace project switch dropped"
+                                    );
+                                }
+                            }),
+                    );
+                }
+                let new_project_view = project_switcher_view.clone();
+                let all_projects_view = project_switcher_all_view.clone();
+                app.separator()
+                    .item(
+                        AppMenuItem::new(t!("workspace.titlebar.new_project"))
+                            .concept(Concept::Add)
+                            .on_select(move |_, window, cx| {
+                                if let Err(error) = new_project_view.update(cx, |workspace, cx| {
+                                    workspace.open_new_project_dialog(window, cx);
+                                }) {
+                                    logging::debug!(
+                                        reason = ?error,
+                                        "workspace new project dialog dropped"
+                                    );
+                                }
+                            }),
+                    )
+                    .item(
+                        AppMenuItem::new(t!("workspace.titlebar.all_projects"))
+                            .concept(Concept::Projects)
+                            .on_select(move |_, _, cx| {
+                                if let Err(error) = all_projects_view.update(cx, |_, cx| {
+                                    cx.emit(Navigate(Route::Projects))
+                                }) {
+                                    logging::debug!(
+                                        reason = ?error,
+                                        "workspace all projects navigation dropped"
+                                    );
+                                }
+                            }),
+                    )
+                    .build(menu)
+            })
+            .on_open_change(move |open, _, cx| {
+                let Some(workspace) = project_switcher_open_view.upgrade() else {
+                    return;
+                };
+                workspace.update(cx, |workspace, cx| {
+                    workspace.project_switcher_open = *open;
+                    cx.notify();
+                });
             });
+        let file_crumb = show_file_crumb.then(|| {
+            h_flex()
+                .min_w_0()
+                .items_center()
+                .gap(theme.style.space.control_gap)
+                .child(
+                    typography(
+                        div().flex_shrink_0(),
+                        TypographyRole::Control,
+                        theme.style.default_size,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.muted)
+                    .child("/"),
+                )
+                .child(
+                    typography(
+                        div().min_w_0().truncate(),
+                        TypographyRole::Control,
+                        theme.style.default_size,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.secondary)
+                    .child(file_label),
+                )
+        });
         let more_menu_view = cx.weak_entity();
         let more_menu_open_view = more_menu_view.clone();
         let more_menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
@@ -6003,6 +6147,14 @@ impl Render for WorkspaceShell {
                     .gap(theme.style.space.control_gap)
                     .child(
                         IconButton::new(
+                            "workspace-home",
+                            concept(Concept::Home),
+                            t!("workspace.titlebar.home"),
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Navigate(Route::Home)))),
+                    )
+                    .child(
+                        IconButton::new(
                             "workspace-toggle-left-panel",
                             Icon::new(left_icon),
                             t!(left_label).into_owned(),
@@ -6010,7 +6162,8 @@ impl Render for WorkspaceShell {
                         .shortcut(&ToggleLeftPanel)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_left_panel(cx))),
                     )
-                    .child(breadcrumb),
+                    .child(project_switcher)
+                    .when_some(file_crumb, |row, crumb| row.child(crumb)),
             )
             .when_some(save_badge.as_ref(), |row, badge| {
                 row.child(self.render_save_badge(badge, cx))
@@ -6394,8 +6547,9 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Context, Focusable as _, InteractiveElement as _, IntoElement, KeyBinding,
-        ParentElement as _, Render, Styled as _, TestAppContext, Window, div, px, size,
+        ParentElement as _, Render, Role, Styled as _, TestAppContext, Window, div, px, size,
     };
+    use rust_i18n::t;
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{
@@ -6407,13 +6561,47 @@ mod tests {
     };
     use crate::design::StatusTone;
     use crate::design::icons::{Concept, concept};
+    use crate::shell::root::{Navigate, Route};
     use crate::state::{AppState, UiPreferences};
     use crate::workspace::tabs::CenterMode;
     use gpui_kit::assets::IconName;
     use rich_text::RichTextEditor;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::time::{Duration, Instant};
+
+    fn pump(runtime: &tokio::runtime::Runtime) {
+        runtime.block_on(async {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        });
+    }
+
+    fn wait_until(
+        runtime: &tokio::runtime::Runtime,
+        window: &mut gpui_kit::VisualTestContext,
+        label: &str,
+        mut ready: impl FnMut(&mut gpui_kit::VisualTestContext) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            window.run_until_parked();
+            if ready(window) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{label} never became true");
+            pump(runtime);
+        }
+    }
+
+    fn click_menu_item(window: &mut gpui_kit::VisualTestContext, label: &str) {
+        let bounds = window.update(|window, cx| {
+            window.render_frame(cx);
+            let menu = window.within("popup-menu");
+            menu.find_by_label(label).bounds()
+        });
+        window.simulate_click(bounds.center(), gpui_kit::Modifiers::default());
+        window.run_until_parked();
+    }
 
     struct ShortcutProbe {
         editor: gpui_kit::Entity<RichTextEditor>,
@@ -7206,6 +7394,220 @@ mod tests {
             assert_eq!(
                 shell.read(cx).inspector_selection(cx).as_deref(),
                 Some("shot")
+            );
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn workspace_home_button_emits_navigate_home(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+            cx.set_reduce_motion(true);
+        });
+        let handle = harness.handle();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let shell_slot = Rc::new(RefCell::new(None));
+        let slot = shell_slot.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let prefs = cx.new(|cx| UiPreferences::new(handle.clone(), None, cx));
+            let shell = cx.new(|cx| WorkspaceShell::new(app_state, prefs, window, cx));
+            *slot.borrow_mut() = Some(shell.clone());
+            gpui_kit::component::Root::new(shell, window, cx)
+        });
+        let shell = shell_slot
+            .borrow_mut()
+            .take()
+            .expect("workspace shell entity");
+        let sink = events.clone();
+        let _subscription = window.update(|_, cx| {
+            cx.subscribe(&shell, move |_, event: &Navigate, _| {
+                sink.borrow_mut().push(event.0);
+            })
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("workspace-home").role(), Some(Role::Button));
+            window.click("workspace-home", cx);
+        });
+        window.run_until_parked();
+        assert_eq!(events.borrow().as_slice(), &[Route::Home]);
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn workspace_project_switcher_lists_projects_and_switches_without_navigating_current(
+        cx: &mut TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+            cx.set_reduce_motion(true);
+        });
+        let handle = harness.handle();
+        let first_directory = harness
+            .data_directory()
+            .join("project")
+            .with_file_name("workspace-switcher-first");
+        std::fs::create_dir_all(&first_directory).expect("first project directory");
+        let first_directory =
+            std::fs::canonicalize(&first_directory).expect("canonical first project directory");
+        let second_directory = harness
+            .data_directory()
+            .join("project")
+            .with_file_name("workspace-switcher-second");
+        std::fs::create_dir_all(&second_directory).expect("second project directory");
+        let second_directory =
+            std::fs::canonicalize(&second_directory).expect("canonical second project directory");
+        runtime
+            .block_on(handle.create_semantic_project(app::NewSemanticProject::new(
+                first_directory.clone(),
+                "First Project",
+            )))
+            .expect("create first project");
+        runtime
+            .block_on(handle.create_semantic_project(app::NewSemanticProject::new(
+                second_directory.clone(),
+                "Second Project",
+            )))
+            .expect("create second project");
+        runtime
+            .block_on(handle.open_semantic_project(app::ProjectLocation::new(
+                first_directory.clone(),
+            )))
+            .expect("open first project");
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let shell_slot = Rc::new(RefCell::new(None));
+        let slot = shell_slot.clone();
+        let handle_for_window = handle.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle_for_window.clone(), cx));
+            let prefs = cx.new(|cx| UiPreferences::new(handle_for_window.clone(), None, cx));
+            let shell = cx.new(|cx| WorkspaceShell::new(app_state, prefs, window, cx));
+            *slot.borrow_mut() = Some(shell.clone());
+            gpui_kit::component::Root::new(shell, window, cx)
+        });
+        window.update(|window, _| window.activate_window());
+        let shell = shell_slot
+            .borrow_mut()
+            .take()
+            .expect("workspace shell entity");
+        let sink = events.clone();
+        let _subscription = window.update(|_, cx| {
+            cx.subscribe(&shell, move |_, event: &Navigate, _| {
+                sink.borrow_mut().push(event.0);
+            })
+        });
+        wait_until(&runtime, window, "workspace projects loaded", |window| {
+            window.update(|_, cx| {
+                shell
+                    .read(cx)
+                    .app_state
+                    .read(cx)
+                    .projects()
+                    .len()
+                    == 2
+            })
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let trigger = window.find("workspace-project-switcher");
+            assert_eq!(trigger.role(), Some(Role::Button));
+            assert!(
+                trigger
+                    .label()
+                    .is_some_and(|label| label.contains("First Project"))
+            );
+            window.click("workspace-project-switcher", cx);
+        });
+        window.run_until_parked();
+        let new_project_label = t!("workspace.titlebar.new_project").into_owned();
+        let all_projects_label = t!("workspace.titlebar.all_projects").into_owned();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let menu = window.within("popup-menu");
+            assert!(menu.try_find_by_label("First Project").is_some());
+            assert!(menu.try_find_by_label("Second Project").is_some());
+            assert_eq!(menu.find_by_label("First Project").checked(), Some(true));
+            assert_ne!(menu.find_by_label("Second Project").checked(), Some(true));
+            assert!(menu.try_find_by_label(&new_project_label).is_some());
+            assert!(menu.try_find_by_label(&all_projects_label).is_some());
+        });
+        click_menu_item(window, "First Project");
+        window.update(|_, cx| {
+            assert!(events.borrow().is_empty());
+            assert_eq!(
+                shell
+                    .read(cx)
+                    .app_state
+                    .read(cx)
+                    .project()
+                    .map(|project| project.directory().to_path_buf())
+                    .as_deref(),
+                Some(first_directory.as_path())
+            );
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("workspace-project-switcher", cx);
+        });
+        window.run_until_parked();
+        click_menu_item(window, &all_projects_label);
+        window.update(|_, cx| {
+            assert_eq!(events.borrow().as_slice(), &[Route::Projects]);
+            assert!(!shell.read(cx).project_switcher_open);
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("workspace-project-switcher", cx);
+        });
+        window.run_until_parked();
+        click_menu_item(window, "Second Project");
+        wait_until(&runtime, window, "workspace project switched", |window| {
+            window.update(|_, cx| {
+                shell
+                    .read(cx)
+                    .app_state
+                    .read(cx)
+                    .project()
+                    .is_some_and(|project| project.directory() == second_directory.as_path())
+                    && shell.read(cx).active_project_key.as_deref()
+                        == Some(second_directory.to_string_lossy().as_ref())
+                    && events.borrow().iter().any(|route| *route == Route::Workspace)
+            })
+        });
+        window.update(|_, cx| {
+            assert_eq!(
+                events.borrow().as_slice(),
+                &[Route::Projects, Route::Workspace]
+            );
+            assert_eq!(
+                shell
+                    .read(cx)
+                    .app_state
+                    .read(cx)
+                    .project()
+                    .map(|project| project.name().to_owned())
+                    .as_deref(),
+                Some("Second Project")
             );
         });
         runtime.block_on(harness.shutdown()).expect("test shutdown");

@@ -1766,10 +1766,18 @@ fn select_trigger_chevron_rotation(open: bool) -> f32 {
     if open { PI } else { 0. }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SelectTriggerVariant {
+    #[default]
+    Field,
+    Ghost,
+}
+
 #[derive(IntoElement)]
 pub struct SelectTrigger {
     id: ElementId,
     base: Button,
+    variant: SelectTriggerVariant,
     label: Option<SharedString>,
     placeholder: Option<SharedString>,
     icon: Option<Icon>,
@@ -1789,6 +1797,7 @@ impl SelectTrigger {
         Self {
             id: id.clone(),
             base: Button::new(id),
+            variant: SelectTriggerVariant::default(),
             label: None,
             placeholder: None,
             icon: None,
@@ -1801,6 +1810,11 @@ impl SelectTrigger {
             open: false,
             focus: None,
         }
+    }
+
+    pub fn variant(mut self, variant: SelectTriggerVariant) -> Self {
+        self.variant = variant;
+        self
     }
 
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
@@ -1894,6 +1908,7 @@ impl RenderOnce for SelectTrigger {
         let SelectTrigger {
             id,
             mut base,
+            variant,
             label,
             placeholder,
             icon,
@@ -1906,6 +1921,7 @@ impl RenderOnce for SelectTrigger {
             open,
             focus,
         } = self;
+        let ghost = variant == SelectTriggerVariant::Ghost;
         let theme = cx.global::<AppTheme>().clone();
         let theme = &theme;
         let size = size.unwrap_or(theme.style.default_size);
@@ -1919,23 +1935,34 @@ impl RenderOnce for SelectTrigger {
             },
         );
         let active = !disabled && (selected || open);
-        let background = if disabled {
+        let background = if ghost {
+            if active {
+                theme.colors.state.selected
+            } else {
+                theme.transparent()
+            }
+        } else if disabled {
             field.background
         } else if active {
             theme.colors.state.selected
         } else {
             field.background
         };
-        let border_color = if disabled {
-            field.border_color
-        } else if active {
-            theme.colors.accent.default
+        let border_width = if ghost {
+            Pixels::ZERO
         } else {
+            field.border_width
+        };
+        let border_color = if ghost {
+            theme.transparent()
+        } else if disabled || !active {
             field.border_color
+        } else {
+            theme.colors.accent.default
         };
         let text_color = if disabled {
             theme.colors.text.muted
-        } else if active {
+        } else if active && !ghost {
             theme.colors.accent.text
         } else {
             theme.colors.text.primary
@@ -1946,12 +1973,34 @@ impl RenderOnce for SelectTrigger {
             .or_else(|| placeholder.clone())
             .unwrap_or_else(|| SharedString::from("Select"));
         let text = label.or(placeholder);
-        let height = scaled(metrics.input_height, cx);
-        let padding_x = scaled(metrics.input_padding_x, cx);
+        let height = scaled(
+            if ghost {
+                metrics.button_height
+            } else {
+                metrics.input_height
+            },
+            cx,
+        );
+        let padding_x = scaled(
+            if ghost {
+                metrics.button_padding_x
+            } else {
+                metrics.input_padding_x
+            },
+            cx,
+        );
         let gap = scaled(metrics.gap, cx);
         let icon_size = scaled(metrics.icon, cx);
         let hover_border = theme.border_strong();
-        let ring = field.focus_ring.clone();
+        let hover_background = theme.state_layer(theme.colors.surface.panel, Interaction::Hover);
+        let pressed_background =
+            theme.state_layer(theme.colors.surface.panel, Interaction::Pressed);
+        let disabled_opacity = theme.style.disabled_opacity();
+        let ring = if ghost {
+            theme.focus_ring(FocusRingPlacement::Outset, theme.colors.surface.panel)
+        } else {
+            field.focus_ring.clone()
+        };
         let angle = motion::transition(
             (id.clone(), "select-trigger-chevron"),
             select_trigger_chevron_rotation(open),
@@ -1968,10 +2017,15 @@ impl RenderOnce for SelectTrigger {
         let caller_style = std::mem::take(base.style());
         let label_color = if disabled || !has_label {
             theme.colors.text.muted
-        } else if active {
+        } else if active && !ghost {
             theme.colors.accent.text
         } else {
             theme.colors.text.primary
+        };
+        let label_role = if ghost {
+            TypographyRole::Button
+        } else {
+            TypographyRole::Control
         };
         let mut content = h_flex()
             .w_full()
@@ -1982,18 +2036,16 @@ impl RenderOnce for SelectTrigger {
                 row.child(icon.with_size(Size::Size(icon_size)).flex_shrink_0())
             });
         if let Some(text) = text {
+            let label = div().flex_1().truncate();
+            let label = if ghost {
+                label.min_w_0()
+            } else {
+                label.min_w(scaled(metrics.text * 4., cx))
+            };
             content = content.child(
-                typography(
-                    div()
-                        .flex_1()
-                        .min_w(scaled(metrics.text * 4., cx))
-                        .truncate(),
-                    TypographyRole::Control,
-                    size,
-                    cx,
-                )
-                .text_color(label_color)
-                .child(text),
+                typography(label, label_role, size, cx)
+                    .text_color(label_color)
+                    .child(text),
             );
         }
         let content = content.child(
@@ -2017,14 +2069,23 @@ impl RenderOnce for SelectTrigger {
             .px(padding_x)
             .gap(gap)
             .rounded(theme.style.radius.md)
-            .border(field.border_width)
+            .border(border_width)
             .border_color(border_color)
             .bg(background)
             .text_color(text_color)
             .cursor_default()
             .focus_visible(move |style| style.shadow(ring.clone()))
             .when(!disabled && !invalid, move |button| {
-                button.hover(move |style| style.border_color(hover_border))
+                if ghost {
+                    button
+                        .hover(move |style| style.bg(hover_background))
+                        .active(move |style| style.bg(pressed_background))
+                } else {
+                    button.hover(move |style| style.border_color(hover_border))
+                }
+            })
+            .when(ghost && disabled, move |button| {
+                button.opacity(disabled_opacity)
             })
             .child(content)
             .when_some(tooltip, |button, tooltip| {

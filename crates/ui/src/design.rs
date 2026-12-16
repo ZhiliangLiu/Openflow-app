@@ -48,8 +48,8 @@ pub use celebration::{
 };
 pub use choice::{ChoiceCard, ColorSwatch, ThemePreview};
 pub use controls::{
-    CheckboxField, FilterChip, InputField, NumberField, SelectField, SelectTrigger, SwitchField,
-    TextareaField, ToggleChip, ToggleGroup, shortcut_keycap,
+    CheckboxField, FilterChip, InputField, NumberField, SelectField, SelectTrigger,
+    SelectTriggerVariant, SwitchField, TextareaField, ToggleChip, ToggleGroup, shortcut_keycap,
 };
 pub use count_badge::CountBadge;
 pub use dialog::{AppDialog, DialogActions, DialogSize, DialogVariant};

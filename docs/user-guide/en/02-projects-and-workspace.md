@@ -103,8 +103,9 @@ Opening a project loads the **Workspace**, organized into five coordinated regio
 
 The borderless badge in the center of the titlebar shows the save state. Use the segmented control beside the tabs to switch views.
 
-- **Project link**: The project name at the left of the titlebar links back to the `Projects` directory so you can switch projects.
-- **Sidebar toggles**: the panel buttons at the far left and far right of the titlebar collapse and expand the left and right sidebars. Collapsing and expanding animate smoothly, so the canvas or document reclaims the full width instead of jumping.
+- **Home button**: the home icon at the far left of the titlebar returns to `Home`.
+- **Project switcher**: the current project name to the right of the left-sidebar toggle opens a menu listing recent projects (the active project is checked), `New project…`, and `All projects`. Selecting another project opens it in the Workspace; selecting `All projects` opens the `Projects` directory. When `Split` mode is active or more than one tab is open, the active file name appears after the project name separated by `/`.
+- **Sidebar toggles**: the panel buttons near the left edge and at the far right of the titlebar collapse and expand the left and right sidebars. Collapsing and expanding animate smoothly, so the canvas or document reclaims the full width instead of jumping.
 - Open `More` for `Version history`, `Trash` or `Creative Studio`.
 - **`Share`**: Triggers project export/sharing options.
 - **`Run` / `Stop`**: Starts or halts active generation runs.

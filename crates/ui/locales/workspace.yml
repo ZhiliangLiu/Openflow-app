@@ -26,6 +26,18 @@ workspace.titlebar.collapse_right_panel:
 workspace.titlebar.expand_right_panel:
   en: 'Expand right sidebar'
   zh-CN: '展开右侧栏'
+workspace.titlebar.home:
+  en: 'Back to Home'
+  zh-CN: '返回首页'
+workspace.titlebar.switch_project:
+  en: 'Switch project: %{name}'
+  zh-CN: '切换项目：%{name}'
+workspace.titlebar.new_project:
+  en: 'New project…'
+  zh-CN: '新建项目…'
+workspace.titlebar.all_projects:
+  en: 'All projects'
+  zh-CN: '全部项目'
 workspace.mode.canvas:
   en: 'Canvas'
   zh-CN: '画布'

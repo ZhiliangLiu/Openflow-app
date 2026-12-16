@@ -43,7 +43,8 @@ use super::{
     OverlayHeader, OverlayPanel, ReferenceDetailsContent, ReferenceDetailsPanel,
     ReferenceEditChoice, ReferenceEditCursor, ReferenceEditField, ReferenceEditOptions,
     RollingMode, RollingNumber, Row, ScrollRegion, SearchField, SectionHeader, SegmentedControl,
-    SegmentedItem, SelectionBar, SelectField, SelectTrigger, SettingRow, SimpleTable, SplitPanel, StageProgress,
+    SegmentedItem, SelectionBar, SelectField, SelectTrigger, SelectTriggerVariant, SettingRow,
+    SimpleTable, SplitPanel, StageProgress,
     StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant, SwitchField,
     TableColumn, TableRow, TaskCenterButton, TextStateSwap, TextareaField, ThemePreview,
     TabItem, Tabs, TabsVariant, ToggleChip, ToggleGroup, ToolbarSeparator, ReferenceChip,
@@ -261,7 +262,7 @@ pub const CATALOG: &[StoryEntry] = &[
         category: StoryCategory::Inputs,
         origin: ComponentOrigin::Hybrid,
         module_path: "design::controls::SelectTrigger",
-        summary: "Dropdown menu trigger styled as a shared field with rotating chevron and required accessibility label.",
+        summary: "Dropdown menu trigger in field or ghost variant with a rotating chevron and required accessibility label.",
         icon: Concept::More,
     },
     StoryEntry {
@@ -715,6 +716,7 @@ struct PlaygroundProps {
     button_kind: ButtonKind,
     button_with_icon: bool,
     icon_variant: IconButtonVariant,
+    select_trigger_variant: SelectTriggerVariant,
     icon_concept: Concept,
     icon_confirming: bool,
     multi_state: MultiStateKind,
@@ -835,6 +837,7 @@ impl Default for PlaygroundProps {
             button_kind: ButtonKind::Primary,
             button_with_icon: false,
             icon_variant: IconButtonVariant::Outline,
+            select_trigger_variant: SelectTriggerVariant::Field,
             icon_concept: Concept::Add,
             icon_confirming: false,
             multi_state: MultiStateKind::Idle,
@@ -1601,6 +1604,7 @@ impl ComponentGalleryView {
                 .w(px(260.))
                 .child(
                     SelectTrigger::new("demo-select-trigger")
+                        .variant(p.select_trigger_variant)
                         .with_size(p.size)
                         .invalid(p.field_invalid)
                         .selected(p.selected)
@@ -3481,6 +3485,19 @@ impl ComponentGalleryView {
                 }),
             ],
             StoryId::SelectTrigger => vec![
+                self.prop_row(
+                    "Variant",
+                    SegmentedControl::new("prop-st-variant", p.select_trigger_variant)
+                        .small()
+                        .item(SegmentedItem::text(SelectTriggerVariant::Field, "Field"))
+                        .item(SegmentedItem::text(SelectTriggerVariant::Ghost, "Ghost"))
+                        .on_change(
+                            cx.listener(|this, value: &SelectTriggerVariant, _, cx| {
+                                this.props.select_trigger_variant = *value;
+                                cx.notify();
+                            }),
+                        ),
+                ),
                 self.size_control_row("prop-st-size", cx),
                 self.bool_control_row("Invalid", "prop-st-invalid", p.field_invalid, cx, |p, v| {
                     p.field_invalid = v;
