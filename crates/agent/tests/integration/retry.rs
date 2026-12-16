@@ -599,7 +599,7 @@ fn workspace() -> WorkspaceId {
 }
 
 fn dependencies(
-    model: Arc<ScriptedModel>,
+    model: Arc<dyn ModelStream>,
     clock: Arc<dyn Clock>,
     tools: Vec<Arc<dyn Tool>>,
     sessions: Arc<MemorySessions>,
@@ -732,6 +732,19 @@ fn request_contains(request: &providers::TextRequest, needle: &str) -> bool {
             providers::MessageBlock::Text(text) => text.contains(needle),
             _ => false,
         })
+}
+
+fn request_image_count(request: &providers::TextRequest) -> usize {
+    request
+        .messages
+        .iter()
+        .flat_map(|message| &message.blocks)
+        .map(|block| match block {
+            providers::MessageBlock::Image { .. } => 1,
+            providers::MessageBlock::ToolResult { images, .. } => images.len(),
+            _ => 0,
+        })
+        .sum()
 }
 
 #[tokio::test]
@@ -1086,7 +1099,7 @@ async fn local_request_too_large_compacts_and_retries_when_stream_start_fails() 
         ],
     ));
     let runtime = AgentRuntime::new(dependencies(
-        Arc::new(model.clone()),
+        model.clone(),
         Arc::new(clock),
         Vec::new(),
         sessions.clone(),
@@ -1141,6 +1154,187 @@ async fn local_request_too_large_does_not_compact() {
         RunOutcome::Failed(error) if error.code() == "agent.provider_error"
     ));
     assert_eq!(model.calls(), 1);
+}
+
+#[tokio::test]
+async fn images_request_too_large_batch_offloads_excess_images_in_one_commit() {
+    let (clock, _sleeps) = ImmediateClock::new();
+    let sessions = Arc::new(MemorySessions::new());
+    let model = Arc::new(StreamErrorModel::new(
+        1,
+        providers::ProviderError::request_too_large(
+            providers::RequestBudget::Images,
+            8,
+            Some(40),
+            Some(8),
+        ),
+        vec![vec![text("b1", "final"), stop()]],
+    ));
+    let runtime = AgentRuntime::new(dependencies(
+        model.clone(),
+        Arc::new(clock),
+        Vec::new(),
+        sessions.clone(),
+    ))
+    .unwrap();
+    let workspace = workspace();
+    let session = runtime.open_session(workspace.clone(), None).await.unwrap();
+    let mut message = UserMessage::new("many images");
+    message.attachments = (0..10)
+        .map(|index| {
+            Attachment::new(
+                format!("{index}.png"),
+                format!("{index}.png"),
+                "image/png",
+            )
+        })
+        .collect();
+    let SendOutcome::Prepared(handle) = runtime
+        .send(&session, message, RunOptions::new(selection()))
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected send outcome");
+    };
+    handle.start().unwrap();
+    assert!(matches!(completed(&handle).await, RunOutcome::Completed));
+    assert_eq!(model.calls.load(Ordering::SeqCst), 2);
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(request_image_count(&requests[0]), 2);
+    let entries = session_entries(&sessions.bytes(&workspace, session.file()));
+    let offloads = custom_entries(&entries, "openflowImageOffload");
+    assert_eq!(offloads.len(), 1);
+    assert_eq!(
+        offloads[0]
+            .get("data")
+            .and_then(|data| data.get("images"))
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(8)
+    );
+}
+
+#[tokio::test]
+async fn images_request_too_large_without_size_offloads_half_of_active_images() {
+    let (clock, _sleeps) = ImmediateClock::new();
+    let sessions = Arc::new(MemorySessions::new());
+    let model = Arc::new(StreamErrorModel::new(
+        1,
+        providers::ProviderError::request_too_large(
+            providers::RequestBudget::Images,
+            8,
+            None,
+            None,
+        ),
+        vec![vec![text("b1", "final"), stop()]],
+    ));
+    let runtime = AgentRuntime::new(dependencies(
+        model.clone(),
+        Arc::new(clock),
+        Vec::new(),
+        sessions.clone(),
+    ))
+    .unwrap();
+    let workspace = workspace();
+    let session = runtime.open_session(workspace.clone(), None).await.unwrap();
+    let mut message = UserMessage::new("many images");
+    message.attachments = (0..8)
+        .map(|index| {
+            Attachment::new(
+                format!("{index}.png"),
+                format!("{index}.png"),
+                "image/png",
+            )
+        })
+        .collect();
+    let SendOutcome::Prepared(handle) = runtime
+        .send(&session, message, RunOptions::new(selection()))
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected send outcome");
+    };
+    handle.start().unwrap();
+    assert!(matches!(completed(&handle).await, RunOutcome::Completed));
+    assert_eq!(model.calls.load(Ordering::SeqCst), 2);
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(request_image_count(&requests[0]), 4);
+    let entries = session_entries(&sessions.bytes(&workspace, session.file()));
+    let offloads = custom_entries(&entries, "openflowImageOffload");
+    assert_eq!(offloads.len(), 1);
+    assert_eq!(
+        offloads[0]
+            .get("data")
+            .and_then(|data| data.get("images"))
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(4)
+    );
+}
+
+#[tokio::test]
+async fn images_request_too_large_after_all_images_offloaded_compacts_and_retries() {
+    let (clock, _sleeps) = ImmediateClock::new();
+    let sessions = Arc::new(MemorySessions::new());
+    let model = Arc::new(StreamErrorModel::new(
+        3,
+        providers::ProviderError::request_too_large(
+            providers::RequestBudget::Images,
+            10,
+            Some(4),
+            Some(0),
+        ),
+        vec![
+            vec![text("a1", "first"), stop()],
+            vec![text("a2", "second"), stop()],
+            vec![text("c1", "summary"), stop()],
+            vec![text("b2", "final"), stop()],
+        ],
+    ));
+    let runtime = AgentRuntime::new(
+        dependencies(
+            model.clone(),
+            Arc::new(clock),
+            Vec::new(),
+            sessions.clone(),
+        )
+        .with_max_request_image_bytes(1),
+    )
+    .unwrap();
+    let workspace = workspace();
+    let session = runtime.open_session(workspace.clone(), None).await.unwrap();
+    let mut first = UserMessage::new("first");
+    first.attachments = vec![Attachment::new("image.png", "image.png", "image/png")];
+    let handle = match runtime
+        .send(&session, first, RunOptions::new(selection()))
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(completed(&handle).await, RunOutcome::Completed));
+    for content in ["second", "third"] {
+        let handle = prepared(&runtime, &session, content).await;
+        handle.start().unwrap();
+        assert!(matches!(completed(&handle).await, RunOutcome::Completed));
+    }
+    assert_eq!(model.calls.load(Ordering::SeqCst), 5);
+    let entries = session_entries(&sessions.bytes(&workspace, session.file()));
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| entry.get("replacement").is_some_and(Value::is_array))
+            .count(),
+        1
+    );
+    assert_eq!(custom_entries(&entries, "openflowImageOffload").len(), 1);
+    let requests = model.requests();
+    let last = requests.last().expect("retried request");
+    assert!(request_contains(last, "summary"));
 }
 
 #[tokio::test]

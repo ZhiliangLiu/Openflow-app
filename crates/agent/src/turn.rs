@@ -93,19 +93,21 @@ impl RuntimeInner {
             {
                 Ok(stream) => stream,
                 Err(error) => {
-                    if matches!(
-                        &error,
-                        providers::ProviderError::RequestTooLarge {
-                            budget: providers::RequestBudget::Images,
-                            ..
-                        }
-                    ) {
-                        if offload_rebuilds >= crate::context::MAX_IMAGE_OFFLOAD_REBUILDS {
-                            return Err(AgentError::ContextOverflow);
-                        }
-                        if !self.offload_oldest_image_for_request(state).await? {
-                            return Err(AgentError::ContextOverflow);
-                        }
+                    if let providers::ProviderError::RequestTooLarge {
+                        budget,
+                        limit,
+                        size,
+                        ..
+                    } = &error
+                        && matches!(
+                            budget,
+                            providers::RequestBudget::Images | providers::RequestBudget::Request
+                        )
+                        && offload_rebuilds < crate::context::MAX_IMAGE_OFFLOAD_REBUILDS
+                        && self
+                            .offload_images_for_request(state, &request, *limit, *size, *budget)
+                            .await?
+                    {
                         offload_rebuilds += 1;
                         request = self
                             .build_request(state, selection, tools, logical.current(), cancel)
@@ -115,17 +117,33 @@ impl RuntimeInner {
                     if matches!(
                         &error,
                         providers::ProviderError::RequestTooLarge {
-                            budget: providers::RequestBudget::Request,
+                            budget: providers::RequestBudget::Images,
                             ..
                         }
-                    ) && offload_rebuilds < crate::context::MAX_IMAGE_OFFLOAD_REBUILDS
-                        && self.offload_oldest_image_for_request(state).await?
-                    {
-                        offload_rebuilds += 1;
-                        request = self
-                            .build_request(state, selection, tools, logical.current(), cancel)
-                            .await?;
-                        continue;
+                    ) {
+                        if !context_compacted {
+                            context_compacted = true;
+                            self.publish_retry(state, turn_index, logical.current());
+                            Self::log_context_compaction(selection, &error);
+                            match self.compact_run(state, selection, None, cancel).await {
+                                Ok(true) => {
+                                    request = self
+                                        .build_request(
+                                            state,
+                                            selection,
+                                            tools,
+                                            logical.current(),
+                                            cancel,
+                                        )
+                                        .await?;
+                                    continue;
+                                }
+                                Ok(false) => return Err(AgentError::ContextOverflow),
+                                Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
+                                Err(error) => return Err(error),
+                            }
+                        }
+                        return Err(AgentError::ContextOverflow);
                     }
                     if !context_compacted && Self::is_context_overflow(&error) {
                         context_compacted = true;
@@ -208,6 +226,75 @@ impl RuntimeInner {
             {
                 Ok(()) => return Ok(turn),
                 Err(AgentError::Provider(error)) => {
+                    if let providers::ProviderError::RequestTooLarge {
+                        budget,
+                        limit,
+                        size,
+                        ..
+                    } = &error
+                        && matches!(
+                            budget,
+                            providers::RequestBudget::Images | providers::RequestBudget::Request
+                        )
+                        && offload_rebuilds < crate::context::MAX_IMAGE_OFFLOAD_REBUILDS
+                        && self
+                            .offload_images_for_request(state, &request, *limit, *size, *budget)
+                            .await?
+                    {
+                        offload_rebuilds += 1;
+                        let timestamp = now_iso(self.dependencies.clock.as_ref());
+                        let persisted = self
+                            .persist_assistant(state, selection, &turn, &timestamp, true, cancel)
+                            .await?;
+                        if let Some(message_id) = persisted {
+                            retry_message = Some(message_id);
+                            self.publish_stats(state, selection);
+                        }
+                        self.publish_retry(state, turn_index, logical.current());
+                        request = self
+                            .build_request(state, selection, tools, logical.current(), cancel)
+                            .await?;
+                        continue;
+                    }
+                    if matches!(
+                        &error,
+                        providers::ProviderError::RequestTooLarge {
+                            budget: providers::RequestBudget::Images,
+                            ..
+                        }
+                    ) {
+                        if !context_compacted {
+                            context_compacted = true;
+                            let timestamp = now_iso(self.dependencies.clock.as_ref());
+                            let persisted = self
+                                .persist_assistant(state, selection, &turn, &timestamp, true, cancel)
+                                .await?;
+                            if let Some(message_id) = persisted {
+                                retry_message = Some(message_id);
+                                self.publish_stats(state, selection);
+                            }
+                            self.publish_retry(state, turn_index, logical.current());
+                            Self::log_context_compaction(selection, &error);
+                            match self.compact_run(state, selection, None, cancel).await {
+                                Ok(true) => {
+                                    request = self
+                                        .build_request(
+                                            state,
+                                            selection,
+                                            tools,
+                                            logical.current(),
+                                            cancel,
+                                        )
+                                        .await?;
+                                    continue;
+                                }
+                                Ok(false) => return Err(AgentError::ContextOverflow),
+                                Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
+                                Err(error) => return Err(error),
+                            }
+                        }
+                        return Err(AgentError::ContextOverflow);
+                    }
                     if !context_compacted && Self::is_context_overflow(&error) {
                         context_compacted = true;
                         let timestamp = now_iso(self.dependencies.clock.as_ref());

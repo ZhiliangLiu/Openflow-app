@@ -17,7 +17,7 @@ use crate::runtime::{RuntimeInner, SessionState, UserMetadata};
 use crate::session::{SessionDocument, SessionEntry, now_iso};
 
 pub(crate) const PROJECT_CONTEXT_ENTRY: &str = "openflowProjectContext";
-pub(crate) const MAX_IMAGE_OFFLOAD_REBUILDS: usize = 4;
+pub(crate) const MAX_IMAGE_OFFLOAD_REBUILDS: usize = 8;
 const MAX_CHEAT_SHEET_BYTES: usize = 320;
 const MAX_PROJECT_CARDS: usize = 20;
 const MAX_PROJECT_DATA_BYTES: usize = 2_000;
@@ -31,6 +31,52 @@ const IMAGE_TOKEN_ESTIMATE: u64 = 1_600;
 const VIDEO_TOKEN_ESTIMATE: u64 = 4_000;
 const DOCUMENT_TOKEN_ESTIMATE: u64 = 2_000;
 const PRUNE_PREVIEW_CHARS: usize = 200;
+
+fn encoded_image_bytes(raw_len: usize) -> u64 {
+    (raw_len as u64).div_ceil(3) * 4
+}
+
+fn media_input_image_bytes(input: &providers::MediaInput) -> u64 {
+    match &input.source {
+        providers::MediaInputSource::Bytes(bytes) => encoded_image_bytes(bytes.len()),
+        providers::MediaInputSource::Base64(data) => {
+            let data = data.split_once(',').map(|(_, data)| data).unwrap_or(data);
+            data.len() as u64
+        }
+        providers::MediaInputSource::Url(_) => 0,
+        _ => 0,
+    }
+}
+
+fn request_image_bytes(request: &providers::TextRequest) -> Vec<u64> {
+    let mut bytes = Vec::new();
+    for message in &request.messages {
+        for block in &message.blocks {
+            match block {
+                providers::MessageBlock::Image { input } => {
+                    if input.kind() == Some(providers::MediaType::Image) {
+                        bytes.push(media_input_image_bytes(input));
+                    }
+                }
+                providers::MessageBlock::ToolResult { images, .. } => {
+                    bytes.extend(
+                        images
+                            .iter()
+                            .filter(|input| input.kind() == Some(providers::MediaType::Image))
+                            .map(media_input_image_bytes),
+                    );
+                }
+                providers::MessageBlock::Text(_)
+                | providers::MessageBlock::Thinking { .. }
+                | providers::MessageBlock::ToolCall { .. }
+                | providers::MessageBlock::Video { .. }
+                | providers::MessageBlock::Document { .. } => {}
+                _ => {}
+            }
+        }
+    }
+    bytes
+}
 
 /// CJK characters count as four quarter-tokens, everything else as one.
 pub(crate) fn text_units(text: &str) -> u64 {
@@ -425,17 +471,29 @@ impl RuntimeInner {
         Err(AgentError::ContextOverflow)
     }
 
-    pub(crate) async fn offload_oldest_image_for_request(
+    pub(crate) async fn offload_images_for_request(
         &self,
         state: &Arc<SessionState>,
+        request: &providers::TextRequest,
+        limit: u64,
+        reported_size: Option<u64>,
+        budget: providers::RequestBudget,
     ) -> Result<bool, AgentError> {
-        let (oldest_id, thinking_hashes) = {
+        if !matches!(
+            budget,
+            providers::RequestBudget::Images | providers::RequestBudget::Request
+        ) {
+            return Ok(false);
+        }
+        let request_bytes = request_image_bytes(request);
+        let (images, assistant_thinking) = {
             let loaded = state
                 .document
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let document = &loaded.document;
             let full_branch: Vec<SessionEntry> = document.branch().into_iter().cloned().collect();
+            let pruned = pruned_entry_ids(&full_branch);
             let active_start = full_branch
                 .iter()
                 .rposition(|entry| entry.entry_type == "compaction")
@@ -450,7 +508,7 @@ impl RuntimeInner {
                 .unwrap_or(0);
             let branch = full_branch.get(active_start..).unwrap_or(&[]);
             let (offloaded_images, offloaded_thinking) = document.offloaded_images();
-            let mut oldest: Option<(usize, String)> = None;
+            let mut occurrences: Vec<(usize, String, u64)> = Vec::new();
             let mut assistant_thinking = Vec::new();
             for (entry_index, entry) in branch.iter().enumerate() {
                 if entry.custom_type() == Some("openflowDeletedUser")
@@ -459,7 +517,7 @@ impl RuntimeInner {
                     continue;
                 }
                 if matches!(entry.role(), Some("user") | Some("toolResult"))
-                    && oldest.is_none()
+                    && !(entry.role() == Some("toolResult") && pruned.contains(&entry.id))
                     && let Some(content) = entry.content().and_then(Value::as_array)
                 {
                     for part in content {
@@ -470,8 +528,11 @@ impl RuntimeInner {
                             serde_json::from_value::<ImageReference>(reference_value.clone())
                             && !offloaded_images.contains(&reference.id)
                         {
-                            oldest = Some((entry_index, reference.id));
-                            break;
+                            occurrences.push((
+                                entry_index,
+                                reference.id,
+                                encoded_image_bytes(reference.bytes as usize),
+                            ));
                         }
                     }
                 }
@@ -485,18 +546,51 @@ impl RuntimeInner {
                     }
                 }
             }
-            match oldest {
-                Some((entry_index, id)) => {
-                    let thinking = affected_thinking_hashes(&assistant_thinking, entry_index);
-                    (Some(id), thinking)
+            let sizes = if request_bytes.len() == occurrences.len() {
+                request_bytes
+            } else {
+                occurrences
+                    .iter()
+                    .map(|(_, _, bytes)| *bytes)
+                    .collect::<Vec<_>>()
+            };
+            let mut images: Vec<ActiveImage> = Vec::new();
+            for ((entry_index, id, _), bytes) in occurrences.into_iter().zip(sizes) {
+                if let Some(existing) = images.iter_mut().find(|image| image.id == id) {
+                    existing.bytes = existing.bytes.saturating_add(bytes);
+                } else {
+                    images.push(ActiveImage {
+                        id,
+                        bytes,
+                        entry_index,
+                    });
                 }
-                None => (None, Vec::new()),
             }
+            (images, assistant_thinking)
         };
-        let Some(oldest_id) = oldest_id else {
+        let Some(earliest_entry_index) = images.first().map(|image| image.entry_index) else {
             return Ok(false);
         };
-        self.append_image_offload(state, vec![oldest_id], thinking_hashes)
+        let mut offloaded_ids = Vec::new();
+        match reported_size {
+            None => {
+                let count = images.len().div_ceil(2);
+                offloaded_ids.extend(images.iter().take(count).map(|image| image.id.clone()));
+            }
+            Some(reported_size) => {
+                let excess = reported_size.saturating_sub(limit);
+                let mut reclaimed = 0u64;
+                for image in &images {
+                    if !offloaded_ids.is_empty() && reclaimed >= excess {
+                        break;
+                    }
+                    offloaded_ids.push(image.id.clone());
+                    reclaimed = reclaimed.saturating_add(image.bytes);
+                }
+            }
+        }
+        let thinking_hashes = affected_thinking_hashes(&assistant_thinking, earliest_entry_index);
+        self.append_image_offload(state, offloaded_ids, thinking_hashes)
             .await?;
         Ok(true)
     }
@@ -1037,7 +1131,7 @@ impl RuntimeInner {
                 })?;
             active.push(ActiveImage {
                 id: reference.id.clone(),
-                bytes: bytes.len() as u64,
+                bytes: encoded_image_bytes(bytes.len()),
                 entry_index,
             });
             blocks.push(providers::MessageBlock::image(
@@ -1182,7 +1276,7 @@ impl RuntimeInner {
                 Ok(bytes) if !bytes.is_empty() => {
                     active.push(ActiveImage {
                         id: reference.id.clone(),
-                        bytes: bytes.len() as u64,
+                        bytes: encoded_image_bytes(bytes.len()),
                         entry_index,
                     });
                     blocks.push(providers::MessageBlock::image(

@@ -933,6 +933,97 @@ async fn image_budget_overflow_offloads_all_images_in_one_rebuild() {
 }
 
 #[tokio::test]
+async fn image_budget_accounts_for_base64_expansion_and_offloads_in_one_commit() {
+    let model = Arc::new(ScriptedModel::new(vec![Ok(vec![
+        providers::TextEvent::TextDelta {
+            block_id: "text".to_owned(),
+            text: "ok".to_owned(),
+        },
+        providers::TextEvent::Finished {
+            reason: providers::FinishReason::Stop,
+        },
+    ])]));
+    let selection = default_selection(providers::Protocol::OpenAiCompletions);
+    let sessions = Arc::new(MemorySessions::new());
+    let attachments = Arc::new(RecordingAttachments::default());
+    let files = Arc::new(MemoryWorkspaceFiles::default());
+    for index in 0..9 {
+        files.insert(format!("large-{index}.png"), vec![7u8; 2 * 1024 * 1024]);
+    }
+
+    let runtime = build_runtime(
+        model.clone(),
+        Arc::new(FixedResolver {
+            selection: selection.clone(),
+        }),
+        sessions.clone(),
+        attachments,
+        files,
+        Vec::new(),
+        None,
+    );
+    let session = runtime.create_session(test_workspace()).await.unwrap();
+    let mut message = UserMessage::new("large images");
+    message.attachments = (0..9)
+        .map(|index| {
+            Attachment::new(
+                format!("large-{index}.png"),
+                format!("large-{index}.png"),
+                "image/png",
+            )
+        })
+        .collect();
+    let SendOutcome::Prepared(run) = runtime
+        .send(&session, message, RunOptions::new(selection))
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run.start().unwrap();
+    assert_eq!(run.completion().await, RunOutcome::Completed);
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    let mut image_count = 0usize;
+    let mut encoded_bytes = 0u64;
+    for message in &requests[0].messages {
+        for block in &message.blocks {
+            let images: Vec<&providers::MediaInput> = match block {
+                providers::MessageBlock::Image { input } => vec![input],
+                providers::MessageBlock::ToolResult { images, .. } => images.iter().collect(),
+                _ => Vec::new(),
+            };
+            for input in images {
+                if let providers::MediaInputSource::Bytes(bytes) = &input.source {
+                    encoded_bytes += (bytes.len() as u64).div_ceil(3) * 4;
+                    image_count += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(image_count, 7);
+    assert!(encoded_bytes <= DEFAULT_MAX_REQUEST_IMAGE_BYTES);
+    let stored = String::from_utf8(sessions.bytes(&test_workspace(), session.file())).unwrap();
+    let offloads: Vec<Value> = stored
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| {
+            entry.get("customType").and_then(Value::as_str) == Some("openflowImageOffload")
+        })
+        .collect();
+    assert_eq!(offloads.len(), 1);
+    assert_eq!(
+        offloads[0]
+            .get("data")
+            .and_then(|data| data.get("images"))
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(2)
+    );
+}
+
+#[tokio::test]
 async fn image_read_hash_mismatch_returns_attachment_invalid() {
     let model = Arc::new(ScriptedModel::new(vec![]));
     let selection = default_selection(providers::Protocol::OpenAiCompletions);
