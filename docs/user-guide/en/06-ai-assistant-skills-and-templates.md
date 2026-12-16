@@ -12,7 +12,7 @@ Automatic context appears in the tray above the input. On its own it leaves the 
 
 ### Model and Reasoning Level Selector
 
-In the Assistant composer footer, the two selectors are labeled with icons, `Model: <selection>` and `Thinking: <level>`, so they stay distinct; in a narrow panel the footer wraps its controls onto two rows. Choose `Default model` (configured in `Settings`) or override it with any connected text provider/model for the current conversation. The app remembers the selected model and each model's own reasoning level: starting a new chat, reopening the project or restarting Openflow restores your last selection, and reopening an existing conversation shows the model and level recorded in that conversation.
+In the Assistant composer footer, the two selectors are labeled `Model: <selection>` and `Thinking: <level>`, so they stay distinct; the footer places them on their own row above the permission, context, and send controls so labels never crowd. Choose `Default model` (configured in `Settings`) or override it with any connected text provider/model for the current conversation. The app remembers the selected model and each model's own reasoning level: starting a new chat, reopening the project or restarting Openflow restores your last selection, and reopening an existing conversation shows the model and level recorded in that conversation.
 
 For models that support extended reasoning (`Long thinking`), choose a reasoning level. The first entry, `Model default`, sends no thinking parameter at all, so the provider uses the model's native behavior; the second entry, `Off`, explicitly disables thinking. When the model's API cannot disable thinking, `Off` appears as `Off (not supported by this model)` and cannot be selected, while `Model default` stays available.
 
@@ -111,7 +111,7 @@ When several requests are pending, the first available approval is highlighted. 
 
 When you answer a card, it disappears from the conversation immediately. A card shows `This request is no longer active.` only when the request really expired before it could be answered, for example because its run ended or the project changed; a repeated or late answer raises no error. If the answer fails for another reason, the card comes back and the error appears above the composer. Use `Node tool permissions…` in the Assistant menu to review tool permissions.
 
-When the Assistant needs a creative decision or clarification, it displays **The Assistant needs your input** with structured options or free-text fields and `Submit answer` / `Skip` actions.
+When the Assistant needs a creative decision or clarification, it displays **The Assistant needs your input** with structured options or free-text fields and `Submit answer` / `Skip` actions. `Skip` sends a skipped answer without approving the request.
 
 ![Assistant Patch Approval, Command Approval, and Interactive Question Cards](../assets/screenshots/en/assistant-approval-question.png)
 

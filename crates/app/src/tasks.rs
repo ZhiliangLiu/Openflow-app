@@ -1990,4 +1990,40 @@ mod tests {
             "agent.approval_invalid"
         );
     }
+
+    #[tokio::test]
+    async fn skip_question_settles_a_required_question_without_answering_it() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (_app, handle) = test_app(&temp).await;
+
+        let request = QuestionRequest::new(
+            RunId::new(),
+            SessionHandle::for_snapshot(),
+            "Input",
+            "Choose one",
+        );
+        let validator: QuestionValidator = Arc::new(|answer| {
+            if answer.values.get("decision").is_some() {
+                Ok(())
+            } else {
+                Err(app_error("agent.question_invalid"))
+            }
+        });
+        let (id, receiver) =
+            handle.register_question(None, None, None, None, request, Some(validator));
+        handle.skip_question(id.clone()).expect("skip");
+        let answer = receiver
+            .await
+            .expect("receiver")
+            .expect("skipped answer");
+        assert_eq!(
+            answer.values.get("skipped"),
+            Some(&serde_json::Value::Bool(true))
+        );
+        assert!(handle.pending_question(&id).is_none());
+        let duplicate = handle
+            .skip_question(id)
+            .expect_err("skipped questions expire");
+        assert_eq!(duplicate.code().as_str(), "app.request_expired");
+    }
 }

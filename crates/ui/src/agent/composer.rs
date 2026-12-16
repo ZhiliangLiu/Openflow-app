@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -1747,7 +1746,8 @@ impl Composer {
             .collect::<Vec<_>>();
         let button = SelectTrigger::new("agent-composer-model")
             .with_size(Size::Small)
-            .icon(Icon::new(concept(Concept::Model)))
+            .w_full()
+            .min_w_0()
             .label(label.clone())
             .tooltip(label.clone())
             .accessibility_label(label.clone())
@@ -1793,6 +1793,7 @@ impl Composer {
             });
         div()
             .id("agent-composer-model-slot")
+            .w_full()
             .min_w_0()
             .test_support()
             .child(button)
@@ -1827,7 +1828,6 @@ impl Composer {
             .collect::<Vec<_>>();
         let button = SelectTrigger::new("agent-composer-reasoning")
             .with_size(Size::Small)
-            .icon(Icon::new(concept(Concept::Thinking)))
             .label(label.clone())
             .tooltip(label.clone())
             .accessibility_label(label)
@@ -2239,34 +2239,25 @@ impl Render for Composer {
             })
             .id("agent-composer-frame")
             .test_support();
-        let footer_width_state = window.use_keyed_state(
-            ElementId::from(("agent-composer", "footer-width")),
-            cx,
-            |_, _| Cell::new(None::<Pixels>),
-        );
-        let known_footer_width = footer_width_state.read(cx).get();
-        let footer_stacked = known_footer_width
-            .is_some_and(|width| width < theme.style.layout.popover_width);
-        let footer_probe_state = footer_width_state.clone();
-        let footer_probe = container_query(move |size, window, cx| {
-            if footer_probe_state.read(cx).get() != Some(size.width) {
-                let width = size.width;
-                window.defer(cx, move |_, cx| {
-                    footer_probe_state.update(cx, |state, cx| {
-                        if state.get() != Some(width) {
-                            state.set(Some(width));
-                            cx.notify();
-                        }
-                    });
-                });
-            }
-            div()
-        })
-        .absolute()
-        .top_0()
-        .left_0()
-        .w_full()
-        .h_0();
+        let model_selector = (!self.models.is_empty()).then(|| self.render_model_selector(cx));
+        let reasoning_selector = self.render_reasoning_selector(cx);
+        let selector_row = (model_selector.is_some() || reasoning_selector.is_some()).then(|| {
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap_1()
+                .items_center()
+                .when_some(model_selector, |row, selector| {
+                    row.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_x_hidden()
+                            .child(selector),
+                    )
+                })
+                .when_some(reasoning_selector, |row, selector| row.child(selector))
+        });
         let permission = self.render_permission_selector(cx);
         let context_usage = self.render_context_usage(cx);
         let action_slot = div()
@@ -2275,82 +2266,29 @@ impl Render for Composer {
             .test_support()
             .child(self.render_action(cx))
             .into_any_element();
-        let footer: AnyElement = if footer_stacked {
-            let model_selector = self.render_model_selector(cx);
-            let reasoning_selector = self.render_reasoning_selector(cx);
-            v_flex()
-                .relative()
-                .w_full()
-                .min_w_0()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap_1()
-                        .items_center()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_x_hidden()
-                                .when(!self.models.is_empty(), |slot| {
-                                    slot.child(model_selector)
-                                }),
-                        )
-                        .when_some(reasoning_selector, |row, selector| row.child(selector)),
-                )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            h_flex()
-                                .min_w_0()
-                                .items_center()
-                                .gap_1()
-                                .child(permission)
-                                .when_some(context_usage, |row, usage| row.child(usage)),
-                        )
-                        .child(action_slot),
-                )
-                .child(footer_probe)
-                .into_any_element()
-        } else {
-            h_flex()
-                .relative()
-                .w_full()
-                .gap_2()
-                .items_center()
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_x_hidden()
-                        .gap_1()
-                        .items_center()
-                        .when(!self.models.is_empty(), |row| {
-                            row.child(self.render_model_selector(cx))
-                        })
-                        .when_some(self.render_reasoning_selector(cx), |row, selector| {
-                            row.child(selector)
-                        }),
-                )
-                .child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap_1()
-                        .child(permission)
-                        .when_some(context_usage, |row, usage| row.child(usage))
-                        .child(action_slot),
-                )
-                .child(footer_probe)
-                .into_any_element()
-        };
+        let footer: AnyElement = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_2()
+            .when_some(selector_row, |column, row| column.child(row))
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .items_center()
+                            .gap_1()
+                            .child(permission)
+                            .when_some(context_usage, |row, usage| row.child(usage)),
+                    )
+                    .child(action_slot),
+            )
+            .into_any_element();
         v_flex()
             .id("agent-composer")
             .w_full()
@@ -3609,11 +3547,11 @@ mod tests {
 
         assert!(
             narrow_model.size.width < natural_model.size.width,
-            "the narrow toolbar truncates the model name: {narrow_model:?} vs {natural_model:?}"
+            "the narrow footer gives the model name less width: {narrow_model:?} vs {natural_model:?}"
         );
         assert!(
-            reasoning.right() <= readout.left(),
-            "the reasoning button clears the context readout: {reasoning:?} vs {readout:?}"
+            reasoning.bottom() <= readout.top(),
+            "the selectors sit above the permission and context controls: {reasoning:?} vs {readout:?}"
         );
         assert!(
             readout.left() <= send.left(),

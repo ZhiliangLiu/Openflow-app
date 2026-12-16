@@ -19,9 +19,7 @@ use crate::agent::virtual_index::{
     STREAM_SEAL_BYTES, TranscriptIndex, VIEWPORT_OVERSCAN_AFTER, VIEWPORT_OVERSCAN_BEFORE,
     split_detail_chunks,
 };
-use crate::design::mention_picker::{
-    reference_display_name, reference_source_address, resolved_reference_name,
-};
+use crate::design::mention_picker::{reference_source_address, resolved_reference_name};
 use crate::design::reference_addresses;
 use crate::perf::WorkloadCounters;
 
@@ -1793,6 +1791,9 @@ impl TranscriptModel {
             if let Some(TranscriptRow::SubAgent { view: current }) = self.rows.get_mut(index) {
                 *current = view;
             }
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.remeasure_items(index..index + 1, cx);
+            });
             cx.notify();
             return;
         }

@@ -73,6 +73,7 @@ fn toolbar_overflow(
     inline_left: Option<Pixels>,
     insert_asset: Option<Pixels>,
     actions: Option<Pixels>,
+    menu: Pixels,
     gap: Pixels,
 ) -> Vec<DocumentToolbarGroup> {
     let (
@@ -84,16 +85,16 @@ fn toolbar_overflow(
     else {
         return Vec::new();
     };
-    let base = inline_left + actions + gap;
-    let insert_inline = base + gap + insert_asset <= available;
-    let mut overflow = Vec::new();
-    if !insert_inline {
-        overflow.push(DocumentToolbarGroup::InsertAsset);
+    if inline_left + insert_asset + actions + gap * 2. <= available {
+        return Vec::new();
     }
-    if base > available {
-        overflow.push(DocumentToolbarGroup::Modes);
+    if inline_left + menu + actions + gap * 2. <= available {
+        return vec![DocumentToolbarGroup::InsertAsset];
     }
-    overflow
+    vec![
+        DocumentToolbarGroup::InsertAsset,
+        DocumentToolbarGroup::Modes,
+    ]
 }
 
 fn save_visible(dirty: bool, loaded: bool, conflict: bool) -> bool {
@@ -224,6 +225,7 @@ impl Render for AssetPickerDialog {
             .collect::<Vec<_>>();
         let total = matching.len();
         let shown = matching.into_iter().take(200).collect::<Vec<_>>();
+        let has_rows = !shown.is_empty();
         let empty_text = if query.trim().is_empty() {
             t!("doc.asset_picker.empty").into_owned()
         } else {
@@ -283,12 +285,13 @@ impl Render for AssetPickerDialog {
                     );
                     Row::new(row_id)
                         .with_size(size)
+                        .multiline()
                         .selected(selected_row.as_ref() == Some(&path))
                         .label(entry.name().to_owned())
                         .hide_label()
                         .leading(
                             Icon::new(concept(asset_concept(entry.asset_type())))
-                                .with_size(Size::Small)
+                                .with_size(size)
                                 .text_color(theme.colors.text.muted),
                         )
                         .child(
@@ -350,7 +353,7 @@ impl Render for AssetPickerDialog {
                         .text_color(theme.colors.status.danger)
                         .child(error.clone()),
                 );
-            } else if self.selected.is_none() {
+            } else if self.selected.is_none() && has_rows {
                 body = body.child(
                     typography(div(), TypographyRole::Caption, size, cx)
                         .text_color(theme.colors.text.muted)
@@ -1100,7 +1103,7 @@ impl DocumentPanel {
 
     fn drop_reference(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.mode == DocumentViewMode::Source {
-            let reference = SharedString::from(address.to_owned());
+            let reference = SharedString::from(format!("@{{{address}}}"));
             self.source_editor.update(cx, |state, cx| {
                 state.insert(reference, window, cx);
                 state.focus(window, cx);
@@ -1281,7 +1284,11 @@ impl DocumentPanel {
 
     fn refresh_dirty(&mut self, cx: &mut Context<Self>) {
         let dirty = if self.source_active {
-            self.source_editor.read(cx).value().to_string() != self.saved_text.to_string()
+            let state = self.source_editor.read(cx);
+            let value = state.value();
+            let value_ref: &str = value.as_ref();
+            let saved_ref: &str = self.saved_text.as_ref();
+            value_ref != saved_ref
         } else {
             self.editor.as_ref().is_some_and(|editor| {
                 let editor = editor.read(cx);
@@ -1677,16 +1684,23 @@ impl DocumentPanel {
             cx.notify();
             return;
         }
-        if mode == DocumentViewMode::RichText
-            && self.source_active
-            && let Err(error) = self.apply_source_to_editor(window, cx)
-        {
-            logging::warn!(reason = ?error, "document source text could not open in rich text");
-            self.error = Some(app::AppError::new(app::ErrorCode::from_static(
-                "doc.unsupported",
-            )));
-            cx.notify();
-            return;
+        if mode == DocumentViewMode::RichText && self.source_active {
+            let source_text = self.source_editor.read(cx).value();
+            let source_ref: &str = source_text.as_ref();
+            let unchanged = self
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.read(cx).source_text() == source_ref);
+            if unchanged {
+                self.source_active = false;
+            } else if let Err(error) = self.apply_source_to_editor(window, cx) {
+                logging::warn!(reason = ?error, "document source text could not open in rich text");
+                self.error = Some(app::AppError::new(app::ErrorCode::from_static(
+                    "doc.unsupported",
+                )));
+                cx.notify();
+                return;
+            }
         }
         if mode == DocumentViewMode::Source {
             if !self.source_active {
@@ -1718,6 +1732,13 @@ impl DocumentPanel {
         self.source_active = false;
         self.saved_revision = None;
         self.saved_matches_initial = false;
+        if self
+            .error
+            .as_ref()
+            .is_some_and(|error| error.code().as_str() == "doc.unsupported")
+        {
+            self.error = None;
+        }
         self.refresh_references(cx);
         self.refresh_dirty(cx);
         Ok(())
@@ -1857,6 +1878,7 @@ impl DocumentPanel {
         let insert_label = SharedString::from(t!("doc.action.insert_asset").into_owned());
         let panel = cx.weak_entity();
         let more = IconButton::new("doc-more", concept(Concept::More), t!("doc.action.more"))
+            .with_size(style.default_size)
             .dropdown_menu(move |menu, _, cx| {
             let panel = panel.clone();
             let insert_label = insert_label.clone();
@@ -1913,9 +1935,12 @@ impl DocumentPanel {
         let left = if modes_overflow {
             left.child(more)
         } else {
-            left.child(mode_control)
-                .when(insert_overflow, |row| row.child(more))
-                .on_prepaint(width_recorder(measured.clone(), ToolbarWidth::InlineLeft))
+            left.child(
+                div()
+                    .on_prepaint(width_recorder(measured.clone(), ToolbarWidth::InlineLeft))
+                    .child(mode_control),
+            )
+            .when(insert_overflow, |row| row.child(more))
         };
         let actions = h_flex()
             .items_center()
@@ -1953,11 +1978,16 @@ impl DocumentPanel {
             |_, _| MeasuredToolbarWidths::default(),
         );
         let widths = *measured.read(cx);
+        let menu = crate::design::scaled(
+            theme.style.size_metrics(theme.style.default_size).button_height,
+            cx,
+        );
         let overflow = toolbar_overflow(
             widths.available,
             widths.inline_left,
             widths.insert_asset,
             widths.actions,
+            menu,
             gap,
         );
         let probe_state = measured.clone();
@@ -2149,7 +2179,11 @@ impl Render for DocumentPanel {
                 style.layout.page_padding_x_compact,
                 toolbar_height(style) + style.layout.editor_padding_y,
             );
-            let anchor = picker_anchor(self.caret_bounds.as_ref(), fallback);
+            let anchor = if self.mode == DocumentViewMode::Source {
+                picker_anchor(None, fallback)
+            } else {
+                picker_anchor(self.caret_bounds.as_ref(), fallback)
+            };
             deferred(
                 AttachedOverlay::new(
                     anchor,
@@ -2342,6 +2376,31 @@ mod tests {
         window.update(|_, cx| state.update(cx, |state, cx| state.resync(cx)));
         assert!(wait_for_preview(window, "Meet Rae and `@{hero}`."));
         window.update(|_, cx| assert_eq!(panel.read(cx).editor_text(cx), source));
+        for _ in 0..200 {
+            window.run_until_parked();
+            if window.update(|_, cx| panel.read(cx).editor.is_some()) {
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            });
+        }
+        window.update(|_, cx| assert!(panel.read(cx).editor.is_some()));
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_mode(super::DocumentViewMode::Source, window, cx);
+                panel.source_editor.update(cx, |state, cx| {
+                    state.set_value("# Edited\n\n@{hero}", window, cx);
+                });
+                panel.on_source_changed(cx);
+                assert!(panel.is_dirty());
+                panel.set_mode(super::DocumentViewMode::RichText, window, cx);
+                assert_eq!(panel.mode, super::DocumentViewMode::RichText);
+                assert!(panel.editor_text(cx).contains("# Edited"));
+                assert!(panel.editor_text(cx).contains("@{hero}"));
+                assert!(panel.is_dirty());
+            });
+        });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
@@ -2378,14 +2437,30 @@ mod tests {
     #[test]
     fn narrow_toolbars_move_low_priority_groups_into_the_more_menu() {
         let gap = px(8.);
-        assert!(
+        assert_eq!(
+            toolbar_overflow(
+                Some(px(470.)),
+                Some(px(314.)),
+                Some(px(100.)),
+                Some(px(96.)),
+                px(32.),
+                gap
+            ),
+            vec![DocumentToolbarGroup::InsertAsset]
+        );
+        assert_eq!(
             toolbar_overflow(
                 Some(px(420.)),
                 Some(px(314.)),
                 Some(px(100.)),
                 Some(px(96.)),
+                px(32.),
                 gap
-            ) == vec![DocumentToolbarGroup::InsertAsset]
+            ),
+            vec![
+                DocumentToolbarGroup::InsertAsset,
+                DocumentToolbarGroup::Modes
+            ]
         );
         assert_eq!(
             toolbar_overflow(
@@ -2393,6 +2468,7 @@ mod tests {
                 Some(px(314.)),
                 Some(px(100.)),
                 Some(px(96.)),
+                px(32.),
                 gap
             ),
             vec![
@@ -2409,6 +2485,7 @@ mod tests {
             Some(px(420.)),
             Some(px(100.)),
             Some(px(96.)),
+            px(32.),
             px(8.),
         );
         assert!(!overflow.contains(&DocumentToolbarGroup::Actions));
@@ -2438,6 +2515,7 @@ mod tests {
                 Some(px(314.)),
                 Some(px(100.)),
                 Some(px(96.)),
+                px(32.),
                 gap
             )
             .is_empty()
@@ -2448,6 +2526,7 @@ mod tests {
                 Some(px(314.)),
                 Some(px(100.)),
                 Some(px(96.)),
+                px(32.),
                 gap
             ),
             vec![
@@ -2455,9 +2534,17 @@ mod tests {
                 DocumentToolbarGroup::Modes
             ]
         );
-        assert!(toolbar_overflow(None, None, None, None, gap).is_empty());
+        assert!(toolbar_overflow(None, None, None, None, px(32.), gap).is_empty());
         assert!(
-            toolbar_overflow(Some(px(300.)), None, Some(px(100.)), Some(px(96.)), gap).is_empty()
+            toolbar_overflow(
+                Some(px(300.)),
+                None,
+                Some(px(100.)),
+                Some(px(96.)),
+                px(32.),
+                gap
+            )
+            .is_empty()
         );
     }
 

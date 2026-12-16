@@ -1640,16 +1640,13 @@ impl LeftSidebarPanel {
         .left_0()
         .w_full()
         .h_0();
-        let content_width = known_width.unwrap_or(
-            theme.style.layout.sidebar_width - theme.style.space.control_padding_x * 2.,
-        );
+        let content_width = known_width.unwrap_or(theme.style.layout.sidebar_width);
         let metrics = theme.style.size_metrics(size);
         let text_width = (content_width
             - theme.style.space.control_padding_x * 2.
             - metrics.icon
             - metrics.gap
-            - Scrollbar::width()
-            - theme.style.space.control_gap)
+            - Scrollbar::width())
             .max(theme.style.space.control_gap);
         let title_line = crate::design::scaled(
             theme.style.typography(TypographyRole::Control, size).line_height,
@@ -1709,7 +1706,7 @@ impl LeftSidebarPanel {
                                 .multiline()
                                 .leading(
                                     Icon::new(concept(skill_icon(&name)))
-                                        .small()
+                                        .with_size(size)
                                         .text_color(muted),
                                 )
                                 .label(skill.label.clone())
@@ -1718,6 +1715,7 @@ impl LeftSidebarPanel {
                                     v_flex()
                                         .flex_1()
                                         .min_w_0()
+                                        .pr(Scrollbar::width())
                                         .gap(theme.style.space.field_detail_gap)
                                         .child(
                                             typography(
@@ -2515,18 +2513,17 @@ fn template_entry_height(theme: &AppTheme, size: Size, has_description: bool, cx
         theme.style.typography(TypographyRole::Navigation, size).line_height,
         cx,
     );
-    let caption = crate::design::scaled(
-        theme.style.typography(TypographyRole::Caption, size).line_height,
-        cx,
-    );
-    let gap = if has_description {
-        theme.style.space.field_detail_gap
+    let caption = if has_description {
+        crate::design::scaled(
+            theme.style.typography(TypographyRole::Caption, size).line_height,
+            cx,
+        ) + theme.style.space.field_detail_gap
     } else {
         Pixels::ZERO
     };
     let padding = theme.style.space.control_gap * 2.;
     let minimum = theme.style.size_metrics(size).list_row_height;
-    let height = title + caption + gap + padding;
+    let height = title + caption + padding;
     if height > minimum { height } else { minimum }
 }
 

@@ -251,10 +251,11 @@ struct QuestionAnswers {
 
 impl QuestionAnswers {
     fn begin(&mut self, id: &app::QuestionId) -> bool {
-        if self.expired.contains(id) {
+        if self.expired.contains(id) || self.answered.contains(id) {
             return false;
         }
-        self.answered.insert(id.clone())
+        self.answered.insert(id.clone());
+        true
     }
 
     fn finish(
@@ -1823,6 +1824,7 @@ impl AgentPanel {
         cx: &mut Context<Self>,
     ) {
         self.history_open = false;
+        self.parent_file = None;
         self.approvals.clear();
         self.questions.clear();
         let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
@@ -1861,6 +1863,7 @@ impl AgentPanel {
         cx: &mut Context<Self>,
     ) {
         self.history_open = false;
+        self.parent_file = None;
         self.approvals.clear();
         self.questions.clear();
         let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
@@ -1896,6 +1899,7 @@ impl AgentPanel {
     ) {
         let zh = rust_i18n::locale().starts_with("zh");
         self.history_open = false;
+        self.parent_file = None;
         self.questions.clear();
         let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
         let default_label = semantic
@@ -4577,6 +4581,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             )
             .into_any_element(),
         TranscriptRow::CommandCall {
+            entry_id,
             command,
             cwd,
             unsandboxed,
@@ -7448,6 +7453,60 @@ mod tests {
     }
 
     #[test]
+    fn question_draft_builds_multi_switch_number_and_optional_answers() {
+        let request = app::QuestionRequest::new(
+            app::RunId::new(),
+            app::SessionHandle::for_snapshot(),
+            "Details",
+            "Fill the details",
+        )
+        .with_fields(vec![
+            app::QuestionField {
+                field: "tags".to_owned(),
+                title: "Tags".to_owned(),
+                field_type: "checkbox".to_owned(),
+                options: vec!["a".to_owned(), "b".to_owned()],
+                required: true,
+            },
+            app::QuestionField {
+                field: "notify".to_owned(),
+                title: "Notify".to_owned(),
+                field_type: "switch".to_owned(),
+                options: Vec::new(),
+                required: false,
+            },
+            app::QuestionField {
+                field: "count".to_owned(),
+                title: "Count".to_owned(),
+                field_type: "inputNumber".to_owned(),
+                options: Vec::new(),
+                required: true,
+            },
+            app::QuestionField {
+                field: "note".to_owned(),
+                title: "Note".to_owned(),
+                field_type: "input".to_owned(),
+                options: Vec::new(),
+                required: false,
+            },
+        ]);
+        let mut draft = QuestionDraft::default();
+        draft.select(&request.fields[0], "a");
+        draft.select(&request.fields[0], "b");
+        draft.select(&request.fields[0], "a");
+        draft.set_switch("notify", true);
+        let mut texts = std::collections::HashMap::new();
+        texts.insert("count".to_owned(), "3".to_owned());
+        let answer = draft.answer(&request, &texts).expect("valid details");
+        assert_eq!(answer.values["tags"], serde_json::json!(["b"]));
+        assert_eq!(answer.values["notify"], serde_json::json!(true));
+        assert_eq!(answer.values["count"].as_f64(), Some(3.0));
+        assert!(!answer.values.contains_key("note"));
+        texts.insert("count".to_owned(), "three".to_owned());
+        assert!(draft.answer(&request, &texts).is_err());
+    }
+
+    #[test]
     fn question_draft_builds_free_text_and_skip_answers() {
         let request = app::QuestionRequest::new(
             app::RunId::new(),
@@ -7474,6 +7533,7 @@ mod tests {
         let mut answers = QuestionAnswers::default();
         let id = app::QuestionId::from_host("question");
         assert!(answers.begin(&id));
+        assert!(!answers.begin(&id));
         let error = answers
             .finish(
                 &id,

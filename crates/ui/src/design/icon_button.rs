@@ -325,7 +325,11 @@ impl RenderOnce for IconButton {
         let tooltip = self.tooltip.clone().unwrap_or_else(|| self.label.clone());
         let mut button = Button::new(self.id.clone())
             .with_size(projected_kit_size(metrics))
-            .when(self.label_visible, |button| button.h(height))
+            .when(self.label_visible, |button| {
+                button
+                    .h(height)
+                    .px(scaled(metrics.button_padding_x, cx))
+            })
             .when(!self.label_visible, |button| button.size(height))
             .disabled(self.disabled)
             .loading(self.loading)
@@ -399,7 +403,15 @@ impl RenderOnce for IconButton {
         };
         button = button.icon(icon);
         if self.label_visible {
-            button = button.label(self.label.clone());
+            button = button.child(
+                typography(
+                    div().min_w_0().whitespace_nowrap(),
+                    TypographyRole::Button,
+                    button_size,
+                    cx,
+                )
+                .child(self.label.clone()),
+            );
         }
         button = match self.variant {
             IconButtonVariant::Ghost => button.ghost(),
