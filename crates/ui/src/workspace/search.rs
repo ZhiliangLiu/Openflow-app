@@ -4,7 +4,7 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
@@ -667,6 +667,12 @@ impl Render for ProjectSearchPanel {
             .gap(theme.style.space.section_gap)
             .p(theme.style.space.panel_padding)
             .bg(theme.colors.surface.panel)
+            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                if this.query.read(cx).value().is_empty() {
+                    cx.stop_propagation();
+                    cx.emit(CloseSearch);
+                }
+            }))
             .capture_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     cx.stop_propagation();
@@ -904,6 +910,7 @@ mod tests {
         assert!(source.contains("\"search-close\""));
         assert!(source.contains("doc.search.replace_label"));
         assert!(source.contains("doc.search.close"));
+        assert!(source.contains("capture_action"));
         assert!(source.contains("capture_key_down"));
         assert!(source.contains("KeyDownEvent"));
     }

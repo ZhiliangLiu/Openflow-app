@@ -260,6 +260,9 @@ doc.reference.category.unknown:
 doc.reference.invalid:
   en: 'Invalid reference %{address}'
   zh-CN: '无效引用 %{address}'
+doc.reference.invalid_hint:
+  en: 'Reference target not found. Click to inspect the reference.'
+  zh-CN: '找不到引用目标。点击查看引用详情。'
 doc.reference.details.title:
   en: 'Reference'
   zh-CN: '引用'
