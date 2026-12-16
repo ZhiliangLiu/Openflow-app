@@ -12,7 +12,7 @@ use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{Disableable, FocusableExt as _, Icon, Selectable, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Action, AnyElement, App, ClickEvent, ClipboardItem, Context, ElementId, Entity, FocusHandle,
+    Action, App, ClickEvent, ClipboardItem, Context, ElementId, Entity, FocusHandle,
     HighlightStyle, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     RenderOnce,
     SharedString, StyleRefinement, Styled, Subscription, Task, Transformation, WeakEntity, Window,
@@ -308,7 +308,7 @@ impl Selectable for IconButton {
 }
 
 impl RenderOnce for IconButton {
-    fn render(self, window: &mut Window, cx: &mut App) -> AnyElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
         let button_size = self.size.unwrap_or(theme.style.default_size);
         let metrics = theme.style.size_metrics(button_size);

@@ -16,7 +16,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, Entity, FocusHandle, Focusable as _,
-    Hsla, InteractiveElement, Interactivity, IntoElement, ParentElement as _, Pixels,
+    Hsla, InteractiveElement, Interactivity, IntoElement, ParentElement, Pixels,
     RenderOnce, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
     Toggled, Window, div, px, radians,
 };

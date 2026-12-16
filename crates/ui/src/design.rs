@@ -97,7 +97,6 @@ pub use table::{ColumnAlign, ColumnWidth, SimpleTable, TableColumn, TableRow};
 pub use tabs::{TabItem, Tabs, TabsVariant};
 pub use task_center::{TaskCenterButton, TaskCenterPopover};
 
-use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::{AlertDialog, Cancel, Confirm, DialogFooter};
 use gpui_kit::component::kbd::Kbd;

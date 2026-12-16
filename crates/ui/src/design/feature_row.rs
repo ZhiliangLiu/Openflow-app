@@ -1,5 +1,7 @@
 extern crate gpui_kit as gpui;
 
+use std::sync::Arc;
+
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Bounds, Canvas, ElementId, Hsla, InteractiveElement as _, IntoElement,
