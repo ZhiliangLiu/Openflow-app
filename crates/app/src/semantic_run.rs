@@ -7,8 +7,9 @@ use crate::tasks::TaskDescriptor;
 use crate::*;
 use agent::ModelSelection;
 use project_model::{
-    CompilePlan, CompileResult, Diagnostic, DiagnosticCode, Freshness, GenerationKind, PromptPart,
-    SelectorValue, Severity, SkipReason, SkippedNode, SymbolCategory, SymbolId, plan_run,
+    CompilePlan, CompileResult, Diagnostic, DiagnosticCode, Freshness, GenerationKind, NodeKey,
+    PromptPart, SelectorValue, Severity, SkipReason, SkippedNode, SymbolCategory, SymbolId,
+    SymbolScope, plan_run_in,
 };
 use providers::{
     MediaCheckpoint, MediaClient, MediaRequest, MediaType, PriceRequest, ProviderPrice,
@@ -425,6 +426,7 @@ impl SemanticProviderIdentity {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct PreparedSemanticRequest {
+    node: NodeKey,
     plan: CompilePlan,
     render_inputs: RenderInputs,
     fingerprint: String,
@@ -434,6 +436,7 @@ pub struct PreparedSemanticRequest {
 
 impl PreparedSemanticRequest {
     pub(crate) fn new(
+        node: NodeKey,
         plan: CompilePlan,
         render_inputs: RenderInputs,
         fingerprint: impl Into<String>,
@@ -441,12 +444,17 @@ impl PreparedSemanticRequest {
         price_request: Option<PriceRequest>,
     ) -> Self {
         Self {
+            node,
             plan,
             render_inputs,
             fingerprint: fingerprint.into(),
             provider,
             price_request,
         }
+    }
+
+    pub(crate) fn node_key(&self) -> &NodeKey {
+        &self.node
     }
 
     pub(crate) fn plan(&self) -> &CompilePlan {
@@ -500,14 +508,14 @@ pub enum SemanticProviderRequest {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SemanticPriceAuthorization {
-    per_node_maximums: BTreeMap<SymbolId, Option<f64>>,
+    per_node_maximums: BTreeMap<NodeKey, Option<f64>>,
     cumulative_cap: Option<f64>,
     expires_at_milliseconds: Option<u64>,
 }
 
 impl SemanticPriceAuthorization {
     pub(crate) fn new(
-        per_node_maximums: BTreeMap<SymbolId, Option<f64>>,
+        per_node_maximums: BTreeMap<NodeKey, Option<f64>>,
         cumulative_cap: Option<f64>,
         expires_at_milliseconds: Option<u64>,
     ) -> Self {
@@ -518,7 +526,7 @@ impl SemanticPriceAuthorization {
         }
     }
 
-    pub(crate) fn per_node_maximums(&self) -> &BTreeMap<SymbolId, Option<f64>> {
+    pub(crate) fn per_node_maximums(&self) -> &BTreeMap<NodeKey, Option<f64>> {
         &self.per_node_maximums
     }
 
@@ -533,12 +541,12 @@ impl SemanticPriceAuthorization {
 
 #[derive(Clone, Debug)]
 pub(crate) struct RunQuoteBinding {
-    targets: Vec<SymbolId>,
-    closure: Vec<SymbolId>,
-    edges: BTreeMap<SymbolId, Vec<SymbolId>>,
+    targets: Vec<NodeKey>,
+    closure: Vec<NodeKey>,
+    edges: BTreeMap<NodeKey, Vec<NodeKey>>,
     source_revisions: BTreeMap<WorkspacePath, FileRevision>,
-    output_baselines: BTreeMap<SymbolId, Vec<SemanticFileBaseline>>,
-    schema_revisions: BTreeMap<SymbolId, String>,
+    output_baselines: BTreeMap<NodeKey, Vec<SemanticFileBaseline>>,
+    schema_revisions: BTreeMap<NodeKey, String>,
     connection_revisions: BTreeMap<String, String>,
     price_authorization: Option<SemanticPriceAuthorization>,
 }
@@ -549,12 +557,12 @@ impl RunQuoteBinding {
         reason = "the quote binding records each independent frozen input of the run plan"
     )]
     pub(crate) fn new(
-        targets: Vec<SymbolId>,
-        closure: Vec<SymbolId>,
-        edges: BTreeMap<SymbolId, Vec<SymbolId>>,
+        targets: Vec<NodeKey>,
+        closure: Vec<NodeKey>,
+        edges: BTreeMap<NodeKey, Vec<NodeKey>>,
         source_revisions: BTreeMap<WorkspacePath, FileRevision>,
-        output_baselines: BTreeMap<SymbolId, Vec<SemanticFileBaseline>>,
-        schema_revisions: BTreeMap<SymbolId, String>,
+        output_baselines: BTreeMap<NodeKey, Vec<SemanticFileBaseline>>,
+        schema_revisions: BTreeMap<NodeKey, String>,
         connection_revisions: BTreeMap<String, String>,
         price_authorization: Option<SemanticPriceAuthorization>,
     ) -> Self {
@@ -570,15 +578,15 @@ impl RunQuoteBinding {
         }
     }
 
-    pub(crate) fn targets(&self) -> &[SymbolId] {
+    pub(crate) fn targets(&self) -> &[NodeKey] {
         &self.targets
     }
 
-    pub(crate) fn closure(&self) -> &[SymbolId] {
+    pub(crate) fn closure(&self) -> &[NodeKey] {
         &self.closure
     }
 
-    pub(crate) fn edges(&self) -> &BTreeMap<SymbolId, Vec<SymbolId>> {
+    pub(crate) fn edges(&self) -> &BTreeMap<NodeKey, Vec<NodeKey>> {
         &self.edges
     }
 
@@ -586,11 +594,11 @@ impl RunQuoteBinding {
         &self.source_revisions
     }
 
-    pub(crate) fn output_baselines(&self) -> &BTreeMap<SymbolId, Vec<SemanticFileBaseline>> {
+    pub(crate) fn output_baselines(&self) -> &BTreeMap<NodeKey, Vec<SemanticFileBaseline>> {
         &self.output_baselines
     }
 
-    pub(crate) fn schema_revisions(&self) -> &BTreeMap<SymbolId, String> {
+    pub(crate) fn schema_revisions(&self) -> &BTreeMap<NodeKey, String> {
         &self.schema_revisions
     }
 
@@ -607,7 +615,7 @@ impl RunQuoteBinding {
 pub(crate) struct SemanticAttempt {
     run_id: RunId,
     attempt_id: TaskId,
-    node: SymbolId,
+    node: NodeKey,
     fingerprint: String,
     dependency_fingerprint: Option<String>,
     approved_quote: RunQuote,
@@ -619,7 +627,7 @@ impl SemanticAttempt {
     pub(crate) fn new(
         run_id: RunId,
         attempt_id: TaskId,
-        node: SymbolId,
+        node: NodeKey,
         fingerprint: impl Into<String>,
         approved_quote: RunQuote,
         source_baselines: Vec<SemanticFileBaseline>,
@@ -650,7 +658,7 @@ impl SemanticAttempt {
         &self.attempt_id
     }
 
-    pub(crate) fn node(&self) -> &SymbolId {
+    pub(crate) fn node(&self) -> &NodeKey {
         &self.node
     }
 
@@ -688,17 +696,22 @@ impl TaskCheckpointSink for SemanticCheckpointSink {
 }
 
 struct SemanticLayers {
-    layers: Vec<Vec<SymbolId>>,
-    reused: Vec<SymbolId>,
+    scope: SymbolScope,
+    layers: Vec<Vec<NodeKey>>,
+    reused: Vec<NodeKey>,
     skipped: Vec<SkippedNode>,
 }
 
 impl SemanticLayers {
-    fn scheduled(&self) -> Vec<SymbolId> {
+    fn skipped_key(&self, skipped: &SkippedNode) -> NodeKey {
+        NodeKey::new(self.scope.clone(), skipped.node().clone())
+    }
+
+    fn scheduled(&self) -> Vec<NodeKey> {
         self.layers.iter().flatten().cloned().collect()
     }
 
-    fn closure(&self) -> Vec<SymbolId> {
+    fn closure(&self) -> Vec<NodeKey> {
         let mut nodes = BTreeSet::new();
         for node in self.layers.iter().flatten() {
             nodes.insert(node.clone());
@@ -706,8 +719,8 @@ impl SemanticLayers {
         for node in &self.reused {
             nodes.insert(node.clone());
         }
-        for node in &self.skipped {
-            nodes.insert(node.node().clone());
+        for skipped in &self.skipped {
+            nodes.insert(self.skipped_key(skipped));
         }
         nodes.into_iter().collect()
     }
@@ -829,15 +842,17 @@ fn error_param(error: &AppError, key: &str) -> Option<String> {
     }
 }
 
-fn output_record_path(node: &SymbolId, kind: GenerationKind) -> Result<WorkspacePath, AppError> {
-    let name = match kind {
-        GenerationKind::Text => format!("results/{}.md", node.as_str()),
+fn output_record_path(
+    node: &NodeKey,
+    kind: GenerationKind,
+) -> Result<WorkspacePath, AppError> {
+    match kind {
+        GenerationKind::Text => crate::semantic_canvas::result_path_for_key(node, "md"),
         GenerationKind::Image | GenerationKind::Video | GenerationKind::Audio => {
-            format!("results/{}.json", node.as_str())
+            crate::semantic_canvas::result_path_for_key(node, "json")
         }
-        _ => format!("results/{}.json", node.as_str()),
-    };
-    WorkspacePath::parse(&name).map_err(AppError::from)
+        _ => crate::semantic_canvas::result_path_for_key(node, "json"),
+    }
 }
 
 fn normalize_price(price: Option<ProviderPrice>) -> Option<ProviderPrice> {
@@ -936,7 +951,7 @@ fn price_authorization(entries: &[RunQuoteEntry]) -> SemanticPriceAuthorization 
     )
 }
 
-fn requoted_quote(quote: &RunQuote, node: &SymbolId, state: RunQuoteState) -> RunQuote {
+fn requoted_quote(quote: &RunQuote, node: &NodeKey, state: RunQuoteState) -> RunQuote {
     let entries = quote
         .entries()
         .iter()
@@ -978,7 +993,7 @@ fn requoted_quote(quote: &RunQuote, node: &SymbolId, state: RunQuoteState) -> Ru
 
 fn within_price_limits(
     quote: &RunQuote,
-    node: &SymbolId,
+    node: &NodeKey,
     total: Option<f64>,
     consumed: f64,
 ) -> bool {
@@ -1001,7 +1016,7 @@ fn within_price_limits(
     true
 }
 
-fn failed_outcome(node: &SymbolId, error: &AppError) -> SemanticRunOutcome {
+fn failed_outcome(node: &NodeKey, error: &AppError) -> SemanticRunOutcome {
     SemanticRunOutcome::new(node.clone(), RunDisposition::Failed)
         .with_diagnostics(vec![diagnostic_from_error(error)])
 }
@@ -1103,12 +1118,16 @@ impl AppHandle {
 
     async fn preview_compilation_inner(
         &self,
-        node: SymbolId,
+        node: NodeKey,
         cancel: CancellationToken,
     ) -> Result<CompileResult, AppError> {
         self.flush_project_edits().await?;
         let scope = self.capture_semantic_scope()?;
-        let Some(row) = scope.snapshot().core().row(node.as_str()) else {
+        let Some(row) = scope
+            .snapshot()
+            .core()
+            .row_in_scope(node.scope(), node.id().as_str())
+        else {
             return Ok(CompileResult::Invalid(vec![Diagnostic::new(
                 DiagnosticCode::new("project_model.ref.root_missing"),
                 Severity::Error,
@@ -1139,12 +1158,16 @@ impl AppHandle {
 
     pub(crate) async fn preview_compilation_for_prompt_inner(
         &self,
-        node: SymbolId,
+        node: NodeKey,
         prompt: String,
         cancel: CancellationToken,
     ) -> Result<CompileResult, AppError> {
         let scope = self.capture_semantic_scope()?;
-        let Some(row) = scope.snapshot().core().row(node.as_str()) else {
+        let Some(row) = scope
+            .snapshot()
+            .core()
+            .row_in_scope(node.scope(), node.id().as_str())
+        else {
             return Ok(CompileResult::Invalid(vec![Diagnostic::new(
                 DiagnosticCode::new("project_model.ref.root_missing"),
                 Severity::Error,
@@ -1204,7 +1227,7 @@ impl AppHandle {
     async fn capture_source_revisions(
         &self,
         scope: &SemanticRunScope,
-        closure: &[SymbolId],
+        closure: &[NodeKey],
     ) -> Result<BTreeMap<WorkspacePath, FileRevision>, AppError> {
         let mut paths = BTreeSet::new();
         paths.insert(WorkspacePath::parse("openflow.toml")?);
@@ -1227,15 +1250,12 @@ impl AppHandle {
     async fn capture_output_baselines(
         &self,
         scope: &SemanticRunScope,
-        closure: &[SymbolId],
+        closure: &[NodeKey],
         cancel: &CancellationToken,
-    ) -> Result<BTreeMap<SymbolId, Vec<SemanticFileBaseline>>, AppError> {
+    ) -> Result<BTreeMap<NodeKey, Vec<SemanticFileBaseline>>, AppError> {
         let mut baselines = BTreeMap::new();
         for node in closure {
-            let paths = [
-                WorkspacePath::parse(&format!("results/{}.json", node.as_str()))?,
-                WorkspacePath::parse(&format!("results/{}.md", node.as_str()))?,
-            ];
+            let paths = crate::semantic_canvas::result_paths_in(node.scope(), node.id())?;
             let mut node_baselines = Vec::with_capacity(paths.len());
             for path in paths {
                 node_baselines.push(output_baseline(scope, &path, cancel).await?);
@@ -1247,12 +1267,19 @@ impl AppHandle {
 
     async fn build_semantic_quote(
         &self,
-        targets: Vec<SymbolId>,
+        targets: Vec<NodeKey>,
         single: bool,
         cancel: CancellationToken,
     ) -> Result<RunQuote, AppError> {
         self.flush_project_edits().await?;
         let initial_scope = self.capture_semantic_scope()?;
+        let Some(first) = targets.first() else {
+            return Err(app_error("app.node_not_runnable"));
+        };
+        let target_scope = first.scope().clone();
+        if targets.iter().any(|key| key.scope() != &target_scope) {
+            return Err(app_error("app.invalid_parameter"));
+        }
         validate_semantic_targets(&initial_scope, &targets)?;
         self.ensure_freshness_verified_for_targets(&initial_scope, &targets, &cancel)
             .await?;
@@ -1260,7 +1287,7 @@ impl AppHandle {
         let plan = if single {
             plan_single_node(&scope, &targets)
         } else {
-            plan_layered_nodes(&scope, &targets)?
+            plan_layered_nodes(&scope, &target_scope, &targets)?
         };
         let client = self.semantic_quote_media_client().await?;
         let scheduled = plan.scheduled();
@@ -1276,7 +1303,7 @@ impl AppHandle {
             let prerequisite = scope
                 .snapshot()
                 .core()
-                .dependencies(node)
+                .dependencies_in(node)
                 .iter()
                 .any(|dependency| scheduled_set.contains(*dependency));
             let reason = RunQuoteReason::Scheduled { prerequisite };
@@ -1331,7 +1358,7 @@ impl AppHandle {
                 },
             };
             entries.push(RunQuoteEntry::new(
-                skipped.node().clone(),
+                plan.skipped_key(skipped),
                 reason,
                 snapshot_version,
                 RunQuoteState::Unknown,
@@ -1344,7 +1371,7 @@ impl AppHandle {
             let dependencies = scope
                 .snapshot()
                 .core()
-                .dependencies(node)
+                .dependencies_in(node)
                 .into_iter()
                 .filter(|dependency| closure_set.contains(*dependency))
                 .cloned()
@@ -1465,7 +1492,7 @@ impl AppHandle {
     async fn authorize_semantic_price(
         &self,
         quote: &mut RunQuote,
-        node: &SymbolId,
+        node: &NodeKey,
         actual: Option<ProviderPrice>,
         approval: &mut SemanticPriceApproval<'_>,
     ) -> Result<bool, AppError> {
@@ -1535,7 +1562,7 @@ impl AppHandle {
         &self,
         scope: &SemanticRunScope,
         quote: &RunQuote,
-        node: &SymbolId,
+        node: &NodeKey,
         prepared: PreparedSemanticRequest,
         request: SemanticProviderRequest,
         cancel: CancellationToken,
@@ -1621,7 +1648,7 @@ impl AppHandle {
 
     async fn adopt_semantic_node(
         &self,
-        node: &SymbolId,
+        node: &NodeKey,
         candidates: &[CandidateTake],
         cancel: &CancellationToken,
     ) -> Result<Option<CandidateTakeId>, AppError> {
@@ -1661,13 +1688,16 @@ impl AppHandle {
         &self,
         scope: &SemanticRunScope,
         quote: &RunQuote,
-        node: &SymbolId,
+        node: &NodeKey,
         cancel: &CancellationToken,
     ) -> Result<bool, AppError> {
         let Some(baselines) = quote.binding().output_baselines().get(node) else {
             return Ok(false);
         };
-        let row = scope.snapshot().core().row(node.as_str());
+        let row = scope
+            .snapshot()
+            .core()
+            .row_in_scope(node.scope(), node.id().as_str());
         let kind = row
             .and_then(|row| row.generation_kind())
             .unwrap_or(GenerationKind::Text);
@@ -1712,8 +1742,8 @@ impl AppHandle {
                 .await?;
         }
         let mut current_quote = quote.clone();
-        let mut outcomes: BTreeMap<SymbolId, SemanticRunOutcome> = BTreeMap::new();
-        let mut available: HashSet<SymbolId> = HashSet::new();
+        let mut outcomes: BTreeMap<NodeKey, SemanticRunOutcome> = BTreeMap::new();
+        let mut available: HashSet<NodeKey> = HashSet::new();
         for entry in quote.entries() {
             match entry.reason() {
                 RunQuoteReason::Reused { locked } => {
@@ -1746,7 +1776,7 @@ impl AppHandle {
                 RunQuoteReason::Scheduled { .. } => {}
             }
         }
-        let mut blocked: HashSet<SymbolId> = HashSet::new();
+        let mut blocked: HashSet<NodeKey> = HashSet::new();
         let mut cancelled = false;
         let mut approval = SemanticPriceApproval::new(
             project_id,
@@ -1786,8 +1816,8 @@ impl AppHandle {
                 continue;
             }
             let scope = self.capture_semantic_scope()?;
-            let mut prepared_nodes: Vec<(SymbolId, PreparedSemanticRequest)> = Vec::new();
-            let mut executable: Vec<(SymbolId, PreparedSemanticRequest, SemanticProviderRequest)> =
+            let mut prepared_nodes: Vec<(NodeKey, PreparedSemanticRequest)> = Vec::new();
+            let mut executable: Vec<(NodeKey, PreparedSemanticRequest, SemanticProviderRequest)> =
                 Vec::new();
             let client = self.semantic_quote_media_client().await?;
             for node in &runnable {
@@ -1842,7 +1872,7 @@ impl AppHandle {
                 }
             }
             let mut layer_candidates = Vec::new();
-            let mut candidates_by_node: BTreeMap<SymbolId, Vec<CandidateTake>> = BTreeMap::new();
+            let mut candidates_by_node: BTreeMap<NodeKey, Vec<CandidateTake>> = BTreeMap::new();
             for batch in executable.chunks(SEMANTIC_MAX_CONCURRENCY) {
                 let mut join = tokio::task::JoinSet::new();
                 for (node, prepared, request) in batch {
@@ -1999,17 +2029,17 @@ impl AppHandle {
     }
 }
 
-fn node_file(scope: &SemanticRunScope, node: &SymbolId) -> Option<String> {
+fn node_file(scope: &SemanticRunScope, node: &NodeKey) -> Option<String> {
     scope
         .snapshot()
         .core()
-        .row(node.as_str())
+        .row_in_scope(node.scope(), node.id().as_str())
         .map(|row| row.file().to_owned())
 }
 
 fn validate_semantic_targets(
     scope: &SemanticRunScope,
-    targets: &[SymbolId],
+    targets: &[NodeKey],
 ) -> Result<(), AppError> {
     if targets.is_empty() {
         return Err(app_error("app.node_not_runnable"));
@@ -2018,7 +2048,7 @@ fn validate_semantic_targets(
         let row = scope
             .snapshot()
             .core()
-            .row(target.as_str())
+            .row_in_scope(target.scope(), target.id().as_str())
             .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
         if row.category() != SymbolCategory::GenerationNode {
             return Err(app_error("app.node_not_runnable"));
@@ -2029,33 +2059,54 @@ fn validate_semantic_targets(
 
 fn plan_layered_nodes(
     scope: &SemanticRunScope,
-    targets: &[SymbolId],
+    target_scope: &SymbolScope,
+    targets: &[NodeKey],
 ) -> Result<SemanticLayers, AppError> {
-    let layers = plan_run(scope.snapshot().core(), targets).map_err(plan_diagnostic_error)?;
+    let ids = targets
+        .iter()
+        .map(|key| key.id().clone())
+        .collect::<Vec<_>>();
+    let layers =
+        plan_run_in(scope.snapshot().core(), target_scope, &ids).map_err(plan_diagnostic_error)?;
+    let key = |id: &SymbolId| NodeKey::new(target_scope.clone(), id.clone());
     Ok(SemanticLayers {
-        layers: layers.layers().to_vec(),
-        reused: layers.reused().to_vec(),
+        scope: target_scope.clone(),
+        layers: layers
+            .layers()
+            .iter()
+            .map(|layer| layer.iter().map(key).collect())
+            .collect(),
+        reused: layers.reused().iter().map(key).collect(),
         skipped: layers.skipped().to_vec(),
     })
 }
 
-fn plan_single_node(scope: &SemanticRunScope, targets: &[SymbolId]) -> SemanticLayers {
+fn plan_single_node(scope: &SemanticRunScope, targets: &[NodeKey]) -> SemanticLayers {
     let mut layers = Vec::new();
     let mut reused = Vec::new();
     let mut skipped = Vec::new();
+    let target_scope = targets
+        .first()
+        .map(|key| key.scope().clone())
+        .unwrap_or(SymbolScope::Global);
     for node in targets {
-        let Some(row) = scope.snapshot().core().row(node.as_str()) else {
+        let Some(row) = scope
+            .snapshot()
+            .core()
+            .row_in_scope(node.scope(), node.id().as_str())
+        else {
             continue;
         };
         if row.generation_locked() {
-            skipped.push(SkippedNode::new(node.clone(), SkipReason::Locked));
-        } else if scope.snapshot().core().freshness(node) == Some(Freshness::Fresh) {
+            skipped.push(SkippedNode::new(node.id().clone(), SkipReason::Locked));
+        } else if scope.snapshot().core().freshness_in(node) == Some(Freshness::Fresh) {
             reused.push(node.clone());
         } else {
             layers.push(vec![node.clone()]);
         }
     }
     SemanticLayers {
+        scope: target_scope,
         layers,
         reused,
         skipped,
@@ -2091,7 +2142,7 @@ async fn output_baseline(
 impl AppHandle {
     async fn prepare_semantic_node(
         &self,
-        node: &SymbolId,
+        node: &NodeKey,
         cancel: &CancellationToken,
     ) -> Result<(SemanticRunScope, PreparedSemanticGeneration), AppError> {
         let mut attempts = 0;
@@ -2143,7 +2194,7 @@ impl AppHandle {
 
 pub(crate) fn spawn_preview_compilation(
     app: &AppHandle,
-    node: SymbolId,
+    node: NodeKey,
 ) -> Result<TaskHandle<CompileResult>, AppError> {
     app.spawn_semantic_task(
         TaskType::Other,
@@ -2156,7 +2207,7 @@ pub(crate) fn spawn_preview_compilation(
 
 pub(crate) fn spawn_preview_compilation_for_prompt(
     app: &AppHandle,
-    node: SymbolId,
+    node: NodeKey,
     prompt: String,
 ) -> Result<TaskHandle<CompileResult>, AppError> {
     app.spawn_semantic_task(
@@ -2172,7 +2223,7 @@ pub(crate) fn spawn_preview_compilation_for_prompt(
 
 pub(crate) fn spawn_plan_semantic_run(
     app: &AppHandle,
-    targets: Vec<SymbolId>,
+    targets: Vec<NodeKey>,
     single: bool,
 ) -> Result<TaskHandle<RunQuote>, AppError> {
     app.spawn_semantic_task(
@@ -2207,26 +2258,26 @@ impl AppHandle {
     async fn ensure_freshness_verified_for_targets(
         &self,
         scope: &SemanticRunScope,
-        targets: &[SymbolId],
+        targets: &[NodeKey],
         cancel: &CancellationToken,
     ) -> Result<(), AppError> {
         let core = scope.snapshot().core();
         let mut pending = std::collections::BTreeSet::new();
-        let mut queue: std::collections::VecDeque<SymbolId> = targets.iter().cloned().collect();
+        let mut queue: std::collections::VecDeque<NodeKey> = targets.iter().cloned().collect();
         let mut visited = std::collections::BTreeSet::new();
         while let Some(node) = queue.pop_front() {
             if !visited.insert(node.clone()) {
                 continue;
             }
-            if let Some(row) = core.row(node.as_str())
+            if let Some(row) = core.row_in_scope(node.scope(), node.id().as_str())
                 && row.category() == project_model::SymbolCategory::GenerationNode
             {
-                let freshness = core.freshness(&node);
+                let freshness = core.freshness_in(&node);
                 if freshness.is_none() || freshness == Some(Freshness::PendingFacts) {
                     pending.insert(node.clone());
                 }
             }
-            for dep in core.dependencies(&node) {
+            for dep in core.dependencies_in(&node) {
                 queue.push_back(dep.clone());
             }
         }

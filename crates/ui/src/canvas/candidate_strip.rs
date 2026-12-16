@@ -511,6 +511,7 @@ struct PendingCandidateConfirmation {
 pub struct CandidateStrip {
     app_state: Entity<AppState>,
     node: app::SymbolId,
+    node_key: app::NodeKey,
     candidates: Vec<app::CandidateTake>,
     selected: usize,
     phase: CandidateStripPhase,
@@ -530,7 +531,8 @@ pub struct CandidateStrip {
 }
 
 impl CandidateStrip {
-    pub fn new(app_state: Entity<AppState>, node: app::SymbolId, cx: &mut Context<Self>) -> Self {
+    pub fn new(app_state: Entity<AppState>, node_key: app::NodeKey, cx: &mut Context<Self>) -> Self {
+        let node = node_key.id().clone();
         let subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
             if matches!(event, AppStateEvent::TasksUpdated) {
                 this.sync_from_state(cx);
@@ -547,6 +549,7 @@ impl CandidateStrip {
         let mut strip = Self {
             app_state,
             node,
+            node_key,
             candidates: Vec::new(),
             selected: 0,
             phase: CandidateStripPhase::Idle,
@@ -657,7 +660,7 @@ impl CandidateStrip {
             let state = self.app_state.read(cx);
             (
                 state
-                    .semantic_candidates(&self.node)
+                    .semantic_candidates(&self.node_key)
                     .map(<[app::CandidateTake]>::to_vec),
                 state.node_is_generating(&self.node),
             )
@@ -692,7 +695,7 @@ impl CandidateStrip {
         self.refresh_generation = self.refresh_generation.wrapping_add(1);
         let generation = self.refresh_generation;
         let handle = self.app_state.read(cx).handle().clone();
-        let node = self.node.clone();
+        let node = self.node_key.clone();
         self.loading = true;
         self.error = None;
         cx.notify();
@@ -760,7 +763,7 @@ impl CandidateStrip {
         let request_epoch = epoch.clone();
         let request = app::AdoptSemanticTake::new(
             epoch,
-            self.node.clone(),
+            self.node_key.clone(),
             take.id().clone(),
             snapshot.version(),
         );
@@ -955,7 +958,7 @@ impl CandidateStrip {
         let entity_file = entity_row.file().to_owned();
         let snapshot_version = snapshot.version();
         let request_epoch = epoch.clone();
-        let node = self.node.clone();
+        let node = self.node_key.clone();
         let outcome = take.id().clone();
         let pending_action = if adopt_and_save {
             PendingCandidateAction::AdoptAndSave(target_spec.clone())

@@ -739,9 +739,10 @@ impl WorkspaceShell {
                     if this.mode == CenterMode::Document {
                         this.set_mode(CenterMode::Canvas, cx);
                     }
+                    let key = this.app_state.read(cx).node_key(&symbol);
                     let run_bar = canvas.read(cx).run_bar().clone();
                     run_bar.update(cx, |bar, cx| {
-                        bar.set_targets(vec![symbol], cx);
+                        bar.set_targets(vec![key], cx);
                         bar.plan(cx);
                     });
                 }
@@ -2081,7 +2082,7 @@ impl WorkspaceShell {
             SnapshotFixture::CreativeStudioStaleness => {
                 let snapshot = self.snapshot_semantic_source(cx)?;
                 let adopted_digests = BTreeMap::from([(
-                    "shot".to_owned(),
+                    app::NodeKey::global(app::SymbolId::parse("shot").expect("shot")),
                     AdoptedDigestRecord {
                         prompt_digest: Some("snapshot-previous-prompt-digest".to_owned()),
                         params_digest: Some("snapshot-previous-params-digest".to_owned()),
@@ -4370,9 +4371,10 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                     return;
                 }
                 let stale_ids = self.creative_studio.read(cx).state().stale_node_ids();
-                let targets: Vec<project_model::SymbolId> = stale_ids
+                let targets: Vec<app::NodeKey> = stale_ids
                     .iter()
                     .filter_map(|id| project_model::SymbolId::parse(id).ok())
+                    .map(|symbol| self.app_state.read(cx).node_key(&symbol))
                     .collect();
                 if targets.is_empty() {
                     return;
@@ -4923,13 +4925,14 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 let lightbox_generation = self.lightbox_load_generation;
                 let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();
+                let node_key = self.app_state.read(cx).node_key(&node);
                 self.creative_studio.update(cx, |panel, cx| {
                     panel.state_mut().lightbox_loading = true;
                     cx.notify();
                 });
                 cx.spawn(async move |this, cx| {
                     let mut error_message = None;
-                    let candidates = match handle.semantic_candidate_takes(node.clone()) {
+                    let candidates = match handle.semantic_candidate_takes(node_key) {
                         Ok(task) => match task.result().await {
                             Ok(candidates) => candidates,
                             Err(error) => {

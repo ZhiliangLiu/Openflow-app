@@ -225,13 +225,17 @@ pub fn reason_label(reason: app::RunQuoteReason) -> RunBarReason {
 
 pub fn plan_view(quote: &app::RunQuote, app_state: &AppState) -> RunBarPlan {
     let snapshot = app_state.semantic_snapshot();
-    let name = |node: &app::SymbolId| {
+    let name = |node: &app::NodeKey| {
         snapshot
-            .and_then(|snapshot| snapshot.row(node.as_str()))
+            .and_then(|snapshot| {
+                snapshot
+                    .core()
+                    .row_in_scope(node.scope(), node.id().as_str())
+            })
             .map(|row| SharedString::from(row.display_name().to_owned()))
-            .unwrap_or_else(|| SharedString::from(node.as_str().to_owned()))
+            .unwrap_or_else(|| SharedString::from(node.id().as_str().to_owned()))
     };
-    let mut scheduled: BTreeMap<app::SymbolId, RunBarEntry> = BTreeMap::new();
+    let mut scheduled: BTreeMap<app::NodeKey, RunBarEntry> = BTreeMap::new();
     let mut plan = RunBarPlan::default();
     for entry in quote.entries() {
         let reason = reason_label(entry.reason());
@@ -241,7 +245,7 @@ pub fn plan_view(quote: &app::RunQuote, app_state: &AppState) -> RunBarPlan {
         let waiting_for_upstream = matches!(entry.quote(), app::RunQuoteState::PendingUpstream);
         let detail = entry.diagnostics().first().map(format_diagnostic);
         let row = RunBarEntry {
-            node: entry.node().clone(),
+            node: entry.node().id().clone(),
             name: name(entry.node()),
             reason,
             price,
@@ -322,22 +326,25 @@ impl RunBarRequote {
 
 type LocateHandler = Rc<dyn Fn(&app::SymbolId, &mut Window, &mut App)>;
 
-pub fn scheduled_for_run(layers: &[Vec<app::SymbolId>], node: &app::SymbolId) -> bool {
-    layers.iter().flatten().any(|scheduled| scheduled == node)
+pub fn scheduled_for_run(layers: &[Vec<app::NodeKey>], node: &app::SymbolId) -> bool {
+    layers
+        .iter()
+        .flatten()
+        .any(|scheduled| scheduled.id() == node)
 }
 
-fn scheduled_after_layer(layers: &[Vec<app::SymbolId>], layer: usize) -> Vec<app::SymbolId> {
+fn scheduled_after_layer(layers: &[Vec<app::NodeKey>], layer: usize) -> Vec<app::SymbolId> {
     layers
         .iter()
         .skip(layer.saturating_add(1))
         .flatten()
-        .cloned()
+        .map(|node| node.id().clone())
         .collect()
 }
 
 pub struct RunBar {
     app_state: Entity<AppState>,
-    targets: Vec<app::SymbolId>,
+    targets: Vec<app::NodeKey>,
     phase: RunBarPhase,
     quote: Option<app::RunQuote>,
     plan: Option<RunBarPlan>,
@@ -431,7 +438,7 @@ impl RunBar {
 
     pub fn node_is_active(&self, node: &app::SymbolId) -> bool {
         match self.phase {
-            RunBarPhase::Planning => self.targets.contains(node),
+            RunBarPhase::Planning => self.targets.iter().any(|key| key.id() == node),
             RunBarPhase::Running | RunBarPhase::Gate | RunBarPhase::Requote => self
                 .quote
                 .as_ref()
@@ -472,7 +479,7 @@ impl RunBar {
         cx.notify();
     }
 
-    pub fn set_targets(&mut self, targets: Vec<app::SymbolId>, cx: &mut Context<Self>) {
+    pub fn set_targets(&mut self, targets: Vec<app::NodeKey>, cx: &mut Context<Self>) {
         if self.targets == targets {
             return;
         }
@@ -567,7 +574,10 @@ impl RunBar {
         if targets.is_empty() {
             return;
         }
-        self.targets = targets;
+        self.targets = targets
+            .into_iter()
+            .map(|node| self.app_state.read(cx).node_key(&node))
+            .collect();
         self.plan(cx);
     }
 
@@ -588,7 +598,12 @@ impl RunBar {
             cx.notify();
             return;
         };
-        let scheduled_nodes = quote.layers().iter().flatten().cloned().collect::<Vec<_>>();
+        let scheduled_nodes = quote
+            .layers()
+            .iter()
+            .flatten()
+            .map(|node| node.id().clone())
+            .collect::<Vec<_>>();
         let handle = self.app_state.read(cx).handle().clone();
         match handle.run_semantic_plan(quote, mode) {
             Ok(task) => {
@@ -716,11 +731,17 @@ impl RunBar {
             .map(|outcome| {
                 let name = snapshot
                     .as_ref()
-                    .and_then(|snapshot| snapshot.row(outcome.node().as_str()))
+                    .and_then(|snapshot| {
+                        snapshot
+                            .core()
+                            .row_in_scope(outcome.node().scope(), outcome.node().id().as_str())
+                    })
                     .map(|row| SharedString::from(row.display_name().to_owned()))
-                    .unwrap_or_else(|| SharedString::from(outcome.node().as_str().to_owned()));
+                    .unwrap_or_else(|| {
+                        SharedString::from(outcome.node().id().as_str().to_owned())
+                    });
                 RunBarOutcome {
-                    node: outcome.node().clone(),
+                    node: outcome.node().id().clone(),
                     name,
                     disposition: outcome.disposition(),
                     candidates: outcome.candidates().len(),
@@ -887,7 +908,7 @@ impl RunBar {
         candidates: &[app::CandidateTake],
         cx: &mut Context<Self>,
     ) -> Vec<Entity<CandidateStrip>> {
-        let mut grouped: BTreeMap<app::SymbolId, Vec<app::CandidateTake>> = BTreeMap::new();
+        let mut grouped: BTreeMap<app::NodeKey, Vec<app::CandidateTake>> = BTreeMap::new();
         for take in candidates {
             grouped
                 .entry(take.node().clone())

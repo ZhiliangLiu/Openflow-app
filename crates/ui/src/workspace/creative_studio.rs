@@ -494,7 +494,7 @@ impl CreativeStudioState {
     pub fn refresh_staleness_from_snapshot(
         &mut self,
         snapshot: &SemanticSnapshot,
-        adopted_digests: &BTreeMap<String, AdoptedDigestRecord>,
+        adopted_digests: &BTreeMap<app::NodeKey, AdoptedDigestRecord>,
     ) {
         self.staleness_by_node.clear();
         for row in snapshot.symbols() {
@@ -502,7 +502,8 @@ impl CreativeStudioState {
                 continue;
             }
             let node_id = row.root();
-            let previous = adopted_digests.get(node_id.as_str());
+            let node_key = app::NodeKey::new(row.scope().clone(), node_id.clone());
+            let previous = adopted_digests.get(&node_key);
             if let Some(explanation) =
                 CreativeWorkflowService::explain_node_staleness(snapshot, node_id, previous)
                 && !explanation.causes.is_empty()

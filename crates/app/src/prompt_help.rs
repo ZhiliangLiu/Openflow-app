@@ -1897,7 +1897,8 @@ pub(crate) async fn build_turn_context(
         .map(str::to_owned)
         .or_else(|| model_defaults.map(|selection| selection.model().to_owned()))
         .unwrap_or_else(|| "unknown".to_owned());
-    let schema = handle.semantic_node_schema_in_runtime(node).await;
+    let node_key = project_model::NodeKey::global(node.clone());
+    let schema = handle.semantic_node_schema_in_runtime(&node_key).await;
     let schema_details = render_schema_details(schema.as_ref());
     let family = schema
         .as_ref()
@@ -2178,7 +2179,7 @@ pub(crate) async fn build_turn_context(
     let compile_preview = compile_preview_section(
         handle
             .preview_compilation_for_prompt_inner(
-                node.clone(),
+                project_model::NodeKey::global(node.clone()),
                 live_prompt.to_owned(),
                 CancellationToken::new(),
             )
@@ -2528,7 +2529,7 @@ pub(crate) async fn validate_proposed_prompt(
     }
     let compile_result = handle
         .preview_compilation_for_prompt_inner(
-            node.clone(),
+            project_model::NodeKey::global(node.clone()),
             prompt.to_owned(),
             CancellationToken::new(),
         )
@@ -2664,7 +2665,7 @@ async fn remove_workspace_file(
 impl AppHandle {
     pub fn preview_compilation_for_prompt(
         &self,
-        node: SymbolId,
+        node: project_model::NodeKey,
         prompt: String,
     ) -> Result<crate::TaskHandle<CompileResult>, AppError> {
         crate::semantic_run::spawn_preview_compilation_for_prompt(self, node, prompt)

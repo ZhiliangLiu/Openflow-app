@@ -94,6 +94,26 @@ const PROJECT_FILE_DIRECTORIES: [&str; 1] = [".openflow/trash"];
 const CREATED_PARENT_DIRECTORIES: [&str; 2] = ["media", ".openflow"];
 const MAXIMUM_SOURCE_DEPTH: u32 = 32;
 
+pub(crate) fn node_key_text(key: &NodeKey) -> String {
+    key.to_string()
+}
+
+pub(crate) fn row_node_key(row: &project_model::SymbolRow) -> NodeKey {
+    NodeKey::new(row.scope().clone(), row.root().clone())
+}
+
+pub(crate) fn parse_node_key_text(value: &str) -> Option<NodeKey> {
+    if let Some((scope, id)) = value.split_once("::") {
+        if let Ok(scope) = SymbolScope::parse(scope)
+            && let Ok(id) = SymbolId::parse(id)
+        {
+            return Some(NodeKey::new(scope, id));
+        }
+        return None;
+    }
+    SymbolId::parse(value).ok().map(NodeKey::global)
+}
+
 fn is_os_metadata_name(name: &str) -> bool {
     matches!(
         name,
@@ -504,7 +524,7 @@ impl ManifestOverview {
 pub(crate) struct SemanticSnapshotChange {
     pub(crate) snapshot: Arc<SemanticSnapshot>,
     pub(crate) symbols: Vec<SymbolId>,
-    pub(crate) invalidated: BTreeSet<SymbolId>,
+    pub(crate) invalidated: BTreeSet<NodeKey>,
 }
 
 pub(crate) struct SnapshotOutcome {
@@ -514,7 +534,7 @@ pub(crate) struct SnapshotOutcome {
     pub(crate) can_undo: bool,
     pub(crate) can_redo: bool,
     pub(crate) recorded_in_history: bool,
-    pub(crate) invalidated: BTreeSet<SymbolId>,
+    pub(crate) invalidated: BTreeSet<NodeKey>,
 }
 
 #[derive(Clone, Debug)]
@@ -599,11 +619,20 @@ impl ProjectLocalState {
     }
 
     pub fn budget_ledger(&self) -> project_model::ProjectBudgetLedger {
-        self.value
+        let mut ledger: project_model::ProjectBudgetLedger = self
+            .value
             .get("creative_studio")
             .and_then(|s| s.get("budget_ledger"))
             .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        for entry in &mut ledger.entries {
+            if !entry.node_id.contains("::")
+                && let Ok(id) = SymbolId::parse(&entry.node_id)
+            {
+                entry.node_id = node_key_text(&NodeKey::global(id));
+            }
+        }
+        ledger
     }
 
     pub fn set_budget_ledger(&mut self, ledger: &project_model::ProjectBudgetLedger) {
@@ -625,7 +654,7 @@ impl ProjectLocalState {
 
     pub fn adopted_digests(
         &self,
-    ) -> std::collections::BTreeMap<String, project_model::AdoptedDigestRecord> {
+    ) -> std::collections::BTreeMap<NodeKey, project_model::AdoptedDigestRecord> {
         self.value
             .get("creative_studio")
             .and_then(|s| s.get("adopted_digests"))
@@ -634,9 +663,10 @@ impl ProjectLocalState {
                 entries
                     .iter()
                     .filter_map(|(node, value)| {
+                        let key = parse_node_key_text(node)?;
                         serde_json::from_value(value.clone())
                             .ok()
-                            .map(|record| (node.clone(), record))
+                            .map(|record| (key, record))
                     })
                     .collect()
             })
@@ -645,7 +675,7 @@ impl ProjectLocalState {
 
     pub fn set_adopted_digests(
         &mut self,
-        digests: &std::collections::BTreeMap<String, project_model::AdoptedDigestRecord>,
+        digests: &std::collections::BTreeMap<NodeKey, project_model::AdoptedDigestRecord>,
     ) {
         let Some(root) = self.root_mut() else {
             return;
@@ -656,10 +686,14 @@ impl ProjectLocalState {
         if !studio.is_object() {
             *studio = Value::Object(Default::default());
         }
-        if let Some(obj) = studio.as_object_mut()
-            && let Ok(val) = serde_json::to_value(digests)
-        {
-            obj.insert("adopted_digests".to_owned(), val);
+        if let Some(obj) = studio.as_object_mut() {
+            let mut entries = serde_json::Map::new();
+            for (key, record) in digests {
+                if let Ok(value) = serde_json::to_value(record) {
+                    entries.insert(node_key_text(key), value);
+                }
+            }
+            obj.insert("adopted_digests".to_owned(), Value::Object(entries));
         }
     }
 
@@ -995,6 +1029,54 @@ fn parse_delta(
         ),
         diagnostics,
     )
+}
+
+pub(crate) fn flattened_scope_snapshot(
+    semantic: &SemanticProject,
+    snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
+) -> Result<CoreSemanticSnapshot, AppError> {
+    if scope.is_global() {
+        return Ok(snapshot.core().clone());
+    }
+    let sources = semantic.snapshot_state().sources;
+    let mut update = SemanticUpdate::new();
+    for (path, record) in &sources {
+        let (source_scope, category) = project_model::classify_project_path(path);
+        let rewritten = if source_scope.is_global() {
+            match category {
+                project_model::SourceCategory::Entity
+                | project_model::SourceCategory::Document => path.clone(),
+                project_model::SourceCategory::Manifest => continue,
+                project_model::SourceCategory::GenerationNode
+                | project_model::SourceCategory::MediaOutput
+                | project_model::SourceCategory::TextOutput
+                | project_model::SourceCategory::Opaque => continue,
+                _ => continue,
+            }
+        } else if &source_scope == scope {
+            let leaf = path.rsplit('/').next().unwrap_or_default();
+            match category {
+                project_model::SourceCategory::GenerationNode => format!("nodes/{leaf}"),
+                project_model::SourceCategory::MediaOutput
+                | project_model::SourceCategory::TextOutput => format!("results/{leaf}"),
+                project_model::SourceCategory::Entity
+                | project_model::SourceCategory::Document
+                | project_model::SourceCategory::Manifest
+                | project_model::SourceCategory::Opaque => continue,
+                _ => continue,
+            }
+        } else {
+            continue;
+        };
+        let Some(text) = snapshot.text(path) else {
+            continue;
+        };
+        let rewritten = WorkspacePath::parse(&rewritten)?;
+        let (delta, _) = parse_delta(&rewritten, &record.revision, text.as_bytes());
+        update = update.with_file(delta);
+    }
+    Ok(update_snapshot(None, update))
 }
 
 fn bounded_description(description: &str) -> String {
@@ -1422,7 +1504,7 @@ impl SemanticProject {
             defaults_changed,
         );
         for node in &cleared {
-            update = update.without_freshness_input(node.clone());
+            update = update.without_freshness_input_in(node.scope().clone(), node.id().clone());
         }
         let core = update_snapshot(Some(&previous), update);
         let invalidated = collect_affected_nodes(
@@ -1480,7 +1562,7 @@ impl SemanticProject {
         let invalidated = collect_affected_nodes(Some(&previous), &previous, paths, &[], false);
         let mut update = SemanticUpdate::new();
         for node in &invalidated {
-            update = update.without_freshness_input(node.clone());
+            update = update.without_freshness_input_in(node.scope().clone(), node.id().clone());
         }
         let core = update_snapshot(Some(&previous), update);
         let snapshot = Arc::new(
@@ -1528,10 +1610,11 @@ impl SemanticProject {
         let mut symbols = changed_symbols(&previous, &core, &changed_paths);
         for row in core.symbols() {
             if row.category() == SymbolCategory::GenerationNode {
-                let symbol = row.root();
-                if previous.freshness(symbol) != core.freshness(symbol) && !symbols.contains(symbol)
+                let key = row_node_key(row);
+                if previous.freshness_in(&key) != core.freshness_in(&key)
+                    && !symbols.contains(row.root())
                 {
-                    symbols.push(symbol.clone());
+                    symbols.push(row.root().clone());
                 }
             }
         }
@@ -1676,7 +1759,7 @@ impl SemanticProject {
             (Arc::clone(&data.snapshot), Vec::new(), BTreeSet::new())
         } else {
             for node in &cleared {
-                update = update.without_freshness_input(node.clone());
+                update = update.without_freshness_input_in(node.scope().clone(), node.id().clone());
             }
             let core = update_snapshot(Some(&previous), update);
             let invalidated = collect_affected_nodes(
@@ -2482,7 +2565,7 @@ impl AppHandle {
             update = update.with_media_facts(fact);
         }
         for node in &affected {
-            update = update.without_freshness_input(node.clone());
+            update = update.without_freshness_input_in(node.scope().clone(), node.id().clone());
         }
         let change = semantic.apply_semantic_update(expected_version, update)?;
         self.publish_snapshot_change(&semantic, &change, Vec::new());
@@ -2508,7 +2591,7 @@ impl AppHandle {
         &self,
         expected_version: u64,
         inputs: Vec<FreshnessInput>,
-        removed: Vec<SymbolId>,
+        removed: Vec<NodeKey>,
     ) -> Result<SemanticSnapshotChange, AppError> {
         let semantic = self.semantic_project()?;
         let mut update = SemanticUpdate::new();
@@ -2516,7 +2599,7 @@ impl AppHandle {
             update = update.with_freshness_input(input);
         }
         for node in removed {
-            update = update.without_freshness_input(node);
+            update = update.without_freshness_input_in(node.scope().clone(), node.id().clone());
         }
         let change = semantic.apply_semantic_update(expected_version, update)?;
         self.publish_snapshot_change(&semantic, &change, Vec::new());
@@ -2528,7 +2611,7 @@ impl AppHandle {
         epoch: &ProjectEpoch,
         expected_version: u64,
         inputs: Vec<FreshnessInput>,
-        removed: Vec<SymbolId>,
+        removed: Vec<NodeKey>,
     ) -> Result<SemanticSnapshotChange, AppError> {
         let semantic = self.semantic_project()?;
         if semantic.epoch().project() != epoch.project()
@@ -2542,7 +2625,7 @@ impl AppHandle {
     pub(crate) async fn recompute_freshness_for_nodes(
         &self,
         epoch: &ProjectEpoch,
-        nodes: BTreeSet<SymbolId>,
+        nodes: BTreeSet<NodeKey>,
         cancel: &CancellationToken,
     ) -> Result<(), AppError> {
         const MAX_ATTEMPTS: usize = 8;
@@ -2567,7 +2650,7 @@ impl AppHandle {
                 }
                 if snapshot
                     .core()
-                    .row(node.as_str())
+                    .row_in_scope(node.scope(), node.id().as_str())
                     .is_none_or(|row| row.category() != SymbolCategory::GenerationNode)
                 {
                     removed.push(node.clone());
@@ -2610,7 +2693,12 @@ impl AppHandle {
                             continue;
                         }
                     };
-                let mut input = FreshnessInput::new(node.clone(), compile_state, verification);
+                let mut input = FreshnessInput::new_in(
+                    node.scope().clone(),
+                    node.id().clone(),
+                    compile_state,
+                    verification,
+                );
                 if let Some((binding, _)) = binding {
                     input = input.with_run_fingerprint(binding.run_fingerprint);
                 }
@@ -3692,12 +3780,14 @@ impl AppHandle {
             | SemanticRenameRequest::Rename { .. } => None,
         };
         if let Some((from, to)) = rekey {
+            let from_key = NodeKey::global(from);
+            let to_key = NodeKey::global(to);
             crate::media_generation::rekey_generation_ownership(
                 &workspace,
                 &self.0.media,
                 epoch.project(),
-                &from,
-                &to,
+                &from_key,
+                &to_key,
                 &cancel,
             )
             .await
@@ -5793,12 +5883,12 @@ pub(crate) fn collect_affected_nodes(
     changed_paths: &[WorkspacePath],
     changed_media_paths: &[String],
     defaults_changed: bool,
-) -> BTreeSet<SymbolId> {
+) -> BTreeSet<NodeKey> {
     let mut seeds = BTreeSet::new();
     if defaults_changed {
         for row in current.symbols() {
             if row.category() == SymbolCategory::GenerationNode {
-                seeds.insert(row.root().clone());
+                seeds.insert(row_node_key(row));
             }
         }
         return seeds;
@@ -5808,23 +5898,20 @@ pub(crate) fn collect_affected_nodes(
         changed_media_paths.iter().map(String::as_str).collect();
     for path in changed_paths {
         let text = path.as_str();
-        if text.starts_with("canvases/") {
+        if text.starts_with("canvases/") && project_model::classify_project_path(text).1 == project_model::SourceCategory::Opaque {
             continue;
         }
-        if let Some(node_stem) = text.strip_prefix("results/").and_then(|rest| {
-            rest.strip_suffix(".json")
-                .or_else(|| rest.strip_suffix(".md"))
-        }) && let Ok(symbol) = SymbolId::parse(node_stem)
+        let (_, category) = project_model::classify_project_path(text);
+        if matches!(
+            category,
+            project_model::SourceCategory::MediaOutput | project_model::SourceCategory::TextOutput
+        ) && let Some(key) = crate::semantic_canvas::node_key_for_path(path)
         {
-            seeds.insert(symbol);
+            seeds.insert(key);
             continue;
         }
-        if let Some(node_stem) = text
-            .strip_prefix(".openflow/tasks/adoptions/")
-            .and_then(|rest| rest.strip_suffix(".json"))
-            && let Ok(symbol) = SymbolId::parse(node_stem)
-        {
-            seeds.insert(symbol);
+        if let Some(key) = crate::adoption_binding::key_from_path(text) {
+            seeds.insert(key);
             continue;
         }
         if text.starts_with("media/") {
@@ -5841,22 +5928,22 @@ pub(crate) fn collect_affected_nodes(
 
     let mut affected = BTreeSet::new();
     let mut visited = seeds.clone();
-    let mut queue: std::collections::VecDeque<SymbolId> = seeds.into_iter().collect();
-    while let Some(symbol) = queue.pop_front() {
+    let mut queue: std::collections::VecDeque<NodeKey> = seeds.into_iter().collect();
+    while let Some(key) = queue.pop_front() {
         if current
-            .row(symbol.as_str())
+            .row_in_scope(key.scope(), key.id().as_str())
             .is_some_and(|row| row.category() == SymbolCategory::GenerationNode)
         {
-            affected.insert(symbol.clone());
+            affected.insert(key.clone());
         }
         if let Some(prev) = previous {
-            for dependent in prev.dependents(&symbol) {
+            for dependent in prev.dependents_in(&key) {
                 if visited.insert(dependent.clone()) {
                     queue.push_back(dependent.clone());
                 }
             }
         }
-        for dependent in current.dependents(&symbol) {
+        for dependent in current.dependents_in(&key) {
             if visited.insert(dependent.clone()) {
                 queue.push_back(dependent.clone());
             }
@@ -5868,14 +5955,14 @@ pub(crate) fn collect_affected_nodes(
 fn collect_symbols_for_file(
     snapshot: Option<&CoreSemanticSnapshot>,
     file_path: &str,
-    seeds: &mut BTreeSet<SymbolId>,
+    seeds: &mut BTreeSet<NodeKey>,
 ) {
     let Some(snapshot) = snapshot else {
         return;
     };
     for row in snapshot.symbols() {
         if row.file() == file_path {
-            seeds.insert(row.root().clone());
+            seeds.insert(row_node_key(row));
         }
     }
 }
@@ -5883,7 +5970,7 @@ fn collect_symbols_for_file(
 fn collect_symbols_for_media(
     snapshot: Option<&CoreSemanticSnapshot>,
     media_targets: &BTreeSet<&str>,
-    seeds: &mut BTreeSet<SymbolId>,
+    seeds: &mut BTreeSet<NodeKey>,
 ) {
     let Some(snapshot) = snapshot else {
         return;
@@ -5892,13 +5979,13 @@ fn collect_symbols_for_media(
         if let Some(source) = row.media_source()
             && media_targets.contains(source)
         {
-            seeds.insert(row.root().clone());
+            seeds.insert(row_node_key(row));
         }
         if row.category() == SymbolCategory::GenerationNode
-            && let Some((output_path, _)) = snapshot.output_media(row.root())
+            && let Some((output_path, _)) = snapshot.output_media_in(&row_node_key(row))
             && media_targets.contains(output_path)
         {
-            seeds.insert(row.root().clone());
+            seeds.insert(row_node_key(row));
         }
     }
 }
@@ -5906,28 +5993,31 @@ fn collect_symbols_for_media(
 async fn verify_node_output_against_binding(
     workspace: &Workspace,
     semantic: &SemanticProject,
-    node: &SymbolId,
+    node: &NodeKey,
     binding: Option<&crate::adoption_binding::AdoptedNodeBinding>,
     cancel: &CancellationToken,
 ) -> Result<project_model::OutputVerification, AppError> {
-    let result_json = WorkspacePath::parse(&format!("results/{}.json", node.as_str()))?;
+    let paths = crate::semantic_canvas::result_paths_in(node.scope(), node.id())?;
+    let result_json = paths[0].clone();
+    let result_markdown = paths[1].clone();
     let output_path = match workspace.read(&result_json, cancel).await {
         Ok(content) => {
             let (bytes, revision) = content.into_parts();
             let Ok(text) = String::from_utf8(bytes) else {
                 return Ok(project_model::OutputVerification::Mismatched);
             };
-            let (parsed, _) =
-                project_model::parse_media_output(&text, node.as_str(), revision.as_str())
-                    .into_parts();
+            let (parsed, _) = project_model::parse_media_output(
+                &text,
+                node.id().as_str(),
+                revision.as_str(),
+            )
+            .into_parts();
             let Some(media_output) = parsed else {
                 return Ok(project_model::OutputVerification::Mismatched);
             };
             WorkspacePath::parse(media_output.source())?
         }
-        Err(WorkspaceError::NotFound) => {
-            WorkspacePath::parse(&format!("results/{}.md", node.as_str()))?
-        }
+        Err(WorkspaceError::NotFound) => result_markdown,
         Err(error) => return Err(error.into()),
     };
     let Some(info) = workspace.stat(&output_path).await? else {

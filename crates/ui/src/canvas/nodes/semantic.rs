@@ -2368,7 +2368,7 @@ pub struct SemanticCanvasPanel {
     run_bar: Entity<RunBar>,
     run_bar_phase: RunBarPhase,
     candidate_strip: Option<Entity<CandidateStrip>>,
-    candidate_node: Option<SymbolId>,
+    candidate_node: Option<app::NodeKey>,
     snap_to_grid: bool,
     focus_handle: FocusHandle,
     thumbnail_cache: Entity<ThumbnailCache>,
@@ -3628,6 +3628,8 @@ impl SemanticCanvasPanel {
     }
 
     fn sync_generation_targets(&mut self, cx: &mut Context<Self>) {
+        let scope = crate::state::app_state::canvas_scope_for_path(&self.path)
+            .unwrap_or(app::SymbolScope::Global);
         let mut selected = Vec::new();
         for id in self.selection.nodes() {
             if let Ok(id) = NodeId::parse(id.as_str())
@@ -3636,7 +3638,7 @@ impl SemanticCanvasPanel {
                 && let Some(address) = card.address()
                 && let Ok(symbol) = SymbolId::parse(address)
             {
-                selected.push(symbol);
+                selected.push(app::NodeKey::new(scope.clone(), symbol));
             }
         }
         let selection_targets = selected.clone();
@@ -3646,9 +3648,11 @@ impl SemanticCanvasPanel {
                 if card.generation().is_some()
                     && let Some(address) = card.address()
                     && let Ok(symbol) = SymbolId::parse(address)
-                    && !all.contains(&symbol)
                 {
-                    all.push(symbol);
+                    let key = app::NodeKey::new(scope.clone(), symbol);
+                    if !all.contains(&key) {
+                        all.push(key);
+                    }
                 }
             }
             all
@@ -3658,13 +3662,13 @@ impl SemanticCanvasPanel {
         self.run_bar
             .update(cx, |bar, cx| bar.set_targets(targets, cx));
         if selection_targets.len() == 1
-            && let Some(symbol) = selection_targets.first().cloned()
+            && let Some(key) = selection_targets.first().cloned()
         {
-            if self.candidate_node.as_ref() != Some(&symbol) {
+            if self.candidate_node.as_ref() != Some(&key) {
                 let app_state = self.app_state.clone();
                 self.candidate_strip =
-                    Some(cx.new(|cx| CandidateStrip::new(app_state, symbol.clone(), cx)));
-                self.candidate_node = Some(symbol);
+                    Some(cx.new(|cx| CandidateStrip::new(app_state, key.clone(), cx)));
+                self.candidate_node = Some(key);
             }
         } else {
             self.candidate_strip = None;

@@ -63,7 +63,7 @@ pub struct AppState {
     local_model: LocalModelSummary,
     asr_ready: bool,
     semantic_snapshot: Option<Arc<SemanticSnapshot>>,
-    semantic_candidates: HashMap<app::SymbolId, Vec<app::CandidateTake>>,
+    semantic_candidates: HashMap<app::NodeKey, Vec<app::CandidateTake>>,
     active_generation_tasks: HashMap<app::SymbolId, app::TaskId>,
     starting_generation_nodes: HashSet<app::SymbolId>,
     active_canvas: Option<WorkspacePath>,
@@ -499,8 +499,30 @@ impl AppState {
         &self.tasks
     }
 
-    pub fn semantic_candidates(&self, node: &app::SymbolId) -> Option<&[app::CandidateTake]> {
+    pub fn semantic_candidates(&self, node: &app::NodeKey) -> Option<&[app::CandidateTake]> {
         self.semantic_candidates.get(node).map(Vec::as_slice)
+    }
+
+    pub(crate) fn node_key(&self, symbol: &app::SymbolId) -> app::NodeKey {
+        if let Some(path) = self.active_canvas.as_ref()
+            && let Some(scope) = canvas_scope_for_path(path)
+            && self
+                .semantic_snapshot
+                .as_ref()
+                .is_some_and(|snapshot| {
+                    snapshot.core().row_in_scope(&scope, symbol.as_str()).is_some()
+                })
+        {
+            return app::NodeKey::new(scope, symbol.clone());
+        }
+        if let Some(snapshot) = &self.semantic_snapshot {
+            for row in snapshot.symbols() {
+                if row.root() == symbol && row.category() == app::SymbolCategory::GenerationNode {
+                    return app::NodeKey::new(row.scope().clone(), symbol.clone());
+                }
+            }
+        }
+        app::NodeKey::global(symbol.clone())
     }
 
     pub fn begin_generation_start(
@@ -825,6 +847,32 @@ const FINISHED_TASKS_KEPT: usize = 20;
 pub(crate) fn is_template_path(path: &WorkspacePath) -> bool {
     path.as_str().starts_with(".agents/templates/")
         || path.as_str().starts_with(".openflow/templates/")
+}
+
+pub(crate) fn result_path_for_node(
+    node: &app::NodeKey,
+    extension: &str,
+) -> Result<WorkspacePath, app::AppError> {
+    let id = node.id().as_str();
+    let prefix = match node.scope() {
+        app::SymbolScope::Global => String::new(),
+        app::SymbolScope::Canvas(canvas) => format!("canvases/{canvas}/"),
+        app::SymbolScope::Scratch(session) => format!(".openflow/scratch/{session}/"),
+        _ => String::new(),
+    };
+    WorkspacePath::parse(&format!("{prefix}results/{id}.{extension}")).map_err(app::AppError::from)
+}
+
+pub(crate) fn canvas_scope_for_path(path: &WorkspacePath) -> Option<app::SymbolScope> {
+    let text = path.as_str();
+    let rest = text.strip_prefix("canvases/")?;
+    let (canvas, tail) = rest.split_once('/')?;
+    if tail != "canvas.json" {
+        return None;
+    }
+    app::SymbolId::parse(canvas)
+        .ok()
+        .map(app::SymbolScope::Canvas)
 }
 
 fn local_state_canvas(handle: &AppHandle) -> Option<WorkspacePath> {

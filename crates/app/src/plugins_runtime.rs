@@ -1080,11 +1080,11 @@ impl PluginCoordinator {
                 plugins::PluginErrorCode::PermissionDenied,
             ));
         }
-        let symbol = SymbolId::parse(node.symbol()).map_err(|_| stale_error())?;
+        let key = node_binding_key(node)?;
         let cancel = call.cancellation().clone();
         let prepared = match tokio::time::timeout(
             call.remaining(),
-            handle.prepare_semantic_generation_neutral(&scope, &symbol, &cancel),
+            handle.prepare_semantic_generation_neutral(&scope, &key, &cancel),
         )
         .await
         {
@@ -1570,6 +1570,7 @@ impl PluginCoordinator {
         }
         let symbol = SymbolId::parse(node.symbol()).map_err(|_| stale_error())?;
         let canvas = WorkspacePath::parse(node.canvas_path()).map_err(|_| stale_error())?;
+        let node_key = node_key_for_canvas(&canvas, &symbol);
         let delivery_id = Uuid::new_v4().to_string();
         let now_ms = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1586,7 +1587,7 @@ impl PluginCoordinator {
         };
         if record.ambiguous() {
             let overwrite_existing = handle
-                .external_semantic_output_exists(epoch.clone(), symbol.clone(), call.cancellation())
+                .external_semantic_output_exists(epoch.clone(), node_key.clone(), call.cancellation())
                 .await
                 .map_err(|_| unavailable_error())?;
             let confirmation = PluginCaptureConfirmation::new(
@@ -1643,7 +1644,7 @@ impl PluginCoordinator {
         match handle
             .adopt_external_semantic_output(
                 epoch.clone(),
-                symbol.clone(),
+                node_key.clone(),
                 node.media_type(),
                 record.staged_path().to_path_buf(),
                 record.mime_type().to_owned(),
@@ -1754,7 +1755,7 @@ impl PluginCoordinator {
         let receipt = handle
             .adopt_external_semantic_output(
                 epoch.clone(),
-                entry.confirmation.node().clone(),
+                node_key_for_canvas(&entry.confirmation.canvas().clone(), entry.confirmation.node()),
                 entry.expected_media_type,
                 entry.staged_path,
                 entry.mime_type,
@@ -4100,6 +4101,21 @@ fn plugin_error_to_app_error(
     error.into_app_error(detail.as_deref())
 }
 
+fn node_key_for_canvas(canvas: &WorkspacePath, symbol: &SymbolId) -> NodeKey {
+    let scope = crate::semantic_canvas::canvas_scope(canvas).unwrap_or(SymbolScope::Global);
+    NodeKey::new(scope, symbol.clone())
+}
+
+fn node_binding_key(node: &plugins::NodeBinding) -> Result<NodeKey, plugins::PluginError> {
+    let symbol = SymbolId::parse(node.symbol()).map_err(|_| stale_error())?;
+    let canvas = WorkspacePath::parse(node.canvas_path()).ok();
+    let key = match canvas.as_ref() {
+        Some(canvas) => node_key_for_canvas(canvas, &symbol),
+        None => NodeKey::global(symbol),
+    };
+    Ok(key)
+}
+
 fn validate_node_binding(
     handle: &AppHandle,
     node: &plugins::NodeBinding,
@@ -4122,9 +4138,11 @@ fn validate_node_binding(
     if scope.read_token().snapshot_version() != node.read_revision() {
         return Err(stale_error());
     }
+    let key = node_binding_key(node).map_err(|_| stale_error())?;
     let row = scope
         .snapshot()
-        .row(node.symbol())
+        .core()
+        .row_in_scope(key.scope(), key.id().as_str())
         .ok_or_else(stale_error)?;
     if row.category() != SymbolCategory::GenerationNode || row.revision() != node.node_revision() {
         return Err(stale_error());

@@ -301,9 +301,9 @@ impl CreativeWorkflowService {
 
     pub fn adopted_digest_record(
         snapshot: &SemanticSnapshot,
-        node: &SymbolId,
+        node: &project_model::NodeKey,
     ) -> Option<AdoptedDigestRecord> {
-        let row = snapshot.row(node.as_str())?;
+        let row = snapshot.row_in_scope(node.scope(), node.id().as_str())?;
         if row.category() != SymbolCategory::GenerationNode {
             return None;
         }
@@ -313,10 +313,10 @@ impl CreativeWorkflowService {
             .map(|params| content_digest_hex(&format!("{params:?}")));
         let mut upstream_revisions = BTreeMap::new();
         let mut media_digests = BTreeMap::new();
-        for dependency in snapshot.dependencies(node) {
-            if let Some(dependency_row) = snapshot.row(dependency.as_str()) {
+        for dependency in snapshot.dependencies_in(node) {
+            if let Some(dependency_row) = snapshot.row_in_scope(dependency.scope(), dependency.id().as_str()) {
                 upstream_revisions.insert(
-                    dependency.as_str().to_owned(),
+                    dependency.to_string(),
                     dependency_row.revision().to_owned(),
                 );
                 if let Some(media_path) = dependency_row.media_source() {
@@ -424,13 +424,15 @@ impl AppHandle {
         .await
     }
 
-    pub fn load_adopted_digests(&self) -> Result<BTreeMap<String, AdoptedDigestRecord>, AppError> {
+    pub fn load_adopted_digests(
+        &self,
+    ) -> Result<BTreeMap<project_model::NodeKey, AdoptedDigestRecord>, AppError> {
         Ok(self.local_project_state()?.adopted_digests())
     }
 
     pub async fn save_adopted_digest(
         &self,
-        node_id: String,
+        node_id: project_model::NodeKey,
         record: AdoptedDigestRecord,
     ) -> Result<(), AppError> {
         self.update_local_project_state(move |local| {
@@ -442,7 +444,10 @@ impl AppHandle {
         .await
     }
 
-    pub async fn save_adopted_digest_for_node(&self, node: &SymbolId) -> Result<(), AppError> {
+    pub async fn save_adopted_digest_for_node(
+        &self,
+        node: &project_model::NodeKey,
+    ) -> Result<(), AppError> {
         let (workspace, semantic) = self.semantic_workspace()?;
         let project_id = semantic.manifest().id().clone();
         let binding = crate::adoption_binding::read_adoption_binding(
@@ -460,7 +465,7 @@ impl AppHandle {
                     .ok_or_else(|| app_error("project_model.ref.root_missing"))?
             }
         };
-        self.save_adopted_digest(node.as_str().to_owned(), record)
+        self.save_adopted_digest(node.clone(), record)
             .await
     }
 
@@ -469,8 +474,8 @@ impl AppHandle {
         node_id: &str,
         take_id: &str,
     ) -> Result<TransactionReceipt, AppError> {
-        let node =
-            SymbolId::parse(node_id).map_err(|_| app_error("project_model.invalid_schema"))?;
+        let node = crate::semantic::parse_node_key_text(node_id)
+            .ok_or_else(|| app_error("project_model.invalid_schema"))?;
         let epoch = self.project_epoch()?;
         let takes = self
             .semantic_candidate_takes(node.clone())?
@@ -710,7 +715,7 @@ impl AppHandle {
 
     pub async fn rerun_stale_unlocked_nodes(
         &self,
-        targets: Vec<SymbolId>,
+        targets: Vec<project_model::NodeKey>,
         enforce_budget_cap: bool,
     ) -> Result<CascadeRerunDispatch, AppError> {
         let snapshot = self.semantic_snapshot()?;
@@ -719,12 +724,12 @@ impl AppHandle {
         let mut reservations = Vec::new();
         let mut skipped_locked_nodes = Vec::new();
         for entry in quote.entries() {
-            let node_id = entry.node().as_str().to_owned();
+            let node_id = crate::semantic::node_key_text(entry.node());
             match entry.reason() {
                 RunQuoteReason::Scheduled { .. } => {
                     let category = snapshot
                         .core()
-                        .row(&node_id)
+                        .row_in_scope(entry.node().scope(), entry.node().id().as_str())
                         .and_then(|row| row.generation_kind())
                         .map(spend_category)
                         .unwrap_or(SpendCategory::Image);
@@ -783,7 +788,7 @@ impl AppHandle {
         let mut settled = Vec::new();
         let mut actual_cost_cents = 0u64;
         for outcome in run_summary.outcomes() {
-            let node_id = outcome.node().as_str().to_owned();
+            let node_id = crate::semantic::node_key_text(outcome.node());
             let Some(reservation) = reservations
                 .iter()
                 .find(|reservation| reservation.node_id == node_id)
@@ -930,7 +935,9 @@ impl AppHandle {
         let run_ids = created_nodes
             .iter()
             .map(|node_id| {
-                SymbolId::parse(node_id).map_err(|_| app_error("project_model.matrix.invalid"))
+                SymbolId::parse(node_id)
+                    .map(project_model::NodeKey::global)
+                    .map_err(|_| app_error("project_model.matrix.invalid"))
             })
             .collect::<Result<Vec<_>, _>>()?;
         let quote = match self.plan_semantic_run(run_ids) {
@@ -959,12 +966,13 @@ impl AppHandle {
             if !matches!(entry.reason(), RunQuoteReason::Scheduled { .. }) {
                 continue;
             }
-            let node_id = entry.node().as_str().to_owned();
+            let node_id = crate::semantic::node_key_text(entry.node());
+            let id = entry.node().id().as_str();
             let cost_cents = entry
                 .quote()
                 .price()
                 .and_then(provider_price_cents)
-                .or_else(|| estimated_by_node.get(&node_id).copied())
+                .or_else(|| estimated_by_node.get(id).copied())
                 .unwrap_or(0);
             reservations.push(BudgetReservation {
                 batch_id: batch_id.clone(),
@@ -1013,7 +1021,7 @@ impl AppHandle {
             let mut settled_cost_cents = 0u64;
             let mut produced = false;
             for outcome in run_summary.outcomes() {
-                let node_id = outcome.node().as_str().to_owned();
+                let node_id = crate::semantic::node_key_text(outcome.node());
                 let Some(reservation) = reservations
                     .iter()
                     .find(|reservation| reservation.node_id == node_id)
@@ -1199,6 +1207,14 @@ fn budget_reservations(local: &ProjectLocalState) -> Vec<BudgetReservation> {
         .and_then(|value| serde_json::from_value::<Vec<BudgetReservation>>(value.clone()).ok())
         .unwrap_or_default()
         .into_iter()
+        .map(|mut reservation| {
+            if !reservation.node_id.contains("::")
+                && let Ok(id) = SymbolId::parse(&reservation.node_id)
+            {
+                reservation.node_id = crate::semantic::node_key_text(&project_model::NodeKey::global(id));
+            }
+            reservation
+        })
         .filter(|reservation| reservation.runtime_nonce.as_deref() == Some(active_nonce))
         .collect()
 }

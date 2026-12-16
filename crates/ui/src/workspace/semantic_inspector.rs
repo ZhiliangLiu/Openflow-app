@@ -2227,7 +2227,8 @@ impl SemanticInspector {
         let Ok(node_id) = SymbolId::parse(&node_address) else {
             return;
         };
-        if snapshot.core().output_media(&node_id).is_none() {
+        let node_key = self.app_state.read(cx).node_key(&node_id);
+        if snapshot.core().output_media_in(&node_key).is_none() {
             return;
         }
         let Some(entity_row) = snapshot.row(entity_id.as_str()) else {
@@ -2240,7 +2241,7 @@ impl SemanticInspector {
         cx.spawn_in(window, async move |this, cx| {
             let result = async {
                 let result_path =
-                    app::WorkspacePath::parse(&format!("results/{}.json", node_id.as_str()))?;
+                    crate::state::app_state::result_path_for_node(&node_key, "json")?;
                 let result_bytes = handle.read_project_file(&result_path).await?;
                 let result_revision = app::FileRevision::from_bytes(&result_bytes);
                 let entity_path = app::WorkspacePath::parse(&entity_file)?;
@@ -2255,7 +2256,7 @@ impl SemanticInspector {
                 if confirm_primary_change {
                     target = target.with_primary_change_confirmed();
                 }
-                let source = app::EntityImageSource::adopted_output(node_id, result_revision);
+                let source = app::EntityImageSource::adopted_output(node_key, result_revision);
                 let request = app::SaveEntityImageRequest::new(epoch, source, target);
                 handle.save_entity_image(request, Default::default()).await
             }
@@ -7127,7 +7128,8 @@ fn generation_source_for_media(
                     .collect()
             })
             .unwrap_or_default();
-        let generated_milliseconds = app_state.semantic_candidates(row.root()).and_then(|takes| {
+        let node_key = app::NodeKey::new(row.scope().clone(), row.root().clone());
+        let generated_milliseconds = app_state.semantic_candidates(&node_key).and_then(|takes| {
             takes.iter().find_map(|take| {
                 let candidate = take.media_path()?;
                 let candidate = candidate.strip_prefix("media/").unwrap_or(candidate);
@@ -9390,12 +9392,14 @@ impl SemanticInspector {
             self.generation_param_inputs.clear();
             self.incompatible_params.clear();
         }
+        let node_key = self.app_state.read(cx).node_key(&node);
         let handle = self.app_state.read(cx).handle().clone();
         self.generation_schema_loading = true;
         self.generation_schema_error = None;
         cx.notify();
-        let receiver =
-            crate::state::runtime::spawn(async move { handle.semantic_model_schema(node).await });
+        let receiver = crate::state::runtime::spawn(async move {
+            handle.semantic_model_schema(node_key).await
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = match receiver.await {
                 Ok(result) => result,
@@ -9878,7 +9882,11 @@ impl SemanticInspector {
         let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
             return;
         };
-        let Some(row) = snapshot.row(node.as_str()) else {
+        let node_key = self.app_state.read(cx).node_key(&node);
+        let Some(row) = snapshot
+            .core()
+            .row_in_scope(node_key.scope(), node_key.id().as_str())
+        else {
             return;
         };
         let Some(source) = snapshot.text(row.file()) else {
@@ -9921,9 +9929,10 @@ impl SemanticInspector {
                 }
                 return;
             }
-            let quote =
-                crate::state::runtime::run_task(handle.plan_semantic_run(vec![node.clone()]))
-                    .await
+            let quote = crate::state::runtime::run_task(
+                handle.plan_semantic_run(vec![node_key.clone()]),
+            )
+            .await
                     .unwrap_or_else(|_| Err(crate::state::runtime::runtime_unavailable()));
             let quote = match quote {
                 Ok(quote) => quote,
@@ -10230,6 +10239,7 @@ impl SemanticInspector {
         let Ok(node) = app::SymbolId::parse(&node_address) else {
             return;
         };
+        let node_key = self.app_state.read(cx).node_key(&node);
         let project_id = self
             .app_state
             .read(cx)
@@ -10261,8 +10271,10 @@ impl SemanticInspector {
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let start = match prompt_override {
-                Some(prompt) => handle.preview_compilation_for_prompt(node, prompt),
-                None => handle.preview_compilation(node),
+                Some(prompt) => {
+                    handle.preview_compilation_for_prompt(node_key.clone(), prompt)
+                }
+                None => handle.preview_compilation(node_key.clone()),
             };
             let receiver = crate::state::runtime::run_task(start);
             let result = receiver
@@ -10758,7 +10770,7 @@ fn generation_summary_error(
     let outcome = summary
         .outcomes()
         .iter()
-        .find(|outcome| outcome.node() == node)
+        .find(|outcome| outcome.node().id() == node)
         .or_else(|| {
             summary.outcomes().iter().find(|outcome| {
                 !matches!(
