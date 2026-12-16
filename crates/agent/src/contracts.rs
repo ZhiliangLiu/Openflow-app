@@ -1296,6 +1296,29 @@ impl ToolOutput {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ToolTiming {
+    elapsed_ms: u64,
+    approval_wait_ms: Option<u64>,
+}
+
+impl ToolTiming {
+    pub fn new(elapsed_ms: u64, approval_wait_ms: Option<u64>) -> Self {
+        Self {
+            elapsed_ms,
+            approval_wait_ms,
+        }
+    }
+
+    pub fn elapsed_ms(&self) -> u64 {
+        self.elapsed_ms
+    }
+
+    pub fn approval_wait_ms(&self) -> Option<u64> {
+        self.approval_wait_ms
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ToolError {
@@ -1323,6 +1346,9 @@ impl From<AgentError> for ToolError {
 
 pub trait Tool: Send + Sync {
     fn definition(&self) -> ToolDefinition;
+    fn argument_error(&self, _arguments: &Value) -> Option<String> {
+        None
+    }
     fn execute(
         &self,
         call: ToolInvocation,
@@ -1778,6 +1804,15 @@ pub trait ExecutionHost: Send + Sync {
         false
     }
 
+    fn check_managed_paths<'a>(
+        &'a self,
+        _request: ExecutionRequest,
+        _paths: Vec<String>,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn read_managed<'a>(
         &'a self,
         _request: ExecutionRequest,
@@ -1785,6 +1820,20 @@ pub trait ExecutionHost: Send + Sync {
         _cancel: CancellationToken,
     ) -> BoxFuture<'a, Result<Option<Vec<ManagedFileSnapshot>>, AgentError>> {
         Box::pin(async { Ok(None) })
+    }
+
+    fn read_managed_checked<'a>(
+        &'a self,
+        request: ExecutionRequest,
+        checked_paths: Vec<String>,
+        read_paths: Vec<String>,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<Option<Vec<ManagedFileSnapshot>>, AgentError>> {
+        Box::pin(async move {
+            self.check_managed_paths(request.clone(), checked_paths, cancel.clone())
+                .await?;
+            self.read_managed(request, read_paths, cancel).await
+        })
     }
 
     fn apply_managed_patch<'a>(

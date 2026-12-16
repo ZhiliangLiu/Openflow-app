@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 
 use crate::contracts::{
     AgentError, Attachment, ImageInput, ImageReference, MAX_TEXT_ATTACHMENT_BYTES,
-    MAX_TEXT_ATTACHMENT_CHARS, ToolContent, ToolOutput, WorkspaceId,
+    MAX_TEXT_ATTACHMENT_CHARS, ToolContent, ToolOutput, ToolTiming, WorkspaceId,
 };
 use crate::runtime::{RuntimeInner, SessionState};
 use crate::session::now_iso;
@@ -172,6 +172,7 @@ impl RuntimeInner {
         state: &Arc<SessionState>,
         call: &TurnCall,
         output: &ToolOutput,
+        timing: Option<ToolTiming>,
         failed: bool,
         interrupted: bool,
         cancel: &types::CancellationToken,
@@ -230,6 +231,7 @@ impl RuntimeInner {
             if let Some(details) = details {
                 message.insert("details".to_owned(), details);
             }
+            insert_tool_timing(&mut message, timing);
             document.append_message_map(message, &timestamp)?;
             for reference in &published_images {
                 let data =
@@ -239,6 +241,19 @@ impl RuntimeInner {
             Ok(())
         })
         .await
+    }
+}
+
+fn insert_tool_timing(message: &mut Map<String, Value>, timing: Option<ToolTiming>) {
+    let Some(timing) = timing else {
+        return;
+    };
+    message.insert(
+        "toolElapsedMs".to_owned(),
+        Value::from(timing.elapsed_ms()),
+    );
+    if let Some(approval_wait_ms) = timing.approval_wait_ms() {
+        message.insert("approvalWaitMs".to_owned(), Value::from(approval_wait_ms));
     }
 }
 
@@ -384,6 +399,34 @@ mod tests {
         assert!(text.contains("\"path\":\"a\""));
         assert!(text.contains("\"status\":\"applied\""));
         assert!(text.contains("\"text\":\"BODY\""));
+    }
+
+    #[test]
+    fn tool_timing_is_written_only_at_message_top_level() {
+        let mut message = Map::new();
+        message.insert(
+            "content".to_owned(),
+            json!([{"type": "text", "text": "body"}]),
+        );
+        message.insert("details".to_owned(), json!({"status": "committed"}));
+        insert_tool_timing(&mut message, Some(ToolTiming::new(42, Some(0))));
+        assert_eq!(message.get("toolElapsedMs"), Some(&json!(42)));
+        assert_eq!(message.get("approvalWaitMs"), Some(&json!(0)));
+        assert_eq!(
+            message.get("content"),
+            Some(&json!([{"type": "text", "text": "body"}]))
+        );
+        assert_eq!(
+            message.get("details"),
+            Some(&json!({"status": "committed"}))
+        );
+        let mut without_wait = Map::new();
+        insert_tool_timing(&mut without_wait, Some(ToolTiming::new(42, None)));
+        assert_eq!(without_wait.get("toolElapsedMs"), Some(&json!(42)));
+        assert_eq!(without_wait.get("approvalWaitMs"), None);
+        let mut unobserved = Map::new();
+        insert_tool_timing(&mut unobserved, None);
+        assert!(unobserved.is_empty());
     }
 
     #[test]
