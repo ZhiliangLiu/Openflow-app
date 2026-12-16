@@ -5636,15 +5636,7 @@ fn media_allows_role(media_type: Option<project_model::MediaType>, role: &str) -
     }
 }
 
-fn is_multi_select_role(role: &str, schema: Option<&app::SemanticModelSchema>) -> bool {
-    if let Some(schema) = schema
-        && let Some(spec) = schema
-            .input_roles()
-            .iter()
-            .find(|spec| spec.role.as_str() == role)
-    {
-        return spec.maximum > 1;
-    }
+fn is_multi_select_role(role: &str) -> bool {
     matches!(
         role,
         "reference-image"
@@ -6138,7 +6130,6 @@ struct InputPickerDialogState {
     inspector: WeakEntity<SemanticInspector>,
     snapshot: app::SemanticSnapshot,
     row: app::SymbolRow,
-    schema: Option<app::SemanticModelSchema>,
     role_entries: Vec<(String, String, Vec<AddInputCandidate>)>,
     role: String,
     bound_targets: BTreeSet<String>,
@@ -6187,7 +6178,6 @@ impl InputPickerDialogState {
                 }
                 InputEvent::Focus | InputEvent::Blur => cx.notify(),
                 InputEvent::PressEnter { .. } => {}
-                _ => {}
             },
         );
         let thumbnails =
@@ -6197,7 +6187,6 @@ impl InputPickerDialogState {
             inspector,
             snapshot,
             row,
-            schema,
             role_entries,
             role,
             bound_targets,
@@ -6304,7 +6293,7 @@ impl InputPickerDialogState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !is_multi_select_role(&self.role, self.schema.as_ref()) {
+        if !is_multi_select_role(&self.role) {
             if let Some(inspector) = self.inspector.upgrade() {
                 let role = self.role.clone();
                 inspector.update(cx, |inspector, cx| {
@@ -6341,7 +6330,7 @@ impl Render for InputPickerDialogState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let role = self.role.clone();
-        let multi = is_multi_select_role(&role, self.schema.as_ref());
+        let multi = is_multi_select_role(&role);
         let query = self.search.read(cx).value().trim().to_lowercase();
         let all_candidates = self.current_candidates().to_vec();
         let filtered =
@@ -6541,16 +6530,22 @@ impl Render for InputPickerDialogState {
                             .right(theme.style.space.field_detail_gap)
                             .flex()
                             .items_center()
-                            .justify_center()
+                            .gap(theme.style.space.field_detail_gap)
                             .rounded(theme.style.radius.full)
                             .bg(theme.colors.surface.raised)
                             .border(theme.style.border.width)
                             .border_color(theme.colors.border.default)
-                            .p(theme.style.space.field_detail_gap)
+                            .px(theme.style.space.control_gap)
+                            .py(theme.style.space.field_detail_gap)
                             .child(
                                 Icon::new(concept(Concept::Copied))
                                     .with_size(Size::Small)
                                     .text_color(theme.colors.text.secondary),
+                            )
+                            .child(
+                                typography(div(), TypographyRole::Caption, Size::Small, cx)
+                                    .text_color(theme.colors.text.secondary)
+                                    .child(t!("workspace.inspector.inputs.picker_added")),
                             )
                             .into_any_element(),
                     )
@@ -10953,7 +10948,7 @@ impl SemanticInspector {
                         role = state.current_role_label()
                     )
                     .into_owned(),
-                    is_multi_select_role(&state.role, state.schema.as_ref()),
+                    is_multi_select_role(&state.role),
                     state.selected_targets.len(),
                 )
             };
@@ -16895,7 +16890,7 @@ summary: First episode
             "background-audio",
             "lip-sync-audio",
         ] {
-            assert!(!is_multi_select_role(role, None), "{role}");
+            assert!(!is_multi_select_role(role), "{role}");
         }
         for role in [
             "reference-image",
@@ -16906,7 +16901,7 @@ summary: First episode
             "system-context",
             "attachment",
         ] {
-            assert!(is_multi_select_role(role, None), "{role}");
+            assert!(is_multi_select_role(role), "{role}");
         }
         let hash = "a".repeat(64);
         assert_eq!(
