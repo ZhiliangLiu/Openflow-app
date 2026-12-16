@@ -255,10 +255,18 @@ fn merge_interrupted(details: Option<Value>, interrupted: bool) -> Option<Value>
 
 fn tool_details_text(details: &Value, existing_text: &str) -> Option<String> {
     let object = details.as_object()?;
-    if object.is_empty() || object.keys().all(|key| key == "openflowInterrupted") {
+    let filtered = object
+        .iter()
+        .filter(|(key, value)| {
+            key.as_str() != "openflowInterrupted" && !detail_value_repeats(value, existing_text)
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect::<Map<String, Value>>();
+    if filtered.is_empty() {
         return None;
     }
-    let serialized = serde_json::to_string(details).ok()?;
+    let details = Value::Object(filtered);
+    let serialized = serde_json::to_string(&details).ok()?;
     if existing_text.contains(&serialized) {
         return None;
     }
@@ -271,6 +279,25 @@ fn tool_details_text(details: &Value, existing_text: &str) -> Option<String> {
         text.push('…');
     }
     Some(text)
+}
+
+fn detail_value_repeats(value: &Value, existing_text: &str) -> bool {
+    match value {
+        Value::String(text) => !text.is_empty() && existing_text.contains(text.as_str()),
+        Value::Array(items) => {
+            !items.is_empty()
+                && items
+                    .iter()
+                    .all(|item| detail_value_repeats(item, existing_text))
+        }
+        Value::Object(object) => {
+            !object.is_empty()
+                && object
+                    .values()
+                    .all(|value| detail_value_repeats(value, existing_text))
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
 }
 
 #[cfg(test)]
@@ -301,6 +328,32 @@ mod tests {
             )
             .unwrap_or_default()
             .contains("project_model.broken_ref")
+        );
+    }
+
+    #[test]
+    fn duplicated_tool_details_values_do_not_repeat_the_body() {
+        let details = json!({
+            "path": "docs/x.md",
+            "revision": "rev-1",
+            "text": "BODY_ONCE",
+            "range": {"startLine": 1, "endLine": 1}
+        });
+        let text = tool_details_text(
+            &details,
+            "path: docs/x.md\nrevision: rev-1\nlines: 1-1 of 1\n\nBODY_ONCE",
+        )
+        .expect("remaining details");
+        assert!(!text.contains("BODY_ONCE"));
+        assert!(!text.contains("docs/x.md"));
+        assert!(!text.contains("rev-1"));
+        assert!(text.contains("startLine"));
+        assert_eq!(
+            tool_details_text(
+                &json!({"path": "docs/x.md", "text": "BODY_ONCE"}),
+                "path: docs/x.md\n\nBODY_ONCE"
+            ),
+            None
         );
     }
 
