@@ -715,7 +715,7 @@ impl ChatTextSegment {
                     .unwrap_or((Pixels::ZERO, wrapped_line.width()));
                 let align_shift = aligned_subline_offset(
                     self.align,
-                    self.bounds.width,
+                    self.bounds.size.width,
                     visual_start,
                     visual_end,
                 );
@@ -1400,7 +1400,7 @@ fn selection_rects_for_lines(
                         };
                         let align_shift = aligned_subline_offset(
                             align,
-                            bounds.width,
+                            bounds.size.width,
                             visual_start,
                             visual_end,
                         );

@@ -5493,7 +5493,6 @@ impl Render for TranscriptViewportView {
         let interest_cache = self.thumbnails.clone();
         let last_image_state = self.last_image_state.clone();
         v_flex()
-            .id("agent-transcript-viewport")
             .relative()
             .flex_1()
             .min_h_0()
@@ -5524,6 +5523,7 @@ impl Render for TranscriptViewportView {
                     });
                 });
             })
+            .id("agent-transcript-viewport")
             .child(rows)
             .child(ChatSelectionEventLayer::new(self.selection.clone()))
             .when_some(jump_button, |column, button| {
