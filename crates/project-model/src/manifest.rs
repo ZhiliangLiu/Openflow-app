@@ -1964,7 +1964,7 @@ fn valid_language_tag(value: &str) -> bool {
             break;
         }
         let singleton = part.as_bytes().first().copied().unwrap_or_default();
-        if singleton == b'x' {
+        if singleton.eq_ignore_ascii_case(&b'x') {
             break;
         }
         if !singleton.is_ascii_alphanumeric() {
@@ -2027,4 +2027,22 @@ fn is_variant(value: &str) -> bool {
         return first.is_ascii_digit() && bytes.all(|byte| byte.is_ascii_alphanumeric());
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_language_tag;
+    use crate::contracts::CreativeDefaults;
+
+    #[test]
+    fn valid_language_tag_accepts_uppercase_private_use_singleton() {
+        assert!(valid_language_tag("en-X-a"));
+        assert!(valid_language_tag("en-X-a-bcdefgh1"));
+        assert!(valid_language_tag("en-u-ca-buddhist-X-a"));
+        assert!(valid_language_tag("en-x-a"));
+        assert!(valid_language_tag("X-a"));
+        assert!(!valid_language_tag("en-X"));
+        assert!(!valid_language_tag("en-X-toolongsubtag"));
+        assert!(CreativeDefaults::new("16:9", "1080p", 24, "en-X-a").is_ok());
+    }
 }

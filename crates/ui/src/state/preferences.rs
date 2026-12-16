@@ -6,6 +6,7 @@ use gpui_kit::px;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use theme::{AppearanceMode, PaletteId, ResolvedMode, StyleTheme, ThemePreference};
 
 use crate::i18n::LocalePreference;
@@ -90,6 +91,25 @@ fn pending_canvas_perf_detailed(pending: &BTreeMap<Vec<String>, Value>) -> Optio
         .and_then(|(_, value)| value.as_bool())
 }
 
+fn merge_setting_path(target: &mut Value, path: &[String], value: Value) {
+    let Some((head, tail)) = path.split_first() else {
+        *target = value;
+        return;
+    };
+    if !target.is_object() {
+        *target = Value::Object(Default::default());
+    }
+    let Some(object) = target.as_object_mut() else {
+        return;
+    };
+    if tail.is_empty() {
+        object.insert(head.clone(), value);
+        return;
+    }
+    let child = object.entry(head.clone()).or_insert(Value::Null);
+    merge_setting_path(child, tail, value);
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct WorkspaceLayoutState {
     pub active_canvas: Option<String>,
@@ -145,6 +165,8 @@ pub struct UiPreferences {
     flushing: bool,
     flush_generation: u64,
     flush_retries: u32,
+    refresh_generation: u64,
+    port_bridge: Option<Arc<crate::platform::UiPortBridge>>,
 }
 
 impl UiPreferences {
@@ -197,6 +219,8 @@ impl UiPreferences {
             flushing: false,
             flush_generation: 0,
             flush_retries: 0,
+            refresh_generation: 0,
+            port_bridge: None,
         };
         match initial_settings {
             Some(settings) => preferences.apply_settings(settings),
@@ -207,7 +231,14 @@ impl UiPreferences {
         preferences
     }
 
+    pub fn attach_port_bridge(&mut self, bridge: Arc<crate::platform::UiPortBridge>) {
+        bridge.set_notifications_enabled(self.notifications_enabled);
+        self.port_bridge = Some(bridge);
+    }
+
     pub fn refresh(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        self.refresh_generation = self.refresh_generation.wrapping_add(1);
+        let generation = self.refresh_generation;
         let handle = self.handle.clone();
         cx.spawn(async move |this, cx| {
             let settings = match handle.settings().await {
@@ -223,8 +254,23 @@ impl UiPreferences {
             };
             if let Some(this) = this.upgrade() {
                 this.update(cx, |preferences, cx| {
+                    if preferences.refresh_generation != generation {
+                        return;
+                    }
                     let previous_locale = preferences.locale;
-                    preferences.apply_settings(settings);
+                    if preferences.pending.is_empty() {
+                        preferences.apply_settings(settings);
+                    } else {
+                        let revision = settings.revision().clone();
+                        let mut root = settings.value("settings").cloned().unwrap_or(Value::Null);
+                        for (path, value) in &preferences.pending {
+                            if path.first().is_some_and(|key| key == "settings") {
+                                merge_setting_path(&mut root, &path[1..], value.clone());
+                            }
+                        }
+                        preferences.apply_settings_value(revision, root);
+                        preferences.flush(cx);
+                    }
                     preferences.apply_theme(cx);
                     if preferences.locale != previous_locale {
                         preferences.apply_locale();
@@ -238,8 +284,13 @@ impl UiPreferences {
     }
 
     fn apply_settings(&mut self, settings: Settings) {
-        self.revision = Some(settings.revision().clone());
+        let revision = settings.revision().clone();
         let root = settings.value("settings").cloned().unwrap_or(Value::Null);
+        self.apply_settings_value(revision, root);
+    }
+
+    fn apply_settings_value(&mut self, revision: SettingsRevision, root: Value) {
+        self.revision = Some(revision);
         let ui = root.get("ui");
         let general = root.get("general");
         self.font_scale = ui
@@ -289,6 +340,9 @@ impl UiPreferences {
             .and_then(|value| value.get("agentNotificationsEnabled"))
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        if let Some(bridge) = &self.port_bridge {
+            bridge.set_notifications_enabled(self.notifications_enabled);
+        }
         self.asset_folders_expanded = general
             .and_then(|value| value.get("assetFoldersExpanded"))
             .and_then(Value::as_bool)
@@ -330,9 +384,8 @@ impl UiPreferences {
         self.agent_model = parse_agent_model_preference(agent.and_then(|value| value.get("model")));
         self.agent_thinking_levels =
             parse_agent_thinking_levels(agent.and_then(|value| value.get("thinkingLevels")));
-        self.agent_approval_policy = parse_agent_approval_policy(
-            agent.and_then(|value| value.get("approval_policy")),
-        );
+        self.agent_approval_policy =
+            parse_agent_approval_policy(agent.and_then(|value| value.get("approval_policy")));
         self.tips_dismissed = ui
             .and_then(|value| value.get("home"))
             .and_then(|value| value.get("tips_dismissed"))
@@ -410,6 +463,7 @@ impl UiPreferences {
         cx: &mut gpui_kit::Context<Self>,
     ) {
         self.theme = preference;
+        self.primary_color = self.theme.accent_override.map(format_hex);
         self.apply_theme(cx);
         self.rem_revision = self.rem_revision.saturating_add(1);
         self.queue(
@@ -836,6 +890,9 @@ impl UiPreferences {
 
     pub fn set_notifications_enabled(&mut self, enabled: bool, cx: &mut gpui_kit::Context<Self>) {
         self.notifications_enabled = enabled;
+        if let Some(bridge) = &self.port_bridge {
+            bridge.set_notifications_enabled(enabled);
+        }
         self.queue(
             vec![
                 "settings".to_owned(),
@@ -1106,6 +1163,13 @@ fn parse_hex(value: &str) -> Option<gpui_kit::Rgba> {
     u32::from_str_radix(value, 16).ok().map(gpui_kit::rgb)
 }
 
+fn format_hex(color: gpui_kit::Rgba) -> String {
+    let red = (color.r.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let green = (color.g.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let blue = (color.b.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{red:02x}{green:02x}{blue:02x}")
+}
+
 #[cfg(test)]
 mod tests {
     extern crate gpui_kit as gpui;
@@ -1119,8 +1183,9 @@ mod tests {
 
     use super::{
         AGENT_DEFAULT_MODEL_KEY, AGENT_THINKING_LEVEL_CAPACITY, UiPreferences, agent_model_key,
-        parse_agent_approval_policy, parse_agent_model_preference, parse_agent_thinking_levels,
-        stored_canvas_perf_detailed, trim_agent_thinking_levels,
+        format_hex, parse_agent_approval_policy, parse_agent_model_preference,
+        parse_agent_thinking_levels, parse_hex, stored_canvas_perf_detailed,
+        trim_agent_thinking_levels,
     };
 
     #[gpui_kit::test]
@@ -1129,17 +1194,13 @@ mod tests {
             .enable_all()
             .build()
             .expect("test runtime");
-        let harness = runtime
-            .block_on(TestAppHarness::start())
-            .expect("test app");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
         let handle = harness.handle();
         cx.update(|cx| {
             gpui_kit::init(cx);
             theme::install(
-                theme::ThemeRegistry::with_builtins().resolve(
-                    &theme::ThemePreference::default(),
-                    None,
-                ),
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
                 cx,
             );
         });
@@ -1173,18 +1234,16 @@ mod tests {
                 ),
                 policy
             );
-            let prefs = cx.update(|cx| {
-                cx.new(|cx| UiPreferences::new(handle.clone(), Some(updated), cx))
-            });
+            let prefs =
+                cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), Some(updated), cx)));
             assert_eq!(
                 cx.update(|cx| prefs.read(cx).agent_approval_policy()),
                 policy
             );
         }
         let settings = runtime.block_on(handle.settings()).expect("settings");
-        let prefs = cx.update(|cx| {
-            cx.new(|cx| UiPreferences::new(handle.clone(), Some(settings), cx))
-        });
+        let prefs =
+            cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), Some(settings), cx)));
         cx.update(|cx| {
             prefs.update(cx, |prefs, cx| {
                 assert_eq!(
@@ -1238,10 +1297,7 @@ mod tests {
             ("approve_for_me", AgentApprovalPolicy::ApproveForMe),
             ("full_access", AgentApprovalPolicy::FullAccess),
         ] {
-            assert_eq!(
-                parse_agent_approval_policy(Some(&json!(value))),
-                policy
-            );
+            assert_eq!(parse_agent_approval_policy(Some(&json!(value))), policy);
             assert_eq!(
                 serde_json::to_value(policy).expect("serialize policy"),
                 json!(value)
@@ -1324,5 +1380,13 @@ mod tests {
             levels.get(newest).copied().flatten(),
             Some(ThinkingLevel::High)
         );
+    }
+
+    #[test]
+    fn format_hex_round_trips_parsed_accent_colors() {
+        for hex in ["#000000", "#409eff", "#5b8cff", "#ffffff"] {
+            let parsed = parse_hex(hex).expect("hex color");
+            assert_eq!(format_hex(parsed), hex);
+        }
     }
 }

@@ -170,12 +170,19 @@ pub(crate) fn generate(
                 let remote = remote_id(&data);
                 if let Err(error) = validate_task_data(&data) {
                     let cancel_context = PluginContext::new(Some(task_id.clone()), cancel.clone());
-                    match adapter.cancel(data.clone(), cancel_context).await {
-                        Ok(MediaCancel::Confirmed) => {
+                    let cancel_outcome = tokio::select! {
+                        _ = cancel.cancelled() => None,
+                        result = tokio::time::timeout(
+                            descriptor.timeouts.submit,
+                            adapter.cancel(data.clone(), cancel_context),
+                        ) => result.ok(),
+                    };
+                    match cancel_outcome {
+                        Some(Ok(MediaCancel::Confirmed)) => {
                             yield failed(&task_id, started, error);
                             return;
                         }
-                        Ok(MediaCancel::NotCancellable) | Err(_) => {
+                        Some(Ok(MediaCancel::NotCancellable)) | Some(Err(_)) | None => {
                             yield result_unknown(&task_id, started, ProviderError::ResultUnknown { remote_id: remote });
                             return;
                         }
@@ -291,7 +298,7 @@ pub(crate) fn generate(
                             return;
                         }
                         Err(error) if error.retryable() => {
-                            if stage.sleep_next().await == PollWait::Cancelled {
+                            if stage.sleep_for(error_retry_after_seconds(&error)).await == PollWait::Cancelled {
                                 yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                                     remote_id: remote.clone(),
                                 });
@@ -549,7 +556,7 @@ pub(crate) fn resume(
                     return;
                 }
                 Err(error) if error.retryable() => {
-                    if stage.sleep_next().await == PollWait::Cancelled {
+                    if stage.sleep_for(error_retry_after_seconds(&error)).await == PollWait::Cancelled {
                         yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                             remote_id: remote.clone(),
                         });
@@ -963,6 +970,7 @@ async fn finish_assets(
                         source.adapter,
                         checkpoint,
                         &ordered,
+                        source.timeouts.task,
                         cancel,
                     )
                     .await?;
@@ -1016,6 +1024,7 @@ async fn refresh_assets(
     adapter: &std::sync::Arc<dyn MediaProviderPlugin>,
     checkpoint: &mut MediaCheckpoint,
     current: &[GeneratedMedia],
+    timeout: Duration,
     cancel: &CancellationToken,
 ) -> Result<Vec<GeneratedMedia>, ProviderError> {
     let Some(data) = checkpoint.provider_data.clone() else {
@@ -1027,10 +1036,10 @@ async fn refresh_assets(
     let context = PluginContext::new(Some(task_id.clone()), cancel.clone());
     let poll = tokio::select! {
         _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
-        result = adapter.resume(data, context) => match result {
-            Ok(poll) => poll,
-            Err(ProviderError::Cancelled) => return Err(ProviderError::Cancelled),
-            Err(_) => {
+        result = tokio::time::timeout(timeout, adapter.resume(data, context)) => match result {
+            Ok(Ok(poll)) => poll,
+            Ok(Err(ProviderError::Cancelled)) => return Err(ProviderError::Cancelled),
+            Ok(Err(_)) | Err(_) => {
                 return Err(ProviderError::ResultUnknown {
                     remote_id: Some(remote),
                 });
@@ -1970,11 +1979,18 @@ impl PollStage {
     }
 
     async fn sleep_next(&mut self) -> PollWait {
+        self.sleep_for(None).await
+    }
+
+    async fn sleep_for(&mut self, retry_after_seconds: Option<u64>) -> PollWait {
         let Some(remaining) = self.remaining() else {
             return PollWait::Ready;
         };
         let base_delay = self.delay.min(Duration::from_secs(30));
-        let delay = base_delay.min(remaining);
+        let requested_delay = retry_after_seconds
+            .map(Duration::from_secs)
+            .map_or(base_delay, |server_delay| base_delay.max(server_delay));
+        let delay = requested_delay.min(remaining);
         tokio::select! {
             _ = self.cancel.cancelled() => PollWait::Cancelled,
             _ = sleep(delay) => {
@@ -1982,6 +1998,16 @@ impl PollStage {
                 PollWait::Ready
             }
         }
+    }
+}
+
+fn error_retry_after_seconds(error: &ProviderError) -> Option<u64> {
+    match error {
+        ProviderError::RateLimited {
+            retry_after_seconds,
+        } => *retry_after_seconds,
+        ProviderError::Detailed { error, .. } => error_retry_after_seconds(error),
+        _ => None,
     }
 }
 

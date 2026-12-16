@@ -641,15 +641,7 @@ impl CreativeStudioPanel {
         _window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
-        let (
-            open,
-            count,
-            locked_guard,
-            can_submit,
-            error,
-            drawer_open,
-            inline_prompt_input,
-        ) = {
+        let (open, count, locked_guard, can_submit, error, drawer_open, inline_prompt_input) = {
             let view = panel.read(cx);
             if !view.state.inline_prompt.open {
                 return None;
@@ -2144,7 +2136,12 @@ impl CreativeStudioPanel {
                             .w_full()
                             .items_center()
                             .gap(space.control_gap)
-                            .child(div().w(ROUGH_CUT_THUMBNAIL_WIDTH).flex_shrink_0().child(thumbnail))
+                            .child(
+                                div()
+                                    .w(ROUGH_CUT_THUMBNAIL_WIDTH)
+                                    .flex_shrink_0()
+                                    .child(thumbnail),
+                            )
                             .child(
                                 v_flex()
                                     .flex_1()
@@ -2157,7 +2154,9 @@ impl CreativeStudioPanel {
                                         cx,
                                     ))
                                     .child(typography(
-                                        div().truncate().child(path.unwrap_or(&entry.file).to_owned()),
+                                        div()
+                                            .truncate()
+                                            .child(path.unwrap_or(&entry.file).to_owned()),
                                         TypographyRole::Caption,
                                         ControlSize::Small,
                                         cx,
@@ -2627,14 +2626,16 @@ impl CreativeStudioPanel {
                 .when(is_active && has_params, |card| {
                     card.child(self.render_recipe_params(recipe, cx))
                 });
-            for (index, message) in general_issues.into_iter().enumerate() {
-                card = card.child(
-                    InlineAlert::new(
-                        SharedString::from(format!("recipe-issue-{recipe_id}-{index}")),
-                        message,
-                    )
-                    .tone(StatusTone::Danger),
-                );
+            if is_active {
+                for (index, message) in general_issues.into_iter().enumerate() {
+                    card = card.child(
+                        InlineAlert::new(
+                            SharedString::from(format!("recipe-issue-{recipe_id}-{index}")),
+                            message,
+                        )
+                        .tone(StatusTone::Danger),
+                    );
+                }
             }
             list = list.child(card);
         }
@@ -2779,12 +2780,11 @@ impl CreativeStudioPanel {
 }
 
 fn studio_media_source(path: Option<&str>) -> MediaSource {
-    path
-        .and_then(|path| {
-            let path = WorkspacePath::parse(path).ok()?;
-            (!path.as_str().is_empty()).then_some(MediaSource::ProjectFile(path))
-        })
-        .unwrap_or(MediaSource::Placeholder(MediaState::PosterUnavailable))
+    path.and_then(|path| {
+        let path = WorkspacePath::parse(path).ok()?;
+        (!path.as_str().is_empty()).then_some(MediaSource::ProjectFile(path))
+    })
+    .unwrap_or(MediaSource::Placeholder(MediaState::PosterUnavailable))
 }
 
 fn shot_heading(shot: &RoughCutShot) -> String {
@@ -3303,10 +3303,15 @@ fn duration_from_milliseconds(milliseconds: u64) -> std::time::Duration {
 impl EventEmitter<CreativeStudioEvent> for CreativeStudioPanel {}
 
 impl CreativeStudioPanel {
-    fn handle_studio_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn handle_studio_key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
         if self.state.inline_prompt.open
             || self.state.active_drawer != CreativeStudioDrawer::LightboxTriage
             || self.state.lightbox.is_none()
+            || self
+                .pin_to_fix_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
         {
             return;
         }
@@ -3431,7 +3436,9 @@ impl Render for CreativeStudioPanel {
             .size_full()
             .min_h_0()
             .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(|this, event, _, cx| this.handle_studio_key(event, cx)))
+            .on_key_down(
+                cx.listener(|this, event, window, cx| this.handle_studio_key(event, window, cx)),
+            )
             .child(frames.commit())
             .child(self.render_drawer_header(title, cx))
             .child(self.render_drawer_nav(cx))

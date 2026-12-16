@@ -73,13 +73,20 @@ pub struct PoseInteractionProjection {
 
 impl PoseInteractionProjection {
     pub fn pick_joint(&self, cursor: Vec2, max_radius_pixels: f32) -> Option<&ProjectedJoint> {
+        if !cursor.x.is_finite()
+            || !cursor.y.is_finite()
+            || !max_radius_pixels.is_finite()
+            || max_radius_pixels < 0.0
+        {
+            return None;
+        }
         let mut best: Option<(&ProjectedJoint, f32)> = None;
         for joint in &self.joints {
             if !joint.visible {
                 continue;
             }
             let distance = joint.screen_position.distance(cursor);
-            if distance > max_radius_pixels {
+            if !distance.is_finite() || distance > max_radius_pixels {
                 continue;
             }
             let replace = match best {
@@ -1608,5 +1615,31 @@ mod tests {
         let error = compose_color_coded_reference_sheet(&[(&[], [74, 144, 217], 1)], 4096, 4096)
             .expect_err("expected validation error");
         assert_eq!(error.code(), SceneErrorCode::InvalidSize);
+    }
+
+    #[test]
+    fn pick_joint_returns_none_for_non_finite_cursor_or_radius() {
+        let projection = PoseInteractionProjection {
+            viewport_width: 256,
+            viewport_height: 256,
+            joints: vec![ProjectedJoint {
+                screen_position: Vec2::new(64.0, 64.0),
+                depth: 1.0,
+                visible: true,
+                ..ProjectedJoint::default()
+            }],
+        };
+        assert!(
+            projection
+                .pick_joint(Vec2::new(f32::NAN, 64.0), 20.0)
+                .is_none()
+        );
+        assert!(
+            projection
+                .pick_joint(Vec2::new(64.0, 64.0), f32::NAN)
+                .is_none()
+        );
+        assert!(projection.pick_joint(Vec2::new(64.0, 64.0), -1.0).is_none());
+        assert!(projection.pick_joint(Vec2::new(64.0, 64.0), 20.0).is_some());
     }
 }

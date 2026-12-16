@@ -181,11 +181,6 @@ const ALLOW: &[Exception] = &[
         reason: "The transcript stream flush interval is a named batching constant.",
     },
     Exception {
-        check: CHECK_DURATION,
-        path: "src/agent/transcript.rs",
-        reason: "Persisted thinking durations arrive as milliseconds and are converted for display, not animation timing.",
-    },
-    Exception {
         check: CHECK_DURATION_CONST,
         path: "src/design/toast.rs",
         reason: "Toast auto-dismiss and progress clock timings are named component constants.",

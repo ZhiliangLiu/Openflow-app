@@ -214,7 +214,7 @@ impl AttachmentStore for WorkspaceAttachmentStore {
             if workspace != self.workspace_id {
                 return Err(AgentError::AttachmentInvalid);
             }
-            if image.bytes.is_empty() {
+            if image.bytes.is_empty() || image.bytes.len() as u64 > MAX_MENTION_BYTES {
                 return Err(AgentError::AttachmentInvalid);
             }
             let mime_type = image.mime_type.to_ascii_lowercase();
@@ -309,6 +309,7 @@ fn infer_mime(path: &str) -> Option<String> {
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
         "ogg" => "audio/ogg",
+        "weba" => "audio/webm",
         "flac" => "audio/flac",
         "aac" => "audio/aac",
         "m4a" => "audio/mp4",
@@ -402,4 +403,19 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{extension_for, infer_mime};
+
+    #[test]
+    fn audio_webm_extension_round_trips_through_infer_mime() {
+        let ext = extension_for("audio/webm").expect("weba extension");
+        assert_eq!(ext, "weba");
+        assert_eq!(
+            infer_mime(&format!("sample.{ext}")).as_deref(),
+            Some("audio/webm")
+        );
+    }
 }

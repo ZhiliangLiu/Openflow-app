@@ -872,8 +872,16 @@ async fn image_attachment_persists_entry_reuses_cache_and_offloads_oldest_with_t
 }
 
 #[tokio::test]
-async fn image_budget_overflow_after_four_rebuilds_returns_context_overflow() {
-    let model = Arc::new(ScriptedModel::new(vec![]));
+async fn image_budget_overflow_offloads_all_images_in_one_rebuild() {
+    let model = Arc::new(ScriptedModel::new(vec![Ok(vec![
+        providers::TextEvent::TextDelta {
+            block_id: "text".to_owned(),
+            text: "ok".to_owned(),
+        },
+        providers::TextEvent::Finished {
+            reason: providers::FinishReason::Stop,
+        },
+    ])]));
     let selection = default_selection(providers::Protocol::OpenAiCompletions);
     let sessions = Arc::new(MemorySessions::new());
     let attachments = Arc::new(RecordingAttachments::default());
@@ -912,11 +920,16 @@ async fn image_budget_overflow_after_four_rebuilds_returns_context_overflow() {
         panic!("expected prepared run");
     };
     run.start().unwrap();
-    assert_eq!(
-        run.completion().await,
-        RunOutcome::Failed(AgentError::ContextOverflow)
-    );
-    assert!(model.requests().is_empty());
+    assert_eq!(run.completion().await, RunOutcome::Completed);
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    let images = requests[0]
+        .messages
+        .iter()
+        .flat_map(|message| message.blocks.iter())
+        .filter(|block| matches!(block, providers::MessageBlock::Image { .. }))
+        .count();
+    assert_eq!(images, 0);
 }
 
 #[tokio::test]

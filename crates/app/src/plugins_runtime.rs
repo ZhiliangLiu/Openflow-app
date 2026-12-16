@@ -1028,13 +1028,13 @@ impl PluginCoordinator {
                 call.cancellation(),
             )
             .await?;
-        if !config.bound {
-            config.bound = true;
-            self.mark_config_bound(handle, &binding.plugin, call.cancellation())
-                .await?;
-        }
         config.revision = document.revision().to_owned();
         config.json = document.json().to_owned();
+        if !config.bound {
+            self.mark_config_bound(handle, &binding.plugin, call.cancellation())
+                .await?;
+            config.bound = true;
+        }
         Ok(document)
     }
 

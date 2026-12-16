@@ -221,13 +221,14 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                     ),
             );
         }
+        let control_id = &self.id;
         let segments: Vec<_> = self
             .items
             .into_iter()
             .map(|item| {
                 let selected = item.value == selection;
                 let id = item.id.unwrap_or_else(|| item.label.clone().into());
-                let focus_key = ElementId::Name(format!("{id}-focus").into());
+                let focus_key = ElementId::Name(format!("{control_id}-{id}-focus").into());
                 let focus = window
                     .use_keyed_state(focus_key, cx, |_, cx| cx.focus_handle())
                     .read(cx)

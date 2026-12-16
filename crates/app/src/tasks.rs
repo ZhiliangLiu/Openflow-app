@@ -1182,8 +1182,8 @@ impl AppHandle {
             }
         };
         let manager = AgentManager::for_handle(self)?;
-        self.answer_approval(id, ApprovalDecision::Approve)?;
         manager.runtime().allow_sandboxed_commands(&session);
+        self.answer_approval(id, ApprovalDecision::Approve)?;
         Ok(())
     }
 }

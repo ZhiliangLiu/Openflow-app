@@ -427,7 +427,7 @@ fn build_body(
             build_responses_body(config, request, limits, reasoning, compat, files)
         }
         Protocol::AnthropicMessages => {
-            build_anthropic_body(config, request, limits, reasoning, files)
+            build_anthropic_body(config, request, limits, reasoning, compat, files)
         }
     }
 }
@@ -969,6 +969,7 @@ fn build_anthropic_body(
     request: &TextRequest,
     limits: &ModelLimits,
     reasoning: &ModelReasoning,
+    compat: &ModelCompat,
     files: Option<&DeepSeekFiles>,
 ) -> Result<Value, ProviderError> {
     let mut body = Map::new();
@@ -1010,11 +1011,10 @@ fn build_anthropic_body(
         }
         Some(level) => {
             if let Some(wire) = reasoning.wire_values.get(&level) {
-                if reasoning.force_adaptive_thinking {
+                if compat.force_adaptive_thinking || reasoning.force_adaptive_thinking {
                     body.insert("thinking".to_owned(), json!({ "type": "adaptive" }));
                     body.insert("output_config".to_owned(), json!({ "effort": wire }));
-                } else {
-                    let budget = thinking_budget(level, max_tokens);
+                } else if let Some(budget) = thinking_budget(level, max_tokens) {
                     body.insert(
                         "thinking".to_owned(),
                         json!({ "type": "enabled", "budget_tokens": budget }),
@@ -1026,7 +1026,11 @@ fn build_anthropic_body(
     Ok(Value::Object(body))
 }
 
-fn thinking_budget(level: ThinkingLevel, max_tokens: u64) -> u64 {
+fn thinking_budget(level: ThinkingLevel, max_tokens: u64) -> Option<u64> {
+    let max_budget = max_tokens.checked_sub(1)?;
+    if max_budget < 1024 {
+        return None;
+    }
     let requested = match level {
         ThinkingLevel::Minimal => 1024,
         ThinkingLevel::Low => 2048,
@@ -1034,9 +1038,9 @@ fn thinking_budget(level: ThinkingLevel, max_tokens: u64) -> u64 {
         ThinkingLevel::High => 8192,
         ThinkingLevel::Xhigh => 16_384,
         ThinkingLevel::Max => 32_000,
-        ThinkingLevel::Off => 0,
+        ThinkingLevel::Off => return None,
     };
-    requested.min(max_tokens.saturating_sub(1)).max(1)
+    Some(requested.min(max_budget))
 }
 
 fn anthropic_messages(
@@ -1522,10 +1526,17 @@ impl DeepSeekFiles {
             )
             .part("file", part);
         let headers = upload_headers(client, session_id)?;
+        const DEEPSEEK_UPLOAD_TIMEOUT: Duration = Duration::from_secs(60);
         logging::debug!(provider_id = %client.config.id, bytes = bytes.len(), "providers.file_upload_started");
         let response = tokio::select! {
             _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
-            response = client.http.post(&self.endpoint).headers(headers).multipart(form).send() => {
+            response = client
+                .http
+                .post(&self.endpoint)
+                .timeout(DEEPSEEK_UPLOAD_TIMEOUT)
+                .headers(headers)
+                .multipart(form)
+                .send() => {
                 response.map_err(|error| ProviderError::Network {
                     message: crate::redact::sanitize(&error.to_string(), client.secret_value()),
                 })?
@@ -1538,7 +1549,9 @@ impl DeepSeekFiles {
                 .get(reqwest::header::RETRY_AFTER)
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.trim().parse::<u64>().ok());
-            let body = read_error_body(response).await;
+            let body = tokio::time::timeout(DEEPSEEK_UPLOAD_TIMEOUT, read_error_body(response))
+                .await
+                .unwrap_or_default();
             return Err(status_error(
                 &client.config.id,
                 "",
@@ -1549,13 +1562,19 @@ impl DeepSeekFiles {
                 DEEPSEEK_MAX_FILE_BYTES,
             ));
         }
-        let response_bytes = read_limited(
-            response,
-            MAX_UPLOAD_RESPONSE_BYTES,
-            cancel,
-            client.secret_value(),
+        let response_bytes = tokio::time::timeout(
+            DEEPSEEK_UPLOAD_TIMEOUT,
+            read_limited(
+                response,
+                MAX_UPLOAD_RESPONSE_BYTES,
+                cancel,
+                client.secret_value(),
+            ),
         )
-        .await?;
+        .await
+        .map_err(|_| ProviderError::Network {
+            message: "file upload response timed out".to_owned(),
+        })??;
         let value: Value = serde_json::from_slice(&response_bytes).map_err(|error| {
             ProviderError::bad_response(crate::redact::sanitize(
                 &format!("file upload response is not valid JSON: {error}"),
@@ -2370,13 +2389,16 @@ fn responses_stream(
                         }
                 }
                 "response.function_call_arguments.delta" => {
-                    let block_id = data.get("item_id").and_then(Value::as_str).unwrap_or("").to_owned();
-                    if let Some(delta) = data.get("delta").and_then(Value::as_str) {
-                        if let Some(tool) = state.tools.get_mut(&block_id) {
-                            tool.arguments.push_str(delta);
-                        }
+                    if let Some(block_id) = data.get("item_id").and_then(Value::as_str)
+                        && let Some(delta) = data.get("delta").and_then(Value::as_str)
+                        && let Some(tool) = state.tools.get_mut(block_id)
+                    {
+                        tool.arguments.push_str(delta);
                         if !delta.is_empty() {
-                            yield TextEvent::ToolCallArguments { block_id, delta: delta.to_owned() };
+                            yield TextEvent::ToolCallArguments {
+                                block_id: block_id.to_owned(),
+                                delta: delta.to_owned(),
+                            };
                         }
                     }
                 }
@@ -3665,11 +3687,13 @@ mod tests {
             &[ThinkingLevel::Off, ThinkingLevel::Low, ThinkingLevel::High],
             None,
         );
+        let compat = ModelCompat::default();
         let default = build_anthropic_body(
             &config,
             &thinking_request(None),
             &limits,
             &reasoning,
+            &compat,
             None,
         )
         .unwrap();
@@ -3680,6 +3704,7 @@ mod tests {
             &thinking_request(Some(ThinkingLevel::Off)),
             &limits,
             &reasoning,
+            &compat,
             None,
         )
         .unwrap();
@@ -3691,12 +3716,57 @@ mod tests {
             &thinking_request(Some(ThinkingLevel::High)),
             &limits,
             &reasoning,
+            &compat,
             None,
         )
         .unwrap();
         assert_eq!(
             high.get("thinking"),
             Some(&json!({ "type": "enabled", "budget_tokens": 4095 }))
+        );
+
+        let one_token = build_anthropic_body(
+            &config,
+            &thinking_request(Some(ThinkingLevel::High)),
+            &ModelLimits::new(100_000, 1),
+            &reasoning,
+            &compat,
+            None,
+        )
+        .unwrap();
+        assert_no_thinking_fields(&one_token, "anthropic max_tokens=1");
+
+        let minimum_budget = build_anthropic_body(
+            &config,
+            &thinking_request(Some(ThinkingLevel::High)),
+            &ModelLimits::new(100_000, 1024),
+            &reasoning,
+            &compat,
+            None,
+        )
+        .unwrap();
+        assert_no_thinking_fields(&minimum_budget, "anthropic max_tokens=1024");
+
+        let adaptive_compat = ModelCompat {
+            force_adaptive_thinking: true,
+            ..ModelCompat::default()
+        };
+        let adaptive = build_anthropic_body(
+            &config,
+            &thinking_request(Some(ThinkingLevel::High)),
+            &limits,
+            &reasoning,
+            &adaptive_compat,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            adaptive.get("thinking"),
+            Some(&json!({ "type": "adaptive" }))
+        );
+        assert_eq!(
+            adaptive.get("output_config"),
+            Some(&json!({ "effort": "high" }))
         );
     }
 

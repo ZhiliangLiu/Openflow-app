@@ -175,7 +175,7 @@ pub(crate) async fn run(
     let stderr_task = tokio::spawn(read_bounded(stderr, MAX_PIPE_CAPTURE_BYTES));
     let mut timed_out = false;
     let status = tokio::select! {
-        status = child.wait() => status.map_err(|_| SandboxError::Io)?,
+        status = child.wait() => Some(status.map_err(|_| SandboxError::Io)?),
         _ = cancel.cancelled() => {
             terminate(process_id).await;
             if tokio::time::timeout(PIPE_DRAIN_TIMEOUT, child.wait())
@@ -191,13 +191,28 @@ pub(crate) async fn run(
         _ = wait_timeout(request.timeout) => {
             timed_out = true;
             terminate(process_id).await;
-            child.wait().await.map_err(|_| SandboxError::Io)?
+            let waited = tokio::select! {
+                _ = cancel.cancelled() => {
+                    stdout_task.abort();
+                    stderr_task.abort();
+                    return Err(SandboxError::Cancelled);
+                }
+                result = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, child.wait()) => result,
+            };
+            match waited {
+                Ok(Ok(status)) => Some(status),
+                Ok(Err(_)) => return Err(SandboxError::Io),
+                Err(_) => {
+                    logging::debug!("agent.sandbox_timeout_wait_expired");
+                    None
+                }
+            }
         }
     };
     let stdout = drain_pipe(stdout_task).await?;
     let stderr = drain_pipe(stderr_task).await?;
     Ok(CommandResult {
-        exit_code: status.code(),
+        exit_code: status.and_then(|status| status.code()),
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
         timed_out,

@@ -1329,7 +1329,7 @@ fn decode_base64(value: &str) -> Option<Vec<u8>> {
 struct Runtime {
     backend: Arc<dyn BrowserBackend>,
     state: Mutex<RuntimeState>,
-    owner_locks: Mutex<HashMap<TaskId, Arc<tokio::sync::Mutex<()>>>>,
+    owner_locks: Mutex<HashMap<TaskId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     watcher_started: AtomicBool,
     shutting_down: AtomicBool,
     shutdown_lock: tokio::sync::Mutex<()>,
@@ -1604,10 +1604,13 @@ impl Runtime {
 
     fn owner_lock(&self, owner: &TaskId) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = lock(&self.owner_locks);
-        locks
-            .entry(owner.clone())
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone()
+        if let Some(existing) = locks.get(owner).and_then(std::sync::Weak::upgrade) {
+            return existing;
+        }
+        locks.retain(|_, weak| weak.strong_count() > 0);
+        let entry = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(owner.clone(), Arc::downgrade(&entry));
+        entry
     }
 
     fn ensure_watcher(self: &Arc<Self>) {
@@ -1790,8 +1793,8 @@ impl Runtime {
         if let Ok(session) = self.current_session(owner) {
             return Ok(session);
         }
-        let epoch = self.owner_epoch(owner);
         let owner_lock = self.owner_lock(owner);
+        let epoch = self.owner_epoch(owner);
         let _owner_guard = with_deadline(owner_lock.lock_owned(), deadline, cancel).await?;
         if self.owner_epoch(owner) != epoch {
             return Err(connector_error(
@@ -3653,7 +3656,7 @@ impl Runtime {
 
     async fn close_owner(&self, owner: &TaskId) -> Result<(), ConnectorError> {
         let owner_lock = self.owner_lock(owner);
-        let _guard = owner_lock.lock().await;
+        let guard = owner_lock.lock().await;
         {
             let mut state = lock(&self.state);
             let epoch = state.owner_epochs.entry(owner.clone()).or_insert(0);
@@ -3673,6 +3676,15 @@ impl Runtime {
         }
         lock(&self.state).owners.remove(owner);
         self.release_owner(owner).await;
+        drop(guard);
+        let mut locks = lock(&self.owner_locks);
+        if Arc::strong_count(&owner_lock) == 1 {
+            locks.remove(owner);
+            let mut state = lock(&self.state);
+            if !state.owners.contains_key(owner) {
+                state.owner_epochs.remove(owner);
+            }
+        }
         Ok(())
     }
 
@@ -3954,6 +3966,10 @@ impl ProfileCleanupGuard {
         &self.path
     }
 
+    fn defuse(mut self) {
+        self.armed = false;
+    }
+
     fn disarm(mut self) -> PathBuf {
         self.armed = false;
         std::mem::take(&mut self.path)
@@ -4125,7 +4141,7 @@ impl RealBackend {
             Ok(process) => process,
             Err(_error) => {
                 remove_profile_directory(profile_guard.path()).await;
-                let _ = profile_guard.disarm();
+                profile_guard.defuse();
                 return Err(connector_error(ConnectorErrorCode::BrowserLaunchFailed));
             }
         };
@@ -4151,7 +4167,7 @@ impl RealBackend {
         };
         let Some(websocket) = websocket else {
             discard_process(process, profile_guard.path()).await;
-            let _ = profile_guard.disarm();
+            profile_guard.defuse();
             return Err(connector_error(ConnectorErrorCode::BrowserLaunchFailed));
         };
         let connection = tokio::time::timeout(
@@ -4163,7 +4179,7 @@ impl RealBackend {
             Ok(Ok(value)) => value,
             _ => {
                 discard_process(process, profile_guard.path()).await;
-                let _ = profile_guard.disarm();
+                profile_guard.defuse();
                 return Err(connector_error(ConnectorErrorCode::BrowserLaunchFailed));
             }
         };
@@ -5219,7 +5235,7 @@ fn map_navigation_error(error: CdpError) -> ConnectorError {
 
 fn map_reference_error(error: CdpError) -> ConnectorError {
     match error {
-        CdpError::NotFound | CdpError::ChromeMessage(_) => {
+        CdpError::NotFound | CdpError::Chrome(_) | CdpError::ChromeMessage(_) => {
             connector_error(ConnectorErrorCode::BrowserReferenceStale)
         }
         other => map_backend_error(other),

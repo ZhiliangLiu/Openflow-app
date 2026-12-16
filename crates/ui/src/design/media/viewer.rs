@@ -559,7 +559,12 @@ fn raster_fade(
         cx,
     );
     if progress >= 1. {
-        fade.update(cx, |state, _| state.previous = None);
+        let finished = fade.update(cx, |state, _| state.previous.take());
+        drop(previous);
+        if let Some(image) = finished {
+            drop_if_unique(image, Some(window), cx);
+        }
+        return (None, 1.);
     }
     (Some(previous), progress)
 }
@@ -919,31 +924,31 @@ fn filmstrip_allowed_for(viewport: GeometrySize<Pixels>, comparing: bool) -> boo
         )
 }
 
+fn filmstrip_tile_width(item: &MediaItem) -> f32 {
+    let aspect = item
+        .metadata_ref()
+        .image
+        .as_ref()
+        .map(|metadata| {
+            let (width, height) = metadata.dimensions();
+            width as f32 / height.max(1) as f32
+        })
+        .or_else(|| {
+            item.metadata_ref()
+                .dimensions
+                .map(|(width, height)| width as f32 / height.max(1) as f32)
+        })
+        .filter(|aspect| aspect.is_finite() && *aspect > 0.)
+        .unwrap_or(1.);
+    (FILMSTRIP_FRAME_HEIGHT * aspect).clamp(FILMSTRIP_MIN_WIDTH, FILMSTRIP_MAX_WIDTH)
+}
+
 fn strip_widths(items: &[MediaItem], gap: Pixels) -> Vec<GeometrySize<Pixels>> {
     items
         .iter()
-        .map(|item| {
-            let aspect = item
-                .metadata_ref()
-                .image
-                .as_ref()
-                .map(|metadata| {
-                    let (width, height) = metadata.dimensions();
-                    width as f32 / height.max(1) as f32
-                })
-                .or_else(|| {
-                    item.metadata_ref()
-                        .dimensions
-                        .map(|(width, height)| width as f32 / height.max(1) as f32)
-                })
-                .filter(|aspect| aspect.is_finite() && *aspect > 0.)
-                .unwrap_or(1.);
-            let width =
-                (FILMSTRIP_FRAME_HEIGHT * aspect).clamp(FILMSTRIP_MIN_WIDTH, FILMSTRIP_MAX_WIDTH);
-            GeometrySize {
-                width: px(width) + gap,
-                height: px(FILMSTRIP_FRAME_HEIGHT),
-            }
+        .map(|item| GeometrySize {
+            width: px(filmstrip_tile_width(item)) + gap,
+            height: px(FILMSTRIP_FRAME_HEIGHT),
         })
         .collect()
 }
@@ -2234,8 +2239,12 @@ impl MediaViewer {
             .session
             .as_ref()
             .is_some_and(|session| session.drag.is_some());
+        let modifiers = &event.keystroke.modifiers;
+        let plain = !modifiers.modified();
+        let zoom_shortcut =
+            plain || (modifiers.secondary(cx) && !modifiers.alt && !modifiers.shift);
         match key {
-            "escape" => {
+            "escape" if plain => {
                 if dragging {
                     if let Some(session) = self.session.as_mut() {
                         session.drag = None;
@@ -2255,36 +2264,42 @@ impl MediaViewer {
                 }
                 cx.stop_propagation();
             }
-            "left" | "right" => {
+            "left" | "right" if plain => {
                 if phase == ViewerPhase::Open {
                     let delta = if key == "left" { -1 } else { 1 };
                     self.navigate(delta, window, cx);
                 }
                 cx.stop_propagation();
             }
-            "=" | "+" => {
+            "=" | "+"
+                if zoom_shortcut
+                    || (modifiers.shift
+                        && !modifiers.control
+                        && !modifiers.platform
+                        && !modifiers.alt) =>
+            {
                 self.adjust_zoom(ZOOM_STEP, window, cx);
                 cx.stop_propagation();
             }
-            "-" => {
+            "-" if zoom_shortcut => {
                 self.adjust_zoom(1. / ZOOM_STEP, window, cx);
                 cx.stop_propagation();
             }
-            "0" => {
+            "0" if zoom_shortcut => {
                 self.reset_zoom(window, cx);
                 cx.stop_propagation();
             }
-            "1" => {
+            "1" if plain => {
                 self.zoom_native(window, cx);
                 cx.stop_propagation();
             }
-            "i" => {
+            "i" if plain => {
                 if !compare_open {
                     self.toggle_info(window, cx);
                 }
                 cx.stop_propagation();
             }
-            "c" => {
+            "c" if plain => {
                 self.toggle_compare(window, cx);
                 cx.stop_propagation();
             }
@@ -3551,19 +3566,7 @@ impl Render for MediaViewer {
                             range
                                 .filter_map(|index| {
                                     let item = session.items.get(index)?;
-                                    let aspect = item
-                                        .metadata_ref()
-                                        .image
-                                        .as_ref()
-                                        .map(|metadata| {
-                                            let (width, height) = metadata.dimensions();
-                                            width as f32 / height.max(1) as f32
-                                        })
-                                        .unwrap_or(1.);
-                                    let width = (FILMSTRIP_FRAME_HEIGHT * aspect).clamp(
-                                        FILMSTRIP_MIN_WIDTH,
-                                        FILMSTRIP_MAX_WIDTH,
-                                    );
+                                    let width = filmstrip_tile_width(item);
                                     let frame = GeometrySize {
                                         width: px(width),
                                         height: px(FILMSTRIP_FRAME_HEIGHT),

@@ -283,15 +283,9 @@ impl AppHandle {
                         }
                     }
                     matched.sort_by(|left, right| {
-                        right
-                            .0
-                            .cmp(&left.0)
-                            .then_with(|| left.1.cmp(&right.1))
+                        right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1))
                     });
-                    matched
-                        .into_iter()
-                        .map(|(_, _, entry)| entry)
-                        .collect()
+                    matched.into_iter().map(|(_, _, entry)| entry).collect()
                 };
                 let items: Vec<_> = filtered
                     .iter()
@@ -310,8 +304,9 @@ impl AppHandle {
                         thumbnail: None,
                     })
                     .collect();
-                let next = if offset + items.len() < filtered.len() {
-                    Some(make_cursor("templates", &text, 0, offset + items.len()))
+                let next_offset = offset.saturating_add(items.len());
+                let next = if next_offset < filtered.len() {
+                    Some(make_cursor("templates", &text, 0, next_offset))
                 } else {
                     None
                 };
@@ -335,7 +330,10 @@ impl AppHandle {
         let root = WorkspacePath::parse("canvases")?;
         let mut directories = vec![root];
         let mut inspected = 0usize;
-        while let Some(directory) = directories.pop() {
+        'scan: while let Some(directory) = directories.pop() {
+            if inspected >= 2000 {
+                break;
+            }
             let entries = match workspace.list(&directory).await {
                 Ok(entries) => entries,
                 Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
@@ -343,7 +341,7 @@ impl AppHandle {
             };
             for entry in entries {
                 if inspected >= 2000 {
-                    break;
+                    break 'scan;
                 }
                 inspected += 1;
                 if entry.entry_type() == EntryType::Directory {
@@ -405,13 +403,9 @@ impl AppHandle {
                 thumbnail: None,
             })
             .collect::<Vec<_>>();
-        let next = if offset + items.len() < canvases.len() {
-            Some(make_cursor(
-                "canvases",
-                text,
-                revision,
-                offset + items.len(),
-            ))
+        let next_offset = offset.saturating_add(items.len());
+        let next = if next_offset < canvases.len() {
+            Some(make_cursor("canvases", text, revision, next_offset))
         } else {
             None
         };
@@ -442,7 +436,7 @@ impl AppHandle {
         let nodes = document.nodes();
         let mut items = Vec::new();
         let mut scanned = offset;
-        let end = (offset + 2000).min(nodes.len());
+        let end = offset.saturating_add(2000).min(nodes.len());
         if let Some(window) = nodes.get(offset.min(end)..end) {
             for node in window {
                 scanned += 1;
@@ -759,6 +753,7 @@ fn media_type(path: &str) -> (&'static str, &'static str) {
         "mp3" => ("AUDIO", "audio/mpeg"),
         "wav" => ("AUDIO", "audio/wav"),
         "ogg" => ("AUDIO", "audio/ogg"),
+        "weba" => ("AUDIO", "audio/webm"),
         "flac" => ("AUDIO", "audio/flac"),
         "aac" => ("AUDIO", "audio/aac"),
         "m4a" => ("AUDIO", "audio/mp4"),

@@ -64,12 +64,16 @@ pub(crate) async fn list(
             }
             None => {
                 reloads += 1;
-                let cached = match load_summary(inner, workspace, &listing).await {
-                    Some((summary, child)) => CachedSummary::Entry { summary, child },
-                    None => CachedSummary::Ignored,
-                };
-                cache().insert(key, cached.clone());
-                cached
+                match load_summary(inner, workspace, &listing).await {
+                    SummaryLoad::Cacheable(cached) => {
+                        cache().insert(key, cached.clone());
+                        cached
+                    }
+                    SummaryLoad::Transient(summary) => CachedSummary::Entry {
+                        summary,
+                        child: false,
+                    },
+                }
             }
         };
         let CachedSummary::Entry { summary, child } = cached else {
@@ -90,11 +94,16 @@ pub(crate) async fn list(
     Ok(summaries)
 }
 
+enum SummaryLoad {
+    Cacheable(CachedSummary),
+    Transient(SessionSummary),
+}
+
 async fn load_summary(
     inner: &RuntimeInner,
     workspace: &WorkspaceId,
     listing: &SessionListing,
-) -> Option<(SessionSummary, bool)> {
+) -> SummaryLoad {
     let file = listing.file.clone();
     let stem = file
         .as_str()
@@ -105,7 +114,7 @@ async fn load_summary(
             error.code = AgentError::SessionInvalid.code(),
             "agent.session_file_ignored"
         );
-        return None;
+        return SummaryLoad::Cacheable(CachedSummary::Ignored);
     };
     let stored = match inner
         .dependencies
@@ -116,20 +125,17 @@ async fn load_summary(
         Ok(stored) => stored,
         Err(error) => {
             logging::warn!(session_id = %fallback_id, error.code = error.code(), "agent.session_read_failed");
-            return Some((
-                SessionSummary {
-                    file,
-                    session_id: fallback_id,
-                    name: None,
-                    modified_ms: listing.modified_ms,
-                    message_count: 0,
-                    readonly: true,
-                    parent_file: None,
-                    running: false,
-                    run_id: None,
-                },
-                false,
-            ));
+            return SummaryLoad::Transient(SessionSummary {
+                file,
+                session_id: fallback_id,
+                name: None,
+                modified_ms: listing.modified_ms,
+                message_count: 0,
+                readonly: true,
+                parent_file: None,
+                running: false,
+                run_id: None,
+            });
         }
     };
     let confirmed = SessionDocument::parse_confirmed_prefix(&stored.bytes);
@@ -139,7 +145,7 @@ async fn load_summary(
             error.code = AgentError::SessionInvalid.code(),
             "agent.foreign_agent_session_file_ignored"
         );
-        return None;
+        return SummaryLoad::Cacheable(CachedSummary::Ignored);
     }
     let document = confirmed.document();
     let session_id = types::SessionId::parse(&document.header_id()).unwrap_or(fallback_id);
@@ -171,10 +177,10 @@ async fn load_summary(
     };
     let child = is_subagent;
     if !session_has_listed_content(confirmed.readonly(), &document) {
-        return None;
+        return SummaryLoad::Cacheable(CachedSummary::Ignored);
     }
-    Some((
-        SessionSummary {
+    SummaryLoad::Cacheable(CachedSummary::Entry {
+        summary: SessionSummary {
             file: file.clone(),
             session_id,
             name: summary_name(&document),
@@ -186,7 +192,7 @@ async fn load_summary(
             run_id: None,
         },
         child,
-    ))
+    })
 }
 
 fn session_has_listed_content(readonly: bool, document: &SessionDocument) -> bool {

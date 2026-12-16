@@ -260,12 +260,24 @@ impl RuntimeInner {
             if rebuild == MAX_IMAGE_OFFLOAD_REBUILDS {
                 return Err(AgentError::ContextOverflow);
             }
-            let Some(oldest) = built.active_images.first() else {
+            let mut remaining_bytes = total_image_bytes;
+            let mut offloaded_ids = Vec::new();
+            let mut earliest_entry_index = None;
+            for image in &built.active_images {
+                if remaining_bytes <= budget {
+                    break;
+                }
+                offloaded_ids.push(image.id.clone());
+                if earliest_entry_index.is_none() {
+                    earliest_entry_index = Some(image.entry_index);
+                }
+                remaining_bytes = remaining_bytes.saturating_sub(image.bytes);
+            }
+            let Some(earliest_entry_index) = earliest_entry_index else {
                 return Err(AgentError::ContextOverflow);
             };
-            let offloaded_ids = vec![oldest.id.clone()];
             let thinking_hashes =
-                affected_thinking_hashes(&built.assistant_thinking, oldest.entry_index);
+                affected_thinking_hashes(&built.assistant_thinking, earliest_entry_index);
             self.append_image_offload(state, offloaded_ids, thinking_hashes)
                 .await?;
         }
@@ -282,7 +294,20 @@ impl RuntimeInner {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let document = &loaded.document;
-            let branch: Vec<SessionEntry> = document.branch().into_iter().cloned().collect();
+            let full_branch: Vec<SessionEntry> = document.branch().into_iter().cloned().collect();
+            let active_start = full_branch
+                .iter()
+                .rposition(|entry| entry.entry_type == "compaction")
+                .map(|position| {
+                    full_branch[position]
+                        .raw
+                        .get("firstKeptEntryId")
+                        .and_then(Value::as_str)
+                        .and_then(|id| full_branch.iter().position(|entry| entry.id == id))
+                        .unwrap_or(position)
+                })
+                .unwrap_or(0);
+            let branch = full_branch.get(active_start..).unwrap_or(&[]);
             let (offloaded_images, offloaded_thinking) = document.offloaded_images();
             let mut oldest: Option<(usize, String)> = None;
             let mut assistant_thinking = Vec::new();

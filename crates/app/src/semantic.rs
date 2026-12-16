@@ -774,6 +774,15 @@ impl ProjectLocalState {
     }
 
     pub fn rename_canvas(&mut self, from: &str, to: &str) {
+        self.rename_canvas_key(from, to);
+        if !from.contains('/') && !to.contains('/') {
+            let from_path = format!("canvases/{from}.json");
+            let to_path = format!("canvases/{to}.json");
+            self.rename_canvas_key(&from_path, &to_path);
+        }
+    }
+
+    fn rename_canvas_key(&mut self, from: &str, to: &str) {
         let Some(root) = self.root_mut() else {
             return;
         };
@@ -1174,7 +1183,20 @@ impl SemanticProject {
         workspace: &Workspace,
         update: impl FnOnce(&mut ProjectLocalState) -> Result<T, AppError> + Send,
     ) -> Result<T, AppError> {
+        self.update_local_state_checked(workspace, update, || true)
+            .await
+    }
+
+    pub(crate) async fn update_local_state_checked<T: Send>(
+        &self,
+        workspace: &Workspace,
+        update: impl FnOnce(&mut ProjectLocalState) -> Result<T, AppError> + Send,
+        check: impl Fn() -> bool + Send,
+    ) -> Result<T, AppError> {
         let _lane = self.local_lane.lock().await;
+        if !check() {
+            return Err(app_error("project_model.stale_plan"));
+        }
         let (mut state, expected, blocked) = {
             let data = self.data.lock().unwrap_or_else(|error| error.into_inner());
             (
@@ -1606,28 +1628,27 @@ impl SemanticProject {
                 defaults_changed,
             )
         };
-        let (current, symbols, invalidated) =
-            if changed_paths.is_empty() && cleared.is_empty() {
-                (Arc::clone(&data.snapshot), Vec::new(), BTreeSet::new())
-            } else {
-                for node in &cleared {
-                    update = update.without_freshness_input(node.clone());
-                }
-                let core = update_snapshot(Some(&previous), update);
-                let invalidated = collect_affected_nodes(
-                    Some(&previous),
-                    &core,
-                    &affected_paths,
-                    &[],
-                    defaults_changed,
-                );
-                let symbols = changed_symbols(&previous, &core, &changed_paths);
-                let current = Arc::new(
-                    SemanticSnapshot::new(data.manifest.id().clone(), data.manifest.clone(), core)
-                        .with_scanner_diagnostics(data.scanner_diagnostics.clone()),
-                );
-                (current, symbols, invalidated)
-            };
+        let (current, symbols, invalidated) = if changed_paths.is_empty() && cleared.is_empty() {
+            (Arc::clone(&data.snapshot), Vec::new(), BTreeSet::new())
+        } else {
+            for node in &cleared {
+                update = update.without_freshness_input(node.clone());
+            }
+            let core = update_snapshot(Some(&previous), update);
+            let invalidated = collect_affected_nodes(
+                Some(&previous),
+                &core,
+                &affected_paths,
+                &[],
+                defaults_changed,
+            );
+            let symbols = changed_symbols(&previous, &core, &changed_paths);
+            let current = Arc::new(
+                SemanticSnapshot::new(data.manifest.id().clone(), data.manifest.clone(), core)
+                    .with_scanner_diagnostics(data.scanner_diagnostics.clone()),
+            );
+            (current, symbols, invalidated)
+        };
         data.snapshot = Arc::clone(&current);
         let (history_version, recorded_in_history) = match history {
             HistoryOutcome::Record => {
@@ -1870,8 +1891,8 @@ impl AppHandle {
             if revision != expected_revision {
                 return Err(app_error("project_model.revision_conflict"));
             }
-            let source = String::from_utf8(bytes)
-                .map_err(|_| app_error("project_model.invalid_schema"))?;
+            let source =
+                String::from_utf8(bytes).map_err(|_| app_error("project_model.invalid_schema"))?;
             let updated = project_model::rename_entity_variant_media(
                 &source,
                 path.as_str(),
@@ -2470,12 +2491,42 @@ impl AppHandle {
         .await
     }
 
+    pub async fn update_local_project_state_at<T>(
+        &self,
+        epoch: ProjectEpoch,
+        update: impl FnOnce(&mut ProjectLocalState) -> Result<T, AppError> + Send + 'static,
+    ) -> Result<T, AppError>
+    where
+        T: Send + 'static,
+    {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let (workspace, semantic) = handle.semantic_workspace()?;
+            if semantic.epoch() != &epoch {
+                return Err(app_error("project_model.stale_plan"));
+            }
+            let guard_handle = handle.clone();
+            let expected = epoch.clone();
+            semantic
+                .update_local_state_checked(&workspace, update, move || {
+                    guard_handle
+                        .state()
+                        .project()
+                        .is_ok_and(|project| project.semantic.epoch() == &expected)
+                })
+                .await
+        })
+        .await
+    }
+
     pub async fn refresh_semantic_snapshot(&self) -> Result<u64, AppError> {
         let handle = self.clone();
         self.on_runtime(async move {
             let (workspace, semantic) = handle.semantic_workspace()?;
             let _lane = semantic.lane.lock().await;
-            let change = handle.rescan_semantic(&workspace, &semantic, None, None).await?;
+            let change = handle
+                .rescan_semantic(&workspace, &semantic, None, None)
+                .await?;
             Ok(change
                 .map(|change| change.snapshot.version())
                 .unwrap_or_else(|| semantic.snapshot().version()))
@@ -3135,11 +3186,7 @@ impl AppHandle {
             .await?;
         }
         if !media_paths.is_empty() {
-            self.handle_media_watch_changes(
-                &semantic,
-                &media_paths,
-                Some(watch_metrics.as_ref()),
-            );
+            self.handle_media_watch_changes(&semantic, &media_paths, Some(watch_metrics.as_ref()));
         }
         Ok(())
     }
@@ -4204,7 +4251,7 @@ pub(crate) fn media_node_extension(
         "mp4" | "mov" | "webm" | "mkv" | "avi" | "m4v" | "mpeg" | "mpg" => {
             canvas::MediaNodeKind::Video
         }
-        "wav" | "mp3" | "aac" | "flac" | "ogg" | "opus" | "m4a" | "aif" | "aiff" => {
+        "wav" | "mp3" | "aac" | "flac" | "ogg" | "opus" | "weba" | "m4a" | "aif" | "aiff" => {
             canvas::MediaNodeKind::Audio
         }
         _ => return Err(app_error("agent.attachment_invalid")),
@@ -4442,11 +4489,17 @@ fn json_value_tokens(bytes: &[u8]) -> Vec<JsonValueToken> {
                 index = end;
             }
             b'{' => {
+                key = None;
                 objects.push(index);
                 index += 1;
             }
             b'}' => {
+                key = None;
                 objects.pop();
+                index += 1;
+            }
+            b'[' | b',' | b']' => {
+                key = None;
                 index += 1;
             }
             _ => index += 1,
@@ -4697,7 +4750,7 @@ pub(crate) async fn validate_semantic_package(
     let canvases = WorkspacePath::parse("canvases")?;
     let mut queue = vec![canvases];
     let mut inspected = 0usize;
-    while let Some(directory) = queue.pop() {
+    'scan: while let Some(directory) = queue.pop() {
         if cancel.is_cancelled() {
             return Err(app_error("app.cancelled"));
         }
@@ -4709,7 +4762,7 @@ pub(crate) async fn validate_semantic_package(
         for entry in entries {
             inspected = inspected.saturating_add(1);
             if inspected > 500 {
-                break;
+                break 'scan;
             }
             if entry.entry_type() == EntryType::Directory {
                 queue.push(entry.path().clone());

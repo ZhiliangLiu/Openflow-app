@@ -688,6 +688,7 @@ pub(crate) fn mime_type_for_path(path: &Path) -> Option<&'static str> {
         "mp3" => "audio/mpeg",
         "m4a" | "aac" => "audio/mp4",
         "ogg" | "opus" => "audio/ogg",
+        "weba" => "audio/webm",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",

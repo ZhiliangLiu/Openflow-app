@@ -123,7 +123,18 @@ impl VolcengineAdapter {
             .timeout(timeout)
             .header(reqwest::header::ACCEPT, "application/json");
         if !self.secret().is_empty() {
-            request = request.bearer_auth(self.secret());
+            let mut auth_value =
+                reqwest::header::HeaderValue::from_str(&format!("Bearer {}", self.secret()))
+                    .map_err(|_| {
+                        (
+                            None,
+                            ProviderError::invalid_config(
+                                "provider secret contains invalid header characters",
+                            ),
+                        )
+                    })?;
+            auth_value.set_sensitive(true);
+            request = request.header(reqwest::header::AUTHORIZATION, auth_value);
         }
         if let Some(body) = body {
             request = request.json(&body);
@@ -1310,10 +1321,7 @@ mod tests {
                 schema.resolve(&CreativeValues::new().with_resolution(tier), &Map::new());
             assert!(resolved.diagnostics.is_empty(), "{tier}");
             assert_eq!(
-                resolved
-                    .values
-                    .get("resolution")
-                    .and_then(Value::as_str),
+                resolved.values.get("resolution").and_then(Value::as_str),
                 Some(tier),
                 "{tier}"
             );

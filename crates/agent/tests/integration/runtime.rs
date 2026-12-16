@@ -830,7 +830,7 @@ async fn failed_commit_does_not_pollute_the_in_memory_document() {
     assert!(matches!(result, Err(AgentError::SessionWriteConflict)));
     let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
     assert_eq!(snapshot.messages.len(), 1);
-    assert!(snapshot.name.is_none());
+    assert_eq!(snapshot.name.as_deref(), Some("hello"));
     runtime.close_session(&session).await.unwrap();
 }
 

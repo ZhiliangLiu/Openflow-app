@@ -23,10 +23,9 @@ use gpui_kit::{
     Context, DefiniteLength, Element, ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle,
     Focusable, GlobalElementId, Hsla, Image, ImageSource, InspectorElementId,
     InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, ListAlignment, ListOffset,
-    ListState,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
-    Rems, Render, Role, ScrollEvent, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Toggled, TouchPhase, Window, div, fill, list, point, px, size,
+    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
+    Pixels, Point, Rems, Render, Role, ScrollEvent, ScrollHandle, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Toggled, TouchPhase, Window, div, fill, list, point, px, size,
 };
 use theme::{AppTheme, ResolvedMode, ThemePreference, ThemeRegistry};
 
@@ -1632,7 +1631,10 @@ impl RichTextEditor {
             return;
         }
         self.prune_table_scroll_x();
-        if matches!(&change, SessionChange::Content(_) | SessionChange::Projection) {
+        if matches!(
+            &change,
+            SessionChange::Content(_) | SessionChange::Projection
+        ) {
             self.chip_widths.clear_cells();
         }
         match &change {
@@ -1666,7 +1668,10 @@ impl RichTextEditor {
             return;
         }
         self.prune_table_scroll_x();
-        if matches!(&change, SessionChange::Content(_) | SessionChange::Projection) {
+        if matches!(
+            &change,
+            SessionChange::Content(_) | SessionChange::Projection
+        ) {
             self.chip_widths.clear_cells();
         }
         match &change {
@@ -1769,7 +1774,10 @@ impl RichTextEditor {
         }
     }
 
-    fn table_layout_for_block(&self, block_id: BlockId) -> Option<Arc<table_view::TableColumnLayout>> {
+    fn table_layout_for_block(
+        &self,
+        block_id: BlockId,
+    ) -> Option<Arc<table_view::TableColumnLayout>> {
         let index = self.session.document().index_of(block_id)?;
         let range = self.rendered.block_rows.get(index)?.clone();
         for row_index in range {
@@ -1943,8 +1951,8 @@ impl RichTextEditor {
         {
             let top = self.list_state.logical_scroll_top();
             let above = row < top.item_ix;
-            let below = row > top.item_ix
-                && self.list_state.item_is_below_viewport(row) == Some(true);
+            let below =
+                row > top.item_ix && self.list_state.item_is_below_viewport(row) == Some(true);
             if above || below {
                 self.list_state.scroll_to_reveal_item(row);
             }
@@ -1995,8 +2003,8 @@ impl RichTextEditor {
                             && self.list_state.item_is_above_viewport(row) == Some(true));
                     let below = row > top.item_ix
                         && self.list_state.item_is_below_viewport(row) == Some(true);
-                    let unrendered_below = row > top.item_ix
-                        && self.list_state.bounds_for_item(row).is_none();
+                    let unrendered_below =
+                        row > top.item_ix && self.list_state.bounds_for_item(row).is_none();
                     if above || below || unrendered_below {
                         self.list_state.scroll_to_reveal_item(row);
                         if self.list_state.logical_scroll_top() != top {
@@ -3421,9 +3429,7 @@ fn rows_for_block(
         BlockContent::Table(grid) if !needs_html(block.content()) => {
             build_table_rows(session, block.id, grid, is_last_block, table_metrics, theme)
         }
-        BlockContent::Table(grid) => {
-            build_table_bands(session, block, grid, table_metrics, theme)
-        }
+        BlockContent::Table(grid) => build_table_bands(session, block, grid, table_metrics, theme),
         BlockContent::List(list) if list.items.iter().any(|item| item.checked.is_some()) => {
             build_task_rows(session, block.id, list, theme)
         }
@@ -3872,22 +3878,17 @@ fn rebuild_table_rows_incremental(
         if row.revision == table.row_revision && !table.has_composition && !currently_composing {
             continue;
         }
-        if metrics.update_row(
-            row_index,
-            row,
-            None,
-            |cell_index, paragraph_index, _| {
-                projected_table_paragraph(
-                    session,
-                    block.id,
-                    grid,
-                    offsets,
-                    row_index,
-                    cell_index,
-                    paragraph_index,
-                )
-            },
-        ) {
+        if metrics.update_row(row_index, row, None, |cell_index, paragraph_index, _| {
+            projected_table_paragraph(
+                session,
+                block.id,
+                grid,
+                offsets,
+                row_index,
+                cell_index,
+                paragraph_index,
+            )
+        }) {
             layout_changed = true;
         }
         changed_rows.push((row_index, table.bottom_gap));
@@ -4715,9 +4716,7 @@ impl MarkdownPlugin for ReferenceChipPlugin {
             .whitespace_normal()
             .when_some(max_width, |this, width| this.max_w(width))
             .when(!tooltip_text.is_empty(), |this| {
-                this.tooltip(move |window, cx| {
-                    Tooltip::new(tooltip_text.clone()).build(window, cx)
-                })
+                this.tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
             })
             .child(
                 h_flex()
@@ -4987,7 +4986,13 @@ fn table_operation(command: TableCommand) -> table::TableOperation {
 }
 
 fn empty_table(rows: usize, columns: usize) -> Result<TableGrid, EditError> {
-    if rows == 0 || columns == 0 {
+    if rows == 0
+        || columns == 0
+        || columns > table::MAX_TABLE_COLUMNS
+        || rows
+            .checked_mul(columns)
+            .is_none_or(|total| total > table::MAX_TABLE_SLOTS)
+    {
         return Err(EditError::InvalidEdit);
     }
     Ok(TableGrid::from_rows(
@@ -5572,10 +5577,7 @@ mod tests {
         settle_editor(window);
     }
 
-    fn assert_caret_in_viewport(
-        host: &Entity<NestedEditorHost>,
-        window: &mut VisualTestContext,
-    ) {
+    fn assert_caret_in_viewport(host: &Entity<NestedEditorHost>, window: &mut VisualTestContext) {
         let (caret, viewport) = host.read_with(window, |host, cx| {
             let editor = host.editor.read(cx);
             (editor.caret_rect(), editor.list_state.viewport_bounds())
@@ -5813,7 +5815,10 @@ mod tests {
                 .copied()
                 .unwrap_or(px(0.))
         });
-        assert!((clamped_right - max_scroll).abs() <= px(0.5), "{clamped_right:?}");
+        assert!(
+            (clamped_right - max_scroll).abs() <= px(0.5),
+            "{clamped_right:?}"
+        );
         window.simulate_event(ScrollEvent {
             position,
             delta: ScrollDelta::Pixels(point(px(100000.), px(0.))),
@@ -5855,9 +5860,9 @@ mod tests {
                 .set_source_text("plain paragraph\n", window, cx)
                 .expect("source resets");
         });
-        assert!(
-            host.read_with(window, |host, cx| host.editor.read(cx).table_scroll_x.is_empty())
-        );
+        assert!(host.read_with(window, |host, cx| {
+            host.editor.read(cx).table_scroll_x.is_empty()
+        }));
     }
 
     #[gpui_kit::test]
@@ -5895,16 +5900,15 @@ mod tests {
         let (scroll_x, caret, bounds) = host.read_with(window, |host, cx| {
             let editor = host.editor.read(cx);
             (
-                editor
-                    .table_scroll_x
-                    .get(&block)
-                    .copied()
-                    .unwrap_or(px(0.)),
+                editor.table_scroll_x.get(&block).copied().unwrap_or(px(0.)),
                 editor.caret_rect().expect("caret is laid out"),
                 editor.viewport_bounds.expect("viewport is measured"),
             )
         });
-        assert!(scroll_x > px(0.), "caret reveal pans the table: {scroll_x:?}");
+        assert!(
+            scroll_x > px(0.),
+            "caret reveal pans the table: {scroll_x:?}"
+        );
         assert!(caret.left() >= bounds.left() - px(1.));
         assert!(caret.right() <= bounds.right() + px(1.));
     }

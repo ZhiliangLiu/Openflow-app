@@ -170,10 +170,12 @@ fn pinyin_forms(name: &str) -> Vec<PinyinForm> {
                 }
                 let mut expanded = form.clone();
                 let full_boundary = expanded.full.len();
-                expanded.full_boundaries.push(full_boundary);
-                expanded.full.push_str(plain);
                 let initial_boundary = expanded.initials.len();
-                expanded.initial_boundaries.push(initial_boundary);
+                if !character.is_ascii() {
+                    expanded.full_boundaries.push(full_boundary);
+                    expanded.initial_boundaries.push(initial_boundary);
+                }
+                expanded.full.push_str(plain);
                 expanded.initials.push(*initial);
                 next.push(expanded);
             }
@@ -503,12 +505,18 @@ impl SearchMatcher {
             if let Some(core) = match_pinyin_boundary(forms, query) {
                 return Some(core);
             }
+            if let Some(core) = match_alias_substring(forms, needle) {
+                return Some(core);
+            }
             if let Some(core) = self.match_fuzzy_direct(forms, needle) {
                 return Some(core);
             }
             return match_detail(forms, needle);
         }
         if let Some(core) = match_name_substring(forms, needle) {
+            return Some(core);
+        }
+        if let Some(core) = match_alias_substring(forms, needle) {
             return Some(core);
         }
         if let Some(core) = self.match_fuzzy_direct(forms, needle) {
@@ -727,10 +735,7 @@ fn match_name_prefix(forms: &SearchForms, needle: &str) -> Option<MatchCore> {
     {
         matched.alias = true;
     }
-    if forms.id.starts_with(needle) {
-        matched.id = true;
-    }
-    if !matched.name && !matched.alias && !matched.id {
+    if !matched.name && !matched.alias {
         return None;
     }
     Some(MatchCore {
@@ -787,31 +792,28 @@ fn match_pinyin_prefix(forms: &SearchForms, query: &SearchQuery) -> Option<Match
 }
 
 fn match_name_substring(forms: &SearchForms, needle: &str) -> Option<MatchCore> {
+    let position = char_position_of(&forms.normalized_name, needle)?;
     let mut matched = CompletionMatch::default();
-    let mut best: Option<(usize, u8)> = None;
-    if let Some(position) = char_position_of(&forms.normalized_name, needle) {
-        matched.name = true;
-        best = Some((position, 0));
-    }
-    for alias in &forms.normalized_aliases {
-        if let Some(position) = char_position_of(alias, needle) {
-            matched.alias = true;
-            if best.is_none_or(|(best_position, priority)| {
-                position < best_position || (position == best_position && priority > 1)
-            }) {
-                best = Some((position, 1));
-            }
-        }
-    }
-    if let Some(position) = char_position_of(&forms.id, needle) {
-        matched.id = true;
-        if best.is_none_or(|(best_position, priority)| {
-            position < best_position || (position == best_position && priority > 2)
-        }) {
-            best = Some((position, 2));
-        }
-    }
-    let (position, _) = best?;
+    matched.name = true;
+    Some(MatchCore {
+        tier: MatchTier::NameSubstring,
+        converted_pinyin: false,
+        position,
+        name_len: forms.name_char_len,
+        matched,
+        pinyin_only: false,
+        fuzzy_name: false,
+    })
+}
+
+fn match_alias_substring(forms: &SearchForms, needle: &str) -> Option<MatchCore> {
+    let position = forms
+        .normalized_aliases
+        .iter()
+        .filter_map(|alias| char_position_of(alias, needle))
+        .min()?;
+    let mut matched = CompletionMatch::default();
+    matched.alias = true;
     Some(MatchCore {
         tier: MatchTier::NameSubstring,
         converted_pinyin: false,
@@ -891,14 +893,12 @@ fn pinyin_boundary_position(text: &str, boundaries: &[usize], needle: &str) -> O
     if needle.is_empty() {
         return None;
     }
-    boundaries
-        .iter()
-        .enumerate()
-        .find(|(_, start)| {
-            text.get(**start..)
-                .is_some_and(|rest| rest.starts_with(needle))
-        })
-        .map(|(index, _)| index)
+    boundaries.iter().find_map(|start| {
+        let rest = text.get(*start..)?;
+        rest.starts_with(needle)
+            .then(|| text.get(..*start).map(|prefix| prefix.chars().count()))
+            .flatten()
+    })
 }
 
 fn char_position_of(text: &str, needle: &str) -> Option<usize> {
@@ -2223,7 +2223,7 @@ mod tests {
                 .iter()
                 .map(CompletionItem::canonical_address)
                 .collect::<Vec<_>>(),
-            vec!["hero/default"]
+            vec!["hero/default", "hero"]
         );
         let media = complete(
             &snapshot,

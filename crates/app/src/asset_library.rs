@@ -253,14 +253,20 @@ impl AppHandle {
                 }
                 let mut attempt = 0usize;
                 let mut imported = None;
+                let mut failed = false;
                 while attempt < 1000 {
                     let name = if attempt == 0 {
                         file_name.to_owned()
                     } else {
                         suffixed_name(file_name, attempt)
                     };
-                    let Ok(target) = base.join(&name) else {
-                        break;
+                    let target = match base.join(&name) {
+                        Ok(target) => target,
+                        Err(error) => {
+                            report.failed.push((source.clone(), error.into()));
+                            failed = true;
+                            break;
+                        }
                     };
                     match workspace.import_external(&source, &target, &cancel).await {
                         Ok(_) => {
@@ -268,7 +274,15 @@ impl AppHandle {
                                 .as_str()
                                 .strip_prefix("media/")
                                 .unwrap_or(target.as_str());
-                            imported = AssetPath::parse(relative).ok();
+                            match AssetPath::parse(relative) {
+                                Ok(path) => imported = Some(path),
+                                Err(_) => {
+                                    report
+                                        .failed
+                                        .push((source.clone(), app_error("app.invalid_path")));
+                                    failed = true;
+                                }
+                            }
                             break;
                         }
                         Err(WorkspaceError::AlreadyExists) => {
@@ -280,12 +294,17 @@ impl AppHandle {
                         }
                         Err(error) => {
                             report.failed.push((source.clone(), error.into()));
+                            failed = true;
                             break;
                         }
                     }
                 }
                 if let Some(path) = imported {
                     report.imported.push(path);
+                } else if !cancelled && !failed {
+                    report
+                        .failed
+                        .push((source.clone(), app_error("app.conflict")));
                 }
             }
             let terminal = if cancelled {
@@ -629,6 +648,7 @@ fn mime_type_for_path(path: &str) -> &'static str {
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
         "ogg" => "audio/ogg",
+        "weba" => "audio/webm",
         "flac" => "audio/flac",
         "m4a" => "audio/mp4",
         "json" => "application/json",

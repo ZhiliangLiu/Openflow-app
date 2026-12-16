@@ -59,12 +59,7 @@ impl ThinkingLevel {
         Self::Max,
     ];
 
-    pub const DEFAULT_INHERITED: [Self; 4] = [
-        Self::Off,
-        Self::Low,
-        Self::Medium,
-        Self::High,
-    ];
+    pub const DEFAULT_INHERITED: [Self; 4] = [Self::Off, Self::Low, Self::Medium, Self::High];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -873,10 +868,7 @@ impl From<ProviderError> for AppError {
     }
 }
 
-fn apply_provider_error_params(
-    builder: AppErrorBuilder,
-    error: &ProviderError,
-) -> AppErrorBuilder {
+fn apply_provider_error_params(builder: AppErrorBuilder, error: &ProviderError) -> AppErrorBuilder {
     match error {
         ProviderError::Detailed { error, .. } => apply_provider_error_params(builder, error),
         ProviderError::Unauthorized { status }
@@ -885,7 +877,10 @@ fn apply_provider_error_params(
         ProviderError::RateLimited {
             retry_after_seconds,
         } => match retry_after_seconds {
-            Some(seconds) => builder.param("retry_after_seconds", *seconds as i64),
+            Some(seconds) => builder.param(
+                "retry_after_seconds",
+                i64::try_from(*seconds).unwrap_or(i64::MAX),
+            ),
             None => builder,
         },
         ProviderError::RequestTooLarge {
@@ -896,13 +891,16 @@ fn apply_provider_error_params(
         } => {
             let builder = builder
                 .param("budget", budget.as_str())
-                .param("limit", *limit as i64);
+                .param("limit", i64::try_from(*limit).unwrap_or(i64::MAX));
             let builder = match size {
-                Some(size) => builder.param("size", *size as i64),
+                Some(size) => builder.param("size", i64::try_from(*size).unwrap_or(i64::MAX)),
                 None => builder,
             };
             match image_index {
-                Some(image_index) => builder.param("image_index", *image_index as i64),
+                Some(image_index) => builder.param(
+                    "image_index",
+                    i64::try_from(*image_index).unwrap_or(i64::MAX),
+                ),
                 None => builder,
             }
         }
@@ -1076,7 +1074,9 @@ impl PromptSlotSyntax {
             SlotNumbering::Global => global_position,
             SlotNumbering::PerMediaType => {
                 if media_type == Some(MediaType::Audio) && self.audio_offset_by_video_count {
-                    video_count.saturating_add(modality_index_0_based).saturating_add(1)
+                    video_count
+                        .saturating_add(modality_index_0_based)
+                        .saturating_add(1)
                 } else {
                     modality_index_0_based.saturating_add(1)
                 }
@@ -1622,10 +1622,7 @@ pub struct ExclusiveRolePair {
 }
 
 impl ExclusiveRolePair {
-    pub fn new(
-        left: impl Into<Vec<ReferenceRole>>,
-        right: impl Into<Vec<ReferenceRole>>,
-    ) -> Self {
+    pub fn new(left: impl Into<Vec<ReferenceRole>>, right: impl Into<Vec<ReferenceRole>>) -> Self {
         Self {
             left: left.into(),
             right: right.into(),
@@ -5055,10 +5052,7 @@ mod tests {
             Url::parse("https://example.com/v1").unwrap(),
             Protocol::OpenAiCompletions,
         )
-        .with_headers(vec![(
-            "x-session".to_owned(),
-            "{{session_id}}".to_owned(),
-        )]);
+        .with_headers(vec![("x-session".to_owned(), "{{session_id}}".to_owned())]);
         assert!(config.validate().is_ok());
     }
 

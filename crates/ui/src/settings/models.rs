@@ -743,6 +743,9 @@ struct ProviderEditor {
     error: Option<SharedString>,
     key_error: Option<SharedString>,
     key_rejection_generation: u64,
+    submitting: bool,
+    dismissed: bool,
+    window_handle: AnyWindowHandle,
     _subscription: Subscription,
     _discovery_observation: Subscription,
 }
@@ -808,6 +811,9 @@ impl ProviderEditor {
             error: None,
             key_error: None,
             key_rejection_generation: 0,
+            submitting: false,
+            dismissed: false,
+            window_handle: window.window_handle(),
             _subscription: subscription,
             _discovery_observation: discovery_observation,
         }
@@ -910,6 +916,7 @@ impl ProviderEditor {
                 api_key: self.api_key(cx),
             },
             Some(config),
+            false,
             cx,
         );
     }
@@ -918,32 +925,58 @@ impl ProviderEditor {
         &mut self,
         change: app::TextProviderChange,
         persisted: Option<app::ProviderConfig>,
+        close_on_success: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.submitting {
+            return;
+        }
+        self.submitting = true;
+        self.error = None;
+        cx.notify();
         let handle = self.app_state.read(cx).handle().clone();
         let revision = self.revision.clone();
+        let window_handle = self.window_handle;
         cx.spawn(async move |this, cx| {
             let result = handle.apply_text_provider_settings(revision, change).await;
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |editor, cx| match result {
-                    Ok(settings) => {
-                        editor.revision = settings.revision().clone();
-                        if let Some(config) = persisted {
-                            editor.original = Some(config);
+            let Some(this) = this.upgrade() else {
+                if let Err(error) = result {
+                    cx.update(|cx| ErrorCenter::report("settings.models", error, cx));
+                }
+                return;
+            };
+            if let Err(error) = cx.update_window(window_handle, move |_, window, cx| {
+                this.update(cx, |editor, cx| {
+                    editor.submitting = false;
+                    match result {
+                        Ok(settings) => {
+                            editor.revision = settings.revision().clone();
+                            if let Some(config) = persisted {
+                                editor.original = Some(config);
+                            }
+                            cx.emit(ProviderEditorEvent::Saved);
+                            if close_on_success && !editor.dismissed {
+                                window.close_dialog(cx);
+                            }
                         }
-                        cx.emit(ProviderEditorEvent::Saved);
+                        Err(error) => {
+                            editor.error = Some(crate::i18n::localize_error(&error).message.into());
+                            ErrorCenter::report("settings.models", error, cx);
+                        }
                     }
-                    Err(error) => {
-                        editor.error = Some(crate::i18n::localize_error(&error).message.into());
-                        ErrorCenter::report("settings.models", error, cx);
-                    }
+                    cx.notify();
                 });
+            }) {
+                logging::warn!(reason = ?error, "text provider editor window unavailable");
             }
         })
         .detach();
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.submitting {
+            return false;
+        }
         let Some(config) = self.form_config(cx) else {
             cx.notify();
             return false;
@@ -958,9 +991,10 @@ impl ProviderEditor {
                 api_key,
             },
             Some(config),
+            true,
             cx,
         );
-        true
+        false
     }
 }
 
@@ -1118,6 +1152,9 @@ struct ModelEditor {
     levels: BTreeSet<app::ThinkingLevel>,
     wires: Vec<(app::ThinkingLevel, Entity<InputState>)>,
     error: Option<SharedString>,
+    submitting: bool,
+    dismissed: bool,
+    window_handle: AnyWindowHandle,
 }
 
 #[derive(Clone, Debug)]
@@ -1200,6 +1237,9 @@ impl ModelEditor {
             levels,
             wires,
             error: None,
+            submitting: false,
+            dismissed: false,
+            window_handle: window.window_handle(),
         }
     }
 
@@ -1241,6 +1281,10 @@ impl ModelEditor {
         };
         let label = self.label.read(cx).value().trim().to_owned();
         if id.is_empty() || label.is_empty() {
+            self.error = Some(t!("models.text.err_id_empty").into_owned().into());
+            return None;
+        }
+        if self.original.is_none() && self.config.models.iter().any(|existing| existing.id == id) {
             self.error = Some(t!("models.text.err_model_dup").into_owned().into());
             return None;
         }
@@ -1268,6 +1312,9 @@ impl ModelEditor {
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.submitting {
+            return false;
+        }
         let Some(model) = self.build_model(cx) else {
             cx.notify();
             return false;
@@ -1286,25 +1333,44 @@ impl ModelEditor {
                 }
             }
         };
+        self.submitting = true;
+        self.error = None;
+        cx.notify();
         let handle = self.app_state.read(cx).handle().clone();
         let revision = self.revision.clone();
+        let window_handle = self.window_handle;
         cx.spawn(async move |this, cx| {
             let result = handle.apply_text_provider_settings(revision, change).await;
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |editor, cx| match result {
-                    Ok(settings) => {
-                        editor.revision = settings.revision().clone();
-                        cx.emit(ModelEditorEvent::Saved);
+            let Some(this) = this.upgrade() else {
+                if let Err(error) = result {
+                    cx.update(|cx| ErrorCenter::report("settings.models", error, cx));
+                }
+                return;
+            };
+            if let Err(error) = cx.update_window(window_handle, move |_, window, cx| {
+                this.update(cx, |editor, cx| {
+                    editor.submitting = false;
+                    match result {
+                        Ok(settings) => {
+                            editor.revision = settings.revision().clone();
+                            cx.emit(ModelEditorEvent::Saved);
+                            if !editor.dismissed {
+                                window.close_dialog(cx);
+                            }
+                        }
+                        Err(error) => {
+                            editor.error = Some(crate::i18n::localize_error(&error).message.into());
+                            ErrorCenter::report("settings.models", error, cx);
+                        }
                     }
-                    Err(error) => {
-                        editor.error = Some(crate::i18n::localize_error(&error).message.into());
-                        ErrorCenter::report("settings.models", error, cx);
-                    }
+                    cx.notify();
                 });
+            }) {
+                logging::warn!(reason = ?error, "text model editor window unavailable");
             }
         })
         .detach();
-        true
+        false
     }
 }
 
@@ -1614,6 +1680,7 @@ impl TextModelsPage {
                 actions = actions.leading(delete);
             }
             let confirm = editor.clone();
+            let cancel = editor.clone();
             AppDialog::new("text-provider-editor")
                 .variant(DialogVariant::Form)
                 .size(DialogSize::Large)
@@ -1621,6 +1688,9 @@ impl TextModelsPage {
                 .child(editor.clone())
                 .actions(actions)
                 .on_confirm(move |_, _, cx| confirm.update(cx, |editor, cx| editor.submit(cx)))
+                .on_cancel(move |_, _, cx| {
+                    cancel.update(cx, |editor, _| editor.dismissed = true);
+                })
         });
     }
 
@@ -1655,6 +1725,7 @@ impl TextModelsPage {
         };
         window.open_app_dialog(cx, move |_, _| {
             let confirm = editor.clone();
+            let cancel = editor.clone();
             AppDialog::new("text-model-editor")
                 .variant(DialogVariant::Form)
                 .size(DialogSize::Medium)
@@ -1666,6 +1737,9 @@ impl TextModelsPage {
                         .primary(t!("doc.action.save")),
                 )
                 .on_confirm(move |_, _, cx| confirm.update(cx, |editor, cx| editor.submit(cx)))
+                .on_cancel(move |_, _, cx| {
+                    cancel.update(cx, |editor, _| editor.dismissed = true);
+                })
         });
     }
 
@@ -1702,17 +1776,15 @@ impl TextModelsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(settings) = self.settings.as_ref() else {
+        if self.settings.is_none() {
             return;
-        };
-        let revision = settings.revision().clone();
+        }
         let handle = self.app_state.read(cx).handle().clone();
         let page = cx.entity();
         window.open_app_dialog(cx, move |_, _| {
             let handle = handle.clone();
             let page = page.clone();
             let provider = provider.clone();
-            let revision = revision.clone();
             AppDialog::new("text-provider-delete")
                 .variant(DialogVariant::Destructive)
                 .size(DialogSize::Medium)
@@ -1724,10 +1796,17 @@ impl TextModelsPage {
                         .primary(t!("models.delete_provider.action")),
                 )
                 .on_confirm(move |_, _, cx| {
+                    let Some(revision) = page
+                        .read(cx)
+                        .settings
+                        .as_ref()
+                        .map(|settings| settings.revision().clone())
+                    else {
+                        return true;
+                    };
                     let handle = handle.clone();
                     let page = page.clone();
                     let provider = provider.clone();
-                    let revision = revision.clone();
                     cx.spawn(async move |cx| {
                         let result = handle
                             .apply_text_provider_settings(
@@ -3058,6 +3137,7 @@ struct CostReminderEditor {
     supports_price: bool,
     enabled: bool,
     amount: Entity<InputState>,
+    error: Option<SharedString>,
     page: WeakEntity<MediaModelsPage>,
 }
 
@@ -3078,12 +3158,25 @@ impl CostReminderEditor {
             supports_price,
             enabled: reminder.enabled,
             amount,
+            error: None,
             page,
         }
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) -> bool {
-        let amount = self.amount.read(cx).value().to_string();
+        let amount_text = self.amount.read(cx).value().to_string();
+        let amount = match amount_text.trim().parse::<f64>() {
+            Ok(amount) if amount.is_finite() && amount >= 0.0 => amount,
+            _ => {
+                self.error = Some(
+                    crate::i18n::localize_code("providers.invalid_config", &serde_json::Map::new())
+                        .into(),
+                );
+                cx.notify();
+                return false;
+            }
+        };
+        self.error = None;
         let enabled = self.enabled;
         let provider = self.provider.clone();
         if let Some(page) = self.page.upgrade() {
@@ -3127,11 +3220,15 @@ impl Render for CostReminderEditor {
                         )
                         .child(
                             InputField::new(&self.amount)
+                                .invalid(self.error.is_some())
                                 .flex_1()
                                 .aria_label(t!("models.media.reminder_amount").into_owned()),
                         ),
                 ),
             )
+            .when_some(self.error.clone(), |view, error| {
+                view.child(InlineAlert::new("media-reminder-error", error).tone(StatusTone::Danger))
+            })
     }
 }
 
@@ -3303,19 +3400,9 @@ impl MediaModelsPage {
         &mut self,
         provider: String,
         enabled: bool,
-        amount_text: String,
+        amount: f64,
         cx: &mut Context<Self>,
     ) {
-        let amount = match amount_text.trim().parse::<f64>() {
-            Ok(amount) if amount.is_finite() && amount >= 0.0 => amount,
-            _ => {
-                self.error = Some(app::AppError::new(app::ErrorCode::from_static(
-                    "providers.invalid_config",
-                )));
-                cx.notify();
-                return;
-            }
-        };
         let Some(settings) = self.settings.as_ref() else {
             return;
         };
@@ -3335,6 +3422,7 @@ impl MediaModelsPage {
                         Ok(settings) => {
                             page.settings = Some(settings);
                             page.notice = Some(t!("models.media.saved").into_owned());
+                            page.error = None;
                         }
                         Err(error) => {
                             page.error = Some(error.clone());
@@ -3517,19 +3605,28 @@ impl MediaModelsPage {
         });
     }
 
-    fn clear_credential(
-        &mut self,
-        provider: String,
-        settings: serde_json::Map<String, serde_json::Value>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(revision) = self
-            .settings
-            .as_ref()
-            .map(|snapshot| snapshot.revision().clone())
-        else {
+    fn clear_credential(&mut self, provider: String, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.settings.as_ref() else {
             return;
         };
+        let revision = snapshot.revision().clone();
+        let settings = snapshot
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == provider)
+            .map(|entry| {
+                let mut preserved = serde_json::Map::new();
+                for rule in entry.descriptor().rules.iter() {
+                    if let Some(field) = rule_field_name(rule)
+                        && !reserved_rule_field(field)
+                        && let Some(value) = entry.settings().get(field)
+                    {
+                        preserved.insert(field.to_owned(), value.clone());
+                    }
+                }
+                preserved
+            })
+            .unwrap_or_default();
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
             let result = handle
@@ -3589,9 +3686,7 @@ impl MediaModelsPage {
                 )
                 .on_confirm(move |_, _, cx| {
                     let provider = provider.clone();
-                    page.update(cx, |page, cx| {
-                        page.clear_credential(provider, serde_json::Map::new(), cx)
-                    });
+                    page.update(cx, |page, cx| page.clear_credential(provider, cx));
                     true
                 })
         });
@@ -3774,7 +3869,9 @@ impl MediaModelsPage {
             );
             let status = availability_badge(availability);
             let status_cell = div()
-                .id(SharedString::from(format!("media-model-status-{provider}-{model_id}")))
+                .id(SharedString::from(format!(
+                    "media-model-status-{provider}-{model_id}"
+                )))
                 .min_w_0()
                 .child(StatusBadge::new(status.0, status.1))
                 .when(!entry.missing_fields().is_empty(), |cell| {
@@ -3784,7 +3881,8 @@ impl MediaModelsPage {
                     )
                     .into_owned();
                     cell.tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(details.clone()).build(window, cx)
+                        gpui_kit::component::tooltip::Tooltip::new(details.clone())
+                            .build(window, cx)
                     })
                 });
             let row = TableRow::new(format!("media-model-row-{provider}-{model_id}"))
@@ -3996,7 +4094,111 @@ impl MediaModelsPage {
             }
             detail = detail.child(alert);
         }
-        detail.into_any_element()
+        detail
+            .child(self.render_provider_actions(entry, cx))
+            .into_any_element()
+    }
+
+    fn render_provider_actions(
+        &self,
+        entry: &app::MediaProviderEntry,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let provider = entry.descriptor().id.clone();
+        let ready = entry.is_ready();
+        let supports_balance = entry.descriptor().supports_balance;
+        let supports_price = entry.descriptor().supports_price;
+        let requires_secret = entry.descriptor().requires_secret;
+        let has_api_key = entry.has_api_key();
+        let refresh_tooltip = if !ready {
+            Some(t!("models.media.configure_first").into_owned())
+        } else if !supports_balance {
+            Some(t!("models.media.balance_unsupported").into_owned())
+        } else {
+            None
+        };
+        let clear = (requires_secret && has_api_key).then(|| {
+            let provider = provider.clone();
+            let label = entry.descriptor().label.clone();
+            action_button("media-clear-credential", true, cx)
+                .outline()
+                .danger()
+                .label(t!("models.media.clear_credential"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_clear_credential(provider.clone(), label.clone(), window, cx);
+                }))
+        });
+        div()
+            .w_full()
+            .pt(theme.style.space.control_gap)
+            .border_t(theme.style.border.divider_width)
+            .border_color(theme.border_hairline())
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        FormActions::new().secondary(
+                            h_flex()
+                                .gap(theme.style.space.control_gap)
+                                .flex_wrap()
+                                .child(
+                                    action_button("media-configure", true, cx)
+                                        .label(t!("models.media.configure"))
+                                        .on_click(cx.listener({
+                                            let provider = provider.clone();
+                                            move |this, _, window, cx| {
+                                                this.open_configure_dialog(
+                                                    provider.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        })),
+                                )
+                                .child(
+                                    action_button(
+                                        "media-balance-refresh",
+                                        ready && supports_balance,
+                                        cx,
+                                    )
+                                    .when_some(refresh_tooltip, |button, tooltip| {
+                                        button.tooltip(tooltip)
+                                    })
+                                    .label(t!("models.media.refresh_balance"))
+                                    .on_click(cx.listener({
+                                        let provider = provider.clone();
+                                        move |this, _, _, cx| {
+                                            this.refresh_balance(provider.clone(), cx)
+                                        }
+                                    })),
+                                )
+                                .child(
+                                    action_button("media-reminder", true, cx)
+                                        .label(t!("models.media.cost_reminder"))
+                                        .on_click(cx.listener({
+                                            let provider = provider.clone();
+                                            let reminder = entry.cost_reminder();
+                                            move |this, _, window, cx| {
+                                                this.open_reminder_dialog(
+                                                    provider.clone(),
+                                                    supports_price,
+                                                    reminder.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        })),
+                                )
+                                .when_some(clear, |actions, clear| actions.child(clear)),
+                        ),
+                    )
+                    .when(!supports_balance, |actions| {
+                        actions.child(caption(t!("models.media.balance_unsupported"), cx))
+                    }),
+            )
+            .into_any_element()
     }
 
     fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -4039,10 +4241,6 @@ impl MediaModelsPage {
             let localized = crate::i18n::localize_error(reason);
             (localized.message, localized.external_quote)
         });
-        let supports_balance = entry.descriptor().supports_balance;
-        let supports_price = entry.descriptor().supports_price;
-        let requires_secret = entry.descriptor().requires_secret;
-        let has_api_key = entry.has_api_key();
         let balance = self
             .balance
             .as_ref()
@@ -4068,13 +4266,6 @@ impl MediaModelsPage {
                 cx,
             ));
         }
-        let refresh_tooltip = if !ready {
-            Some(t!("models.media.configure_first").into_owned())
-        } else if !supports_balance {
-            Some(t!("models.media.balance_unsupported").into_owned())
-        } else {
-            None
-        };
         let mut detail = Surface::new()
             .w_full()
             .gap(gap)
@@ -4195,91 +4386,8 @@ impl MediaModelsPage {
         if media_type == Some(app::MediaType::Audio) {
             detail = detail.child(caption(t!("models.media.audio_wav_only"), cx));
         }
-        let clear = (requires_secret && has_api_key).then(|| {
-            let provider = provider.clone();
-            let label = entry.descriptor().label.clone();
-            action_button("media-clear-credential", true, cx)
-                .outline()
-                .danger()
-                .label(t!("models.media.clear_credential"))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_clear_credential(provider.clone(), label.clone(), window, cx);
-                }))
-        });
         detail
-            .child(
-                div()
-                    .w_full()
-                    .pt(theme.style.space.control_gap)
-                    .border_t(theme.style.border.divider_width)
-                    .border_color(theme.border_hairline())
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .gap(theme.style.space.control_gap)
-                            .child(
-                                FormActions::new().secondary(
-                                    h_flex()
-                                        .gap(theme.style.space.control_gap)
-                                        .flex_wrap()
-                                        .child(
-                                            action_button("media-configure", true, cx)
-                                                .label(t!("models.media.configure"))
-                                                .on_click(cx.listener({
-                                                    let provider = provider.clone();
-                                                    move |this, _, window, cx| {
-                                                        this.open_configure_dialog(
-                                                            provider.clone(),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    }
-                                                })),
-                                        )
-                                        .child(
-                                            action_button(
-                                                "media-balance-refresh",
-                                                ready && supports_balance,
-                                                cx,
-                                            )
-                                            .when_some(refresh_tooltip, |button, tooltip| {
-                                                button.tooltip(tooltip)
-                                            })
-                                            .label(t!("models.media.refresh_balance"))
-                                            .on_click(
-                                                cx.listener({
-                                                    let provider = provider.clone();
-                                                    move |this, _, _, cx| {
-                                                        this.refresh_balance(provider.clone(), cx)
-                                                    }
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            action_button("media-reminder", true, cx)
-                                                .label(t!("models.media.cost_reminder"))
-                                                .on_click(cx.listener({
-                                                    let provider = provider.clone();
-                                                    let reminder = entry.cost_reminder();
-                                                    move |this, _, window, cx| {
-                                                        this.open_reminder_dialog(
-                                                            provider.clone(),
-                                                            supports_price,
-                                                            reminder.clone(),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    }
-                                                })),
-                                        )
-                                        .when_some(clear, |actions, clear| actions.child(clear)),
-                                ),
-                            )
-                            .when(!supports_balance, |actions| {
-                                actions.child(caption(t!("models.media.balance_unsupported"), cx))
-                            }),
-                    ),
-            )
+            .child(self.render_provider_actions(entry, cx))
             .into_any_element()
     }
 

@@ -744,61 +744,73 @@ impl RenderOnce for MediaGrid {
                     .chain(items[end..prefetch_end].iter())
                     .map(request_for)
                     .collect();
-                let visible: Vec<(ElementId, Bounds<Pixels>)> = bounds
-                    .iter()
-                    .enumerate()
-                    .flat_map(|(row_offset, bound)| {
-                        let row_index = first_row + row_offset;
-                        let row_items: Vec<MediaItem> = match view {
-                            MediaView::Grid => items
-                                .iter()
-                                .skip(row_index.saturating_mul(columns))
-                                .take(columns)
-                                .cloned()
-                                .collect(),
-                            MediaView::Rows => row_layout
-                                .get(row_index)
-                                .map(|row| items[row.start..row.end].to_vec())
-                                .unwrap_or_default(),
-                            MediaView::List => items.get(row_index).cloned().into_iter().collect(),
-                        };
-                        let count = row_items.len();
-                        let widths: Vec<f32> = match view {
-                            MediaView::Grid => vec![card_width; row_items.len()],
-                            MediaView::Rows => row_layout
-                                .get(row_index)
-                                .map(|row| row.widths.clone())
-                                .unwrap_or_default(),
-                            MediaView::List => vec![bound.size.width.as_f32()],
-                        };
-                        let mut x = bound.origin.x;
-                        row_items
-                            .into_iter()
-                            .zip(widths)
-                            .enumerate()
-                            .map(move |(index, (item, width))| {
-                                let origin = gpui::Point {
-                                    x,
-                                    y: bound.origin.y,
-                                };
-                                x += px(width);
-                                if index + 1 < count {
-                                    x += gap;
-                                }
-                                (
-                                    item.id().clone(),
-                                    Bounds {
-                                        origin,
-                                        size: gpui::Size {
-                                            width: px(width),
-                                            height: bound.size.height,
-                                        },
-                                    },
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .collect();
+                let mut visible: Vec<(ElementId, Bounds<Pixels>)> = Vec::new();
+                let mut row_top = match view {
+                    MediaView::Rows => {
+                        let prefix: f32 = row_heights
+                            .iter()
+                            .take(first_row)
+                            .map(|height| height.as_f32())
+                            .sum();
+                        first.origin.y + px(prefix - offset_y)
+                    }
+                    MediaView::Grid | MediaView::List => {
+                        first.origin.y + px(first_row as f32 * row_advance - offset_y)
+                    }
+                };
+                for row_offset in 0..rendered_rows {
+                    let row_index = first_row + row_offset;
+                    let row_items: Vec<MediaItem> = match view {
+                        MediaView::Grid => items
+                            .iter()
+                            .skip(row_index.saturating_mul(columns))
+                            .take(columns)
+                            .cloned()
+                            .collect(),
+                        MediaView::Rows => row_layout
+                            .get(row_index)
+                            .and_then(|row| items.get(row.start..row.end))
+                            .map(<[MediaItem]>::to_vec)
+                            .unwrap_or_default(),
+                        MediaView::List => items.get(row_index).cloned().into_iter().collect(),
+                    };
+                    if row_items.is_empty() {
+                        break;
+                    }
+                    let current_row_height = match view {
+                        MediaView::Rows => row_heights.get(row_index).copied().unwrap_or(px(0.)),
+                        MediaView::Grid => row_height,
+                        MediaView::List => px(LIST_ROW_HEIGHT),
+                    };
+                    let count = row_items.len();
+                    let widths: Vec<f32> = match view {
+                        MediaView::Grid => vec![card_width; row_items.len()],
+                        MediaView::Rows => row_layout
+                            .get(row_index)
+                            .map(|row| row.widths.clone())
+                            .unwrap_or_default(),
+                        MediaView::List => vec![first.size.width.as_f32()],
+                    };
+                    let mut x = first.origin.x;
+                    for (index, (item, width)) in row_items.into_iter().zip(widths).enumerate() {
+                        let origin = gpui::Point { x, y: row_top };
+                        x += px(width);
+                        if index + 1 < count {
+                            x += gap;
+                        }
+                        visible.push((
+                            item.id().clone(),
+                            Bounds {
+                                origin,
+                                size: gpui::Size {
+                                    width: px(width),
+                                    height: current_row_height,
+                                },
+                            },
+                        ));
+                    }
+                    row_top += current_row_height;
+                }
                 let ids: Vec<ElementId> = items.iter().map(|item| item.id().clone()).collect();
                 let extraction_items: Vec<MediaItem> = requests
                     .iter()

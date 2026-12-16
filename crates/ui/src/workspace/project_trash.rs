@@ -163,6 +163,7 @@ impl ProjectTrashPanel {
     }
 
     fn clear_project_state(&mut self) {
+        self.load_generation = self.load_generation.wrapping_add(1);
         self.entries.clear();
         self.used_bytes = 0;
         self.digest.clear();
@@ -456,10 +457,22 @@ impl Render for ProjectTrashPanel {
             .gap(theme.style.space.section_gap)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
                 match event.keystroke.key.as_str() {
-                    "up" => this.move_selection(-1, cx),
-                    "down" => this.move_selection(1, cx),
-                    "enter" => this.activate_selected(cx),
+                    "up" => {
+                        this.move_selection(-1, cx);
+                        cx.stop_propagation();
+                    }
+                    "down" => {
+                        this.move_selection(1, cx);
+                        cx.stop_propagation();
+                    }
+                    "enter" => {
+                        this.activate_selected(cx);
+                        cx.stop_propagation();
+                    }
                     _ => {}
                 }
             }))
@@ -554,7 +567,7 @@ fn entry_asset_type(path: &str) -> AssetType {
     match extension.as_str() {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "bmp" | "svg" => AssetType::Image,
         "mp4" | "webm" | "mov" => AssetType::Video,
-        "mp3" | "wav" | "ogg" | "flac" | "m4a" => AssetType::Audio,
+        "mp3" | "wav" | "ogg" | "flac" | "m4a" | "weba" => AssetType::Audio,
         "glb" | "gltf" | "obj" | "fbx" | "stl" | "usdz" => AssetType::Model3d,
         "md" | "txt" | "csv" | "log" | "json" | "xml" | "html" | "css" | "js" | "ts" | "pdf" => {
             AssetType::Document

@@ -810,7 +810,7 @@ impl MediaType {
                 | "m2ts" | "mts" | "3gp",
             ) => Self::Video,
             Some(
-                "wav" | "mp3" | "m4a" | "aac" | "flac" | "ogg" | "oga" | "opus" | "aif" | "aiff"
+                "wav" | "mp3" | "m4a" | "aac" | "flac" | "ogg" | "oga" | "opus" | "weba" | "aif" | "aiff"
                 | "wma" | "amr" | "caf" | "pcm",
             ) => Self::Audio,
             Some(_) => Self::Other,

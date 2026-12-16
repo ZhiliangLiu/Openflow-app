@@ -1150,6 +1150,13 @@ impl WebClient {
                 {
                     method = Method::GET;
                     body = None;
+                    headers.retain(|(name, _)| {
+                        !name.eq_ignore_ascii_case("content-type")
+                            && !name.eq_ignore_ascii_case("content-length")
+                            && !name.eq_ignore_ascii_case("content-encoding")
+                            && !name.eq_ignore_ascii_case("content-language")
+                            && !name.eq_ignore_ascii_case("content-location")
+                    });
                 }
                 url = next;
                 redirects += 1;
@@ -2102,7 +2109,9 @@ fn normalize_provider(provider: SearchProvider) -> Result<SearchProvider, Connec
 
 fn trim_secret(value: String) -> Result<String, ConnectorError> {
     let trimmed = value.trim();
-    if !(1..=MAX_KEY_UNITS).contains(&trimmed.encode_utf16().count()) {
+    if !(1..=MAX_KEY_UNITS).contains(&trimmed.encode_utf16().count())
+        || HeaderValue::from_str(&format!("Bearer {trimmed}")).is_err()
+    {
         return Err(ConnectorError::invalid_request());
     }
     Ok(trimmed.to_owned())

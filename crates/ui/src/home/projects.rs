@@ -388,9 +388,8 @@ fn project_filter_ids(stacked: bool) -> ProjectFilterIds {
 }
 
 pub(crate) fn rename_stem_selection(name: &str) -> Range<usize> {
-    let path = Path::new(name);
-    match (path.file_stem(), path.extension()) {
-        (Some(stem), Some(_)) => 0..stem.len(),
+    match name.rfind('.') {
+        Some(dot) if dot > 0 && dot + 1 < name.len() => 0..dot,
         _ => 0..name.len(),
     }
 }
@@ -2102,6 +2101,7 @@ impl Render for ProjectsView {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.initial_registry = InitialRegistry::Pending;
                                     this.start_initial_read(cx);
+                                    cx.notify();
                                 })),
                         ),
                 )
@@ -2367,13 +2367,7 @@ impl ProjectsView {
                 cx,
             );
             let prefetch = self
-                .visible_cover_interest(
-                    rows,
-                    &(prefetch_start..visible_start),
-                    metrics,
-                    scale,
-                    cx,
-                )
+                .visible_cover_interest(rows, &(prefetch_start..visible_start), metrics, scale, cx)
                 .into_iter()
                 .chain(self.visible_cover_interest(
                     rows,

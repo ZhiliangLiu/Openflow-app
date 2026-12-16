@@ -314,9 +314,7 @@ impl ThumbnailCache {
         let revision = RevisionKey::new(item);
         let rung = *self.resident_rungs.get(&revision)?.last()?;
         let visible_since = self.visible_since.get(&revision).copied();
-        let resident = self
-            .resident
-            .get(&CacheKey { revision, rung })?;
+        let resident = self.resident.get(&CacheKey { revision, rung })?;
         Some(ThumbnailPresentation {
             state: MediaState::Ready,
             image: Some(resident.image.clone()),
@@ -332,9 +330,10 @@ impl ThumbnailCache {
     }
 
     fn release(&mut self, cx: &mut App) {
-        for job in &self.jobs {
+        for job in self.jobs.drain(..) {
             job.cancel.store(true, Ordering::Relaxed);
         }
+        self.generation = self.generation.wrapping_add(1);
         for (_, resident) in self.resident.drain() {
             cx.drop_image(resident.image, None);
         }
@@ -434,7 +433,11 @@ impl ThumbnailCache {
                 }
             }
         }
-        if needed == 0 { largest } else { containing.or(largest) }
+        if needed == 0 {
+            largest
+        } else {
+            containing.or(largest)
+        }
     }
 
     fn launch_jobs(&mut self, cx: &mut Context<Self>) {
@@ -652,13 +655,14 @@ impl ThumbnailCache {
         self.order.push(key.clone());
     }
     fn timeout(&mut self, key: CacheKey, generation: u64, cx: &mut Context<Self>) {
-        let Some(job) = self
+        let Some(position) = self
             .jobs
             .iter()
-            .find(|job| job.key == key && job.generation == generation)
+            .position(|job| job.key == key && job.generation == generation)
         else {
             return;
         };
+        let job = self.jobs.swap_remove(position);
         if job.cancel.swap(true, Ordering::Relaxed) {
             return;
         }
@@ -944,6 +948,19 @@ impl JobInput {
         match self {
             Self::Path(path) => {
                 let reader = ImageReader::open(path).map_err(|error| map_io_error(&error))?;
+                let format = reader.format();
+                let inner = reader.into_inner();
+                let metadata = inner
+                    .get_ref()
+                    .metadata()
+                    .map_err(|error| map_io_error(&error))?;
+                if metadata.len() > MAX_INPUT_BYTES {
+                    return Err(MediaState::TooLarge);
+                }
+                let reader = match format {
+                    Some(format) => ImageReader::with_format(inner, format),
+                    None => ImageReader::new(inner),
+                };
                 decode_reader(reader, request)
             }
             Self::Bytes(bytes) => {
@@ -1452,26 +1469,35 @@ mod tests {
         cache.insert_for_test(key("alpha", 1, 384), 8);
         assert_eq!(cache.resident_rungs.get(&alpha), Some(&vec![256, 384]));
         assert_eq!(
-            cache.best_resident(&alpha, 0).map(|resident| resident.bytes),
-            Some(8)
-        );
-        assert_eq!(
-            cache.best_resident(&alpha, 300).map(|resident| resident.bytes),
-            Some(8)
-        );
-        assert_eq!(
-            cache.best_resident(&alpha, 1_000)
+            cache
+                .best_resident(&alpha, 0)
                 .map(|resident| resident.bytes),
             Some(8)
         );
         assert_eq!(
-            cache.best_resident(&alpha, 200).map(|resident| resident.bytes),
+            cache
+                .best_resident(&alpha, 300)
+                .map(|resident| resident.bytes),
+            Some(8)
+        );
+        assert_eq!(
+            cache
+                .best_resident(&alpha, 1_000)
+                .map(|resident| resident.bytes),
+            Some(8)
+        );
+        assert_eq!(
+            cache
+                .best_resident(&alpha, 200)
+                .map(|resident| resident.bytes),
             Some(4)
         );
         cache.insert_for_test(key("alpha", 1, 256), 6);
         assert_eq!(cache.resident_rungs.get(&alpha), Some(&vec![256, 384]));
         assert_eq!(
-            cache.best_resident(&alpha, 256).map(|resident| resident.bytes),
+            cache
+                .best_resident(&alpha, 256)
+                .map(|resident| resident.bytes),
             Some(6)
         );
         let contained = cache.best_contained(&item("alpha", 1)).unwrap();
@@ -1492,7 +1518,9 @@ mod tests {
             Some(&vec![128])
         );
         assert_eq!(
-            cache.best_resident(&alpha, 256).map(|resident| resident.bytes),
+            cache
+                .best_resident(&alpha, 256)
+                .map(|resident| resident.bytes),
             Some(4)
         );
         cache.insert_for_test(key("gamma", 1, 256), 4);
@@ -1583,20 +1611,45 @@ mod tests {
         let cache = cx.new(|_| cache(1024));
         cache.update(cx, |cache, cx| {
             let key = key("offscreen", 1, 128);
+            let cancel = Arc::new(AtomicBool::new(false));
             cache.jobs.push(RunningJob {
                 key: key.clone(),
                 generation: 1,
                 started: Instant::now(),
-                cancel: Arc::new(AtomicBool::new(false)),
+                cancel: cancel.clone(),
                 _work: Task::ready(()),
                 _watchdog: Task::ready(()),
             });
             cache.clear(cx);
-            assert_eq!(cache.jobs.len(), 1);
-            assert!(cache.jobs[0].cancel.load(Ordering::Relaxed));
+            assert!(cache.jobs.is_empty());
+            assert!(cancel.load(Ordering::Relaxed));
             cache.complete(key, 1, None, cx);
             assert!(cache.jobs.is_empty());
             assert!(cache.states.is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn timed_out_jobs_release_slots_immediately(cx: &mut TestAppContext) {
+        let cache = cx.new(|_| cache(1024));
+        cache.update(cx, |cache, cx| {
+            let key = key("stalled", 1, 128);
+            let cancel = Arc::new(AtomicBool::new(false));
+            cache.jobs.push(RunningJob {
+                key: key.clone(),
+                generation: 1,
+                started: Instant::now(),
+                cancel: cancel.clone(),
+                _work: Task::ready(()),
+                _watchdog: Task::ready(()),
+            });
+            cache.timeout(key.clone(), 1, cx);
+            assert!(cache.jobs.is_empty());
+            assert!(cancel.load(Ordering::Relaxed));
+            assert_eq!(cache.states.get(&key.revision), Some(&MediaState::TooLarge));
+            cache.complete(key.clone(), 1, None, cx);
+            assert!(cache.jobs.is_empty());
+            assert_eq!(cache.states.get(&key.revision), Some(&MediaState::TooLarge));
         });
     }
 

@@ -671,9 +671,11 @@ impl RuntimeInner {
                 parts: Vec::new(),
             };
         }
-        let position = message.parts.iter().position(|part| match part {
-            StreamingPart::Text { id, .. } | StreamingPart::Thinking { id, .. } => id == block_id,
-            StreamingPart::Tool { id, .. } => id == block_id,
+        let position = message.parts.iter().position(|part| match (part, kind) {
+            (StreamingPart::Text { id, .. }, TurnBlockKind::Text) => id == block_id,
+            (StreamingPart::Thinking { id, .. }, TurnBlockKind::Thinking) => id == block_id,
+            (StreamingPart::Tool { id, .. }, TurnBlockKind::ToolCall) => id == block_id,
+            _ => false,
         });
         let position = match position {
             Some(position) => position,

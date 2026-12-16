@@ -31,7 +31,7 @@ use crate::design::{
     AppMenu, AppMenuItem, CoverArt, DropZone, EmptyState, EmptyStateVariant, FeatureRow, Field,
     HorizontalScroller, IconButton, InlineAlert, PageScaffold, PageWidth, ReferenceChip, Row,
     ScrollRegion, SectionHeader, SegmentedControl, SegmentedItem, StatusBadge, StatusDot,
-    SelectTrigger, StatusTone, Surface, TextareaField, action_button, action_button_sized,
+    SelectTrigger, StatusTone, Surface, TextareaField, action_button, action_button_sized, scaled,
     typography,
 };
 use crate::format;
@@ -219,6 +219,8 @@ impl HomeView {
                     this.project_switching = false;
                     this.create_new_project = false;
                     this.attachments.clear();
+                    this.pending_attachment_paths.clear();
+                    this.attachment_importing = false;
                     this.load_recent_details(cx);
                     cx.notify();
                 }
@@ -239,6 +241,14 @@ impl HomeView {
                 | AppStateEvent::SessionOpenRequested => {}
             },
         )];
+        subscriptions.push(cx.subscribe(
+            &composer,
+            |_, _, event: &gpui_kit::component::input::InputEvent, cx| {
+                if matches!(event, gpui_kit::component::input::InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        ));
         subscriptions.push(cx.on_focus(&composer_focus, window, |_, _, cx| cx.notify()));
         subscriptions.push(cx.on_blur(&composer_focus, window, |_, _, cx| cx.notify()));
         subscriptions.push(cx.observe_window_activation(window, |_, _, cx| cx.notify()));
@@ -456,6 +466,8 @@ impl HomeView {
         self.project_generation = self.project_generation.wrapping_add(1);
         self.create_new_project = true;
         self.attachments.clear();
+        self.pending_attachment_paths.clear();
+        self.attachment_importing = false;
         cx.notify();
     }
 
@@ -718,7 +730,6 @@ impl HomeView {
                     if view.project_generation != generation
                         || view.current_directory(cx) != project
                     {
-                        view.attachment_importing = false;
                         return false;
                     }
                     match imported {
@@ -1200,6 +1211,7 @@ impl HomeView {
         let colors = &theme.colors;
         let style = &theme.style;
         let size = style.default_size;
+        let button_height = scaled(style.size_metrics(size).button_height, cx);
         let muted = colors.text.muted;
         let focused = self.composer_focused(window, cx);
         let current = self.current_directory(cx);
@@ -1316,6 +1328,7 @@ impl HomeView {
                 .into_any_element()
         } else if self.text_models_loaded || self.text_models_failed {
             action_button("home-configure-model", true, cx)
+                .h(button_height)
                 .icon(Icon::new(concept(Concept::Model)))
                 .label(t!("home.composer.no_model"))
                 .on_click(cx.listener(|_, _, _, cx| {
@@ -1481,6 +1494,7 @@ impl HomeView {
                             .child(
                                 action_button("home-start", start_block.is_none(), cx)
                                     .primary()
+                                    .h(button_height)
                                     .icon(Icon::new(concept(Concept::Generate)))
                                     .label(start_label)
                                     .ml_auto()

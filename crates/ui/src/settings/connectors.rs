@@ -331,6 +331,18 @@ impl AddConnectorDialog {
                 this.refresh_errors(cx);
             }
         }));
+        subscriptions.push(cx.subscribe(&cwd, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        }));
+        for textarea in [args.clone(), env.clone()] {
+            subscriptions.push(cx.subscribe(&textarea, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }));
+        }
         subscriptions.push(cx.subscribe(&import, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 let source = this.import.read(cx).value().to_string();
@@ -621,6 +633,8 @@ pub struct ConnectorsPage {
     test_generation: BTreeMap<String, u64>,
     test_rejection: u64,
     reload_generation: u64,
+    apply_busy: bool,
+    apply_generation: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -685,6 +699,8 @@ impl ConnectorsPage {
             test_generation: BTreeMap::new(),
             test_rejection: 0,
             reload_generation: 0,
+            apply_busy: false,
+            apply_generation: 0,
             _subscriptions: subscriptions,
         };
         page.reload(cx);
@@ -692,6 +708,10 @@ impl ConnectorsPage {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.reload_with_inputs(false, cx);
+    }
+
+    fn reload_with_inputs(&mut self, reset_inputs: bool, cx: &mut Context<Self>) {
         self.reload_generation = self.reload_generation.wrapping_add(1);
         let generation = self.reload_generation;
         let handle = self.app_state.read(cx).handle().clone();
@@ -715,7 +735,7 @@ impl ConnectorsPage {
                             if !selected_valid {
                                 page.selected = None;
                             }
-                            if page.snapshot.is_none() {
+                            if reset_inputs || page.snapshot.is_none() {
                                 page.fill_inputs(&snapshot, cx);
                             }
                             page.snapshot = Some(snapshot);
@@ -814,6 +834,9 @@ impl ConnectorsPage {
     }
 
     fn apply(&mut self, command: app::ConnectorSettingsCommand, cx: &mut Context<Self>) {
+        if self.apply_busy {
+            return;
+        }
         let Some(snapshot) = self.snapshot.as_ref() else {
             return;
         };
@@ -823,12 +846,20 @@ impl ConnectorsPage {
             &command,
             app::ConnectorSettingsCommand::ReplaceWebSearch { .. }
         );
+        self.apply_busy = true;
+        self.apply_generation = self.apply_generation.wrapping_add(1);
+        let generation = self.apply_generation;
         self.notice = None;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let result = handle.apply_connector_command(revision, command).await;
             let grants = handle.connector_grants();
             if let Some(this) = this.upgrade() {
                 this.update(cx, |page, cx| {
+                    if page.apply_generation != generation {
+                        return;
+                    }
+                    page.apply_busy = false;
                     if let Ok(grants) = grants {
                         page.grants = grants;
                     }
@@ -843,7 +874,7 @@ impl ConnectorsPage {
                         }
                         Err(error) => {
                             ErrorCenter::report("settings.connectors", error, cx);
-                            page.reload(cx);
+                            page.reload_with_inputs(true, cx);
                         }
                     }
                     cx.notify();
@@ -950,17 +981,15 @@ impl ConnectorsPage {
         let Some(id) = app::mcp_server_id_from_host(&server.id) else {
             return;
         };
-        let Some(snapshot) = self.snapshot.as_ref() else {
+        if self.snapshot.is_none() {
             return;
-        };
-        let revision = snapshot.revision().clone();
+        }
         let handle = self.app_state.read(cx).handle().clone();
         let page = cx.entity();
         let title = t!("connectors.mcp.delete_title", name = server.name.clone()).into_owned();
         window.open_app_dialog(cx, move |_, _| {
             let page = page.clone();
             let handle = handle.clone();
-            let revision = revision.clone();
             AppDialog::new("connectors-delete")
                 .variant(DialogVariant::Destructive)
                 .size(DialogSize::Small)
@@ -972,9 +1001,16 @@ impl ConnectorsPage {
                         .primary(t!("connectors.mcp.delete")),
                 )
                 .on_confirm(move |_, _, cx| {
+                    let Some(revision) = page
+                        .read(cx)
+                        .snapshot
+                        .as_ref()
+                        .map(|snapshot| snapshot.revision().clone())
+                    else {
+                        return true;
+                    };
                     let page = page.clone();
                     let handle = handle.clone();
-                    let revision = revision.clone();
                     let server = id;
                     cx.spawn(async move |cx| {
                         let result = handle
@@ -984,11 +1020,12 @@ impl ConnectorsPage {
                             )
                             .await;
                         match result {
-                            Ok(_) => page.update(cx, |page, cx| page.reload(cx)),
+                            Ok(_) => page.update(cx, |page, cx| page.reload_with_inputs(true, cx)),
                             Err(error) => {
                                 cx.update(|cx| {
                                     ErrorCenter::report("settings.connectors", error, cx)
                                 });
+                                page.update(cx, |page, cx| page.reload_with_inputs(true, cx));
                             }
                         }
                     })

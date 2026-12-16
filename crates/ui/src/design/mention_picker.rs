@@ -42,13 +42,7 @@ thread_local! {
 }
 
 pub fn recent_mentions(project_id: &str) -> Vec<String> {
-    RECENT_MENTIONS.with(|recent| {
-        recent
-            .borrow()
-            .get(project_id)
-            .cloned()
-            .unwrap_or_default()
-    })
+    RECENT_MENTIONS.with(|recent| recent.borrow().get(project_id).cloned().unwrap_or_default())
 }
 
 pub fn record_recent_mention(project_id: &str, address: &str) {
@@ -63,7 +57,10 @@ pub fn record_recent_mention(project_id: &str, address: &str) {
 
 pub fn mention_page_size(window: &Window, cx: &App) -> usize {
     let theme = cx.global::<AppTheme>();
-    let row_height = theme.style.size_metrics(theme.style.default_size).list_row_height;
+    let row_height = theme
+        .style
+        .size_metrics(theme.style.default_size)
+        .list_row_height;
     let viewport_height = window.viewport_size().height * 0.4;
     let rows = (viewport_height / row_height).floor() as usize;
     rows.max(1)
@@ -221,8 +218,7 @@ fn display_path_names(snapshot: &SemanticSnapshot, address: &str) -> Option<Stri
 
 impl MentionCandidate {
     pub fn from_completion(item: &CompletionItem) -> Self {
-        let is_selector =
-            item.canonical_address().contains('#') && item.label().starts_with('#');
+        let is_selector = item.canonical_address().contains('#') && item.label().starts_with('#');
         let preview = if is_selector {
             item.label()
                 .strip_prefix('#')
@@ -673,8 +669,7 @@ fn mention_navigation(
                 address: None,
             })
         });
-        let can_step_back_on_left =
-            step_back.is_some() && filter_segment_is_empty(body);
+        let can_step_back_on_left = step_back.is_some() && filter_segment_is_empty(body);
         return MentionNavigation {
             breadcrumb,
             step_back,
@@ -977,9 +972,7 @@ pub fn completion_with_recency(
     let top_level_query = !body.contains('/');
     let candidates = items
         .iter()
-        .map(|item| {
-            MentionCandidate::from_completion_with_context(snapshot, item, top_level_query)
-        })
+        .map(|item| MentionCandidate::from_completion_with_context(snapshot, item, top_level_query))
         .collect();
     let navigation = mention_navigation(snapshot, body, &range);
     MentionCompletion {
@@ -1138,10 +1131,7 @@ impl ReferenceSelectorMode {
     }
 }
 
-pub fn rewrite_reference_selector(
-    reference: &str,
-    mode: ReferenceSelectorMode,
-) -> Option<String> {
+pub fn rewrite_reference_selector(reference: &str, mode: ReferenceSelectorMode) -> Option<String> {
     let (wrapped, inner) = if let Some(inner) = reference
         .strip_prefix("@{")
         .and_then(|value| value.strip_suffix('}'))
@@ -1244,9 +1234,7 @@ fn resolved_display(
             } else {
                 "Ctrl"
             };
-            Some(
-                t!("doc.reference.open_chip", name = name, modifier = modifier).into_owned(),
-            )
+            Some(t!("doc.reference.open_chip", name = name, modifier = modifier).into_owned())
         }
         SymbolCategory::Project
         | SymbolCategory::Media
@@ -1624,9 +1612,7 @@ fn picker_more_row(picker_id: &ElementId, row_height: Pixels, cx: &App) -> AnyEl
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
     div()
-        .id(ElementId::Name(
-            format!("{picker_id}-more-results").into(),
-        ))
+        .id(ElementId::Name(format!("{picker_id}-more-results").into()))
         .test_support()
         .flex_none()
         .w_full()
@@ -1671,9 +1657,8 @@ fn picker_candidate_row(
     let drill = if candidate.child_count() > 0 {
         on_drill.as_ref().map(|handler| {
             let handler = handler.clone();
-            let drill_id = ElementId::Name(
-                format!("{picker_id}-{}-drill", candidate.address()).into(),
-            );
+            let drill_id =
+                ElementId::Name(format!("{picker_id}-{}-drill", candidate.address()).into());
             let drill_tooltip = t!("doc.mention.drill_tooltip").into_owned();
             action_button_sized(drill_id, true, Size::Small, cx)
                 .ghost()
@@ -1699,9 +1684,7 @@ fn picker_candidate_row(
         Tag::new()
             .outline()
             .with_size(Size::XSmall)
-            .child(SharedString::from(
-                t!("doc.mention.pinyin").into_owned(),
-            ))
+            .child(SharedString::from(t!("doc.mention.pinyin").into_owned()))
             .into_any_element()
     });
     let badge_tag = badge.map(|text| {
@@ -1725,7 +1708,7 @@ fn picker_candidate_row(
         None
     };
     let row = Row::new(ElementId::Name(
-        format!("{picker_id}-{index}-{}", candidate.address()).into(),
+        format!("{picker_id}-{}", candidate.address()).into(),
     ))
     .leading(
         Icon::new(concept(candidate_concept(candidate.kind())))
@@ -1741,19 +1724,13 @@ fn picker_candidate_row(
     .instant_selection()
     .label(candidate.accessibility_label())
     .hide_label()
-    .child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .truncate()
-            .child(candidate_label(
-                candidate.label(),
-                candidate.match_ranges(),
-                theme,
-                size,
-                cx,
-            )),
-    )
+    .child(div().flex_1().min_w_0().truncate().child(candidate_label(
+        candidate.label(),
+        candidate.match_ranges(),
+        theme,
+        size,
+        cx,
+    )))
     .child(
         typography(
             div().min_w_0().max_w_1_2().truncate(),
@@ -2041,9 +2018,8 @@ impl RenderOnce for MentionPicker {
                                         Some(picker_group_row(label.clone(), row_height, cx))
                                     }
                                     PickerRow::Candidate(candidate_index) => {
-                                        let candidate = state_for_rows
-                                            .candidates()
-                                            .get(*candidate_index)?;
+                                        let candidate =
+                                            state_for_rows.candidates().get(*candidate_index)?;
                                         Some(picker_candidate_row(
                                             &picker_id,
                                             *candidate_index,
@@ -2354,10 +2330,7 @@ pub(crate) fn format_diagnostic_parts(code: &str, field: Option<&str>, expected:
     }
     let generic_key = format!("{key}_generic");
     let generic = t!(&generic_key).into_owned();
-    if generic == generic_key
-        || generic.contains("translation missing")
-        || generic.contains("%{")
-    {
+    if generic == generic_key || generic.contains("translation missing") || generic.contains("%{") {
         return t!("semantic_diagnostics.project_model.unknown", code = code).into_owned();
     }
     generic
@@ -2651,10 +2624,8 @@ mod tests {
         ElementId::Name(SharedString::from(format!("mention-picker-test-{suffix}")))
     }
 
-    fn row_id(index: usize, address: &str) -> ElementId {
-        ElementId::Name(SharedString::from(format!(
-            "mention-picker-test-{index}-{address}"
-        )))
+    fn row_id(address: &str) -> ElementId {
+        ElementId::Name(SharedString::from(format!("mention-picker-test-{address}")))
     }
 
     #[test]
@@ -2768,13 +2739,11 @@ mod tests {
             .collect();
         state.refresh(candidates, 0..1);
         assert_eq!(state.candidates().len(), MENTION_LIMIT);
-        let (_, window) = cx.add_window_view(|window, _| {
-            window.resize(size(px(420.), px(20000.)));
-            PickerHost {
-                state,
-                width: px(420.),
-            }
+        let (_, window) = cx.add_window_view(|_, _| PickerHost {
+            state,
+            width: px(420.),
         });
+        window.simulate_resize(size(px(420.), px(20000.)));
         window.update(|window, cx| window.render_frame(cx));
         let more = window.update(|window, _| window.find(picker_id("more-results")).bounds());
         assert!(more.size.height > Pixels::ZERO);
@@ -2809,13 +2778,11 @@ mod tests {
     #[test]
     fn refinement_gates_slash_on_children_and_hash_on_selector_support() {
         let mut leaf = MentionState::default();
-        leaf.refresh(
-            vec![symbol_candidate("Leaf", "a/leaf", 0, true)],
-            0..1,
-        );
+        leaf.refresh(vec![symbol_candidate("Leaf", "a/leaf", 0, true)], 0..1);
         assert!(leaf.refinement('/').is_none());
         assert_eq!(
-            leaf.refinement('#').map(|acceptance| acceptance.text().to_owned()),
+            leaf.refinement('#')
+                .map(|acceptance| acceptance.text().to_owned()),
             Some("@{a/leaf#".to_owned())
         );
         let mut branch = MentionState::default();
@@ -2958,7 +2925,9 @@ mod tests {
             with_description_only(&snapshot, selectors.candidates().to_vec()),
             selectors.candidates().to_vec()
         );
-        let variants = completion(&snapshot, "@{hero/", "@{hero/".len()).candidates().to_vec();
+        let variants = completion(&snapshot, "@{hero/", "@{hero/".len())
+            .candidates()
+            .to_vec();
         let expanded = with_description_only(&snapshot, variants);
         let variant_index = expanded
             .iter()
@@ -2986,17 +2955,11 @@ mod tests {
         assert_eq!(reopened.restore_text(), "@{linxiao}");
         assert_eq!(reopened.acceptance().range(), &(open..entity.len()));
         assert_eq!(reopened.acceptance().text(), "@{linxiao/");
-        assert!(
-            reopen_closed_chip_for_refinement(&snapshot, entity, entity.len(), '#').is_some()
-        );
+        assert!(reopen_closed_chip_for_refinement(&snapshot, entity, entity.len(), '#').is_some());
 
         let leaf = "@{linxiao/elder}";
-        assert!(
-            reopen_closed_chip_for_refinement(&snapshot, leaf, leaf.len(), '/').is_none()
-        );
-        assert!(
-            reopen_closed_chip_for_refinement(&snapshot, leaf, leaf.len(), '#').is_some()
-        );
+        assert!(reopen_closed_chip_for_refinement(&snapshot, leaf, leaf.len(), '/').is_none());
+        assert!(reopen_closed_chip_for_refinement(&snapshot, leaf, leaf.len(), '#').is_some());
 
         let node = "@{shot}";
         assert!(reopen_closed_chip_for_refinement(&snapshot, node, node.len(), '/').is_none());
@@ -3078,7 +3041,9 @@ mod tests {
             Some(SharedString::from("林霄"))
         );
         assert_eq!(
-            root_members.step_back().map(|acceptance| acceptance.text().to_owned()),
+            root_members
+                .step_back()
+                .map(|acceptance| acceptance.text().to_owned()),
             Some("@{".to_owned())
         );
         assert!(root_members.can_step_back_on_left());
@@ -3096,10 +3061,16 @@ mod tests {
         );
         assert!(variant_members.can_step_back_on_left());
 
-        let filtered = completion(&snapshot, "@{linxiao/elder/foo", "@{linxiao/elder/foo".len());
+        let filtered = completion(
+            &snapshot,
+            "@{linxiao/elder/foo",
+            "@{linxiao/elder/foo".len(),
+        );
         assert!(!filtered.can_step_back_on_left());
         assert_eq!(
-            filtered.step_back().map(|acceptance| acceptance.text().to_owned()),
+            filtered
+                .step_back()
+                .map(|acceptance| acceptance.text().to_owned()),
             Some("@{linxiao/".to_owned())
         );
 
@@ -3364,7 +3335,7 @@ mod tests {
         });
         window.update(|window, cx| window.render_frame(cx));
         let popover = window.update(|window, _| window.find("mention-picker-test").bounds());
-        let last_row = window.update(|window, _| window.find(row_id(0, "entity/linxiao")).bounds());
+        let last_row = window.update(|window, _| window.find(row_id("entity/linxiao")).bounds());
         let preview = window.update(|window, _| window.find(picker_id("preview")).bounds());
         let preview_name =
             window.update(|window, _| window.find(picker_id("preview-name")).bounds());
@@ -3411,7 +3382,7 @@ mod tests {
         });
         window.update(|window, cx| window.render_frame(cx));
         let popover = window.update(|window, _| window.find("mention-picker-test").bounds());
-        let row = window.update(|window, _| window.find(row_id(0, &long_address)).bounds());
+        let row = window.update(|window, _| window.find(row_id(&long_address)).bounds());
         let preview = window.update(|window, _| window.find(picker_id("preview")).bounds());
         let preview_name =
             window.update(|window, _| window.find(picker_id("preview-name")).bounds());
@@ -3435,7 +3406,10 @@ mod tests {
             Some("@hero/battle#desc".to_owned())
         );
         assert_eq!(
-            rewrite_reference_selector("@{hero/battle#desc}", ReferenceSelectorMode::PrimaryImageOnly),
+            rewrite_reference_selector(
+                "@{hero/battle#desc}",
+                ReferenceSelectorMode::PrimaryImageOnly
+            ),
             Some("@{hero/battle#image}".to_owned())
         );
         assert_eq!(

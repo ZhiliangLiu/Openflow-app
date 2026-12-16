@@ -477,7 +477,11 @@ impl RunBar {
             return;
         }
         self.targets = targets;
-        if self.phase != RunBarPhase::Finished {
+        if matches!(
+            self.phase,
+            RunBarPhase::Idle | RunBarPhase::Planned | RunBarPhase::Failed
+        ) {
+            self.clear_generation_tasks(cx);
             self.plan_generation = self.plan_generation.wrapping_add(1);
             self.quote = None;
             self.plan = None;
@@ -584,12 +588,7 @@ impl RunBar {
             cx.notify();
             return;
         };
-        let scheduled_nodes = quote
-            .layers()
-            .iter()
-            .flatten()
-            .cloned()
-            .collect::<Vec<_>>();
+        let scheduled_nodes = quote.layers().iter().flatten().cloned().collect::<Vec<_>>();
         let handle = self.app_state.read(cx).handle().clone();
         match handle.run_semantic_plan(quote, mode) {
             Ok(task) => {
@@ -1754,14 +1753,8 @@ mod tests {
         let first = SymbolId::parse("first").expect("first symbol");
         let second = SymbolId::parse("second").expect("second symbol");
         let third = SymbolId::parse("third").expect("third symbol");
-        let layers = vec![
-            vec![first.clone()],
-            vec![second.clone(), third.clone()],
-        ];
-        assert_eq!(
-            scheduled_after_layer(&layers, 0),
-            vec![second, third]
-        );
+        let layers = vec![vec![first.clone()], vec![second.clone(), third.clone()]];
+        assert_eq!(scheduled_after_layer(&layers, 0), vec![second, third]);
         assert!(scheduled_after_layer(&layers, 1).is_empty());
         assert!(scheduled_after_layer(&layers, usize::MAX).is_empty());
     }

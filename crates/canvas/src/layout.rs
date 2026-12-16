@@ -667,7 +667,9 @@ fn identify_hub_roots(
         let outgoing = out_degree.get(root).copied().unwrap_or(0);
         let incoming = in_degree.get(root).copied().unwrap_or(0);
         let sequence = has_sequence.get(root).copied().unwrap_or(false);
-        if outgoing >= HUB_MIN_OUT_DEGREE && !sequence && (incoming == 0 || outgoing >= incoming * 3)
+        if outgoing >= HUB_MIN_OUT_DEGREE
+            && !sequence
+            && (incoming == 0 || outgoing >= incoming * 3)
         {
             hubs.insert(root);
         }
@@ -755,7 +757,10 @@ fn attach_hub_header_to_components(
         let mut max_hub_height = 0.0_f64;
         let mut total_hub_width = 0.0_f64;
         for (index, (hub, _)) in hubs.iter().enumerate() {
-            let width = widths.get(*hub).copied().ok_or(CanvasError::InvalidCommand)?;
+            let width = widths
+                .get(*hub)
+                .copied()
+                .ok_or(CanvasError::InvalidCommand)?;
             let height = heights
                 .get(*hub)
                 .copied()
@@ -778,7 +783,10 @@ fn attach_hub_header_to_components(
         component.height += shift_y;
         let mut hub_x = 0.0_f64;
         for (hub, _) in &hubs {
-            let width = widths.get(*hub).copied().ok_or(CanvasError::InvalidCommand)?;
+            let width = widths
+                .get(*hub)
+                .copied()
+                .ok_or(CanvasError::InvalidCommand)?;
             let height = heights
                 .get(*hub)
                 .copied()
@@ -819,7 +827,10 @@ fn build_hub_component(
     let mut max_height = 0.0_f64;
     let mut min_root = usize::MAX;
     for root in ordered {
-        let width = widths.get(root).copied().ok_or(CanvasError::InvalidCommand)?;
+        let width = widths
+            .get(root)
+            .copied()
+            .ok_or(CanvasError::InvalidCommand)?;
         let height = heights
             .get(root)
             .copied()
@@ -948,7 +959,10 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
         let mut vertex_of = HashMap::with_capacity(core_roots.len());
         let mut vertices = Vec::with_capacity(core_roots.len());
         for (local, root) in core_roots.iter().enumerate() {
-            let width = widths.get(*root).copied().ok_or(CanvasError::InvalidCommand)?;
+            let width = widths
+                .get(*root)
+                .copied()
+                .ok_or(CanvasError::InvalidCommand)?;
             let height = heights
                 .get(*root)
                 .copied()
@@ -1027,8 +1041,14 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
         node_gap,
     )?;
 
-    let global_hub_component =
-        build_hub_component(&global_hubs, &widths, &heights, &roles, &sort_keys, node_gap)?;
+    let global_hub_component = build_hub_component(
+        &global_hubs,
+        &widths,
+        &heights,
+        &roles,
+        &sort_keys,
+        node_gap,
+    )?;
 
     let buckets = build_isolated_buckets(
         &isolated_roots,
@@ -1118,14 +1138,8 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
         isolated_row_height = isolated_row_height.max(bucket.height);
     }
 
-    let origin_x = world
-        .iter()
-        .map(Point::x)
-        .fold(f64::INFINITY, f64::min);
-    let origin_y = world
-        .iter()
-        .map(Point::y)
-        .fold(f64::INFINITY, f64::min);
+    let origin_x = world.iter().map(Point::x).fold(f64::INFINITY, f64::min);
+    let origin_y = world.iter().map(Point::y).fold(f64::INFINITY, f64::min);
     let mut positions = Vec::with_capacity(input.roots.len());
     for (index, root) in input.roots.iter().enumerate() {
         let (local_x, local_y) = layout
@@ -1170,7 +1184,10 @@ fn build_flow_component(
         let entry = SmartEntry {
             root,
             vertical: *vertical,
-            width: widths.get(root).copied().ok_or(CanvasError::InvalidCommand)?,
+            width: widths
+                .get(root)
+                .copied()
+                .ok_or(CanvasError::InvalidCommand)?,
             height: heights
                 .get(root)
                 .copied()
@@ -1303,9 +1320,10 @@ fn build_flow_component(
                 let mut values = Vec::new();
                 if let Some(neighbors) = successors.get(&slot.id) {
                     for (neighbor, bias) in neighbors {
-                        if let (Some(center), Some(height)) =
-                            (centers.get(neighbor).copied(), heights_map.get(neighbor).copied())
-                        {
+                        if let (Some(center), Some(height)) = (
+                            centers.get(neighbor).copied(),
+                            heights_map.get(neighbor).copied(),
+                        ) {
                             values.push(center + bias * height);
                         }
                     }
@@ -1548,17 +1566,21 @@ fn assign_brandes_kopf_y(
     let anchor_min = layouts[min_span_index]
         .values()
         .copied()
-        .fold(0.0_f64, f64::min);
+        .fold(f64::INFINITY, f64::min);
     let anchor_max = layouts[min_span_index]
         .values()
         .copied()
-        .fold(0.0_f64, f64::max);
+        .fold(f64::NEG_INFINITY, f64::max);
 
     let mut normalized = Vec::with_capacity(4);
     for (index, pass) in layouts.iter().enumerate() {
         let pass_min = pass.values().copied().fold(f64::INFINITY, f64::min);
         let pass_max = pass.values().copied().fold(f64::NEG_INFINITY, f64::max);
-        let shift = if !pass_min.is_finite() || !pass_max.is_finite() {
+        let shift = if !anchor_min.is_finite()
+            || !anchor_max.is_finite()
+            || !pass_min.is_finite()
+            || !pass_max.is_finite()
+        {
             0.0
         } else if index % 2 == 0 {
             anchor_min - pass_min
@@ -1603,10 +1625,7 @@ fn assign_brandes_kopf_y(
         }
     }
 
-    let global_min = combined
-        .values()
-        .copied()
-        .fold(f64::INFINITY, f64::min);
+    let global_min = combined.values().copied().fold(f64::INFINITY, f64::min);
     if global_min.is_finite() {
         for y in combined.values_mut() {
             *y -= global_min;
@@ -1643,11 +1662,7 @@ fn brandes_kopf_pass(
         let Some(layer) = layered.get(rank_index) else {
             continue;
         };
-        let mut bound = if top_to_bottom {
-            -1_isize
-        } else {
-            isize::MAX
-        };
+        let mut bound = if top_to_bottom { -1_isize } else { isize::MAX };
         let slot_indices: Vec<usize> = if top_to_bottom {
             (0..layer.len()).collect()
         } else {
@@ -1994,7 +2009,10 @@ fn grid_bucket(
     for (index, root) in roots.iter().enumerate() {
         let column = index % columns;
         let row = index / columns;
-        let width = widths.get(*root).copied().ok_or(CanvasError::InvalidCommand)?;
+        let width = widths
+            .get(*root)
+            .copied()
+            .ok_or(CanvasError::InvalidCommand)?;
         let height = heights
             .get(*root)
             .copied()
@@ -2041,11 +2059,7 @@ fn grid_bucket(
     })
 }
 
-fn lift_to_root(
-    input: &LayoutInput,
-    roots: &HashMap<String, usize>,
-    id: &NodeId,
-) -> Option<usize> {
+fn lift_to_root(input: &LayoutInput, roots: &HashMap<String, usize>, id: &NodeId) -> Option<usize> {
     let mut current = id.as_str().to_owned();
     let mut visited = HashSet::new();
     loop {
@@ -2076,11 +2090,7 @@ fn snap_coordinate(value: f64, grid: Option<f64>) -> f64 {
     match grid {
         Some(grid) => {
             let snapped = (value / grid).round() * grid;
-            if snapped.is_finite() {
-                snapped
-            } else {
-                value
-            }
+            if snapped.is_finite() { snapped } else { value }
         }
         None => value,
     }
@@ -2118,5 +2128,49 @@ fn parent_world_position(input: &LayoutInput, id: &NodeId) -> Result<Point, Canv
     match node.parent.as_deref() {
         Some(parent) => world_position_in(input, parent),
         None => Point::new(0.0, 0.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn real_slot(id: usize, height: f64) -> LayerSlot {
+        LayerSlot {
+            id,
+            kind: LayerSlotKind::Real(SmartEntry {
+                root: id,
+                vertical: 0.0,
+                width: 100.0,
+                height,
+                role: SemanticNodeRole::Other,
+                sort_key: format!("n{id}"),
+            }),
+        }
+    }
+
+    #[test]
+    fn brandes_kopf_aligns_odd_and_even_passes_when_min_span_pass_is_negative() {
+        let layered = vec![
+            vec![real_slot(0, 100.0), real_slot(1, 100.0)],
+            vec![real_slot(2, 100.0)],
+        ];
+        let mut predecessors: HashMap<usize, Vec<usize>> = HashMap::new();
+        predecessors.insert(2, vec![1]);
+        let mut successors: HashMap<usize, Vec<(usize, f64)>> = HashMap::new();
+        successors.insert(1, vec![(2, 1.0)]);
+
+        let combined = assign_brandes_kopf_y(&layered, &predecessors, &successors, 20.0);
+        let y0 = combined[&0];
+        let y1 = combined[&1];
+        let y2 = combined[&2];
+        assert!(
+            (y1 - y0 - 120.0).abs() < 1e-6,
+            "expected slot 1 to stay one gap below slot 0, got y0={y0}, y1={y1}"
+        );
+        assert!(
+            (y2 - y1).abs() < 1e-6,
+            "expected slot 2 to align with slot 1, got y1={y1}, y2={y2}"
+        );
     }
 }

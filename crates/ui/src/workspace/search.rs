@@ -17,7 +17,7 @@ use crate::design::{CheckboxField, IconButton, InputField, Row, SearchField, act
 use crate::i18n::localize_count;
 
 use crate::shell::root::control_size;
-use crate::state::{AppState, ErrorCenter};
+use crate::state::{AppState, AppStateEvent, ErrorCenter};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SearchRow {
@@ -150,9 +150,7 @@ impl SearchResultsState {
             }
         } else if self.selected.remove(&meta.path) {
             self.selected_file_count = self.selected_file_count.saturating_sub(1);
-            self.selected_match_count = self
-                .selected_match_count
-                .saturating_sub(meta.match_count);
+            self.selected_match_count = self.selected_match_count.saturating_sub(meta.match_count);
             true
         } else {
             false
@@ -214,7 +212,7 @@ pub struct ProjectSearchPanel {
     task: Option<Task<()>>,
     app_task: Option<app::TaskId>,
     notice: Option<String>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: Vec<Subscription>,
 }
 
 impl ProjectSearchPanel {
@@ -226,14 +224,24 @@ impl ProjectSearchPanel {
             InputState::new(window, cx)
                 .placeholder(t!("doc.search.replace_placeholder").into_owned())
         });
-        let subscriptions = [&query, &replacement].map(|input| {
-            cx.subscribe(input, |this, input, event: &InputEvent, cx| match event {
-                InputEvent::Change if input == this.query => this.clear_search(cx),
-                InputEvent::PressEnter { .. } if input == this.query => this.search(cx),
-                InputEvent::Change | InputEvent::PressEnter { .. } => {}
-                InputEvent::Focus | InputEvent::Blur => cx.notify(),
+        let mut subscriptions: Vec<Subscription> = [&query, &replacement]
+            .into_iter()
+            .map(|input| {
+                cx.subscribe(input, |this, input, event: &InputEvent, cx| match event {
+                    InputEvent::Change if input == this.query => this.clear_search(cx),
+                    InputEvent::PressEnter { .. } if input == this.query => this.search(cx),
+                    InputEvent::Change | InputEvent::PressEnter { .. } => {}
+                    InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                })
             })
-        });
+            .collect();
+        subscriptions.push(
+            cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
+                if matches!(event, AppStateEvent::ProjectChanged) {
+                    this.clear_search(cx);
+                }
+            }),
+        );
         Self {
             app_state,
             query,
@@ -367,7 +375,10 @@ impl ProjectSearchPanel {
     }
 
     fn toggle_file(&mut self, file_index: usize, checked: bool, cx: &mut Context<Self>) {
-        if self.results.toggle_file(file_index, checked, self.replacing) {
+        if self
+            .results
+            .toggle_file(file_index, checked, self.replacing)
+        {
             cx.notify();
         }
     }

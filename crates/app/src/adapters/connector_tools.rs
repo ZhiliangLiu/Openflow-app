@@ -68,9 +68,17 @@ impl ToolProvider for ConnectorToolProvider {
     ) -> Pin<Box<dyn Future<Output = Result<Vec<Arc<dyn Tool>>, AgentError>> + Send + 'a>> {
         Box::pin(async move {
             self.handle
-                .connector_tools(request, cancel)
+                .connector_tools(request, cancel.clone())
                 .await
                 .map_err(|error| {
+                    if cancel.is_cancelled()
+                        || matches!(
+                            error.code().as_str(),
+                            "connectors.cancelled" | "app.cancelled"
+                        )
+                    {
+                        return AgentError::Cancelled;
+                    }
                     logging::warn!(error.code = %error.code(), "app.connector_tools_unavailable");
                     AgentError::ToolFailed
                 })

@@ -335,6 +335,7 @@ fn transcript_row(
         | TranscriptRow::PlanChecklist { .. }
         | TranscriptRow::SubAgent { .. }
         | TranscriptRow::AssistantReferences { .. }
+        | TranscriptRow::PromptProposal { .. }
         | TranscriptRow::StatusNotice { .. } => div().into_any_element(),
     }
 }

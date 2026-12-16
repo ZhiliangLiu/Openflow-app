@@ -272,7 +272,7 @@ impl AppHandle {
                 let mut state = self.state();
                 state.available()?;
                 let project = state.project()?;
-                if project.id != project_id {
+                if project.id != project_id || !project.documents.contains_key(&slot.id) {
                     return Err(app_error("app.not_found"));
                 }
                 if project

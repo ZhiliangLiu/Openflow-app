@@ -529,7 +529,7 @@ pub fn media_asset_type(path: &str) -> AssetType {
     match extension.as_str() {
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "avif" => AssetType::Image,
         "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" => AssetType::Video,
-        "wav" | "mp3" | "flac" | "aac" | "ogg" | "m4a" => AssetType::Audio,
+        "wav" | "mp3" | "flac" | "aac" | "ogg" | "m4a" | "weba" => AssetType::Audio,
         "md" | "markdown" | "txt" => AssetType::Document,
         _ => AssetType::Other,
     }

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use logging::Secret;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::AppHandle;
 use crate::contracts::{AppError, CredentialKey, CredentialStore, ErrorCode};
@@ -100,28 +101,38 @@ impl FileCredentialStore {
             ))
         })?;
         fs::create_dir_all(parent).map_err(credentials_error)?;
-        let temporary = self.path.with_extension("json.tmp");
-        let mut file = open_private(&temporary)?;
-        let bytes = serde_json::to_vec(&CredentialsFileRef {
-            version: CREDENTIALS_FILE_VERSION,
-            entries,
-        })
-        .map_err(credentials_error)?;
-        file.write_all(&bytes).map_err(credentials_error)?;
-        file.sync_all().map_err(credentials_error)?;
-        drop(file);
-        fs::rename(&temporary, &self.path).map_err(credentials_error)
+        let temporary = parent.join(format!(".credentials.{}.tmp", Uuid::new_v4()));
+        let result = (|| -> Result<(), AppError> {
+            let mut file = open_private_new(&temporary)?;
+            let bytes = serde_json::to_vec(&CredentialsFileRef {
+                version: CREDENTIALS_FILE_VERSION,
+                entries,
+            })
+            .map_err(credentials_error)?;
+            file.write_all(&bytes).map_err(credentials_error)?;
+            file.sync_all().map_err(credentials_error)?;
+            drop(file);
+            fs::rename(&temporary, &self.path).map_err(credentials_error)
+        })();
+        if result.is_err()
+            && let Err(cleanup_error) = fs::remove_file(&temporary)
+            && cleanup_error.kind() != io::ErrorKind::NotFound
+        {
+            logging::warn!(
+                reason = %cleanup_error,
+                "credential temporary file cleanup failed"
+            );
+        }
+        result
     }
 
-    fn insert(&self, key: &CredentialKey, secret: &Secret<String>) -> Result<(), AppError> {
-        let _guard = self.lock.lock().unwrap_or_else(|error| error.into_inner());
+    fn insert_locked(&self, key: &CredentialKey, secret: &Secret<String>) -> Result<(), AppError> {
         let mut entries = self.read()?;
         entries.insert(key.as_str().to_owned(), secret.expose().clone());
         self.write(&entries)
     }
 
-    fn remove(&self, key: &CredentialKey) -> Result<(), AppError> {
-        let _guard = self.lock.lock().unwrap_or_else(|error| error.into_inner());
+    fn remove_locked(&self, key: &CredentialKey) -> Result<(), AppError> {
         let mut entries = self.read()?;
         if entries.remove(key.as_str()).is_some() {
             self.write(&entries)?;
@@ -132,7 +143,8 @@ impl FileCredentialStore {
 
 impl CredentialStore for FileCredentialStore {
     fn get(&self, key: &CredentialKey) -> Result<Option<Secret<String>>, AppError> {
-        let entries = self.read()?;
+        let _guard = self.lock.lock().unwrap_or_else(|error| error.into_inner());
+        let mut entries = self.read()?;
         if let Some(secret) = entries.get(key.as_str()) {
             return Ok(Some(Secret::new(secret.clone())));
         }
@@ -152,16 +164,8 @@ impl CredentialStore for FileCredentialStore {
         let Some(secret) = secret else {
             return Ok(None);
         };
-        let migrated = {
-            let _guard = self.lock.lock().unwrap_or_else(|error| error.into_inner());
-            let mut entries = self.read()?;
-            if let Some(existing) = entries.get(key.as_str()) {
-                return Ok(Some(Secret::new(existing.clone())));
-            }
-            entries.insert(key.as_str().to_owned(), secret.expose().to_owned());
-            self.write(&entries)
-        };
-        match migrated {
+        entries.insert(key.as_str().to_owned(), secret.expose().to_owned());
+        match self.write(&entries) {
             Ok(()) => {
                 if let Err(error) = legacy.delete(key) {
                     logging::warn!(
@@ -181,7 +185,8 @@ impl CredentialStore for FileCredentialStore {
     }
 
     fn set(&self, key: &CredentialKey, secret: &Secret<String>) -> Result<(), AppError> {
-        self.insert(key, secret)?;
+        let _guard = self.lock.lock().unwrap_or_else(|error| error.into_inner());
+        self.insert_locked(key, secret)?;
         if let Some(legacy) = &self.legacy
             && let Err(error) = legacy.delete(key)
         {
@@ -194,7 +199,8 @@ impl CredentialStore for FileCredentialStore {
     }
 
     fn delete(&self, key: &CredentialKey) -> Result<(), AppError> {
-        self.remove(key)?;
+        let _guard = self.lock.lock().unwrap_or_else(|error| error.into_inner());
+        self.remove_locked(key)?;
         if let Some(legacy) = &self.legacy
             && let Err(error) = legacy.delete(key)
         {
@@ -207,9 +213,9 @@ impl CredentialStore for FileCredentialStore {
     }
 }
 
-fn open_private(path: &Path) -> Result<fs::File, AppError> {
+fn open_private_new(path: &Path) -> Result<fs::File, AppError> {
     let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -423,14 +429,16 @@ mod tests {
 
         let temp = tempfile::tempdir().expect("temp");
         let path = temp.path().join("credentials.json");
-        let temporary = path.with_extension("json.tmp");
-        fs::write(&temporary, b"stale").expect("write");
-        fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644)).expect("chmod");
         let store = FileCredentialStore::new(path.as_path(), None);
         store.set(&key(), &secret("value")).expect("set");
         let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
-        assert!(!temporary.exists());
+        let leftover = fs::read_dir(temp.path())
+            .expect("read temp")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".credentials."))
+            .count();
+        assert_eq!(leftover, 0);
     }
 
     #[test]

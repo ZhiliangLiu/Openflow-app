@@ -335,9 +335,8 @@ impl AppHandle {
                 .map(|entries| entries.iter().any(|entry| entry.directory() == directory))
                 .unwrap_or(false)
         });
-        let is_current = current
-            .as_ref()
-            .is_some_and(|(_, path, _)| path == directory);
+        let current = current.filter(|(_, path, _)| path == directory);
+        let is_current = current.is_some();
         if !registered && !is_current {
             return Err(app_error("app.not_found"));
         }

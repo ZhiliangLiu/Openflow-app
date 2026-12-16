@@ -195,7 +195,10 @@ impl RenderOnce for OverlayPanel {
         let motion_id = ElementId::from((ElementId::Name(id.clone()), "overlay-panel"));
         let opacity_id = ElementId::from((motion_id.clone(), "opacity"));
         let offset_id = ElementId::from((motion_id.clone(), "offset"));
-        let mounted = window.use_keyed_state((motion_id, "mounted"), cx, |_, _| Cell::new(false));
+        let mounted =
+            window.use_keyed_state((motion_id.clone(), "mounted"), cx, |_, _| Cell::new(false));
+        let exit_notified =
+            window.use_keyed_state((motion_id, "exit-notified"), cx, |_, _| Cell::new(!present));
         if !mounted.read(cx).replace(true) && present {
             transition_asymmetric(
                 opacity_id.clone(),
@@ -210,16 +213,20 @@ impl RenderOnce for OverlayPanel {
             transition_asymmetric(opacity_id, present, MotionChannel::Opacity, window, cx);
         let spatial = transition_asymmetric(offset_id, present, MotionChannel::Spatial, window, cx);
         if !present && progress <= 0. && spatial <= 0. {
+            let should_notify = !exit_notified.read(cx).replace(true);
             return div()
                 .id(id)
-                .when_some(on_exited, |panel, handler| {
-                    panel.on_prepaint(move |_, window, cx| {
-                        let handler = handler.clone();
-                        window.defer(cx, move |window, cx| handler(window, cx));
+                .when(should_notify, |panel| {
+                    panel.when_some(on_exited, |panel, handler| {
+                        panel.on_prepaint(move |_, window, cx| {
+                            let handler = handler.clone();
+                            window.defer(cx, move |window, cx| handler(window, cx));
+                        })
                     })
                 })
                 .into_any_element();
         }
+        exit_notified.read(cx).set(false);
         let theme = cx.global::<AppTheme>();
         let panel_padding = theme.style.space.panel_padding;
         let control_gap = theme.style.space.control_gap;

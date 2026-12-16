@@ -70,7 +70,25 @@ fn tokenize_diff(source: &str) -> Vec<&str> {
     let mut tokens = Vec::new();
     let mut start = None;
     let mut kind = 0u8;
-    for (index, character) in source.char_indices() {
+    let mut index = 0usize;
+    while index < source.len() {
+        let character = source[index..]
+            .chars()
+            .next()
+            .expect("index is on a char boundary");
+        if character == '@' && source[index..].starts_with("@{")
+            && let Some(close) = source[index + 2..].find('}')
+        {
+            if let Some(start) = start.take() {
+                tokens.push(&source[start..index]);
+            }
+            kind = 0;
+            let end = index + 2 + close + 1;
+            tokens.push(&source[index..end]);
+            index = end;
+            continue;
+        }
+        let next_index = index + character.len_utf8();
         let next_kind = if character.is_whitespace() {
             1
         } else if is_cjk(character) {
@@ -81,20 +99,20 @@ fn tokenize_diff(source: &str) -> Vec<&str> {
             4
         };
         if kind != 0 && next_kind != kind && !(next_kind == 2 && kind == 3) {
-            if let Some(start) = start {
+            if let Some(start) = start.take() {
                 tokens.push(&source[start..index]);
             }
-            start = None;
         }
         if next_kind == 2 || next_kind == 4 {
-            tokens.push(&source[index..index + character.len_utf8()]);
+            tokens.push(&source[index..next_index]);
             kind = 0;
-            continue;
+        } else {
+            if start.is_none() {
+                start = Some(index);
+            }
+            kind = next_kind;
         }
-        if start.is_none() {
-            start = Some(index);
-        }
-        kind = next_kind;
+        index = next_index;
     }
     if let Some(start) = start {
         tokens.push(&source[start..]);

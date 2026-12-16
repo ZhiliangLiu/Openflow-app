@@ -351,6 +351,7 @@ pub struct WorkspaceShell {
     more_menu_open: bool,
     error: Option<app::AppError>,
     save_badge_settle: Option<Task<()>>,
+    local_state_generation: u64,
     local_state_saving: bool,
     pending_local_state: Vec<PendingLocalStateUpdate>,
     creative_studio_generation: u64,
@@ -457,6 +458,7 @@ impl WorkspaceShell {
             more_menu_open: false,
             error: None,
             save_badge_settle: None,
+            local_state_generation: 0,
             local_state_saving: false,
             pending_local_state: Vec::new(),
             creative_studio_generation: 0,
@@ -854,7 +856,10 @@ impl WorkspaceShell {
                 .update(cx, |panel, cx| panel.clear(cx));
             self.creative_studio
                 .update(cx, |panel, cx| panel.reset_project_state(cx));
+            self.show_search = false;
             self.local_state = None;
+            self.local_state_generation = self.local_state_generation.wrapping_add(1);
+            self.local_state_saving = false;
             self.pending_local_state.clear();
             self.creative_studio_generation = self.creative_studio_generation.wrapping_add(1);
             self.rough_cut_preview_in_flight = false;
@@ -929,6 +934,9 @@ impl WorkspaceShell {
             self.template_preview_open = false;
             self.template_preview
                 .update(cx, |panel, cx| panel.clear(cx));
+            self.show_search = false;
+            self.local_state_generation = self.local_state_generation.wrapping_add(1);
+            self.local_state_saving = false;
             self.pending_local_state.clear();
             self.app_state
                 .update(cx, |state, _| state.set_active_canvas(None));
@@ -1598,8 +1606,9 @@ impl WorkspaceShell {
         self.trash_open = false;
         self.deactivate_history(cx);
         self.deactivate_trash(cx);
-        self.inspector
-            .update(cx, |inspector, cx| inspector.open_target(target, window, cx));
+        self.inspector.update(cx, |inspector, cx| {
+            inspector.open_target(target, window, cx)
+        });
         if self.is_compact() || self.needs_left_collapse(cx) {
             self.left_auto_collapsed = true;
         }
@@ -2435,18 +2444,23 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         if self.local_state_saving || self.pending_local_state.is_empty() {
             return;
         }
+        let Some(epoch) = self.app_state.read(cx).handle().project_epoch().ok() else {
+            return;
+        };
         let pending = std::mem::take(&mut self.pending_local_state);
         let handle = self.app_state.read(cx).handle().clone();
+        let generation = self.local_state_generation;
         self.local_state_saving = true;
         cx.spawn(async move |this, cx| {
             if let Err(error) = handle
-                .update_local_project_state(move |state| {
+                .update_local_project_state_at(epoch, move |state| {
                     for update in pending {
                         update(state);
                     }
                     Ok(())
                 })
                 .await
+                && error.code().as_str() != "project_model.stale_plan"
             {
                 logging::warn!(
                     error.code = %error.code(),
@@ -2454,6 +2468,9 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 );
             }
             if let Err(error) = this.update(cx, |workspace, cx| {
+                if workspace.local_state_generation != generation {
+                    return;
+                }
                 workspace.local_state_saving = false;
                 workspace.start_local_state_save(cx);
             }) {
@@ -2922,12 +2939,12 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
         }
         let app_state = self.app_state.clone();
         let prefs = self.prefs.clone();
-        let document =
-            cx.new(|cx| DocumentPanel::open(path.clone(), app_state, prefs, window, cx));
-        let dirty_subscription = cx.subscribe(&document, |this, _, _: &DocumentDirtyChanged, cx| {
-            this.arm_save_badge_settle(cx);
-            cx.notify();
-        });
+        let document = cx.new(|cx| DocumentPanel::open(path.clone(), app_state, prefs, window, cx));
+        let dirty_subscription =
+            cx.subscribe(&document, |this, _, _: &DocumentDirtyChanged, cx| {
+                this.arm_save_badge_settle(cx);
+                cx.notify();
+            });
         let reference_subscription = cx.subscribe_in(
             &document,
             window,
@@ -4927,12 +4944,8 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             None
         };
         let from_document = document_path.is_some();
-        let path = document_path.or_else(|| {
-            self.script_index_document_hashes
-                .keys()
-                .min()
-                .cloned()
-        });
+        let path =
+            document_path.or_else(|| self.script_index_document_hashes.keys().min().cloned());
         let Some(path) = path else {
             if let Some(index) = drawer_index {
                 self.creative_studio.update(cx, |panel, cx| {
@@ -5133,7 +5146,10 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                         ErrorCenter::report("creative_studio.instantiate_recipe", error, cx);
                     }
                 }
-                if let Some((path, view)) = reloaded {
+                if let Some((path, view)) = reloaded
+                    && workspace.canvas_path.as_ref() == Some(&path)
+                    && workspace.loading_canvas.is_none()
+                {
                     workspace.install_canvas_view(path, view, false, cx);
                 }
                 cx.notify();
@@ -5636,11 +5652,14 @@ impl Render for WorkspaceShell {
                 let canvas_entity_id = canvas.entity_id();
                 let metrics_version = canvas.read(cx).status_metrics_version(cx);
                 let locale = rust_i18n::locale().to_string();
-                let cache_hit = self.status_nodes_edges_cache.as_ref().is_some_and(|cached| {
-                    cached.canvas_entity_id == canvas_entity_id
-                        && cached.metrics_version == metrics_version
-                        && cached.locale == locale
-                });
+                let cache_hit = self
+                    .status_nodes_edges_cache
+                    .as_ref()
+                    .is_some_and(|cached| {
+                        cached.canvas_entity_id == canvas_entity_id
+                            && cached.metrics_version == metrics_version
+                            && cached.locale == locale
+                    });
                 if !cache_hit {
                     let projection = canvas.read(cx).projection();
                     let text = t!(

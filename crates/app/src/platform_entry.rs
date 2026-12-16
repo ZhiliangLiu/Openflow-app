@@ -340,7 +340,8 @@ impl AppHandle {
         epoch: ProjectEpoch,
         path: &WorkspacePath,
     ) -> Result<Vec<ProjectEntry>, AppError> {
-        self.list_project_entries_with_epoch(Some(epoch), path).await
+        self.list_project_entries_with_epoch(Some(epoch), path)
+            .await
     }
 
     async fn list_project_entries_with_epoch(
@@ -1130,6 +1131,7 @@ fn mime_type(path: &WorkspacePath) -> &'static str {
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
         "ogg" => "audio/ogg",
+        "weba" => "audio/webm",
         "json" => "application/json",
         "txt" | "md" => "text/plain",
         "html" => "text/html",
@@ -1882,22 +1884,29 @@ fn translate_model_schema(
     }
     let mut schema = ModelSchema::new(&provider_schema.provider_id, &provider_schema.model);
     let mut issues = Vec::new();
-    let mut image_slots = 0;
-    let mut video_slots = 0;
-    let mut audio_slots = 0;
-    let mut style_slots = 0;
+    let mut image_slots = 0usize;
+    let mut video_slots = 0usize;
+    let mut audio_slots = 0usize;
+    let mut style_slots = 0usize;
     for role in &provider_schema.input_roles {
         let input_role = provider_input_role(role.role);
         schema = schema.with_role(input_role);
         let capacity = usize::from(role.maximum);
         if role.role == ReferenceRole::StyleReference {
-            style_slots = style_slots.max(capacity);
+            style_slots = style_slots.saturating_add(capacity);
+            continue;
         }
         match role.media_type.or_else(|| role.role.expected_media_type()) {
-            Some(providers::MediaType::Image) => image_slots = image_slots.max(capacity),
-            Some(providers::MediaType::Video) => video_slots = video_slots.max(capacity),
-            Some(providers::MediaType::Audio) => audio_slots = audio_slots.max(capacity),
-            Some(_) | None => {}
+            Some(providers::MediaType::Image) | None => {
+                image_slots = image_slots.saturating_add(capacity);
+            }
+            Some(providers::MediaType::Video) => {
+                video_slots = video_slots.saturating_add(capacity);
+            }
+            Some(providers::MediaType::Audio) => {
+                audio_slots = audio_slots.saturating_add(capacity);
+            }
+            Some(_) => {}
         }
     }
     schema = schema
@@ -2413,7 +2422,7 @@ impl AppHandle {
             facts.insert(path.clone(), entry.clone());
             collected.insert(path.clone(), entry.clone());
         }
-        let mut attempted = HashSet::new();
+        let mut attempted: HashSet<(String, bool)> = HashSet::new();
         for _ in 0..MAX_FACT_ROUNDS {
             let result = compile_with_mode_and_prompt(
                 core,
@@ -2428,16 +2437,20 @@ impl AppHandle {
                     return Ok(PreparedSemanticGeneration::Invalid(diagnostics));
                 }
                 CompileResult::Pending(requests) => {
-                    let mut wanted = BTreeMap::new();
+                    let mut wanted: BTreeMap<String, bool> = BTreeMap::new();
                     for request in records(requests) {
-                        wanted.insert(request.path, request.frame_schedule);
+                        let entry = wanted.entry(request.path).or_insert(false);
+                        *entry |= request.frame_schedule;
                     }
                     let mut fresh = BTreeMap::new();
                     for (path, frame_schedule) in wanted {
-                        if collected.contains_key(&path) {
+                        let already_satisfied = collected
+                            .get(&path)
+                            .is_some_and(|entry| !frame_schedule || entry.frame_times().is_some());
+                        if already_satisfied {
                             continue;
                         }
-                        if !attempted.insert(path.clone()) {
+                        if !attempted.insert((path.clone(), frame_schedule)) {
                             return Ok(PreparedSemanticGeneration::Invalid(vec![
                                 resolved.diagnostic(
                                     DiagnosticCode::MODEL_UNAVAILABLE,
@@ -2477,19 +2490,24 @@ impl AppHandle {
                             return Ok(PreparedSemanticGeneration::Invalid(exclusive));
                         }
                     }
-                    let mut wanted = BTreeMap::new();
+                    let mut wanted: BTreeMap<String, bool> = BTreeMap::new();
                     for slot in plan.slots() {
                         let Some(path) = slot_source_path(core, slot.source()) else {
                             continue;
                         };
-                        let has_digest = facts
-                            .get(&path)
-                            .and_then(MediaFactEntry::source_digest)
-                            .is_some();
-                        if !has_digest && attempted.insert(path.clone()) {
-                            wanted.insert(path, slot_needs_frame_schedule(slot));
+                        let needs_frames = slot_needs_frame_schedule(slot);
+                        let has_fact = facts.get(&path).is_some_and(|entry| {
+                            entry.source_digest().is_some()
+                                && (!needs_frames || entry.frame_times().is_some())
+                        });
+                        if !has_fact {
+                            let entry = wanted.entry(path).or_insert(false);
+                            *entry |= needs_frames;
                         }
                     }
+                    wanted.retain(|path, needs_frames| {
+                        attempted.insert((path.clone(), *needs_frames))
+                    });
                     if !wanted.is_empty() {
                         let results = self.probe_semantic_facts(scope, wanted, cancel).await?;
                         for result in results {
