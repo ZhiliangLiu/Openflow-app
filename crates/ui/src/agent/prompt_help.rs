@@ -532,7 +532,6 @@ fn render_compact_diff(
                         strikethrough: None,
                     });
                 }
-                cursor = content_range.end;
                 break;
             };
             let highlight_start = highlight

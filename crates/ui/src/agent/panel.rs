@@ -4747,7 +4747,6 @@ fn plan_progress(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
-    let size = theme.style.default_size;
     let key = checklist
         .items
         .iter()

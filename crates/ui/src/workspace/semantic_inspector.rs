@@ -5941,6 +5941,7 @@ fn generation_node_candidate_concept(kind: GenerationKind) -> Concept {
         GenerationKind::Video => Concept::Video,
         GenerationKind::Audio => Concept::Audio,
         GenerationKind::Text => Concept::Document,
+        _ => Concept::Document,
     }
 }
 
@@ -6315,7 +6316,7 @@ fn input_picker_placeholder(icon: Concept, aspect: f32, cx: &App) -> AnyElement 
 
 struct InputPickerDialogState {
     inspector: WeakEntity<SemanticInspector>,
-    snapshot: app::SemanticSnapshot,
+    snapshot: Arc<app::SemanticSnapshot>,
     row: app::SymbolRow,
     role_entries: Vec<(String, String, Vec<AddInputCandidate>)>,
     role: String,
@@ -6335,7 +6336,7 @@ impl InputPickerDialogState {
     )]
     fn new(
         inspector: WeakEntity<SemanticInspector>,
-        snapshot: app::SemanticSnapshot,
+        snapshot: Arc<app::SemanticSnapshot>,
         row: app::SymbolRow,
         schema: Option<app::SemanticModelSchema>,
         canvas_media: &[CanvasMediaNode],

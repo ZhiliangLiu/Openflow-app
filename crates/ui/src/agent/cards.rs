@@ -618,7 +618,6 @@ fn render_skill_cards(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
-    let size = theme.style.default_size;
     surface_inset(cx)
         .gap(theme.style.space.control_gap)
         .children(
