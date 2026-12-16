@@ -134,7 +134,7 @@ Right-click a tab to see which tab the close command targets. `Close others` is 
 
 ### Left Panel (6 Tabs)
 
-Toggle the left panel with `Cmd/Ctrl+B` (when focus is outside the Rich Text Editor) or with the `Collapse left sidebar` / `Expand left sidebar` button at the far left of the titlebar. The panel slides and fades to give the canvas or document the full width. It houses six tabs:
+Toggle the left panel with `Cmd/Ctrl+B` (when focus is outside the Rich Text Editor) or with the `Collapse left sidebar` / `Expand left sidebar` button near the left edge of the titlebar. The panel slides and fades to give the canvas or document the full width. It houses six tabs:
 
 | Tab | Role |
 | :--- | :--- |
