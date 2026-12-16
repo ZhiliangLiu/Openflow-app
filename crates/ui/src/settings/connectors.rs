@@ -1272,7 +1272,6 @@ impl ConnectorsPage {
         teams: &BTreeMap<String, app::RemoteTeamView>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.global::<AppTheme>().clone();
         if teams.is_empty() {
             return EmptyState::new(
                 "connectors-a2a-empty",

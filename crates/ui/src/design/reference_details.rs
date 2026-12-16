@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{Icon, Selectable as _, Sizable as _, Size};
+use gpui_kit::component::{Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Bounds, Context, Display, Element, ElementId, EventEmitter, FocusHandle,

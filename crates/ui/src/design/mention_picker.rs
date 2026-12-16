@@ -2255,6 +2255,8 @@ impl RenderOnce for ReferenceChip {
         } else {
             theme.colors.text.secondary
         };
+        let accessibility_label = self.effective_accessibility_label();
+        let preview = self.effective_preview();
         let chip = Tag::new().outline().with_size(Size::Small).child(
             h_flex()
                 .items_center()
@@ -2272,8 +2274,6 @@ impl RenderOnce for ReferenceChip {
         );
         let interactive = self.on_click.clone();
         let clickable = interactive.is_some();
-        let accessibility_label = self.effective_accessibility_label();
-        let preview = self.effective_preview();
         div()
             .id(self.id)
             .test_support()

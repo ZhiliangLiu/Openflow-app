@@ -1677,7 +1677,7 @@ impl SettingsShell {
             .into_any_element()
     }
 
-    fn render_appearance(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_appearance(&self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let preference = self.prefs.read(cx).theme_preference().clone();
         let system_mode = self.prefs.read(cx).system_mode();
@@ -1982,7 +1982,7 @@ impl SettingsShell {
             .into_any_element()
     }
 
-    fn render_personalization(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_personalization(&self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let instructions_text = self.document_text(EditorTarget::Instructions, cx);
         let instructions_count = instructions_text.chars().count();

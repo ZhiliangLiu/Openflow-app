@@ -5,7 +5,6 @@ use app::{AppError, AppHandle, SessionFile, SessionSummary};
 use chrono::{DateTime, Local};
 use gpui_kit::base::{Scrollbar, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
-use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     Disableable as _, Icon, Selectable as _, Sizable as _, Size as ControlSize,

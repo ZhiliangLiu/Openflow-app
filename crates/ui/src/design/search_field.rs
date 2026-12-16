@@ -1,5 +1,5 @@
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
-use gpui_kit::component::{Disableable, Icon, Sizable, Size};
+use gpui_kit::component::{Disableable, FocusableExt as _, Icon, Sizable, Size};
 use gpui_kit::{
     App, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
     RenderOnce, Role, SharedString, Styled as _, Window, div,

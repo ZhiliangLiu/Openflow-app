@@ -8,7 +8,7 @@ use gpui_kit::component::tab::{Tab, TabBar, TabVariant as KitTabVariant};
 use gpui_kit::component::{Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, App, ClickEvent, Context, ElementId, InteractiveElement as _, IntoElement,
+    Anchor, AnyElement, App, ClickEvent, Context, ElementId, IntoElement,
     ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
     StyleRefinement, Styled, Window, div,
 };
