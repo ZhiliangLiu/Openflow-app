@@ -14,7 +14,7 @@ use project_model::GenerationKind;
 use providers::{
     GeneratedMedia, InlineAssetDelivery, MediaCheckpoint, MediaClient, MediaProviderConfig,
     MediaProviderPlugin, MediaSource, MediaType, MessageBlock, ProviderError, ProviderRegistry,
-    SubmissionStage, TaskCheckpointSink, TextEvent, TextRequest,
+    SubmissionStage, TaskCheckpointSink, TextEvent, TextRequest, json_number_from_f64,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -2142,10 +2142,10 @@ fn media_request_parameters(request: &MediaRequest) -> Value {
                 values.insert("resolution".to_owned(), Value::String(resolution.clone()));
             }
             if let Some(duration) = video.duration {
-                values.insert("duration".to_owned(), Value::from(duration));
+                values.insert("duration".to_owned(), json_number_from_f64(duration));
             }
             if let Some(frame_rate) = video.frame_rate {
-                values.insert("fps".to_owned(), Value::from(frame_rate));
+                values.insert("fps".to_owned(), json_number_from_f64(frame_rate));
             }
             if let Some(generate_audio) = video.generate_audio {
                 values.insert("generate-audio".to_owned(), Value::Bool(generate_audio));
@@ -2159,13 +2159,13 @@ fn media_request_parameters(request: &MediaRequest) -> Value {
                 values.insert("voice".to_owned(), Value::String(voice.clone()));
             }
             if let Some(speed) = audio.speed {
-                values.insert("speed".to_owned(), Value::from(speed));
+                values.insert("speed".to_owned(), json_number_from_f64(speed));
             }
             if let Some(volume) = audio.volume {
-                values.insert("volume".to_owned(), Value::from(volume));
+                values.insert("volume".to_owned(), json_number_from_f64(volume));
             }
             if let Some(pitch) = audio.pitch {
-                values.insert("pitch".to_owned(), Value::from(pitch));
+                values.insert("pitch".to_owned(), json_number_from_f64(pitch));
             }
             if let Some(emotion) = &audio.emotion {
                 values.insert("emotion".to_owned(), Value::String(emotion.clone()));
