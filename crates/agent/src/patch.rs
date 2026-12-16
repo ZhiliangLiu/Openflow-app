@@ -219,11 +219,12 @@ impl Patch {
                 }
                 FilePatch::Update { path, hunks } => {
                     let snapshot = take_snapshot(&mut snapshots, path)?;
-                    let path_text = patch_error_path(path);
-                    let text = decoded(snapshot.bytes(), &path_text)?;
-                    let updated = apply_hunks_preserving(&text, &path_text, hunks)?;
+                    let error_path = patch_error_path(path);
+                    let edit_path = snapshot.path().to_owned();
+                    let text = decoded(snapshot.bytes(), &error_path)?;
+                    let updated = apply_hunks_preserving(&text, &error_path, hunks)?;
                     edits.push(WorkspaceFileEdit::Replace {
-                        path: path_text,
+                        path: edit_path,
                         base: snapshot.bytes().to_vec(),
                         observed_revision: snapshot.revision().to_owned(),
                         bytes: updated.into_bytes(),
@@ -232,26 +233,27 @@ impl Patch {
                 FilePatch::Delete { path } => {
                     let snapshot = take_snapshot(&mut snapshots, path)?;
                     edits.push(WorkspaceFileEdit::Delete {
-                        path: path.display().to_string(),
+                        path: snapshot.path().to_owned(),
                         base: snapshot.bytes().to_vec(),
                         observed_revision: snapshot.revision().to_owned(),
                     });
                 }
                 FilePatch::Move { from, to, hunks } => {
                     let snapshot = take_snapshot(&mut snapshots, from)?;
-                    let path_text = patch_error_path(from);
-                    let text = decoded(snapshot.bytes(), &path_text)?;
-                    let updated = apply_hunks_preserving(&text, &path_text, hunks)?;
+                    let error_path = patch_error_path(from);
+                    let edit_from = snapshot.path().to_owned();
+                    let text = decoded(snapshot.bytes(), &error_path)?;
+                    let updated = apply_hunks_preserving(&text, &error_path, hunks)?;
                     if same_patch_path(from, to) {
                         edits.push(WorkspaceFileEdit::Replace {
-                            path: path_text,
+                            path: edit_from,
                             base: snapshot.bytes().to_vec(),
                             observed_revision: snapshot.revision().to_owned(),
                             bytes: updated.into_bytes(),
                         });
                     } else {
                         edits.push(WorkspaceFileEdit::Move {
-                            from: path_text,
+                            from: edit_from,
                             to: to.display().to_string(),
                             base: snapshot.bytes().to_vec(),
                             observed_revision: snapshot.revision().to_owned(),
@@ -278,7 +280,7 @@ impl Patch {
             match file {
                 FilePatch::Add { path, .. } => {
                     files
-                        .resolve_writable(path.clone())
+                        .resolve_writable(path)
                         .map_err(|error| sandbox_path_error(&root, path, error))?;
                     if !deleted
                         .iter()
@@ -295,24 +297,24 @@ impl Patch {
                 }
                 FilePatch::Update { path, .. } => {
                     files
-                        .resolve_writable(path.clone())
+                        .resolve_writable(path)
                         .map_err(|error| sandbox_path_error(&root, path, error))?;
                     ensure_patch_source(files, &root, path).await?;
                 }
                 FilePatch::Delete { path } => {
                     files
-                        .resolve_writable(path.clone())
+                        .resolve_writable(path)
                         .map_err(|error| sandbox_path_error(&root, path, error))?;
                     ensure_patch_source(files, &root, path).await?;
                     deleted.push(path.clone());
                 }
                 FilePatch::Move { from, to, .. } => {
                     files
-                        .resolve_writable(from.clone())
+                        .resolve_writable(from)
                         .map_err(|error| sandbox_path_error(&root, from, error))?;
                     ensure_patch_source(files, &root, from).await?;
                     files
-                        .resolve_writable(to.clone())
+                        .resolve_writable(to)
                         .map_err(|error| sandbox_path_error(&root, to, error))?;
                     if !same_patch_path(from, to) {
                         ensure_patch_destination_absent(
@@ -384,18 +386,18 @@ impl Patch {
                         files
                             .create_directory(parent.to_path_buf())
                             .await
-                            .map_err(|error| sandbox_path_error(&root, path, error))?;
+                            .map_err(|error| sandbox_path_error(&root, &path, error))?;
                     }
                     files
                         .write(path.clone(), bytes)
                         .await
-                        .map_err(|error| sandbox_path_error(&root, path, error))?;
+                        .map_err(|error| sandbox_path_error(&root, &path, error))?;
                 }
                 PlannedOperation::Delete { path } => {
                     files
                         .remove_file(path.clone())
                         .await
-                        .map_err(|error| sandbox_path_error(&root, path, error))?;
+                        .map_err(|error| sandbox_path_error(&root, &path, error))?;
                 }
             }
         }
@@ -2091,6 +2093,98 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn absolute_in_project_update_and_move_keep_verified_paths_and_sanitize_errors() {
+        let source = "/tmp/openflow-project/entities/hero.xml";
+        let target = "/tmp/openflow-project/entities/hero-copy.xml";
+        let request = || {
+            ExecutionRequest::new(
+                crate::contracts::WorkspaceId::new(),
+                types::RunId::new(),
+                crate::contracts::ToolScope::Main,
+            )
+        };
+        let host = managed_host(source, b"old\n");
+        let update = parse(&format!(
+            "*** Begin Patch\n*** Update File: {source}\n@@\n-old\n+new\n*** End Patch"
+        ))
+        .expect("parse update");
+        let prepared = update
+            .prepare(&host, request(), types::CancellationToken::new())
+            .await
+            .expect("prepare update")
+            .expect("managed update");
+        match prepared.edits.first() {
+            Some(WorkspaceFileEdit::Replace {
+                path,
+                base,
+                observed_revision,
+                bytes,
+            }) => {
+                assert_eq!(path.as_str(), source);
+                assert_eq!(base, &b"old\n".to_vec());
+                assert_eq!(observed_revision.as_str(), "rev-1");
+                assert_eq!(bytes, &b"new\n".to_vec());
+            }
+            other => panic!("expected replace: {other:?}"),
+        }
+        let host = managed_host(source, b"old\n");
+        let moved = parse(&format!(
+            "*** Begin Patch\n*** Update File: {source}\n*** Move to: {target}\n@@\n-old\n+new\n*** End Patch"
+        ))
+        .expect("parse move");
+        let prepared = moved
+            .prepare(&host, request(), types::CancellationToken::new())
+            .await
+            .expect("prepare move")
+            .expect("managed move");
+        match prepared.edits.first() {
+            Some(WorkspaceFileEdit::Move {
+                from,
+                to,
+                base,
+                observed_revision,
+                bytes,
+            }) => {
+                assert_eq!(from.as_str(), source);
+                assert_eq!(to.as_str(), target);
+                assert_eq!(base, &b"old\n".to_vec());
+                assert_eq!(observed_revision.as_str(), "rev-1");
+                assert_eq!(bytes, &b"new\n".to_vec());
+            }
+            other => panic!("expected move: {other:?}"),
+        }
+        let host = managed_host(source, b"old\n");
+        let mismatch = parse(&format!(
+            "*** Begin Patch\n*** Update File: {source}\n@@\n-missing\n+new\n*** End Patch"
+        ))
+        .expect("parse mismatch");
+        let error = mismatch
+            .prepare(&host, request(), types::CancellationToken::new())
+            .await
+            .expect_err("mismatch");
+        match &error {
+            PatchError::Mismatch { path, .. } => assert_eq!(path.as_str(), "<absolute path>"),
+            other => panic!("expected mismatch: {other:?}"),
+        }
+        assert!(!format!("{error:?}").contains("/tmp/openflow-project"));
+
+        let host = managed_host(source, b"old\n");
+        let move_mismatch = parse(&format!(
+            "*** Begin Patch\n*** Update File: {source}\n*** Move to: {target}\n@@\n-missing\n+new\n*** End Patch"
+        ))
+        .expect("parse move mismatch");
+        let error = move_mismatch
+            .prepare(&host, request(), types::CancellationToken::new())
+            .await
+            .expect_err("move mismatch");
+        match &error {
+            PatchError::Mismatch { path, .. } => assert_eq!(path.as_str(), "<absolute path>"),
+            other => panic!("expected move mismatch: {other:?}"),
+        }
+        assert!(!format!("{error:?}").contains("/tmp/openflow-project"));
     }
 
     #[tokio::test]
