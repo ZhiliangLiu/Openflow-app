@@ -65,9 +65,9 @@ In addition to thinking and tool rows, multi-step turns render inline **Plan che
 
 ### Edit Routing and Verification
 
-For a clear, small edit—correcting a line, adjusting a field, or replacing text you supplied—the Assistant edits directly instead of loading the full production workflow, reusing context already in the conversation and asking only for missing details. Symbolic ID renames use the project's rename action so references stay linked, and the matching protocol skill still applies to project edits.
+For a small, clear edit—correcting a line, adjusting a field, or replacing text you supplied—the Assistant usually edits directly without loading the full production workflow, reuses context already in the conversation, and asks only for missing details. Symbolic ID renames use the project's rename action so references stay linked, and the matching protocol skill still applies to project edits.
 
-Unique inline changes use the single-span edit action, including separate inline changes across files; complete-line changes across files can use an `Apply patch` file patch. Project writes follow the normal approval and undo flow, and shell commands are used only when the task needs analysis or tooling. Text search matches literal content and can target a single file or directory. If the Assistant already verified an exact file version in the same run, it can skip rereading that file before a unique inline edit. After writing, it checks tool results, omitted diagnostics, and the intended targets; clean diagnostics only mean the structure parses, not that the creative content is correct, so review the changes before accepting them.
+Unique inline changes use the single-span edit action, including separate inline changes across files; complete-line changes across files can use an `Apply patch` file patch. Project writes follow the normal approval and undo flow, and shell commands are used only when the task needs analysis or tooling. Text search matches literal content and can target a single file or directory. After writing, the Assistant checks tool results, omitted diagnostics, and whether the intended targets changed. A clean diagnostics result does not by itself prove that the structure or content is correct, so review the changes before accepting them.
 
 ### Composer: `@` Mentions, `/` Skills, Context Chips, and Attachments
 
