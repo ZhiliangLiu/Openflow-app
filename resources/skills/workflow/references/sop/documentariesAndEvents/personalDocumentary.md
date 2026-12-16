@@ -16,7 +16,7 @@ One at a time, each with two concrete options.
 2. **What are they stuck on right now?** "Can't get it, can't keep it, or ran out of time—which one?"—this determines what the "situation" section films.
 3. **Can that event still be filmed, or can it only come from them telling it? What old material do you have (photos, video, documents)?**—this determines documentary or oral-history form.
 
-If they say "你看着办" ("you decide"), settle on: a 5-minute short version, two-camera interview + following, and explain that it can be overridden.
+If they say "you decide", settle on: a 5-minute short version, two-camera interview + following, and explain that it can be overridden.
 
 ## 3. Specifications
 

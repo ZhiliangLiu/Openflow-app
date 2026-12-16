@@ -1,6 +1,6 @@
 ---
 name: long-video-chaining
-description: 'Multi-segment long takes and clip chaining in Openflow: shots over 15s, exceeding a single-generation cap, manual clip stitching with character/face/scene consistency, tail-frame handover, keyframe re-anchoring, and sequence ordering. Use for "长镜头", "长视频拼接", "超过15秒", "一镜到底", "续接上一条视频", "人物不漂移", "long take", "chain video clips", "extend video beyond 15s".'
+description: 'Multi-segment long takes and clip chaining in Openflow: shots over 15s, exceeding a single-generation cap, manual clip stitching with character/face/scene consistency, tail-frame handover, keyframe re-anchoring, and sequence ordering. Use for "long take", "long video stitching", "over 15 seconds", "one continuous take", "continue the previous video", "keep the character from drifting", "chain video clips", "extend video beyond 15s".'
 metadata:
   version: "1.0.0"
   displayName: Long video chaining & continuity

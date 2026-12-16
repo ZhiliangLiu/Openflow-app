@@ -126,12 +126,10 @@ The example only demonstrates usage, not a template; write the project content a
 Performance master file (excerpt):
 
 ```text
-阿沅，三十出头，瘦，肩背微驼——在塔顶的风里站了十年。他一直在等一艘不会回来的船。
-习惯：紧张时用拇指反复擦衣角；有人提到海，他先看窗外再回答。
-步态：踩着木楼梯数步子走，重心压在脚跟。
-但当灯灭时，他会跑——那是全片唯一一次他动得快。
+A Yuan, early thirties, thin, shoulders slightly hunched — has stood in the wind at the top of the tower for ten years. He has been waiting for a ship that will not come back.
+Habit: when nervous, he rubs the corner of his clothes with his thumb repeatedly; when someone mentions the sea, he looks out the window before answering.
+Gait: walks on the wooden stairs counting his steps, weight on the heels.
+But when a lamp goes out, he runs — that is the only time in the whole film he moves fast.
 ```
-
-(A Yuan, early thirties, thin, shoulders slightly hunched — has stood in the wind at the top of the tower for ten years. He has been waiting for a ship that will not come back. Habit: when nervous, he rubs the corner of his clothes with his thumb repeatedly; when someone mentions the sea, he looks out the window before answering. Gait: walks on the wooden stairs counting his steps, weight on the heels. But when a lamp goes out, he runs — that is the only time in the whole film he moves fast.)
 
 The most easily made mistake: use narration at the start to say "he is the last lamp keeper". Delete it; let him wipe the lampshade twice, and the personality comes out.

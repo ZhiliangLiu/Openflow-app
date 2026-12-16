@@ -108,9 +108,9 @@ When reworking, ask first: can this failure be attributed to **one word**? If ye
 
 | Trigger word (word family) | What the model actually did | Change to |
 |---|---|---|
-| 柔、柔和、轻轻地 (soft, gentle, softly) | 柔光、柔焦、软影 (soft light, soft focus, soft shadows) | 低、轻、小、微弱 (low, light, small, faint) |
+| soft, gentle, softly | soft light, soft focus, soft shadows | low, light, small, faint |
 
-Recording only a phenomenon such as "the eyes look fake" cannot be searched next time, and the mistake repeats; recording only a single word and not the word family will miss "轻柔".
+Recording only a phenomenon such as "the eyes look fake" cannot be searched next time, and the mistake repeats; recording only a single word and not the word family will miss related forms such as "softly" when the log says "soft".
 
 ## 7. Solidify judgment into rules
 
