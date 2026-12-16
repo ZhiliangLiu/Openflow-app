@@ -2206,6 +2206,7 @@ impl Render for SemanticLibrary {
             .with_size(Size::Small)
             .label(filter.label())
             .tooltip(filter.label())
+            .w_full()
             .dropdown_menu(move |menu, _, cx| {
                 let panel = filter_panel.clone();
                 LibraryFilter::all().into_iter().fold(menu, |menu, value| {
@@ -2222,9 +2223,7 @@ impl Render for SemanticLibrary {
                         ),
                     )
                 })
-            })
-            .flex_1()
-            .min_w_0();
+            });
         let import_button = action_button_sized("semantic-library-import", true, Size::Small, cx)
             .label(t!("workspace.library.import_image"))
             .flex_shrink_0()
@@ -2694,7 +2693,7 @@ impl Render for SemanticLibrary {
                             .min_w_0()
                             .items_center()
                             .gap(theme.style.space.control_gap)
-                            .child(filter_trigger)
+                            .child(div().flex_1().min_w_0().child(filter_trigger))
                             .child(import_button),
                     ),
             )
